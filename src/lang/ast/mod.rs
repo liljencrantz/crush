@@ -6,7 +6,7 @@ use super::state::scope::Scope;
 use super::value::ValueDefinition;
 use crate::lang::ast::source::Source;
 use crate::util::user_map::get_current_username;
-use crate::util::user_map::get_user;
+use crate::util::user_map::home_dir_for_user;
 use location::Location;
 use node::Node;
 use tracked_string::TrackedString;
@@ -242,8 +242,7 @@ fn attr(parts: &[&str], location: Location) -> Node {
 }
 
 fn home_as_string(user: &str) -> CrushResult<String> {
-    Ok(get_user(user)?
-        .home
+    Ok(home_dir_for_user(user)?
         .to_str()
         .ok_or("Bad home directory")?
         .to_string())

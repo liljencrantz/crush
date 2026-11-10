@@ -85,6 +85,37 @@ pub fn get_user(input_name: &str) -> CrushResult<UserData> {
         .ok_or(format!("Unknown user {}", input_name))?)
 }
 
+/// Look up a single user's home directory by name, without `get_all_users`'s cost of
+/// building a full `UserData` (four owned `String`s plus two `PathBuf`s, each requiring
+/// an allocating UTF-8 conversion) for every *other* account on the system just to throw
+/// it away -- on a machine with ~100 accounts (common on macOS, mostly system/service
+/// ones), that's what made resolving a single `~` or `~user` this expensive. This stops
+/// as soon as it finds a `pw_name` matching `target_name`, comparing the raw C string
+/// directly instead of first converting every entry's name to an owned `String`.
+///
+/// Shares `USER_MUTEX` with `get_all_users` for the same reason that one takes it:
+/// `setpwent()`/`getpwent()`/`endpwent()` share libc's non-reentrant, process-global
+/// iteration state, so no two callers -- on any thread, through either function --
+/// can safely interleave calls to any of them.
+pub fn home_dir_for_user(target_name: &str) -> CrushResult<PathBuf> {
+    let _user_lock = USER_MUTEX.lock().unwrap();
+    unsafe {
+        nix::libc::setpwent();
+        let result = loop {
+            let passwd = nix::libc::getpwent();
+            if passwd.is_null() {
+                break error(format!("Unknown user {}", target_name));
+            }
+            let name = CStr::from_ptr((*passwd).pw_name);
+            if name.to_bytes() == target_name.as_bytes() {
+                break Ok(PathBuf::from(cstring_tostring((*passwd).pw_dir)?));
+            }
+        };
+        nix::libc::endpwent();
+        result
+    }
+}
+
 pub fn create_group_map() -> CrushResult<HashMap<sysinfo::Gid, String>> {
     let mut res = HashMap::new();
     for g in sysinfo::Groups::new_with_refreshed_list().list() {
