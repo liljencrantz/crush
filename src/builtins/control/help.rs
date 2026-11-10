@@ -68,7 +68,7 @@ pub fn help(mut context: CommandContext) -> CrushResult<()> {
             .completion_data()
             .iter()
             .flat_map(|p| {
-                let mut names = vec![p.name.clone()];
+                let mut names = vec![p.name.to_string()];
                 if let Some(default) = &p.default {
                     names.push(default.to_string());
                 }

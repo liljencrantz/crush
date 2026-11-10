@@ -107,7 +107,7 @@ async fn connect_async(mut context: CommandContext) -> CrushResult<()> {
                         true,
                         &["global", "grpc", "connect", "close", "__call__"],
                         format!("close"),
-                        "Close this gRPC connection and release all related resources",
+                        "Close this gRPC connection and release all related resources.",
                         None::<AnyStr>,
                         Known(ValueType::Empty),
                         [],
@@ -153,7 +153,7 @@ async fn connect_async(mut context: CommandContext) -> CrushResult<()> {
                                     &["global", "grpc", "connect", method, "__call__"],
                                     format!("{} {}", method, signature_str),
                                     format!(
-                                        "Call the {} method of the {} gRPC service",
+                                        "Call the {} method of the {} gRPC service.",
                                         method, service
                                     ),
                                     Some(generate_long_help(&signature)),
@@ -177,7 +177,7 @@ fn generate_parameters(signature: &MethodDescriptor) -> Vec<Parameter> {
         .input()
         .fields()
         .map(|field| Parameter {
-            name: field.name().to_string(),
+            name: field.name().to_string().into(),
             value_type: ValueType::String,
             default: None,
             allowed: None,

@@ -195,8 +195,13 @@ fn to(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
     root.create_namespace(
         "json",
-        "JSON I/O",
-        None,
+        "JSON I/O.",
+        Some(
+            "JSON, the ubiquitous structured text format used by most web APIs and config \
+             files. A few Crush types JSON has no equivalent for are squashed on the way out \
+             -- see `help $json.to` for the full list."
+                .into(),
+        ),
         Box::new(move |env| {
             FromSignature::declare(env)?;
             To::declare(env)?;

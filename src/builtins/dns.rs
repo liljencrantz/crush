@@ -612,7 +612,7 @@ fn domain(context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &Scope) -> CrushResult<()> {
     root.create_namespace(
         "dns",
-        "DNS querying and metadata",
+        "DNS querying and metadata.",
         Some(
             "DNS, the Domain Name System (https://en.wikipedia.org/wiki/Domain_Name_System), \
              is the internet's distributed naming system -- it translates human-readable \
@@ -624,7 +624,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              down through top-level-domain servers to the domain's own authoritative servers, \
              though in practice a query is usually answered by a caching resolver (see \
              `$dns.nameserver`) long before it needs to walk that whole chain."
-                .to_string(),
+                .into(),
         ),
         Box::new(move |dns| {
             Query::declare(dns)?;

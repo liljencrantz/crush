@@ -631,13 +631,13 @@ mod host {
 pub fn declare(scope: &Scope) -> CrushResult<()> {
     scope.create_namespace(
         "remote",
-        "Remote code execution",
+        "Remote code execution.",
         Some(
             "Commands for running code on other machines over SSH: `$remote.exec` runs a \
              closure on one host, `$remote.pexec` runs it across several in parallel, and \
              `$remote.identity` lists the identities your ssh-agent has loaded. `$remote.host` \
              tracks known-hosts entries, the same trust store `ssh` itself uses."
-                .to_string(),
+                .into(),
         ),
         Box::new(move |remote| {
             Exec::declare(remote)?;
@@ -646,7 +646,7 @@ pub fn declare(scope: &Scope) -> CrushResult<()> {
 
             remote.create_namespace(
                 "host",
-                "Known remote hosts",
+                "Known remote hosts.",
                 None,
                 Box::new(move |env| {
                     host::List::declare(env)?;

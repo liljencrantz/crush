@@ -6,7 +6,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
     let root_clone = root.clone();
     let e = root.create_namespace(
         "constants",
-        "Language constants",
+        "Language constants.",
         None,
         Box::new(move |env| {
             env.declare("true", Value::Bool(true))?;

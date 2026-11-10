@@ -567,7 +567,7 @@ mod byte_unit {
 pub fn declare(root: &Scope) -> CrushResult<()> {
     root.create_namespace(
         "crush",
-        "Information about this Crush session",
+        "Information about this Crush session.",
         Some(
             "The `crush` namespace holds information about this particular Crush process,
 as distinct from state about the external world (which lives in the `host` namespace)
@@ -575,7 +575,7 @@ or the data flowing through a pipeline. This is where you configure the prompt a
 where you emit or read warning, configure syntax highlighting, read and write OS environment
 variables, and inspect running threads. See `docs/config.md` for a guided tour of what's
 configurable here."
-                .to_string(),
+                .into(),
         ),
         Box::new(move |crush| {
             crush.declare("pid", Value::Integer(Pid::this().as_raw() as i128))?;
@@ -600,7 +600,7 @@ configurable here."
 
             crush.create_namespace(
                 "prompt",
-                "Prompt data for Crush",
+                "Prompt data for Crush.",
                 None,
                 Box::new(move |env| {
                     prompt::Set::declare(env)?;
@@ -615,7 +615,7 @@ configurable here."
 
             crush.create_namespace(
                 "title",
-                "Title data for Crush",
+                "Title data for Crush.",
                 None,
                 Box::new(move |env| {
                     title::Set::declare(env)?;
@@ -629,14 +629,14 @@ configurable here."
 
             crush.create_namespace(
                 "warn",
-                "Warnings reported by commands that experienced a partial failure",
+                "Warnings reported by commands that experienced a partial failure.",
                 None,
                 Box::new(move |env| {
                     warn::New::declare(env)?;
                     warn::List::declare(env)?;
                     env.create_namespace(
                         "limit",
-                        "How many warnings $crush.warn.list keeps before evicting the oldest",
+                        "How many warnings $crush.warn.list keeps before evicting the oldest.",
                         None,
                         Box::new(move |env| {
                             warn::limit::Get::declare(env)?;
@@ -646,7 +646,7 @@ configurable here."
                     )?;
                     env.create_namespace(
                         "print",
-                        "Whether warnings are printed to the screen as they happen",
+                        "Whether warnings are printed to the screen as they happen.",
                         None,
                         Box::new(move |env| {
                             warn::print::Get::declare(env)?;
@@ -660,7 +660,7 @@ configurable here."
 
             crush.create_namespace(
                 "locale",
-                "Locale data for Crush",
+                "Locale data for Crush.",
                 None,
                 Box::new(move |env| {
                     locale::List::declare(env)?;
@@ -672,7 +672,7 @@ configurable here."
 
             crush.create_namespace(
                 "env",
-                "Environment variables",
+                "Environment variables.",
                 None,
                 Box::new(move |loader| {
                     env::GetItem::declare(loader)?;
@@ -685,7 +685,7 @@ configurable here."
 
             crush.create_namespace(
                 "byte_unit",
-                "Formating style for table columns containing byte sizes.",
+                "Formatting style for table columns containing byte sizes.",
                 None,
                 Box::new(move |env| {
                     byte_unit::List::declare(env)?;

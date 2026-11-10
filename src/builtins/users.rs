@@ -83,11 +83,11 @@ pub fn user_struct() -> &'static Struct {
             r#do,
             true,
             &["global", "user"],
-            "users[USERNAME]do command=command",
-            "Run specified closure or command as another user",
+            "users[USERNAME].do command=command",
+            "Run specified closure or command as another user.",
             Some("# Example\
     # Calculate what root thinks 1+1 is
-    users[root]:do {(1+1)}"),
+    users[root].do {(1+1)}"),
             Unknown,
             [],
             None,
@@ -250,7 +250,7 @@ fn get_user_value(input_name: &str) -> CrushResult<Value> {
 pub fn declare(root: &Scope) -> CrushResult<()> {
     root.create_namespace(
         "users",
-        "User commands",
+        "User commands.",
         Some(
             "Commands for querying user accounts and login sessions on this system: \
              `$users.me` for the current user, `$users.current` for everyone currently logged \
@@ -259,7 +259,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              method to run a closure as that user, e.g. `users[root].do {rm foo.txt}`. This \
              reads local system account data, not any particular authentication or identity \
              provider."
-                .to_string(),
+                .into(),
         ),
         Box::new(move |users| {
             Me::declare(users)?;

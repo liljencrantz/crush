@@ -153,8 +153,12 @@ pub fn to(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
     root.create_namespace(
         "base64",
-        "Base64 conversions",
-        None,
+        "Base64 conversions.",
+        Some(
+            "Base64 text encoding of binary data, in either the standard or URL-safe alphabet \
+             -- `$base64.to` encodes, `$base64.from` decodes."
+                .into(),
+        ),
         Box::new(move |env| {
             FromSignature::declare(env)?;
             To::declare(env)?;

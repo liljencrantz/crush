@@ -200,8 +200,12 @@ fn to(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
     root.create_namespace(
         "toml",
-        "TOML I/O",
-        None,
+        "TOML I/O.",
+        Some(
+            "TOML, a structured text format designed to be easy for humans to read and write \
+             by hand, commonly used for configuration files."
+                .into(),
+        ),
         Box::new(move |env| {
             FromSignature::declare(env)?;
             To::declare(env)?;

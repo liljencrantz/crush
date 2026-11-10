@@ -89,8 +89,15 @@ pub fn or(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &Scope) -> CrushResult<()> {
     let e = root.create_namespace(
         "cond",
-        "Logical operators (`and` and `or`)",
-        None,
+        "Logical operators (`and` and `or`).",
+        Some(
+            "The commands behind the `and` and `or` operators in expression mode -- \
+             `$a and $b` is exactly `$cond.and $a $b` under the hood. Both are short-circuiting \
+             and accept booleans or commands that return a boolean; see `help $cond.and` or \
+             `help $cond.or` for the full semantics and examples. Imported into the global \
+             scope, so both forms are always available."
+                .into(),
+        ),
         Box::new(|env| {
             env.declare(
                 "and",
@@ -107,7 +114,7 @@ will return false. If all conditions are true, and returns true.
 Do note that `and` is a short circuiting command, meaning that if one of the conditions
 is found to be false, `and` will not evaluate any remaining closures.
 
-In expression mode, this method can be used via the the `and` operator.
+In expression mode, this method can be used via the `and` operator.
 
 # Examples
 ```
@@ -136,7 +143,7 @@ will return `true`. If all conditions are `false`, or returns `false`.
 Do note that `or` is a short circuiting command, meaning that if one of the conditions
 is found to be true, `or` will not evaluate any remaining closures.
 
-In expression mode, this method can be used via the the `or` operator.
+In expression mode, this method can be used via the `or` operator.
 
 # Examples
 ```

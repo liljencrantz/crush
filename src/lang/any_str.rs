@@ -1,59 +1,14 @@
-use std::cmp::Ordering;
-use std::hash::{Hash, Hasher};
-
 /**
-    An enum representing some type of string value. Can be used in situations where you want to
-    either use a string literal or a String instance and you're not OK with turning the literal into
-    a string, e.g. because you want to use a const function.
+    A string that's usually a `&'static str` literal (zero allocation, e.g. help text and
+    other metadata fixed at compile time) but can also be an owned `String` (for text that's
+    genuinely built at runtime, e.g. formatted error messages or deserialized data).
+
+    This is exactly `std::borrow::Cow`'s own use case, so `AnyStr` is just a named alias for
+    it rather than a hand-rolled enum -- which means `Deref<Target = str>` (so every `str`
+    method, like `.len()` or `.starts_with(..)`, just works), `PartialEq`/`Eq`/`Hash`/`Ord`,
+    `Clone`, `Display`/`ToString`, and `From<&'static str>`/`From<String>` (so `.into()` picks
+    the right variant automatically) all come from `std` for free. Construct one explicitly
+    with `Cow::Borrowed(literal)` or `Cow::Owned(string)` when `.into()` can't infer the target
+    type, e.g. in a struct literal field.
 */
-#[derive(Clone, Debug, Eq, Ord)]
-pub enum AnyStr {
-    Slice(&'static str),
-    String(String),
-}
-
-impl From<&'static str> for AnyStr {
-    fn from(value: &'static str) -> Self {
-        AnyStr::Slice(value)
-    }
-}
-
-impl From<String> for AnyStr {
-    fn from(value: String) -> Self {
-        AnyStr::String(value)
-    }
-}
-
-impl AnyStr {
-    pub fn to_string(&self) -> String {
-        match self {
-            AnyStr::Slice(s) => s.to_string(),
-            AnyStr::String(s) => s.clone(),
-        }
-    }
-
-    pub fn to_str(&self) -> &str {
-        match self {
-            AnyStr::Slice(s) => s,
-            AnyStr::String(s) => &s,
-        }
-    }
-}
-
-impl PartialEq for AnyStr {
-    fn eq(&self, other: &Self) -> bool {
-        self.to_str().eq(other.to_str())
-    }
-}
-
-impl PartialOrd for AnyStr {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        self.to_str().partial_cmp(other.to_str())
-    }
-}
-
-impl Hash for AnyStr {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.to_str().hash(state)
-    }
-}
+pub type AnyStr = std::borrow::Cow<'static, str>;

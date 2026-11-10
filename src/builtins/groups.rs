@@ -71,12 +71,12 @@ fn get_group_value(input_name: &str) -> CrushResult<Value> {
 pub fn declare(root: &Scope) -> CrushResult<()> {
     root.create_namespace(
         "groups",
-        "User group commands",
+        "User group commands.",
         Some(
             "Commands for querying user groups on this system -- `$groups.list` for every \
              group and its gid, and lookup by name via `groups[name]`. Sibling to `users`, \
              but for groups rather than individual accounts."
-                .to_string(),
+                .into(),
         ),
         Box::new(move |groups| {
             List::declare(groups)?;

@@ -332,8 +332,13 @@ fn clamp(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &Scope) -> CrushResult<()> {
     root.create_namespace(
         "math",
-        "Math commands",
-        None,
+        "Math commands.",
+        Some(
+            "Trigonometric (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`), logarithmic and \
+             exponential (`ln`, `log`, `exp`, `pow`, `sqrt`), and rounding (`floor`, `ceil`, \
+             `round`, `clamp`, `abs`, `sign`) functions, plus the constants `pi`, `tau`, and `e`."
+                .into(),
+        ),
         Box::new(move |env| {
             Sin::declare(env)?;
             Cos::declare(env)?;

@@ -56,8 +56,14 @@ fn from(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
     root.create_namespace(
         "pup",
-        "Pup I/O",
-        None,
+        "Pup I/O.",
+        Some(
+            "Crush's own native binary serialization format, able to represent every Crush \
+             value exactly, including types the other `io` formats can't (like \
+             `table_input_stream`). Used internally to pass values between Crush processes, \
+             e.g. when `sudo` or `$remote.exec` runs a closure in another process."
+                .into(),
+        ),
         Box::new(move |env| {
             From::declare(env)?;
             To::declare(env)?;

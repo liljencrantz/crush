@@ -182,8 +182,12 @@ fn to(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
     root.create_namespace(
         "yaml",
-        "YAML I/O",
-        None,
+        "YAML I/O.",
+        Some(
+            "YAML, a human-friendly structured text format commonly used for configuration \
+             files, with a less punctuation-heavy syntax than JSON and support for comments."
+                .into(),
+        ),
         Box::new(move |env| {
             FromSignature::declare(env)?;
             To::declare(env)?;

@@ -100,8 +100,12 @@ pub fn to(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
     root.create_namespace(
         "hex",
-        "Hexadecimal conversions",
-        None,
+        "Hexadecimal conversions.",
+        Some(
+            "Hexadecimal (base16) text encoding of binary data, using lowercase digits. Handy \
+             for viewing or embedding binary data as plain, copy-pasteable text."
+                .into(),
+        ),
         Box::new(move |env| {
             FromSignature::declare(env)?;
             To::declare(env)?;

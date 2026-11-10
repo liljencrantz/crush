@@ -1,3 +1,4 @@
+use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{Argument, ArgumentDefinition, ArgumentType, SwitchStyle};
 use crate::lang::ast::source::Source;
 use crate::lang::ast::tracked_string::TrackedString;
@@ -155,7 +156,8 @@ impl ClosureType {
 
                 for arg in arguments.drain(..) {
                     match arg.argument_type {
-                        Some(argument_name) => match arg_data.entry(argument_name.clone()) {
+                        Some(argument_name) => match arg_data.entry(argument_name.clone().into())
+                        {
                             Entry::Vacant(_) => {
                                 if let Some(nn) = &mut named {
                                     nn.insert(Value::from(argument_name.clone()), arg.value);
@@ -448,10 +450,10 @@ fn compile_signature(
                 };
 
                 result.push(Parameter {
-                    name: name.string.clone(),
+                    name: name.string.clone().into(),
                     value_type,
                     allowed: None,
-                    description: description.as_ref().map(|s| s.string.clone()),
+                    description: description.as_ref().map(|s| AnyStr::from(s.string.clone())),
                     complete: None,
                     named: false,
                     unnamed: false,
@@ -460,10 +462,10 @@ fn compile_signature(
                 })
             }
             ParameterDefinition::Named { name, description } => result.push(Parameter {
-                name: name.string.clone(),
+                name: name.string.clone().into(),
                 value_type: ValueType::Any,
                 allowed: None,
-                description: description.as_ref().map(|s| s.string.clone()),
+                description: description.as_ref().map(|s| AnyStr::from(s.string.clone())),
                 complete: None,
                 named: true,
                 unnamed: false,
@@ -471,10 +473,10 @@ fn compile_signature(
                 dirs_only: false,
             }),
             ParameterDefinition::Unnamed { name, description } => result.push(Parameter {
-                name: name.string.clone(),
+                name: name.string.clone().into(),
                 value_type: ValueType::Any,
                 allowed: None,
-                description: description.as_ref().map(|s| s.string.clone()),
+                description: description.as_ref().map(|s| AnyStr::from(s.string.clone())),
                 complete: None,
                 named: false,
                 unnamed: true,
@@ -879,7 +881,7 @@ impl<'a> ClosureSerializer<'a> {
 
     fn parameter(&mut self, signature: &Parameter) -> CrushResult<model::Parameter> {
         Ok(model::Parameter {
-            name: signature.name.serialize(self.elements, self.state)? as u64,
+            name: signature.name.to_string().serialize(self.elements, self.state)? as u64,
             value_type: signature.value_type.serialize(self.elements, self.state)? as u64,
             named: signature.named,
             unnamed: signature.unnamed,
@@ -895,8 +897,8 @@ impl<'a> ClosureSerializer<'a> {
             }),
             description: Some(match &signature.description {
                 None => model::parameter::Description::HasDescription(false),
-                Some(allowed) => model::parameter::Description::DescriptionValue(
-                    allowed.serialize(self.elements, self.state)? as u64,
+                Some(description) => model::parameter::Description::DescriptionValue(
+                    description.to_string().serialize(self.elements, self.state)? as u64,
                 ),
             }),
         })
@@ -1197,7 +1199,7 @@ impl<'a> ClosureDeserializer<'a> {
 
     fn parameter(&mut self, parameter: &model::Parameter) -> CrushResult<Parameter> {
         Ok(Parameter {
-            name: String::deserialize(parameter.name as usize, self.elements, self.state)?,
+            name: String::deserialize(parameter.name as usize, self.elements, self.state)?.into(),
             value_type: ValueType::deserialize(
                 parameter.value_type as usize,
                 self.elements,
@@ -1223,7 +1225,7 @@ impl<'a> ClosureDeserializer<'a> {
                 None => return serialization_error("Invalid description for command parameter"),
                 Some(model::parameter::Description::HasDescription(_)) => None,
                 Some(model::parameter::Description::DescriptionValue(value)) => Some(
-                    String::deserialize(*value as usize, self.elements, self.state)?,
+                    String::deserialize(*value as usize, self.elements, self.state)?.into(),
                 ),
             },
             complete: None,

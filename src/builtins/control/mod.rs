@@ -833,10 +833,10 @@ loops (`if`, `match`, `while`, `loop`, `for`, `break`, and `continue`), error ha
 running external commands (`cmd`), and script-level utilities like `source`, `which`,
 `jobs`, `exit`, and `help` itself.
 
-Imported into the global scope, so e.g. `control:if` and bare `if` are the same command.
-in practice everything here is almost always written bare, since these are
+Imported into the global scope, so e.g. `$control.if` and bare `if` are the same command.
+In practice everything here is almost always written bare, since these are
 effectively the language's own keywords."
-                .to_string(),
+                .into(),
         ),
         Box::new(move |env| {
             r#if::If::declare(env)?;

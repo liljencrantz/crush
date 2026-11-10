@@ -84,8 +84,12 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
     root.create_namespace(
         "percent",
-        "Percent-encoding (URL-style) conversions",
-        None,
+        "Percent-encoding (URL-style) conversions.",
+        Some(
+            "Percent-encoding (`%XX`), the escaping scheme used in URLs and query strings -- \
+             every character outside the unreserved alphanumeric set is escaped on the way out."
+                .into(),
+        ),
         Box::new(move |env| {
             To::declare(env)?;
             From::declare(env)?;

@@ -379,7 +379,7 @@ pub fn val(mut context: CommandContext) -> CrushResult<()> {
     long = "and lists the members of that value instead.",
     long = "",
     long = "Pair with `member` to fetch one of the listed names -- `member`'s own name",
-    long = "argument, unlike the `:` operator, can be a runtime value instead of a fixed",
+    long = "argument, unlike the `.` operator, can be a runtime value instead of a fixed",
     long = "word in the source, so the two together let you enumerate and read members",
     long = "whose names aren't known ahead of time.",
     example = "dir .",
@@ -411,7 +411,7 @@ pub fn dir(mut context: CommandContext) -> CrushResult<()> {
     types.member,
     can_block = false,
     short = "Extract one named member from a value.",
-    long = "Works like the `:` member operator, except the member name is a runtime",
+    long = "Works like the `.` member operator, except the member name is a runtime",
     long = "value (e.g. a variable) rather than a fixed word in the source -- use this",
     long = "when the name to look up isn't known until the script runs. Pair with `dir`",
     long = "to discover a value's member names first.",
@@ -491,7 +491,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              `like` (pattern matching), `materialize`, and `dir`/`member`/`members` (generic \
              value introspection). Imported into the global scope, so both `$types.string` and \
              bare `string` refer to the same type."
-                .to_string(),
+                .into(),
         ),
         Box::new(move |env| {
             let root =
@@ -503,7 +503,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                         new, true,
                         &["global", "types", "root", "new"],
                         "root.new @unnamed @@named",
-                        "Create a new instance of the specified type",
+                        "Create a new instance of the specified type.",
                         Some("The `new` method ignores any arguments and returns a new instance of the type. If there parent struct has a `__init__` method, it will be called with all the named and unnnamed arguments passed in."),
                         Known(ValueType::Struct),
                         [],

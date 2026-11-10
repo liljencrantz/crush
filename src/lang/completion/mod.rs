@@ -322,14 +322,14 @@ fn complete_argument_name(
     out.append(
         &mut arguments
             .iter()
-            .filter(|a| prefix_match(prefix, a.name.as_str()))
+            .filter(|a| prefix_match(prefix, a.name.as_ref()))
             .map(|a| Completion {
                 completion: format!(
                     "{}{}",
                     &a.name[prefix.len()..],
                     if is_switch { " " } else { "=" }
                 ),
-                display: a.name.clone(),
+                display: a.name.to_string(),
                 position: cursor,
             })
             .collect(),

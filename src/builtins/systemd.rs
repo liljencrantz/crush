@@ -139,8 +139,12 @@ fn journal(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &Scope) -> CrushResult<()> {
     root.create_namespace(
         "systemd",
-        "Systemd commands",
-        None,
+        "Systemd commands.",
+        Some(
+            "Linux-only. `$systemd.journal` reads the systemd journal, the structured log \
+             every systemd-managed service writes to -- the same data `journalctl` reads."
+                .to_string(),
+        ),
         Box::new(move |systemd| {
             JournalSignature::declare(systemd)?;
             Ok(())

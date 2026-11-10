@@ -105,8 +105,12 @@ pub fn to(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
     root.create_namespace(
         "lines",
-        "Line based I/O",
-        None,
+        "Line based I/O.",
+        Some(
+            "The simplest possible table: one string column, one row per line of text, split \
+             on newlines."
+                .into(),
+        ),
         Box::new(move |env| {
             FromSignature::declare(env)?;
             To::declare(env)?;

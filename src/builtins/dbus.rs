@@ -1380,7 +1380,7 @@ fn load_object(
         let service = service.to_string();
         env.create_namespace(
             child,
-            format!("D-Bus object {} of the service {}", child_path, service),
+            format!("D-Bus object {} of the service {}.", child_path, service),
             None,
             Box::new(move |env| {
                 load_object(env, bus, &service, &child_path, &mut HashSet::new())
@@ -1485,10 +1485,10 @@ fn load_service_level(
         child.push(segment.to_string());
         let child_name = child.join(".");
         let description = if services.contains(&child_name) {
-            format!("D-Bus service {} on the {} bus", child_name, bus.name())
+            format!("D-Bus service {} on the {} bus.", child_name, bus.name())
         } else {
             format!(
-                "D-Bus services under {} on the {} bus",
+                "D-Bus services under {} on the {} bus.",
                 child_name,
                 bus.name()
             )
@@ -1516,7 +1516,7 @@ fn load_service_level(
 fn declare_bus(dbus: &mut ScopeLoader, bus: Bus) -> CrushResult<()> {
     dbus.create_namespace(
         bus.name(),
-        format!("The services on the D-Bus {} bus", bus.name()),
+        format!("The services on the D-Bus {} bus.", bus.name()),
         Some(format!(
             "Every service on the {bus} bus, with its name split on periods, e.g. \
              `$dbus.{bus}.org.freedesktop.DBus`. See `help $dbus` for how to find and call services, \
@@ -1555,7 +1555,7 @@ fn refresh(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &Scope) -> CrushResult<()> {
     root.create_namespace(
         "dbus",
-        "D-Bus services",
+        "D-Bus services.",
         Some(DBUS_LONG_HELP.to_string()),
         Box::new(move |dbus| {
             declare_bus(dbus, Bus::System)?;
@@ -1571,7 +1571,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                     true,
                     ["global", "dbus", "__method__"],
                     "__method__",
-                    "Call a D-Bus method",
+                    "Call a D-Bus method.",
                     Some(
                         "The command behind the methods of D-Bus objects, e.g. \
                          `$dbus.system.org.freedesktop.DBus.GetId`, which call it with themselves as \
@@ -1588,7 +1588,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                     true,
                     ["global", "dbus", "__property__"],
                     "__property__",
-                    "Read or write a D-Bus property",
+                    "Read or write a D-Bus property.",
                     Some(
                         "The command behind the properties of D-Bus objects, e.g. \
                          `$dbus.system.org.freedesktop.systemd1.org.freedesktop.systemd1.Version`, \
@@ -1605,7 +1605,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                     true,
                     ["global", "dbus", "__signal__"],
                     "__signal__",
-                    "Subscribe to a D-Bus signal",
+                    "Subscribe to a D-Bus signal.",
                     Some(
                         "The command behind the signals of D-Bus objects, e.g. \
                          `$dbus.system.org.freedesktop.DBus.NameOwnerChanged`, which call it with \

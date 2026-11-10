@@ -11,8 +11,17 @@ mod session;
 pub fn declare(root: &Scope) -> CrushResult<()> {
     root.create_namespace(
         "pty",
-        "Pseudo-terminal sessions, for driving and inspecting a real interactive session from a script",
-        None,
+        "Pseudo-terminal sessions, for driving and inspecting a real interactive session from a script.",
+        Some(
+            "`$pty.create` spawns a command attached to a fresh virtual terminal and returns a \
+             struct for controlling it: `write` sends input as if typed at the keyboard, \
+             `wait_for` blocks until the rendered screen matches a pattern, `screen` reads the \
+             current rendered screen as plain text, and `pid`/`is_alive`/`terminate` manage the \
+             underlying process. Used by Crush's own test suite to drive and assert on \
+             interactive behavior (tab completion, job control, signal handling) end to end, \
+             but useful for scripting any terminal program that expects a human at the keyboard."
+                .into(),
+        ),
         Box::new(move |env| {
             Create::declare(env)?;
             env.declare("control", control_value().clone())?;

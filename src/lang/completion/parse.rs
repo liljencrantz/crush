@@ -91,7 +91,7 @@ impl PartialCommandResult {
                         if arg.unnamed {
                             return Some(arg);
                         }
-                        if previous_named.contains(&arg.name) {
+                        if previous_named.contains(arg.name.as_ref()) {
                             continue;
                         } else {
                             unnamed_used += 1;

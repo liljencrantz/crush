@@ -120,7 +120,7 @@ fn readline(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &Scope) -> CrushResult<()> {
     let e = root.create_namespace(
         "io",
-        "Data serialization I/O",
+        "Data serialization I/O.",
         Some(
             "Reading and writing structured data in specific wire formats -- `json`, `yaml`, \
              `toml`, `csv`, `hex`, `base64`, and `percent` encoding, and Crush's own native \
@@ -128,7 +128,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              I/O commands that don't belong to any one format: `http`, `echo`, and \
              `readline`. Imported into the global scope, so e.g. `$io.json.from` and bare \
              `$json.from` are the same command."
-                .to_string(),
+                .into(),
         ),
         Box::new(move |env| {
             bin::declare(env)?;

@@ -1,5 +1,6 @@
 use crate::data::r#struct::Struct;
 use crate::data::table::{ColumnType, Row};
+use crate::lang::any_str::AnyStr;
 use crate::lang::ast::source::Source;
 use crate::lang::command::Command;
 use crate::lang::errors::{CrushError, CrushResult, command_error, error, invalid_jump, eof_error};
@@ -75,8 +76,8 @@ impl ScopeLoader {
     pub fn create_namespace(
         &mut self,
         name: &str,
-        description: impl Into<String>,
-        long_help: Option<String>,
+        description: impl Into<AnyStr>,
+        long_help: Option<AnyStr>,
         loader: Box<dyn Send + Fn(&mut ScopeLoader) -> CrushResult<()>>,
     ) -> CrushResult<Scope> {
         let res = Scope {
@@ -188,11 +189,11 @@ pub struct ScopeData {
     pub name: Option<String>,
 
     /// A human readable description of this scope, if any. Used for the short help message.
-    description: Option<String>,
+    description: Option<AnyStr>,
 
     /// A longer, human readable description of this scope, if any. If present, it is
     /// prepended to the long help message.
-    long_help: Option<String>,
+    long_help: Option<AnyStr>,
 
     /// If this scope has been loaded. Used for lazy loading modules.
     is_loaded: bool,
@@ -207,8 +208,8 @@ impl ScopeData {
         calling_scope: Option<Scope>,
         scope_type: ScopeType,
         name: Option<String>,
-        description: Option<String>,
-        long_help: Option<String>,
+        description: Option<AnyStr>,
+        long_help: Option<AnyStr>,
     ) -> ScopeData {
         ScopeData {
             parent_scope,
@@ -231,8 +232,8 @@ impl ScopeData {
         parent_scope: Option<Scope>,
         calling_scope: Option<Scope>,
         name: Option<String>,
-        description: Option<String>,
-        long_help: Option<String>,
+        description: Option<AnyStr>,
+        long_help: Option<AnyStr>,
         loader: Box<dyn Send + Fn(&mut ScopeLoader) -> CrushResult<()>>,
     ) -> ScopeData {
         ScopeData {
@@ -285,7 +286,7 @@ impl Scope {
                 None,
                 ScopeType::Namespace,
                 Some("global".to_string()),
-                Some("The root of all scopes. All scopes directly or indirectly inherit from the root scope.".to_string()),
+                Some(AnyStr::Borrowed("The root of all scopes. All scopes directly or indirectly inherit from the root scope.")),
                 None,
             ))),
         }
@@ -293,8 +294,8 @@ impl Scope {
 
     pub fn create(
         name: Option<String>,
-        description: Option<String>,
-        long_help: Option<String>,
+        description: Option<AnyStr>,
+        long_help: Option<AnyStr>,
         scope_type: ScopeType,
         is_stopped: bool,
         is_readonly: bool,
@@ -334,8 +335,8 @@ impl Scope {
     pub fn create_namespace(
         &self,
         name: &str,
-        description: impl Into<String>,
-        long_help: Option<String>,
+        description: impl Into<AnyStr>,
+        long_help: Option<AnyStr>,
         loader: Box<dyn Send + Fn(&mut ScopeLoader) -> CrushResult<()>>,
     ) -> CrushResult<Scope> {
         let res = Scope {
@@ -931,7 +932,7 @@ impl Help for Scope {
     fn short_help(&self) -> String {
         let data = self.lock().unwrap();
         if let Some(description) = &data.description {
-            description.clone()
+            description.to_string()
         } else {
             "Anonymous namespace".to_string()
         }
@@ -946,7 +947,7 @@ impl Help for Scope {
         let data = self.lock().unwrap();
         if let Some(long_help) = &data.long_help {
             lines.insert(0, "".to_string());
-            lines.insert(0, long_help.clone());
+            lines.insert(0, long_help.to_string());
         }
         let mut keys: Vec<_> = data
             .mapping
@@ -1022,7 +1023,7 @@ mod tests {
         let ns = root.create_namespace(
             "test_scope_with_long_help",
             "short description",
-            Some("this is the long help text".to_string()),
+            Some("this is the long help text".into()),
             Box::new(|_| Ok(())),
         )?;
         let help = ns.long_help().expect("expected long help");

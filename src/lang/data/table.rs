@@ -260,11 +260,11 @@ pub fn find_string_columns(input: &[ColumnType], mut cfg: Vec<String>) -> Vec<us
 
 impl ColumnType {
     pub fn name(&self) -> &str {
-        self.name.to_str()
+        self.name.as_ref()
     }
 
     pub fn help(&self) -> &str {
-        self.help.to_str()
+        self.help.as_ref()
     }
 
     pub fn materialize(input: &[ColumnType]) -> CrushResult<Vec<ColumnType>> {
@@ -283,10 +283,10 @@ impl ColumnType {
 
     pub const fn new(name: &'static str, cell_type: ValueType, help: &'static str) -> ColumnType {
         ColumnType {
-            name: AnyStr::Slice(name),
+            name: AnyStr::Borrowed(name),
             format: ColumnFormat::None,
             cell_type,
-            help: AnyStr::Slice(help),
+            help: AnyStr::Borrowed(help),
         }
     }
 
@@ -295,7 +295,7 @@ impl ColumnType {
             name: name.into(),
             format: ColumnFormat::None,
             cell_type,
-            help: AnyStr::String(help),
+            help: AnyStr::Owned(help),
         }
     }
 
@@ -306,10 +306,10 @@ impl ColumnType {
         help: &'static str,
     ) -> ColumnType {
         ColumnType {
-            name: AnyStr::Slice(name),
+            name: AnyStr::Borrowed(name),
             format,
             cell_type,
-            help: AnyStr::Slice(help),
+            help: AnyStr::Borrowed(help),
         }
     }
 
@@ -323,14 +323,14 @@ impl ColumnType {
             name: name.into(),
             format,
             cell_type,
-            help: AnyStr::String(help),
+            help: AnyStr::Owned(help),
         }
     }
 }
 
 impl Display for ColumnType {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        self.name.to_str().fmt(f)?;
+        self.name.fmt(f)?;
         f.write_str("=")?;
         self.cell_type.subfmt(f)
     }
@@ -351,7 +351,7 @@ pub trait ColumnVec {
 impl ColumnVec for &[ColumnType] {
     fn find(&self, needle: &str) -> CrushResult<usize> {
         for (idx, field) in self.iter().enumerate() {
-            if field.name.to_str() == needle {
+            if field.name.as_ref() == needle {
                 return Ok(idx);
             }
         }

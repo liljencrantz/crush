@@ -30,7 +30,7 @@ mod zip;
 pub fn declare(root: &Scope) -> CrushResult<()> {
     let e = root.create_namespace(
         "stream",
-        "Stream handling commands",
+        "Stream handling commands.",
         Some(
             "Crush's pipes carry typed streams of rows, not bytes -- `stream` is where the \
              SQL-like operations on those streams live: filtering (`where`), sorting, \
@@ -38,7 +38,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              namespace is imported into the global scope, so every command here works equally \
              well as `$stream.sort` or the bare word `sort` -- most Crush pipelines are built \
              by chaining these together with `|`."
-                .to_string(),
+                .into(),
         ),
         Box::new(move |env| {
             count::Count::declare(env)?;
@@ -72,7 +72,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                     true,
                     ["stream", "select"],
                     "$stream.select [copy_fields:string...] [*] [new_field=command]",
-                    "Pass on some old fields and calculate new ones for each line of input",
+                    "Pass on some old fields and calculate new ones for each line of input.",
                     Some(
                         r#"# Examples
 
@@ -90,12 +90,12 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                     // every named argument (`foo={...}`) was highlighted as an error,
                     // since none of them could ever match a (nonexistent) known name.
                     [Parameter {
-                        name: "".to_string(),
+                        name: "".into(),
                         value_type: ValueType::Any,
                         default: None,
                         allowed: None,
                         description: Some(
-                            "a new or replaced column, computed from a closure, or an existing column's name to copy".to_string(),
+                            "a new or replaced column, computed from a closure, or an existing column's name to copy".into(),
                         ),
                         complete: None,
                         named: true,

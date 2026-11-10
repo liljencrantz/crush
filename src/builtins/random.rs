@@ -101,8 +101,14 @@ fn integer_stream(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &Scope) -> CrushResult<()> {
     root.create_namespace(
         "random",
-        "Random number generation",
-        None,
+        "Random number generation.",
+        Some(
+            "Uniformly distributed random values: `float`/`integer` for a single value, or \
+             `float_stream`/`integer_stream` for an endless stream of them. Floats are drawn \
+             from `[0, 1)`; integers default to `0` or `1` (an exclusive upper bound of `2`) \
+             unless a different bound is given."
+                .into(),
+        ),
         Box::new(move |env| {
             Float::declare(env)?;
             FloatStream::declare(env)?;

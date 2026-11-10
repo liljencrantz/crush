@@ -23,8 +23,14 @@ fn runtime() -> &'static Runtime {
 pub fn declare(root: &Scope) -> CrushResult<()> {
     root.create_namespace(
         "grpc",
-        "gRPC connection",
-        None,
+        "gRPC connection.",
+        Some(
+            "`$grpc.connect` connects to a gRPC service and returns a struct with one method \
+             per RPC the service exposes, tab-completable and self-documenting via `help`. See \
+             `help $grpc.connect` for the full connection and calling conventions, including \
+             streaming."
+                .into(),
+        ),
         Box::new(move |grpc| {
             Connect::declare(grpc)?;
             Ok(())

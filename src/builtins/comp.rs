@@ -30,7 +30,7 @@ macro_rules! cmp {
     comp.gt,
     can_block = false,
     short = "`$true` if left side is greater than right side.",
-    long = "In expression mode, this method can be used via the the `>` operator.",
+    long = "In expression mode, this method can be used via the `>` operator.",
     example = "gt 10 5",
     example = "(10 > 5)",
     output = Known(ValueType::Bool),
@@ -46,7 +46,7 @@ struct Gt {
     comp.lt,
     can_block = false,
     short = "`$true` if left side is less than right side.",
-    long = "In expression mode, this method can be used via the the `<` operator.",
+    long = "In expression mode, this method can be used via the `<` operator.",
     example = "lt 10 5",
     example = "(10 < 5)",
     output = Known(ValueType::Bool),
@@ -62,7 +62,7 @@ struct Lt {
     comp.gte,
     can_block = false,
     short = "`$true` if left side is greater than or equal right side.",
-    long = "In expression mode, this method can be used via the the `>=` operator.",
+    long = "In expression mode, this method can be used via the `>=` operator.",
     example = "gte 10 5",
     example = "(10 >= 5)",
     output = Known(ValueType::Bool),
@@ -78,7 +78,7 @@ struct Gte {
     comp.lte,
     can_block = false,
     short = "`$true` if left side is less than or equal than right side.",
-    long = "In expression mode, this method can be used via the the `<=` operator.",
+    long = "In expression mode, this method can be used via the `<=` operator.",
     example = "lte 10 5",
     example = "(10 <= 5)",
     output = Known(ValueType::Bool),
@@ -99,7 +99,7 @@ cmp!(Lte, lte, |o| o != Ordering::Greater);
     comp.eq,
     can_block = false,
     short = "`$true` if left side is equal to right side.",
-    long = "In expression mode, this method can be used via the the `==` operator.",
+    long = "In expression mode, this method can be used via the `==` operator.",
     example = "eq 10 5",
     example = "(10 == 5)",
     output = Known(ValueType::Bool),
@@ -120,7 +120,7 @@ pub fn eq(mut context: CommandContext) -> CrushResult<()> {
     comp.neq,
     can_block = false,
     short = "`$true` if left side is not equal to right side.",
-    long = "In expression mode, this method can be used via the the `!=` operator.",
+    long = "In expression mode, this method can be used via the `!=` operator.",
     example = "ne 10 5",
     example = "(10 != 5)",
     output = Known(ValueType::Bool),
@@ -141,7 +141,7 @@ pub fn neq(mut context: CommandContext) -> CrushResult<()> {
     comp.not,
     can_block = false,
     short = "Negates the argument.",
-    long = "In expression mode, this method can be used via the the `!` operator.",
+    long = "In expression mode, this method can be used via the `!` operator.",
     example = "not $true",
     example = "(!$true)",
     output = Known(ValueType::Bool),
@@ -159,8 +159,15 @@ pub fn not(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &Scope) -> CrushResult<()> {
     let e = root.create_namespace(
         "comp",
-        "Comparison operators",
-        None,
+        "Comparison operators.",
+        Some(
+            "The commands behind the `<`, `<=`, `>`, `>=`, `==`, and `!=` operators in \
+             expression mode -- `$a < $b` is exactly `$comp.lt $a $b` under the hood. Each one \
+             works on any pair of comparable values, not just numbers (strings, times, \
+             durations, and more all support ordering). Imported into the global scope, so \
+             both forms are always available."
+                .into(),
+        ),
         Box::new(|env| {
             env.declare("gt", Value::Command(Gt::create_command()))?;
             env.declare("gte", Value::Command(Gte::create_command()))?;

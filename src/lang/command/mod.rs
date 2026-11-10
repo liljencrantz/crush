@@ -519,11 +519,11 @@ impl Eq for ConditionCommand {}
 
 #[derive(Clone)]
 pub struct Parameter {
-    pub name: String,
+    pub name: AnyStr,
     pub value_type: ValueType,
     pub default: Option<Value>,
     pub allowed: Option<Vec<Value>>,
-    pub description: Option<String>,
+    pub description: Option<AnyStr>,
     pub complete: Option<
         fn(
             cmd: &PartialCommandResult,

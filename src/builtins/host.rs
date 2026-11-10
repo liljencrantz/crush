@@ -420,13 +420,13 @@ fn signal(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &Scope) -> CrushResult<()> {
     root.create_namespace(
         "host",
-        "Information about the host this crush session is running on",
+        "Information about the host this crush session is running on.",
         Some(
             "Information about the machine this Crush session is running on: memory, \
              battery, uptime, process and thread tables, and (nested further) `$host.os` and \
              `$host.cpu` for operating-system and CPU-specific metadata. Contrast with \
              `crush`, which is about the Crush process itself, not the machine underneath it."
-                .to_string(),
+                .into(),
         ),
         Box::new(move |host| {
             Battery::declare(host)?;
@@ -441,7 +441,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
             Signal::declare(host)?;
             host.create_namespace(
                 "os",
-                "Metadata about the operating system this host is running",
+                "Metadata about the operating system this host is running.",
                 None,
                 Box::new(move |env| {
                     os::Name::declare(env)?;
@@ -451,7 +451,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
             )?;
             host.create_namespace(
                 "cpu",
-                "Metadata about the CPUs of this host",
+                "Metadata about the CPUs of this host.",
                 None,
                 Box::new(move |env| {
                     cpu::Arch::declare(env)?;

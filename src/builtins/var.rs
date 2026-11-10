@@ -312,7 +312,7 @@ pub fn local(context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &Scope) -> CrushResult<()> {
     root.create_namespace(
         "var",
-        "Commands related to variables",
+        "Commands related to variables.",
         Some(
             "Commands for working with variables and scopes directly, as values rather than \
              through `$name`/`:=`/`=` syntax: declaring, setting, unsetting, reading, and \
@@ -321,7 +321,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              scope. Unlike most other builtin namespaces, `var` is not imported into the global \
              scope -- its commands always need the `$var.` prefix, e.g. `$var.let`, never bare \
              `let`."
-                .to_string(),
+                .into(),
         ),
         Box::new(move |ns| {
             Let::declare(ns)?;

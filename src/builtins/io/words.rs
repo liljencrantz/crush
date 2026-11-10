@@ -66,8 +66,12 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
     root.create_namespace(
         "words",
-        "Word splitting I/O",
-        None,
+        "Word splitting I/O.",
+        Some(
+            "Splits input on whitespace into a table with one string column, one row per word. \
+             See `split` for a configurable separator instead of whitespace."
+                .into(),
+        ),
         Box::new(move |env| {
             From::declare(env)?;
             Ok(())

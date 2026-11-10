@@ -90,13 +90,13 @@ fn udp(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &Scope) -> CrushResult<()> {
     root.create_namespace(
         "sockets",
-        "List opened sockets",
+        "List opened sockets.",
         Some(
             "Lists the TCP and UDP sockets currently open on this machine -- the same \
              information tools like `netstat` or `ss` report. Read-only: this namespace can \
              tell you what's listening or connected, but (unlike `$grpc.connect` or `$io.http`) \
              has no way to open a connection of its own."
-                .to_string(),
+                .into(),
         ),
         Box::new(move |sockets| {
             TCP::declare(sockets)?;

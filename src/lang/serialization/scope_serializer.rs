@@ -1,3 +1,4 @@
+use crate::lang::any_str::AnyStr;
 use crate::lang::ast::source::Source;
 use crate::lang::errors::{CrushResult, data_error, error, serialization_error};
 use crate::lang::serialization::model;
@@ -56,7 +57,7 @@ impl Serializable<Scope> for Scope {
                     };
                     let res = Scope::create(
                         name,
-                        description,
+                        description.map(AnyStr::from),
                         // long_help isn't part of the pup wire format (see Parameter's
                         // `complete`/`dirs_only` fields for the same pattern) -- a
                         // deserialized scope never carries one.

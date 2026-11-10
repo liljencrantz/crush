@@ -69,8 +69,13 @@ pub fn to(mut context: CommandContext) -> CrushResult<()> {
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
     root.create_namespace(
         "bin",
-        "Binary data I/O",
-        None,
+        "Binary data I/O.",
+        Some(
+            "Reads and writes raw binary data unchanged -- the simplest of the `io` codecs, \
+             with no structure or transformation applied. Useful as a building block, or for \
+             commands that just need a `binary_stream` from a file or the pipeline."
+                .into(),
+        ),
         Box::new(move |env| {
             From::declare(env)?;
             To::declare(env)?;

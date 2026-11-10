@@ -576,7 +576,7 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                 argument_desciptions = quote! {
                     #argument_desciptions
                     crate::lang::command::Parameter {
-                        name: #name_string.to_string(),
+                        name: #name_string.into(),
                         value_type: #crush_internal_type,
                         allowed: #allowed_values,
                         description: None,

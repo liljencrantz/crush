@@ -222,8 +222,15 @@ mod tests {
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
     root.create_namespace(
         "csv",
-        "CSV I/O",
-        None,
+        "CSV I/O.",
+        Some(
+            "Comma-separated tabular text, a widely used plain-text interchange format for \
+             spreadsheets and databases. Unlike most other `io` formats, `$csv.from` needs the \
+             column names and types given explicitly, since a CSV file's header row (if any) \
+             carries only names, never types; the separator character defaults to `,` but can \
+             be any character."
+                .into(),
+        ),
         Box::new(move |env| {
             From::declare(env)?;
             Ok(())
