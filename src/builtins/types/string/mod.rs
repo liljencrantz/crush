@@ -480,7 +480,7 @@ fn __is__(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Is = Is::parse(context.remove_arguments(), &context.global_state.printer())?;
     context
         .output
-        .send(Value::Bool(s.eq(&cfg.needle.as_string())))
+        .send(Value::Bool(s.eq(&cfg.needle.as_string()?)))
 }
 
 #[signature(
@@ -499,5 +499,5 @@ fn __is_not__(mut context: CommandContext) -> CrushResult<()> {
     let cfg: IsNot = IsNot::parse(context.remove_arguments(), &context.global_state.printer())?;
     context
         .output
-        .send(Value::Bool(!s.eq(&cfg.needle.as_string())))
+        .send(Value::Bool(!s.eq(&cfg.needle.as_string()?)))
 }

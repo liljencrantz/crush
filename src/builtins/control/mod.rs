@@ -7,23 +7,20 @@ use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::errors::{CrushResult, assertion_error, command_error, throw_error};
 use crate::lang::job_control::ChannelBasedController;
 use crate::lang::pipe::{ValueReceiver, black_hole, empty_channel, pipe};
-use crate::lang::signature::binary_input::BinaryInput;
 use crate::lang::signature::files::{Files, into_paths};
 use crate::lang::state::contexts::{CommandContext, JobContext};
 use crate::lang::state::handles::JobType::Background;
 use crate::lang::state::id::JobId;
 use crate::lang::state::scope::Scope;
 use crate::lang::{data::binary::BinaryReader, value::Value, value::ValueType};
-use crate::util::file::cwd;
-use crate::util::regex::RegexFileMatcher;
 use chrono::{Duration, Local};
 use crossbeam::channel::{bounded, unbounded};
 use os_pipe::PipeReader;
 use rand::RngExt;
 use signature::signature;
-use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
+use crate::lang::signature::text::Text;
 use crate::util::interruptible_sleep::interruptible_sleep;
 
 mod cmd;
@@ -689,7 +686,7 @@ enum EvalUnit {
 /// real, bounded(1) `context.output` in turn, with nothing ever draining it in between
 /// (see tests/source_multiple_files.crush). Only the last unit's own last statement (or
 /// an earlier `return`, once it unwinds this far) becomes the real result.
-fn run_units(units: Vec<EvalUnit>, context: &CommandContext) -> CrushResult<()> {
+fn run_units(units: &[EvalUnit], context: &CommandContext) -> CrushResult<()> {
     let last_idx = units.len().saturating_sub(1);
     for (idx, unit) in units.into_iter().enumerate() {
         let unit_output = if idx == last_idx {
@@ -745,59 +742,31 @@ struct Source {
 
 fn source(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Source = Source::parse(context.remove_arguments(), &context.global_state.printer())?;
-    let units = into_paths(cfg.files)?
+    let units: Vec<_> = into_paths(cfg.files)?
         .into_iter()
         .map(EvalUnit::File)
         .collect();
-    run_units(units, &context)
+    run_units(&units, &context)
 }
 
 #[signature(
     control.eval,
-    short = "Evaluate a string, binary blob, or stream of crush code.",
+    short = "Evaluate a string or binary blob of crush code.",
     long = "The return value of `eval` is the value of the last command actually",
     long = "executed in `input` -- either the last top-level statement, or an earlier",
     long = "`return` (which also stops the rest of the input from running, same as",
     long = "inside a closure). Every other statement's value is discarded.",
-    long = "",
-    long = "`input` may also be a file, glob or regex, in which case `eval` behaves",
-    long = "exactly like `source`: a glob/regex matching more than one file counts each",
-    long = "matched file separately for the \"only the last one's value counts\" rule",
-    long = "above.",
     example = "eval \"echo hello\""
 )]
 struct Eval {
     #[unnamed()]
     #[description("the code to evaluate.")]
-    input: BinaryInput,
+    input: Text,
 }
 
 fn eval(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Eval = Eval::parse(context.remove_arguments(), &context.global_state.printer())?;
-    let mut units = Vec::new();
-    match cfg.input {
-        BinaryInput::File(path) => units.push(EvalUnit::File(path.to_path_buf())),
-        BinaryInput::Glob(glob) => {
-            let mut paths = Vec::new();
-            glob.glob_files(&cwd()?, &mut paths)?;
-            units.extend(paths.into_iter().map(EvalUnit::File));
-        }
-        BinaryInput::Regex(regex) => {
-            let mut paths = Vec::new();
-            regex.match_files(&cwd()?, &mut paths)?;
-            units.extend(paths.into_iter().map(EvalUnit::File));
-        }
-        BinaryInput::String(string) => units.push(EvalUnit::String(string.to_string())),
-        BinaryInput::BinaryInputStream(mut stream) => {
-            let mut string = String::new();
-            stream.read_to_string(&mut string)?;
-            units.push(EvalUnit::String(string));
-        }
-        BinaryInput::Binary(vec) => {
-            units.push(EvalUnit::String(String::from_utf8_lossy(&vec).into_owned()));
-        }
-    }
-    run_units(units, &context)
+    run_units(&[EvalUnit::String(cfg.input.as_string()?)], &context)
 }
 
 #[signature(

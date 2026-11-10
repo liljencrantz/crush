@@ -1,3 +1,6 @@
+use crate::lang::errors::CrushResult;
+use std::os::unix::ffi::OsStrExt;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,19 +11,22 @@ accept any type of text value as arguments, e.g. the string matching functions i
 pub enum Text {
     File(Arc<Path>),
     String(Arc<str>),
+    Binary(Arc<[u8]>),
 }
 
 impl Text {
-    pub fn as_string(&self) -> String {
+    pub fn as_string(&self) -> CrushResult<String> {
         match self {
-            Text::File(p) => p.to_str().unwrap_or("").to_string(),
-            Text::String(s) => s.to_string(),
+            Text::File(p) => Ok(p.to_str().ok_or("Invalid file name")?.to_string()),
+            Text::Binary(b) => Ok(String::from_utf8(b.to_vec())?),
+            Text::String(s) => Ok(s.to_string()),
         }
     }
 
     pub fn as_path(&self) -> PathBuf {
         match self {
             Text::File(p) => p.to_path_buf(),
+            Text::Binary(b) => PathBuf::from(OsStr::from_bytes(b)),
             Text::String(s) => PathBuf::from(s.to_string()),
         }
     }

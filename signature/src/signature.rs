@@ -256,12 +256,14 @@ impl Signature {
             crush_internal_type: quote! {crate::lang::value::ValueType::one_of(vec![
                 crate::lang::value::ValueType::String,
                 crate::lang::value::ValueType::File,
+                crate::lang::value::ValueType::Binary,
             ])},
-            signature: format!("{}=$(one_of $string $file)", self.name_str()),
+            signature: format!("{}=$(one_of $string $file $binary)", self.name_str()),
             initialize: quote! { let mut #name = None; },
             mappings: quote! {
                 (Some(#name_literal), crate::lang::value::Value::String(_value)) => #name = Some(Text::String(_value)),
                 (Some(#name_literal), crate::lang::value::Value::File(_value)) => #name = Some(Text::File(_value)),
+                (Some(#name_literal), crate::lang::value::Value::Binary(_value)) => #name = Some(Text::Binary(_value)),
             },
             unnamed_mutate: if self.default.is_none() {
                 Some(quote! {
@@ -269,6 +271,7 @@ impl Signature {
                         match _unnamed.pop_front() {
                             Some(( crate::lang::value::Value::String(_value), _source)) => # name = Some(Text::String(_value)),
                             Some(( crate::lang::value::Value::File(_value), _source)) => # name = Some(Text::File(_value)),
+                            Some(( crate::lang::value::Value::Binary(_value), _source)) => # name = Some(Text::Binary(_value)),
                             Some((value, _source)) =>
                                 return crate::lang::errors::argument_error(format ! (
                                     "Expected argument `{}` to be textual, was of type `{}`",
@@ -288,6 +291,7 @@ impl Signature {
                         match _unnamed.pop_front() {
                             Some(( crate::lang::value::Value::String(_value), _source)) => # name = Some(Text::String(_value)),
                             Some(( crate::lang::value::Value::File(_value), _source)) => # name = Some(Text::File(_value)),
+                            Some(( crate::lang::value::Value::Binary(_value), _source)) => # name = Some(Text::Binary(_value)),
                             Some((value, _source)) =>
                                 return crate::lang::errors::argument_error(format ! (
                                     "Expected argument `{}` to be textual, was of type `{}`",
