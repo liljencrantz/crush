@@ -42,7 +42,7 @@ fn tcp(mut context: CommandContext) -> CrushResult<()> {
                 Value::from(tcp_si.local_port),
                 Value::from(tcp_si.remote_addr.to_string()),
                 Value::from(tcp_si.remote_port),
-                Value::List(List::new(ValueType::Integer, si.associated_pids.iter().map(|i| Value::from(*i)).collect::<Vec<_>>())),
+                List::new(ValueType::Integer, si.associated_pids.iter().map(|i| Value::from(*i)).collect::<Vec<_>>()).into(),
                 Value::from(tcp_si.state.to_string()),
             ]))?,
             ProtocolSocketInfo::Udp(_) => (),
@@ -80,7 +80,7 @@ fn udp(mut context: CommandContext) -> CrushResult<()> {
             ProtocolSocketInfo::Udp(udp_si) => output.send(Row::new(vec![
                 Value::from(udp_si.local_addr.to_string()),
                 Value::from(udp_si.local_port),
-                Value::List(List::new(ValueType::Integer, si.associated_pids.iter().map(|i| Value::from(*i)).collect::<Vec<_>>())),
+                List::new(ValueType::Integer, si.associated_pids.iter().map(|i| Value::from(*i)).collect::<Vec<_>>()).into(),
             ]))?
         }
     }

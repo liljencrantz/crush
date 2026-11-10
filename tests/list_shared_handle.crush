@@ -1,0 +1,10 @@
+# A plain assignment of a list value creates another alias to the SAME underlying
+# list, not an independent copy -- mutating through one variable must be visible
+# through the other. This guards the Value::List Arc-wrapping refactor (sharing now
+# lives at Value::List(Arc<List>), not inside List's own cells field).
+$l1 := $($(list $integer).new)
+$l1.push 1
+$l2 := $l1
+$l2.push 2
+assert ($($l1.len) == 2) "mutating through one alias of a list should be visible through another"
+assert ($l1[1] == 2) "mutating through one alias of a list should be visible through another"

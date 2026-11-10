@@ -101,7 +101,9 @@ impl Serializable<Value> for Value {
                     )),
 
                     element::Element::Time(t) => Ok(Value::Time(Local.timestamp_nanos(*t))),
-                    element::Element::List(_) => Ok(List::deserialize(id, elements, state)?.into()),
+                    element::Element::List(_) => {
+                        Ok(std::sync::Arc::<List>::deserialize(id, elements, state)?.into())
+                    }
                     element::Element::Type(_) => {
                         Ok(Value::Type(ValueType::deserialize(id, elements, state)?))
                     }

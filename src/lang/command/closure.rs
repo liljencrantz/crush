@@ -122,7 +122,7 @@ impl ClosureType {
                 if !unnamed.is_empty() {
                     context.env.redeclare_reserved(
                         "__unnamed__",
-                        Value::List(List::new_without_type(unnamed)),
+                        Value::List(Arc::new(List::new_without_type(unnamed))),
                     )?;
                 }
                 Ok(())
@@ -176,7 +176,7 @@ impl ClosureType {
                                     let list = match &e.value().value {
                                         Some(Value::List(l)) => l.clone(),
                                         None => {
-                                            let l = List::new((**subtype).clone(), vec![]);
+                                            let l = Arc::new(List::new((**subtype).clone(), vec![]));
                                             e.insert(ArgumentData {
                                                 value: Some(Value::List(l.clone())),
                                                 value_type: ValueType::List(subtype.clone()),

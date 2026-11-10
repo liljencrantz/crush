@@ -39,7 +39,7 @@ macro_rules! this_method {
 }
 
 pub trait This {
-    fn list(&mut self) -> CrushResult<List>;
+    fn list(&mut self) -> CrushResult<std::sync::Arc<List>>;
     fn dict(&mut self) -> CrushResult<std::sync::Arc<Dict>>;
     fn string(&mut self) -> CrushResult<String>;
     fn r#struct(&mut self) -> CrushResult<Struct>;
@@ -59,7 +59,7 @@ pub trait This {
 }
 
 impl This for Option<Value> {
-    this_method!(list, List, List, "list");
+    this_method!(list, std::sync::Arc<List>, List, "list");
     this_method!(dict, std::sync::Arc<Dict>, Dict, "dict");
 
     fn string(&mut self) -> CrushResult<String> {

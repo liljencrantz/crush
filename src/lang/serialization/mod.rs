@@ -34,7 +34,7 @@ pub struct SerializationState {
 pub struct DeserializationState {
     pub env: Scope,
     pub values: HashMap<usize, Value>,
-    pub lists: HashMap<usize, List>,
+    pub lists: HashMap<usize, Arc<List>>,
     pub types: HashMap<usize, ValueType>,
     pub dicts: HashMap<usize, Arc<Dict>>,
     pub structs: HashMap<usize, Struct>,

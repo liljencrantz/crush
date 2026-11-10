@@ -575,7 +575,7 @@ impl GrpcClient {
                     .iter()
                     .map(|v| Self::convert_protobuf_value_to_crush_value(field, v))
                     .collect::<CrushResult<Vec<Value>>>()?;
-                Ok(Value::List(List::new(crush_type(field.kind()), vv)))
+                Ok(List::new(crush_type(field.kind()), vv).into())
             }
             prost_reflect::Value::Map(l) => {
                 if let Kind::Message(msg) = field.kind() {

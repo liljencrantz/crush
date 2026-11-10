@@ -6,20 +6,21 @@ use super::{DeserializationState, Serializable, SerializationState};
 use crate::lang::data::list::List;
 use crate::util::identity_arc::Identity;
 use std::collections::hash_map::Entry;
+use std::sync::Arc;
 
-impl Serializable<List> for List {
+impl Serializable<Arc<List>> for Arc<List> {
     fn deserialize(
         id: usize,
         elements: &[Element],
         state: &mut DeserializationState,
-    ) -> CrushResult<List> {
+    ) -> CrushResult<Arc<List>> {
         match state.lists.entry(id) {
             Entry::Occupied(o) => Ok(o.get().clone()),
             Entry::Vacant(_) => {
                 if let element::Element::List(l) = elements[id].element.as_ref().unwrap() {
                     let element_type =
                         ValueType::deserialize(l.element_type as usize, elements, state)?;
-                    let list = List::new(element_type, []);
+                    let list = Arc::new(List::new(element_type, []));
                     state.lists.insert(id, list.clone());
 
                     for el_id in &l.elements {

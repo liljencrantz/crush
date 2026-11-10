@@ -19,10 +19,9 @@ use std::fmt::{Display, Formatter};
 use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone)]
 pub struct List {
     cell_type: ValueType,
-    cells: Arc<Mutex<Vec<Value>>>,
+    cells: Mutex<Vec<Value>>,
 }
 
 pub struct Iter {
@@ -45,7 +44,7 @@ impl Iterator for Iter {
 
 impl Identity for List {
     fn id(&self) -> u64 {
-        self.cells.id()
+        self as *const List as u64
     }
 }
 
@@ -73,7 +72,7 @@ impl List {
     pub fn new(cell_type: ValueType, cells: impl Into<Vec<Value>>) -> List {
         List {
             cell_type,
-            cells: Arc::from(Mutex::new(cells.into())),
+            cells: Mutex::new(cells.into()),
         }
     }
 
@@ -216,7 +215,7 @@ impl List {
         ValueType::List(Box::from(self.cell_type.clone()))
     }
 
-    pub fn materialize(self) -> CrushResult<List> {
+    pub fn materialize(&self) -> CrushResult<List> {
         let cells = self.cells.lock().unwrap();
         let vec: Vec<Value> = cells
             .iter()
@@ -224,7 +223,7 @@ impl List {
             .collect::<CrushResult<Vec<_>>>()?;
         Ok(List {
             cell_type: self.cell_type.materialize()?,
-            cells: Arc::new(Mutex::from(vec)),
+            cells: Mutex::from(vec),
         })
     }
 
@@ -232,7 +231,7 @@ impl List {
         let cells = self.cells.lock().unwrap();
         List {
             cell_type: self.cell_type.clone(),
-            cells: Arc::from(Mutex::new(cells.clone())),
+            cells: Mutex::new(cells.clone()),
         }
     }
 
@@ -387,6 +386,12 @@ impl PartialOrd for List {
 }
 
 impl Into<Value> for List {
+    fn into(self) -> Value {
+        Value::List(Arc::new(self))
+    }
+}
+
+impl Into<Value> for Arc<List> {
     fn into(self) -> Value {
         Value::List(self)
     }
