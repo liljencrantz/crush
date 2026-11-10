@@ -1379,7 +1379,7 @@ fn load_object(
         };
         let service = service.to_string();
         env.create_namespace(
-            child,
+            child.clone(),
             format!("D-Bus object {} of the service {}.", child_path, service),
             None,
             Box::new(move |env| {
@@ -1495,7 +1495,7 @@ fn load_service_level(
         };
         let services = services.clone();
         env.create_namespace(
-            segment,
+            segment.to_string(),
             description,
             None,
             Box::new(move |env| load_service_level(env, bus, &child, &services)),

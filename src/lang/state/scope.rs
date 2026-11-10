@@ -75,22 +75,23 @@ impl ScopeLoader {
      */
     pub fn create_namespace(
         &mut self,
-        name: &str,
+        name: impl Into<AnyStr>,
         description: impl Into<AnyStr>,
         long_help: Option<AnyStr>,
         loader: Box<dyn Send + Fn(&mut ScopeLoader) -> CrushResult<()>>,
     ) -> CrushResult<Scope> {
+        let name: AnyStr = name.into();
         let res = Scope {
             data: Arc::from(Mutex::new(ScopeData::lazy_namespace(
                 None,
                 Some(self.scope.clone()),
-                Some(name.to_string()),
-                Some(description.into()),
-                long_help,
+                Some(name.clone()),
+                description.into(),
+                long_help.unwrap_or(AnyStr::Borrowed("")),
                 loader,
             ))),
         };
-        self.declare(name, Value::Scope(res.clone()))?;
+        self.declare(name.as_ref(), Value::Scope(res.clone()))?;
         Ok(res)
     }
 
@@ -107,8 +108,8 @@ impl ScopeLoader {
                 Some(self.parent.clone()),
                 ScopeType::Namespace,
                 None,
-                None,
-                None,
+                AnyStr::Borrowed(""),
+                AnyStr::Borrowed(""),
             ))),
         }
     }
@@ -125,6 +126,14 @@ pub enum ScopeType {
     Namespace,
     Block,
 }
+
+/// The short and long help every non-namespace scope (a function call, block, loop, or
+/// conditional's transient frame -- see `Scope::create_child`) is given, since none of
+/// them carry a real `name` the way a namespace does (`ScopeData.name` is `None` for all
+/// of them). Plain `&'static str` literals, so using them costs nothing to construct.
+const STACK_FRAME_DESCRIPTION: &str = "This is a frame of the function call stack.";
+const STACK_FRAME_LONG_HELP: &str = "A scope object can be either used as a namespace or \
+     as a stack frame for the function call stack. This scope is the latter.";
 
 impl ScopeType {
     pub fn description(&self) -> &str {
@@ -185,15 +194,25 @@ pub struct ScopeData {
     /// The return value of this scope, if any. Used by the return builtin to propagate a value
     pub return_value: Option<Value>,
 
-    /// The name of this scope, if any
-    pub name: Option<String>,
+    /// The name of this scope, if it has one -- a namespace always does; a non-namespace
+    /// scope (a function call, block, loop, or conditional's transient frame -- see
+    /// `create_child`) never does, since nothing ever looks one up by name. Checked by
+    /// `full_path`/`get_recursive`, which both error out on `None` rather than treat a
+    /// stack frame as a real, reachable path segment.
+    pub name: Option<AnyStr>,
 
-    /// A human readable description of this scope, if any. Used for the short help message.
-    description: Option<AnyStr>,
+    /// A human readable description of this scope. Used for the short help message. Every
+    /// namespace is given a real one at construction; a non-namespace scope gets
+    /// `STACK_FRAME_DESCRIPTION`, and the rare namespace that skips it falls back to an
+    /// empty string, substituted for "Anonymous namespace" by `short_help`. An empty
+    /// `&'static str` literal costs nothing to construct, so this plain `AnyStr` is exactly
+    /// as cheap as the `Option` it replaces.
+    description: AnyStr,
 
-    /// A longer, human readable description of this scope, if any. If present, it is
-    /// prepended to the long help message.
-    long_help: Option<AnyStr>,
+    /// A longer, human readable description of this scope. If non-empty, it is prepended
+    /// to the long help message; see `description`'s doc comment for why this is a plain
+    /// `AnyStr` with an empty string standing in for "none given", not an `Option`.
+    long_help: AnyStr,
 
     /// If this scope has been loaded. Used for lazy loading modules.
     is_loaded: bool,
@@ -207,9 +226,9 @@ impl ScopeData {
         parent_scope: Option<Scope>,
         calling_scope: Option<Scope>,
         scope_type: ScopeType,
-        name: Option<String>,
-        description: Option<AnyStr>,
-        long_help: Option<AnyStr>,
+        name: Option<AnyStr>,
+        description: AnyStr,
+        long_help: AnyStr,
     ) -> ScopeData {
         ScopeData {
             parent_scope,
@@ -231,9 +250,9 @@ impl ScopeData {
     fn lazy_namespace(
         parent_scope: Option<Scope>,
         calling_scope: Option<Scope>,
-        name: Option<String>,
-        description: Option<AnyStr>,
-        long_help: Option<AnyStr>,
+        name: Option<AnyStr>,
+        description: AnyStr,
+        long_help: AnyStr,
         loader: Box<dyn Send + Fn(&mut ScopeLoader) -> CrushResult<()>>,
     ) -> ScopeData {
         ScopeData {
@@ -285,9 +304,9 @@ impl Scope {
                 None,
                 None,
                 ScopeType::Namespace,
-                Some("global".to_string()),
-                Some(AnyStr::Borrowed("The root of all scopes. All scopes directly or indirectly inherit from the root scope.")),
-                None,
+                Some(AnyStr::Borrowed("global")),
+                AnyStr::Borrowed("The root of all scopes. All scopes directly or indirectly inherit from the root scope."),
+                AnyStr::Borrowed(""),
             ))),
         }
     }
@@ -300,6 +319,12 @@ impl Scope {
         is_stopped: bool,
         is_readonly: bool,
     ) -> Scope {
+        // A deserialized scope's description/long_help aren't part of the pup wire format
+        // for an anonymous (non-namespace) scope (see scope_serializer.rs), so this applies
+        // the same fallback `create_child` bakes in directly, keyed off the same
+        // `scope_type` distinction: a namespace missing one gets an empty string (shown as
+        // "Anonymous namespace" by `short_help`), anything else gets the stack-frame text.
+        let is_namespace = matches!(scope_type, ScopeType::Namespace);
         Scope {
             data: Arc::from(Mutex::new(ScopeData {
                 parent_scope: None,
@@ -310,9 +335,17 @@ impl Scope {
                 is_stopped,
                 is_readonly,
                 return_value: None,
-                name,
-                description,
-                long_help,
+                name: name.map(AnyStr::from),
+                description: description.unwrap_or(if is_namespace {
+                    AnyStr::Borrowed("")
+                } else {
+                    AnyStr::Borrowed(STACK_FRAME_DESCRIPTION)
+                }),
+                long_help: long_help.unwrap_or(if is_namespace {
+                    AnyStr::Borrowed("")
+                } else {
+                    AnyStr::Borrowed(STACK_FRAME_LONG_HELP)
+                }),
                 is_loaded: true,
                 loader: None,
             })),
@@ -326,30 +359,31 @@ impl Scope {
                 Some(caller.clone()),
                 scope_type,
                 None,
-                None,
-                None,
+                AnyStr::Borrowed(STACK_FRAME_DESCRIPTION),
+                AnyStr::Borrowed(STACK_FRAME_LONG_HELP),
             ))),
         }
     }
 
     pub fn create_namespace(
         &self,
-        name: &str,
+        name: impl Into<AnyStr>,
         description: impl Into<AnyStr>,
         long_help: Option<AnyStr>,
         loader: Box<dyn Send + Fn(&mut ScopeLoader) -> CrushResult<()>>,
     ) -> CrushResult<Scope> {
+        let name: AnyStr = name.into();
         let res = Scope {
             data: Arc::from(Mutex::new(ScopeData::lazy_namespace(
                 None,
                 Some(self.clone()),
-                Some(name.to_string()),
-                Some(description.into()),
-                long_help,
+                Some(name.clone()),
+                description.into(),
+                long_help.unwrap_or(AnyStr::Borrowed("")),
                 loader,
             ))),
         };
-        self.declare(name, Value::Scope(res.clone()))?;
+        self.declare(name.as_ref(), Value::Scope(res.clone()))?;
         Ok(res)
     }
 
@@ -517,17 +551,18 @@ impl Scope {
 
     pub fn full_path(&self) -> CrushResult<Vec<String>> {
         let data = self.data.lock()?;
-        match data.name.clone() {
-            None => error("Tried to get full path of anonymous scope"),
-            Some(name) => match data.calling_scope.clone() {
-                None => Ok(vec![name]),
-                Some(parent) => {
-                    drop(data);
-                    let mut full_path = parent.full_path()?;
-                    full_path.push(name);
-                    Ok(full_path)
-                }
-            },
+        let Some(name) = data.name.clone() else {
+            return error("Tried to get full path of anonymous scope");
+        };
+        let name = name.to_string();
+        match data.calling_scope.clone() {
+            None => Ok(vec![name]),
+            Some(parent) => {
+                drop(data);
+                let mut full_path = parent.full_path()?;
+                full_path.push(name);
+                Ok(full_path)
+            }
         }
     }
 
@@ -575,15 +610,16 @@ impl Scope {
             error("Invalid path")
         } else {
             let data = self.lock()?;
-            match data.name.clone() {
-                None => error("Anonymous scope!"),
-                Some(name) => {
-                    if name != path[0] {
-                        error(format!(
-                            "Invalid scope during lookup, expected scope named {}, found one named {}",
-                            path[0], name).as_str())
-                    } else {
-                        match path.len() {
+            if data.name.is_none() {
+                error("Anonymous scope!")
+            } else {
+                let name = data.name.clone().unwrap();
+                if name.as_ref() != path[0].as_str() {
+                    error(format!(
+                        "Invalid scope during lookup, expected scope named {}, found one named {}",
+                        path[0], name).as_str())
+                } else {
+                    match path.len() {
                             1 => Ok(Value::Scope(self.clone())),
                             2 => match lookup(&path[1], &data) {
                                 Some(v) => Ok(v),
@@ -614,7 +650,7 @@ impl Scope {
                                                 .collect::<Vec<_>>()
                                                 .join("."),
                                             //path[1],
-                                            data.name.clone().unwrap(),
+                                            name.clone(),
                                             self.id(),
                                             data.mapping
                                                 .iter()
@@ -630,7 +666,6 @@ impl Scope {
                 }
             }
         }
-    }
 
     pub fn declare(&self, name: &str, value: Value) -> CrushResult<()> {
         if name.starts_with("__") {
@@ -865,7 +900,7 @@ impl Scope {
     }
 
     pub fn name(&self) -> Option<String> {
-        self.lock().unwrap().name.clone()
+        self.lock().unwrap().name.clone().map(|n| n.to_string())
     }
 
     pub fn get_use(&self) -> Vec<Scope> {
@@ -931,10 +966,13 @@ impl Help for Scope {
 
     fn short_help(&self) -> String {
         let data = self.lock().unwrap();
-        if let Some(description) = &data.description {
-            description.to_string()
+        if !data.description.is_empty() {
+            data.description.to_string()
         } else {
-            "Anonymous namespace".to_string()
+            match data.scope_type {
+                ScopeType::Namespace => "Anonymous namespace".to_string(),
+                _ => STACK_FRAME_DESCRIPTION.to_string(),
+            }
         }
     }
 
@@ -945,9 +983,9 @@ impl Help for Scope {
         ];
 
         let data = self.lock().unwrap();
-        if let Some(long_help) = &data.long_help {
+        if !data.long_help.is_empty() {
             lines.insert(0, "".to_string());
-            lines.insert(0, long_help.to_string());
+            lines.insert(0, data.long_help.to_string());
         }
         let mut keys: Vec<_> = data
             .mapping

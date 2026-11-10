@@ -24,4 +24,17 @@ $results := $($rows | select result | $list.collect)
 assert ($($results[0]) == 7) "$remote.pexec's per-host result should be the closure's return value"
 assert ($($results[1]) == 7) "$remote.pexec's per-host result should be the closure's return value"
 
+# The closures above ({(1 + 1)}, {(3 + 4)}) capture nothing, so pup only ever has to
+# serialize their own immediate (anonymous, non-namespace) enclosing scope. Explicitly
+# exercise a closure that captures a variable from a scope further out, forcing a chain
+# of anonymous scopes -- each with real local bindings -- through serialization. This is
+# the scenario ScopeData's name/description/long_help fields (all plain, non-Option
+# AnyStr for a non-namespace scope -- see src/lang/state/scope.rs) and the "slow path" in
+# src/lang/serialization/scope_serializer.rs (taken whenever Scope::full_path() fails,
+# i.e. for any scope that isn't a reachable namespace) most directly stress.
+$captured_value := 41
+$adder := {($captured_value + 1)}
+$r2 := $($remote.exec $adder $addr username=$user password=$pass host_file=$host_file)
+assert ($r2 == 42) "$remote.exec should run a closure that captures a variable from an enclosing anonymous scope, serializing that scope's bindings through pup"
+
 $host_file.remove
