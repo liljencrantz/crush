@@ -1,3 +1,4 @@
+use crate::lang::any_sequence::AnySequence;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::{Known, Unknown};
 use crate::lang::command::TypeMap;
@@ -29,7 +30,7 @@ pub fn methods() -> &'static OrderedMap<String, Command> {
             "Add the specified delta or time to this duration.",
             None,
             Unknown,
-            [],
+            AnySequence::Borrowed(&[]),
             None,
         );
         res.declare(
@@ -40,7 +41,7 @@ pub fn methods() -> &'static OrderedMap<String, Command> {
             "Remove the specified delta from this duration.",
             None,
             Known(ValueType::Duration),
-            [],
+            AnySequence::Borrowed(&[]),
             None,
         );
         res.declare(
@@ -51,7 +52,7 @@ pub fn methods() -> &'static OrderedMap<String, Command> {
             "Multiply this duration by the specified factor.",
             None,
             Known(ValueType::Duration),
-            [],
+            AnySequence::Borrowed(&[]),
             None,
         );
         res.declare(
@@ -62,7 +63,7 @@ pub fn methods() -> &'static OrderedMap<String, Command> {
             "Divide this duration by the specified divisor.",
             None,
             Known(ValueType::Duration),
-            [],
+            AnySequence::Borrowed(&[]),
             None,
         );
         Of::declare_method(&mut res);

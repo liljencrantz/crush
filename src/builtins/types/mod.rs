@@ -1,3 +1,5 @@
+use crate::lang::any_sequence::AnySequence;
+use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::command::OutputType::Known;
 use crate::lang::command::{Command, CrushCommand, OutputType, PipeInputType};
@@ -501,17 +503,17 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                     ("__setitem__", Value::Command(SetItem::create_command())),
                     ("new", Value::Command(<dyn CrushCommand>::command(
                         new, true,
-                        crate::lang::any_sequence::AnySequence::Borrowed(&[
-                            crate::lang::any_str::AnyStr::Borrowed("global"),
-                            crate::lang::any_str::AnyStr::Borrowed("types"),
-                            crate::lang::any_str::AnyStr::Borrowed("root"),
-                            crate::lang::any_str::AnyStr::Borrowed("new"),
+                        AnySequence::Borrowed(&[
+                            AnyStr::Borrowed("global"),
+                            AnyStr::Borrowed("types"),
+                            AnyStr::Borrowed("root"),
+                            AnyStr::Borrowed("new"),
                         ]),
                         "root.new @unnamed @@named",
                         "Create a new instance of the specified type.",
                         Some("The `new` method ignores any arguments and returns a new instance of the type. If there parent struct has a `__init__` method, it will be called with all the named and unnnamed arguments passed in."),
                         Known(ValueType::Struct),
-                        [],
+                        AnySequence::Borrowed(&[]),
                         None,
                     ))),
                 ], None);

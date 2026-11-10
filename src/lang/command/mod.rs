@@ -165,7 +165,7 @@ pub trait TypeMap {
         short_help: &'static str,
         long_help: Option<&'static str>,
         output: OutputType,
-        completion_data: impl Into<Vec<Parameter>>,
+        completion_data: impl Into<AnySequence<Parameter>>,
         dynamic_output: Option<DynamicOutputFn>,
     );
 }
@@ -180,7 +180,7 @@ impl TypeMap for OrderedMap<String, Command> {
         short_help: &'static str,
         long_help: Option<&'static str>,
         output: OutputType,
-        completion_data: impl Into<Vec<Parameter>>,
+        completion_data: impl Into<AnySequence<Parameter>>,
         dynamic_output: Option<DynamicOutputFn>,
     ) {
         let name = path[path.len() - 1].to_string();
@@ -209,7 +209,7 @@ struct SimpleCommand {
     short_help: AnyStr,
     long_help: Option<AnyStr>,
     output: OutputType,
-    completion_data: Vec<Parameter>,
+    completion_data: AnySequence<Parameter>,
     dynamic_output: Option<DynamicOutputFn>,
 }
 
@@ -222,7 +222,7 @@ struct ConditionCommand {
     signature: &'static str,
     short_help: &'static str,
     long_help: Option<&'static str>,
-    completion_data: Vec<Parameter>,
+    completion_data: AnySequence<Parameter>,
 }
 
 impl dyn CrushCommand {
@@ -256,7 +256,7 @@ impl dyn CrushCommand {
         short_help: impl Into<AnyStr>,
         long_help: Option<impl Into<AnyStr>>,
         output: OutputType,
-        completion_data: impl Into<Vec<Parameter>>,
+        completion_data: impl Into<AnySequence<Parameter>>,
         dynamic_output: Option<DynamicOutputFn>,
     ) -> Command {
         Arc::from(SimpleCommand {
@@ -278,7 +278,7 @@ impl dyn CrushCommand {
         signature: &'static str,
         short_help: &'static str,
         long_help: Option<&'static str>,
-        completion_data: Vec<Parameter>,
+        completion_data: impl Into<AnySequence<Parameter>>,
     ) -> Command {
         Arc::from(ConditionCommand {
             call,
@@ -286,7 +286,7 @@ impl dyn CrushCommand {
             signature,
             short_help,
             long_help,
-            completion_data,
+            completion_data: completion_data.into(),
         })
     }
 

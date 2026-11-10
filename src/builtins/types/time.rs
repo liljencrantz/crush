@@ -1,3 +1,4 @@
+use crate::lang::any_sequence::AnySequence;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
 use crate::lang::command::OutputType::Unknown;
@@ -31,7 +32,7 @@ pub fn methods() -> &'static OrderedMap<String, Command> {
             "Remove the specified duration from this time to produce an earlier time, or calculate the difference between two points in time.",
             None,
             Unknown,
-            [],
+            AnySequence::Borrowed(&[]),
             None,
         );
         Now::declare_method(&mut res);

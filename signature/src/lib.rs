@@ -429,6 +429,15 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
             let mut had_field_description = false;
 
             let mut argument_desciptions = quote! {};
+            // Whether every field's `Parameter` (built into `argument_desciptions` below)
+            // can be a compile-time constant -- true unless some field has a `#[default(...)]`
+            // or `#[values(...)]`, since those build a `Value`/`Vec<Value>` that may need a
+            // real heap allocation (e.g. a `Value::String` default, or any `#[values(...)]`
+            // list at all -- `Vec` literals are never const). When true, the whole array is
+            // emitted as `AnySequence::Borrowed(&[...])`, rvalue-static-promoted to a
+            // `&'static` slice with zero runtime allocation; otherwise it falls back to
+            // `AnySequence::Owned(vec![...])`, exactly like before this field was added.
+            let mut completion_data_const_eligible = true;
 
             for field in &mut s.fields {
                 let mut default_value = None;
@@ -475,6 +484,8 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                     }
                 }
                 field.attrs = Vec::new();
+                completion_data_const_eligible &=
+                    default_value.is_none() && allowed_values.is_none();
                 let name = &field.ident.clone().unwrap();
                 let name_string = Literal::string(&unraw(name));
 
@@ -486,6 +497,20 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                     allowed_values,
                 )?
                 .type_data()?;
+
+                // `List`/`Dict` box their inner `ValueType`(s) (`Box<ValueType>`), and a
+                // `Box` always has drop glue -- it deallocates on drop, regardless of what
+                // it holds -- so a `Parameter` whose `value_type` is one of these can never
+                // be part of an rvalue-static-promoted `&'static` array, no matter how the
+                // `Box` gets built (`Box::new` has special compiler support that makes it
+                // usable in a `const` context; that doesn't change whether the *result* can
+                // be promoted to 'static). This only disqualifies this one field's
+                // `Parameter`, so it's an AND across every field like the default/allowed
+                // check above, not a per-command one-shot decision.
+                completion_data_const_eligible &= !matches!(
+                    type_data.crush_internal_type,
+                    types::ValueType::List(_) | types::ValueType::Dict(_, _)
+                );
 
                 signature.push(type_data.signature);
 
@@ -594,7 +619,12 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                 argument_desciptions = quote! {
                     #argument_desciptions
                     crate::lang::command::Parameter {
-                        name: #name_string.into(),
+                        // `AnyStr::Borrowed(...)`, not `#name_string.into()` -- a plain
+                        // enum-variant constructor is usable in a const context (needed for
+                        // `completion_data_const_eligible`'s rvalue static promotion below),
+                        // but calling the generic `Into` trait method is not, even though it
+                        // would produce the exact same value here.
+                        name: crate::lang::any_str::AnyStr::Borrowed(#name_string),
                         value_type: #crush_internal_type,
                         allowed: #allowed_values,
                         description: None,
@@ -658,6 +688,16 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                 crate::lang::any_sequence::AnySequence::Borrowed(&[#full_name_stream])
             };
 
+            let completion_data_expr = if completion_data_const_eligible {
+                quote! {
+                    crate::lang::any_sequence::AnySequence::Borrowed(&[#argument_desciptions])
+                }
+            } else {
+                quote! {
+                    crate::lang::any_sequence::AnySequence::Owned(vec![#argument_desciptions])
+                }
+            };
+
             let handler = quote! {
 
             #[allow(unused_parens)] // TODO: don't emit unnecessary parenthesis in the first place
@@ -679,7 +719,7 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                             #description,
                             #long_description,
                             #output,
-                            [#argument_desciptions],
+                            #completion_data_expr,
                             #dynamic_output,
                     )
                 }

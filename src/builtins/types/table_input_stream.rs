@@ -44,7 +44,7 @@ pub fn close_value() -> &'static Value {
             "Close the specified pipe.",
             None::<AnyStr>,
             Known(ValueType::Empty),
-            [],
+            AnySequence::Borrowed(&[]),
             None,
         ))
     })
@@ -66,7 +66,7 @@ pub fn write_value() -> &'static Value {
             "Write sink for this pipe.",
             None::<AnyStr>,
             Known(ValueType::Empty),
-            [],
+            AnySequence::Borrowed(&[]),
             None,
         ))
     })

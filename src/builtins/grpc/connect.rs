@@ -117,7 +117,7 @@ async fn connect_async(mut context: CommandContext) -> CrushResult<()> {
                         "Close this gRPC connection and release all related resources.",
                         None::<AnyStr>,
                         Known(ValueType::Empty),
-                        [],
+                        AnySequence::Borrowed(&[]),
                         None,
                     )),
                 ),

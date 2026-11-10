@@ -1,3 +1,5 @@
+use crate::lang::any_sequence::AnySequence;
+use crate::lang::any_str::AnyStr;
 use crate::lang::command::OutputType::Unknown;
 use crate::lang::command::{CrushCommand, Parameter};
 use crate::lang::errors::CrushResult;
@@ -70,9 +72,9 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                 Value::Command(<dyn CrushCommand>::command(
                     select::select,
                     true,
-                    crate::lang::any_sequence::AnySequence::Borrowed(&[
-                        crate::lang::any_str::AnyStr::Borrowed("stream"),
-                        crate::lang::any_str::AnyStr::Borrowed("select"),
+                    AnySequence::Borrowed(&[
+                        AnyStr::Borrowed("stream"),
+                        AnyStr::Borrowed("select"),
                     ]),
                     "$stream.select [copy_fields:string...] [*] [new_field=command]",
                     "Pass on some old fields and calculate new ones for each line of input.",
@@ -92,19 +94,19 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                     // arbitrary named arguments rather than a fixed set -- without it,
                     // every named argument (`foo={...}`) was highlighted as an error,
                     // since none of them could ever match a (nonexistent) known name.
-                    [Parameter {
-                        name: "".into(),
+                    AnySequence::Borrowed(&[Parameter {
+                        name: AnyStr::Borrowed(""),
                         value_type: ValueType::Any,
                         default: None,
                         allowed: None,
                         description: Some(
-                            "a new or replaced column, computed from a closure, or an existing column's name to copy".into(),
+                            AnyStr::Borrowed("a new or replaced column, computed from a closure, or an existing column's name to copy"),
                         ),
                         complete: None,
                         named: true,
                         unnamed: true,
                         dirs_only: false,
-                    }],
+                    }]),
                     Some(select::select_dynamic_output),
                 )),
             )?;

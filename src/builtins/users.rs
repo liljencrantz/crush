@@ -1,3 +1,5 @@
+use crate::lang::any_sequence::AnySequence;
+use crate::lang::any_str::AnyStr;
 use crate::lang::command::OutputType::Known;
 use crate::lang::command::OutputType::Unknown;
 use crate::lang::command::{Command, CrushCommand};
@@ -81,9 +83,9 @@ pub fn user_struct() -> &'static Struct {
         let do_cmd = <dyn CrushCommand>::command(
             r#do,
             true,
-            crate::lang::any_sequence::AnySequence::Borrowed(&[
-                crate::lang::any_str::AnyStr::Borrowed("global"),
-                crate::lang::any_str::AnyStr::Borrowed("user"),
+            AnySequence::Borrowed(&[
+                AnyStr::Borrowed("global"),
+                AnyStr::Borrowed("user"),
             ]),
             "users[USERNAME].do command=command",
             "Run specified closure or command as another user.",
@@ -91,7 +93,7 @@ pub fn user_struct() -> &'static Struct {
     # Calculate what root thinks 1+1 is
     users[root].do {(1+1)}"),
             Unknown,
-            [],
+            AnySequence::Borrowed(&[]),
             None,
         );
         Struct::new(vec![("do", Value::Command(do_cmd))], None)

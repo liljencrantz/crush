@@ -37,7 +37,12 @@ pub fn value_type_to_tokens(vt: &types::ValueType) -> TokenStream {
         types::ValueType::Type => quote! { crate::lang::value::ValueType::Type },
         types::ValueType::List(inner) => {
             let inner_tokens = value_type_to_tokens(inner);
-            quote! { crate::lang::value::ValueType::List(Box::from(#inner_tokens)) }
+            // `Box::new`, not `Box::from` -- `Box::new` has special compiler support that
+            // makes it usable in a const context; `Box::from` is an ordinary (non-const)
+            // trait method that happens to call `Box::new` internally, so swapping it in
+            // here would make this whole value non-const, defeating
+            // `completion_data_const_eligible`'s rvalue static promotion.
+            quote! { crate::lang::value::ValueType::List(Box::new(#inner_tokens)) }
         }
         types::ValueType::OneOf(items) => {
             let item_tokens: Vec<TokenStream> = items.iter().map(value_type_to_tokens).collect();
