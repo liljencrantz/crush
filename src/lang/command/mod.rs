@@ -1,5 +1,6 @@
 mod closure;
 
+use crate::lang::any_sequence::AnySequence;
 use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{ArgumentDefinition, ValidationArgument};
 use crate::lang::ast::source::Source;
@@ -188,7 +189,7 @@ impl TypeMap for OrderedMap<String, Command> {
             <dyn CrushCommand>::command(
                 call,
                 can_block,
-                path,
+                AnySequence::Owned(path.into_iter().map(AnyStr::Borrowed).collect()),
                 signature,
                 short_help,
                 long_help,
@@ -203,7 +204,7 @@ impl TypeMap for OrderedMap<String, Command> {
 struct SimpleCommand {
     call: fn(context: CommandContext) -> CrushResult<()>,
     can_block: bool,
-    full_name: Vec<AnyStr>,
+    full_name: AnySequence<AnyStr>,
     signature: AnyStr,
     short_help: AnyStr,
     long_help: Option<AnyStr>,
@@ -217,7 +218,7 @@ A command that can block iff any of its arguments can block, e.g. `and` or `or`.
 */
 struct ConditionCommand {
     call: fn(context: CommandContext) -> CrushResult<()>,
-    full_name: Vec<AnyStr>,
+    full_name: AnySequence<AnyStr>,
     signature: &'static str,
     short_help: &'static str,
     long_help: Option<&'static str>,
@@ -250,7 +251,7 @@ impl dyn CrushCommand {
     pub fn command(
         call: fn(context: CommandContext) -> CrushResult<()>,
         can_block: bool,
-        full_name: impl IntoIterator<Item = impl Into<AnyStr>>,
+        full_name: impl Into<AnySequence<AnyStr>>,
         signature: impl Into<AnyStr>,
         short_help: impl Into<AnyStr>,
         long_help: Option<impl Into<AnyStr>>,
@@ -261,7 +262,7 @@ impl dyn CrushCommand {
         Arc::from(SimpleCommand {
             call,
             can_block,
-            full_name: full_name.into_iter().map(|a| a.into()).collect(),
+            full_name: full_name.into(),
             signature: signature.into(),
             short_help: short_help.into(),
             long_help: long_help.map(|h| h.into()),
@@ -273,7 +274,7 @@ impl dyn CrushCommand {
 
     pub fn condition(
         call: fn(context: CommandContext) -> CrushResult<()>,
-        full_name: impl IntoIterator<Item = impl Into<AnyStr>>,
+        full_name: impl Into<AnySequence<AnyStr>>,
         signature: &'static str,
         short_help: &'static str,
         long_help: Option<&'static str>,
@@ -281,7 +282,7 @@ impl dyn CrushCommand {
     ) -> Command {
         Arc::from(ConditionCommand {
             call,
-            full_name: full_name.into_iter().map(|a| a.into()).collect(),
+            full_name: full_name.into(),
             signature,
             short_help,
             long_help,
@@ -328,7 +329,7 @@ impl Display for SimpleCommand {
 }
 
 struct Foo<'a> {
-    path: &'a Vec<AnyStr>,
+    path: &'a AnySequence<AnyStr>,
 }
 
 impl Into<String> for Foo<'_> {

@@ -1,4 +1,5 @@
 use crate::builtins::types::column_types;
+use crate::lang::any_sequence::AnySequence;
 use crate::lang::any_str::AnyStr;
 use crate::lang::command::Command;
 use crate::lang::command::CrushCommand;
@@ -33,7 +34,12 @@ pub fn close_value() -> &'static Value {
         Value::Command(<dyn CrushCommand>::command(
             close,
             false,
-            ["global", "types", "pipe", "close"],
+            AnySequence::Borrowed(&[
+                AnyStr::Borrowed("global"),
+                AnyStr::Borrowed("types"),
+                AnyStr::Borrowed("pipe"),
+                AnyStr::Borrowed("close"),
+            ]),
             "pipe.close",
             "Close the specified pipe.",
             None::<AnyStr>,
@@ -50,7 +56,12 @@ pub fn write_value() -> &'static Value {
         Value::Command(<dyn CrushCommand>::command(
             write,
             true,
-            ["global", "types", "pipe", "write"],
+            AnySequence::Borrowed(&[
+                AnyStr::Borrowed("global"),
+                AnyStr::Borrowed("types"),
+                AnyStr::Borrowed("pipe"),
+                AnyStr::Borrowed("write"),
+            ]),
             "pipe.write",
             "Write sink for this pipe.",
             None::<AnyStr>,

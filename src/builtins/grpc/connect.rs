@@ -1,6 +1,7 @@
 use crate::builtins::grpc;
 use crate::builtins::grpc::client::GrpcClient;
 use crate::builtins::grpc::{client, method_call};
+use crate::lang::any_sequence::AnySequence;
 use crate::lang::any_str::AnyStr;
 use crate::lang::command::OutputType::{Known, Unknown};
 use crate::lang::command::{CrushCommand, Parameter};
@@ -105,7 +106,13 @@ async fn connect_async(mut context: CommandContext) -> CrushResult<()> {
                     Value::Command(<dyn CrushCommand>::command(
                         grpc_close_call,
                         true,
-                        ["global", "grpc", "connect", "close", "__call__"],
+                        AnySequence::Borrowed(&[
+                            AnyStr::Borrowed("global"),
+                            AnyStr::Borrowed("grpc"),
+                            AnyStr::Borrowed("connect"),
+                            AnyStr::Borrowed("close"),
+                            AnyStr::Borrowed("__call__"),
+                        ]),
                         format!("close"),
                         "Close this gRPC connection and release all related resources.",
                         None::<AnyStr>,
@@ -150,13 +157,13 @@ async fn connect_async(mut context: CommandContext) -> CrushResult<()> {
                                 Value::Command(<dyn CrushCommand>::command(
                                     method_call::grpc_method_call,
                                     true,
-                                    [
-                                        "global".to_string(),
-                                        "grpc".to_string(),
-                                        "connect".to_string(),
-                                        method.to_string(),
-                                        "__call__".to_string(),
-                                    ],
+                                    AnySequence::Owned(vec![
+                                        AnyStr::Borrowed("global"),
+                                        AnyStr::Borrowed("grpc"),
+                                        AnyStr::Borrowed("connect"),
+                                        AnyStr::Owned(method.to_string()),
+                                        AnyStr::Borrowed("__call__"),
+                                    ]),
                                     format!("{} {}", method, signature_str),
                                     format!(
                                         "Call the {} method of the {} gRPC service.",

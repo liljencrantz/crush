@@ -4,7 +4,7 @@ This macro is used on command signature structs. It outputs methods that let you
 parse and declare a command based on its signature.
  */
 use proc_macro2;
-use proc_macro2::{Delimiter, Group, Ident, Punct, Spacing, Span};
+use proc_macro2::{Ident, Span};
 use proc_macro2::{Literal, TokenStream, TokenTree};
 use quote::{quote, quote_spanned, ToTokens};
 use simple_signature::SimpleSignature;
@@ -625,18 +625,22 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                 quote! {None::<String>}
             };
 
-            let mut vec_stream = TokenStream::new();
-            vec_stream.extend(metadata.path.iter().flat_map(|e| {
-                vec![
-                    TokenTree::Literal(Literal::string(e)),
-                    TokenTree::Punct(Punct::new(',', Spacing::Alone)),
-                ]
-            }));
-            vec_stream.extend(vec![
-                TokenTree::Literal(command_name.clone()),
-                TokenTree::Punct(Punct::new(',', Spacing::Alone)),
-            ]);
-            let command_path = TokenTree::Group(Group::new(Delimiter::None, vec_stream));
+            // Every segment here is a compile-time literal, so this whole array is
+            // rvalue-static-promoted to a `&'static [AnyStr]` with zero runtime allocation --
+            // `AnySequence::Borrowed` then wraps it for free. Contrast `AnySequence::Owned`,
+            // needed only when a segment is a genuinely runtime value (e.g. the grpc.connect
+            // builtin's dynamically-discovered method name).
+            let mut full_name_stream = TokenStream::new();
+            full_name_stream.extend(quote! { crate::lang::any_str::AnyStr::Borrowed("global"), });
+            for e in &metadata.path {
+                let lit = Literal::string(e);
+                full_name_stream.extend(quote! { crate::lang::any_str::AnyStr::Borrowed(#lit), });
+            }
+            full_name_stream
+                .extend(quote! { crate::lang::any_str::AnyStr::Borrowed(#command_name), });
+            let full_name_expr = quote! {
+                crate::lang::any_sequence::AnySequence::Borrowed(&[#full_name_stream])
+            };
 
             let handler = quote! {
 
@@ -654,7 +658,7 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                     <dyn crate::lang::command::CrushCommand>::command(
                             #command_invocation,
                             #can_block,
-                            vec!["global", #command_path],
+                            #full_name_expr,
                             #signature_literal,
                             #description,
                             #long_description,

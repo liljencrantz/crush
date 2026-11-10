@@ -70,7 +70,10 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                 Value::Command(<dyn CrushCommand>::command(
                     select::select,
                     true,
-                    ["stream", "select"],
+                    crate::lang::any_sequence::AnySequence::Borrowed(&[
+                        crate::lang::any_str::AnyStr::Borrowed("stream"),
+                        crate::lang::any_str::AnyStr::Borrowed("select"),
+                    ]),
                     "$stream.select [copy_fields:string...] [*] [new_field=command]",
                     "Pass on some old fields and calculate new ones for each line of input.",
                     Some(

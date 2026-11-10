@@ -81,7 +81,10 @@ pub fn user_struct() -> &'static Struct {
         let do_cmd = <dyn CrushCommand>::command(
             r#do,
             true,
-            ["global", "user"],
+            crate::lang::any_sequence::AnySequence::Borrowed(&[
+                crate::lang::any_str::AnyStr::Borrowed("global"),
+                crate::lang::any_str::AnyStr::Borrowed("user"),
+            ]),
             "users[USERNAME].do command=command",
             "Run specified closure or command as another user.",
             Some("# Example\

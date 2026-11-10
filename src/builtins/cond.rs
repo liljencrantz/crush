@@ -1,3 +1,5 @@
+use crate::lang::any_sequence::AnySequence;
+use crate::lang::any_str::AnyStr;
 use crate::lang::command::CrushCommand;
 use crate::lang::errors::{CrushResult, argument_error};
 use crate::lang::pipe::pipe;
@@ -104,7 +106,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                 Value::Command(
                     <dyn CrushCommand>::condition(
                         and,
-                        ["cond", "and"],
+                        AnySequence::Borrowed(&[AnyStr::Borrowed("cond"), AnyStr::Borrowed("and")]),
                         "and condition:(bool|command)... -> boolean",
                         "`$true` if all arguments are true.",
                         Some("Every argument to and must be either a boolean or a command that returns a boolean.
@@ -133,7 +135,7 @@ and $($file.exists) {$(stat $file)[0].is_symlink}
                 Value::Command(
                     <dyn CrushCommand>::condition(
                         or,
-                        ["cond", "or"],
+                        AnySequence::Borrowed(&[AnyStr::Borrowed("cond"), AnyStr::Borrowed("or")]),
                         "or condition:(bool|command)... -> boolean",
                         "`$true` if any argument is true.",
                         Some("Every argument to or must be either a `boolean` or a command that returns a `boolean`.
