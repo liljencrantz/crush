@@ -20,6 +20,10 @@ pub struct RustylineHelper {
     state: GlobalState,
     scope: Scope,
     hinter: HistoryHinter,
+    // Only read by the real multi-line validation logic currently commented out in
+    // Validator::validate below; kept so that logic can be reinstated without also
+    // having to re-thread the mode through from construction.
+    #[allow(dead_code)]
     mode: LanguageMode,
 }
 

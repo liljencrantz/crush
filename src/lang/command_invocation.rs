@@ -362,7 +362,7 @@ pub fn is_runnable_as_command(path: &std::path::Path) -> bool {
 
 fn try_external_command(
     cmd: &Source,
-    mut arguments: Vec<ArgumentDefinition>,
+    arguments: Vec<ArgumentDefinition>,
     context: JobContext,
 ) -> CrushResult<Option<ThreadHandle>> {
     match resolve_external_command(&cmd.str())? {
