@@ -5,7 +5,7 @@ use crate::lang::job_control::{
 use crate::lang::printer::Printer;
 use crate::lang::state::handles::CommandHandle;
 use crate::lang::state::id::{CommandId, JobId};
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, Utc};
 use crossbeam::channel::unbounded;
 use crossbeam::channel::bounded;
 use itertools::Either;
@@ -60,7 +60,14 @@ A thread management utility. Spawn, track and join on threads.
 #[allow(dead_code)] // Command is never read but is needed for resource tracking
 struct ThreadData {
     handle: InterruptibleJoinHandle<CrushResult<()>>,
-    creation_time: DateTime<Local>,
+    // Utc, not Local -- Local::now() resolves the system's timezone/DST rules, which
+    // (at least via chrono on this platform) is a one-time ~2,100-allocation cost paid
+    // the first time *anything* in the process calls it. Spawning a thread is hot and
+    // frequent (every background job, every `$(...)`), so paying that cost here would
+    // make it unpredictable which innocuous command first triggers it. Utc::now() needs
+    // none of that, and current_threads() below converts to Local only when a thread
+    // listing is actually displayed -- a deliberate, rare action, not a hot path.
+    creation_time: DateTime<Utc>,
     command: CommandHandle,
     job_id: JobId,
     command_id: CommandId,
@@ -123,7 +130,7 @@ impl ThreadStore {
         let mut data = self.data.lock().unwrap();
         data.threads.push(ThreadData {
             handle: handle2,
-            creation_time: Local::now(),
+            creation_time: Utc::now(),
             command: command.clone(),
             job_id: command.job_handle.id(),
             command_id: command.id,
@@ -334,7 +341,7 @@ impl ThreadStore {
             .iter()
             .map(|t| ThreadDescription {
                 name: t.handle.name().clone().unwrap_or("<unnamed>".to_string()),
-                creation_time: t.creation_time.clone(),
+                creation_time: t.creation_time.with_timezone(&Local),
                 job_id: t.job_id,
                 command_id: t.command_id,
             })
