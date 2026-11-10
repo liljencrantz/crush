@@ -326,7 +326,7 @@ impl Signature {
             mappings: quote! {
                 (Some(#name_literal), crate::lang::value::Value::Glob(_value)) => #name.expand_glob(_value),
                 (Some(#name_literal), crate::lang::value::Value::String(_value)) => #name.expand_string(_value.to_string()),
-                (Some(#name_literal), crate::lang::value::Value::Regex(_pattern, _value)) => #name.expand_regex(_pattern, _value),
+                (Some(#name_literal), crate::lang::value::Value::Regex(_value)) => #name.expand_regex(_value),
             },
             unnamed_mutate: if self.is_unnamed_target {
                 Some(quote! {
@@ -334,7 +334,7 @@ impl Signature {
                         match _unnamed.pop_front() {
                 Some((crate::lang::value::Value::Glob(_value), _)) => #name.expand_glob(_value),
                 Some((crate::lang::value::Value::String(_value), _)) => #name.expand_string(_value.to_string()),
-                Some((crate::lang::value::Value::Regex(_pattern, _value), _)) => #name.expand_regex(_pattern, _value),
+                Some((crate::lang::value::Value::Regex(_value), _)) => #name.expand_regex(_value),
                         }
                     }
                 })
@@ -344,7 +344,7 @@ impl Signature {
                         match _unnamed.pop_front() {
                 Some((crate::lang::value::Value::Glob(_value), _)) => #name.expand_glob(_value),
                 Some((crate::lang::value::Value::String(_value), _)) => #name.expand_string(_value.to_string()),
-                Some((crate::lang::value::Value::Regex(_pattern, _value), _)) => #name.expand_regex(_pattern, _value),
+                Some((crate::lang::value::Value::Regex(_value), _)) => #name.expand_regex(_value),
                             Some((value, _source)) =>
                                 return crate::lang::errors::argument_error(format ! (
                                     "Expected argument `{}` to be textual, was of type `{}`",

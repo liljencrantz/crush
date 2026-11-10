@@ -102,7 +102,7 @@ struct New {
 
 fn new(mut context: CommandContext) -> CrushResult<()> {
     let cfg: New = New::parse(context.remove_arguments(), &context.global_state.printer())?;
-    context.output.send(Value::Glob(Glob::new(&cfg.glob)))
+    context.output.send(Value::Glob(Glob::new(&cfg.glob).into()))
 }
 
 #[signature(

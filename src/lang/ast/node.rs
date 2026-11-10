@@ -282,7 +282,10 @@ impl Node {
                 ValueDefinition::Identifier(ctx.source.subtrackedstring(l), true)
             }
             Node::Regex(l) => ValueDefinition::Value(
-                Value::Regex(l.string.clone(), Regex::new(&l.string.clone())?),
+                Value::Regex(std::sync::Arc::from((
+                    l.string.clone(),
+                    Regex::new(&l.string.clone())?,
+                ))),
                 ctx.source.subtrackedstring(l),
             ),
             Node::String(t, TextLiteralStyle::Quoted) => ValueDefinition::Value(
@@ -347,7 +350,7 @@ impl Node {
                 }
             }
             Node::Glob(g) => ValueDefinition::Value(
-                Value::Glob(Glob::new(&unescape_raw(&g.string)?)),
+                Value::Glob(Glob::new(&unescape_raw(&g.string)?).into()),
                 ctx.source.subtrackedstring(g),
             ),
             Node::File(s, quote_style) => ValueDefinition::Value(

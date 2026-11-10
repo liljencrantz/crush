@@ -272,8 +272,8 @@ impl List {
                 Value::BinaryInputStream(s) => {
                     destination.push(BinaryInput::BinaryInputStream(s.deref().clone()))
                 }
-                Value::Glob(s) => destination.push(BinaryInput::Glob(s.clone())),
-                Value::Regex(_, re) => destination.push(BinaryInput::Regex(re.clone())),
+                Value::Glob(s) => destination.push(BinaryInput::Glob((**s).clone())),
+                Value::Regex(re) => destination.push(BinaryInput::Regex(re.1.clone())),
                 _ => return error("Wrong element type"),
             }
         }
@@ -285,8 +285,8 @@ impl List {
         for el in cells.iter() {
             match el {
                 Value::File(s) => destination.push(Files::File(s.clone())),
-                Value::Glob(s) => destination.push(Files::Glob(s.clone())),
-                Value::Regex(_, re) => destination.push(Files::Regex(re.clone())),
+                Value::Glob(s) => destination.push(Files::Glob((**s).clone())),
+                Value::Regex(re) => destination.push(Files::Regex(re.1.clone())),
                 _ => return error("Wrong element type"),
             }
         }

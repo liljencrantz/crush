@@ -31,7 +31,7 @@ fn serialize_simple(
         element: Some(match value {
             Value::String(s) => element::Element::String(s.to_string()),
             Value::Glob(s) => element::Element::Glob(s.to_string()),
-            Value::Regex(s, _) => element::Element::Regex(s.to_string()),
+            Value::Regex(s) => element::Element::Regex(s.0.to_string()),
             Value::File(b) => element::Element::File(b.as_os_str().to_os_string().into_vec()),
             Value::Binary(b) => element::Element::Binary(b.to_vec()),
             Value::Float(f) => element::Element::Float(*f),
@@ -85,8 +85,10 @@ impl Serializable<Value> for Value {
                     }
                     element::Element::Float(v) => Ok(Value::Float(*v)),
                     element::Element::Binary(v) => Ok(Value::from(v)),
-                    element::Element::Glob(v) => Ok(Value::Glob(Glob::new(v))),
-                    element::Element::Regex(v) => Ok(Value::Regex(v.clone(), Regex::new(v)?)),
+                    element::Element::Glob(v) => Ok(Value::Glob(Glob::new(v).into())),
+                    element::Element::Regex(v) => {
+                        Ok(Value::Regex(std::sync::Arc::from((v.clone(), Regex::new(v)?))))
+                    }
                     element::Element::Bool(v) => Ok(Value::Bool(*v)),
                     element::Element::Empty(_) => Ok(Value::Empty),
 
@@ -147,7 +149,7 @@ impl Serializable<Value> for Value {
         match self {
             Value::String(_)
             | Value::Glob(_)
-            | Value::Regex(_, _)
+            | Value::Regex(_)
             | Value::File(_)
             | Value::Binary(_)
             | Value::Float(_)

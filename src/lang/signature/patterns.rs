@@ -2,6 +2,7 @@ use crate::lang::value::Value;
 use crate::util::glob::Glob;
 use regex::Regex;
 use std::fmt::{Display, Formatter};
+use std::sync::Arc;
 
 /**
   A type representing a set of text patterns. It accepts any number of strings (exact match) as well
@@ -23,12 +24,12 @@ impl Patterns {
         self.patterns.push(Value::from(string));
     }
 
-    pub fn expand_glob(&mut self, glob: Glob) {
+    pub fn expand_glob(&mut self, glob: Arc<Glob>) {
         self.patterns.push(Value::Glob(glob));
     }
 
-    pub fn expand_regex(&mut self, def: String, re: Regex) {
-        self.patterns.push(Value::Regex(def, re));
+    pub fn expand_regex(&mut self, def_and_re: Arc<(String, Regex)>) {
+        self.patterns.push(Value::Regex(def_and_re));
     }
 
     pub fn test(&self, value: &str) -> bool {
@@ -56,7 +57,7 @@ impl Patterns {
             let matched = match v {
                 Value::String(s) => haystack.contains(&s.to_string()),
                 Value::Glob(g) => g.matches(haystack),
-                Value::Regex(_, re) => re.is_match(haystack),
+                Value::Regex(re) => re.1.is_match(haystack),
                 _ => false,
             };
             if matched {

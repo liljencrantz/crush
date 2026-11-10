@@ -34,8 +34,8 @@ impl TryFrom<Value> for Files {
         match value {
             Value::String(v) => Ok(Files::String(v)),
             Value::File(v) => Ok(Files::File(v)),
-            Value::Glob(v) => Ok(Files::Glob(v)),
-            Value::Regex(_, v) => Ok(Files::Regex(v)),
+            Value::Glob(v) => Ok(Files::Glob((*v).clone())),
+            Value::Regex(v) => Ok(Files::Regex(v.1.clone())),
             v => command_error(format!(
                 "Invalid type `{}`, expected `one_of $file $glob $binary`.",
                 v.value_type()

@@ -62,8 +62,8 @@ pub enum Value {
     Integer(i128),
     Time(DateTime<Local>),
     Duration(Duration),
-    Glob(Glob),
-    Regex(String, Regex),
+    Glob(Arc<Glob>),
+    Regex(Arc<(String, Regex)>),
     Command(Command),
     TableInputStream(TableInputStream),
     TableOutputStream(TableOutputStream),
@@ -97,9 +97,9 @@ impl DisplayNonRecursive for Value {
             Value::Integer(val) => std::fmt::Display::fmt(val, f),
             Value::Time(val) => f.write_str(&val.format("%Y-%m-%d %H:%M:%S %z").to_string()),
             Value::Glob(val) => std::fmt::Display::fmt(val, f),
-            Value::Regex(val, _) => {
+            Value::Regex(val) => {
                 f.write_str("^(")?;
-                f.write_str(val)?;
+                f.write_str(&val.0)?;
                 f.write_str(")")
             }
             Value::File(val) => {
@@ -137,9 +137,9 @@ impl Repr for Value {
                 panic!()
             }
             Value::Glob(val) => std::fmt::Display::fmt(val, f),
-            Value::Regex(val, _) => {
+            Value::Regex(val) => {
                 f.write_str("^(")?;
-                f.write_str(val)?;
+                f.write_str(&val.0)?;
                 f.write_str(")")
             }
             Value::File(val) => {
@@ -531,7 +531,7 @@ impl Value {
             Value::Integer(_) => ValueType::Integer,
             Value::Time(_) => ValueType::Time,
             Value::Glob(_) => ValueType::Glob,
-            Value::Regex(_, _) => ValueType::Regex,
+            Value::Regex(_) => ValueType::Regex,
             Value::Command(_) => ValueType::Command,
             Value::File(_) => ValueType::File,
             Value::TableInputStream(s) => ValueType::TableInputStream(s.types().to_vec()),
@@ -555,7 +555,7 @@ impl Value {
         match self {
             Value::String(s) => Ok(*value == **s),
             Value::Glob(pattern) => Ok(pattern.matches(value)),
-            Value::Regex(_, re) => Ok(re.is_match(value)),
+            Value::Regex(re) => Ok(re.1.is_match(value)),
             _ => return command_error("Invalid value for match"),
         }
     }
@@ -630,7 +630,7 @@ impl Value {
             | Value::Time(_)
             | Value::Duration(_)
             | Value::Glob(_)
-            | Value::Regex(_, _)
+            | Value::Regex(_)
             | Value::Command(_)
             | Value::File(_)
             | Value::Scope(_)
@@ -663,9 +663,11 @@ impl Value {
 
         match new_type {
             ValueType::File => Ok(Value::from(PathBuf::from(str_val.as_str()))),
-            ValueType::Glob => Ok(Value::Glob(Glob::new(str_val.as_str()))),
+            ValueType::Glob => Ok(Value::Glob(Arc::from(Glob::new(str_val.as_str())))),
             ValueType::Integer => Ok(str_val.parse::<i128>().map(Value::Integer)?),
-            ValueType::Regex => Ok(Regex::new(str_val.as_str()).map(|v| Value::Regex(str_val, v))?),
+            ValueType::Regex => {
+                Ok(Regex::new(str_val.as_str()).map(|v| Value::Regex(Arc::from((str_val, v))))?)
+            }
             ValueType::Binary => Ok(Value::Binary(str_val.bytes().collect())),
             ValueType::Float => Ok(Value::Float(f64::from_str(&str_val)?)),
             ValueType::Bool => Ok(Value::Bool(match str_val.as_str() {
@@ -764,7 +766,7 @@ impl Value {
             (Value::Time(val1), Value::Time(val2)) => Some(val1.cmp(val2)),
             (Value::Duration(val1), Value::Duration(val2)) => Some(val1.cmp(val2)),
             (Value::Glob(val1), Value::Glob(val2)) => Some(val1.cmp(val2)),
-            (Value::Regex(val1, _), Value::Regex(val2, _)) => Some(val1.cmp(val2)),
+            (Value::Regex(val1), Value::Regex(val2)) => Some(val1.0.cmp(&val2.0)),
             (Value::File(val1), Value::File(val2)) => match mode {
                 ComparisonMode::Regular => Some(val1.cmp(val2)),
                 ComparisonMode::CaseInsensitive => Some(
@@ -801,7 +803,7 @@ impl Clone for Value {
             Value::Integer(v) => Value::Integer(*v),
             Value::Time(v) => Value::Time(*v),
             Value::Glob(v) => Value::Glob(v.clone()),
-            Value::Regex(v, r) => Value::Regex(v.clone(), r.clone()),
+            Value::Regex(v) => Value::Regex(v.clone()),
             Value::Command(v) => Value::Command(v.clone()),
             Value::File(v) => Value::File(v.clone()),
             Value::Table(r) => Value::Table(r.clone()),
@@ -846,7 +848,7 @@ impl Hash for Value {
             Value::Integer(v) => v.hash(state),
             Value::Time(v) => v.hash(state),
             Value::Glob(v) => v.hash(state),
-            Value::Regex(v, _) => v.hash(state),
+            Value::Regex(v) => v.0.hash(state),
             Value::File(v) => v.hash(state),
             Value::Duration(d) => d.hash(state),
             Value::Bool(v) => v.hash(state),
@@ -893,7 +895,7 @@ impl PartialEq for Value {
             (Value::Time(val1), Value::Time(val2)) => val1 == val2,
             (Value::Duration(val1), Value::Duration(val2)) => val1 == val2,
             (Value::Glob(val1), Value::Glob(val2)) => val1 == val2,
-            (Value::Regex(val1, _), Value::Regex(val2, _)) => val1 == val2,
+            (Value::Regex(val1), Value::Regex(val2)) => val1.0 == val2.0,
             (Value::File(val1), Value::String(val2)) => {
                 file_result_compare(&Path::new(&val2.to_string()), val1.as_ref())
             }
@@ -981,7 +983,7 @@ mod tests {
                 | Value::Time(_)
                 | Value::Duration(_)
                 | Value::Glob(_)
-                | Value::Regex(_, _)
+                | Value::Regex(_)
                 | Value::File(_)
                 | Value::Table(_)
                 | Value::Struct(_)

@@ -47,8 +47,8 @@ impl TryFrom<Value> for BinaryInput {
             Value::BinaryInputStream(v) => Ok(BinaryInput::BinaryInputStream(v)),
             Value::String(v) => Ok(BinaryInput::String(v)),
             Value::File(v) => Ok(BinaryInput::File(v)),
-            Value::Glob(v) => Ok(BinaryInput::Glob(v)),
-            Value::Regex(_, v) => Ok(BinaryInput::Regex(v)),
+            Value::Glob(v) => Ok(BinaryInput::Glob((*v).clone())),
+            Value::Regex(v) => Ok(BinaryInput::Regex(v.1.clone())),
             v => command_error(format!(
                 "Invalid type `{}`, expected `one_of $file $string $binary $binary_input_string $glob $regex`.",
                 v.value_type()

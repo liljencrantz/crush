@@ -271,9 +271,12 @@ fn fetch_value(node: &Node, scope: &Scope, is_command: bool) -> CrushResult<Opti
             &s.string,
         )?))),
 
-        Node::Glob(f) => Ok(Some(Value::Glob(Glob::new(&f.string)))),
+        Node::Glob(f) => Ok(Some(Value::Glob(Glob::new(&f.string).into()))),
 
-        Node::Regex(r) => Ok(Some(Value::Regex(r.string.clone(), Regex::new(&r.string)?))),
+        Node::Regex(r) => Ok(Some(Value::Regex(std::sync::Arc::from((
+            r.string.clone(),
+            Regex::new(&r.string)?,
+        ))))),
 
         _ => Ok(None),
     }

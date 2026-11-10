@@ -308,9 +308,9 @@ mod tests {
 
     #[test]
     fn copy_all_with_no_extra_columns_passes_through() {
-        let args = vec![unnamed_arg(ArgumentValue::Value(Value::Glob(Glob::new(
-            "*",
-        ))))];
+        let args = vec![unnamed_arg(ArgumentValue::Value(Value::Glob(
+            Glob::new("*").into(),
+        )))];
         let output = select_dynamic_output(known_input(), &args).unwrap();
         assert_eq!(column_names(output), vec!["file", "size"]);
     }
@@ -355,7 +355,7 @@ mod tests {
     fn copy_with_a_named_closure_replaces_the_matching_column() {
         let cmd = MyCmdSignature::create_command();
         let args = vec![
-            unnamed_arg(ArgumentValue::Value(Value::Glob(Glob::new("*")))),
+            unnamed_arg(ArgumentValue::Value(Value::Glob(Glob::new("*").into()))),
             named_arg("size", ArgumentValue::Value(Value::Command(cmd))),
         ];
         match select_dynamic_output(known_input(), &args).unwrap() {
@@ -382,9 +382,9 @@ mod tests {
 
     #[test]
     fn unknown_input_type_is_unknown() {
-        let args = vec![unnamed_arg(ArgumentValue::Value(Value::Glob(Glob::new(
-            "*",
-        ))))];
+        let args = vec![unnamed_arg(ArgumentValue::Value(Value::Glob(
+            Glob::new("*").into(),
+        )))];
         match select_dynamic_output(PipeInputType::Unknown, &args).unwrap() {
             OutputType::Unknown => {}
             other => panic!("expected Unknown, got {:?}", other),

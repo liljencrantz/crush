@@ -45,7 +45,7 @@ pub trait This {
     fn r#struct(&mut self) -> CrushResult<Struct>;
     fn file(&mut self) -> CrushResult<PathBuf>;
     fn re(&mut self) -> CrushResult<(String, Regex)>;
-    fn glob(&mut self) -> CrushResult<Glob>;
+    fn glob(&mut self) -> CrushResult<std::sync::Arc<Glob>>;
     fn integer(&mut self) -> CrushResult<i128>;
     fn float(&mut self) -> CrushResult<f64>;
     fn r#type(&mut self) -> CrushResult<ValueType>;
@@ -95,7 +95,7 @@ impl This for Option<Value> {
         swap(self, &mut this);
 
         match this {
-            Some(Value::Regex(s, b)) => Ok((s, b)),
+            Some(Value::Regex(v)) => Ok((v.0.clone(), v.1.clone())),
             None => command_error("Expected `this` to be a `re`, but was not set."),
             Some(v) => command_error(format!(
                 "Expected `this` to be a `re`, but it was a `{}`.",
@@ -106,7 +106,7 @@ impl This for Option<Value> {
 
     this_method!(r#struct, Struct, Struct, "struct");
     this_method!(table, Table, Table, "table");
-    this_method!(glob, Glob, Glob, "glob");
+    this_method!(glob, std::sync::Arc<Glob>, Glob, "glob");
     this_method!(integer, i128, Integer, "integer");
     this_method!(float, f64, Float, "float");
     this_method!(r#type, ValueType, Type, "type");

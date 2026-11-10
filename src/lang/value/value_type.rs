@@ -167,8 +167,11 @@ impl ValueType {
                 Ok(n) => Ok(Value::Integer(n)),
                 Err(e) => error(e.to_string().as_str()),
             },
-            ValueType::Glob => Ok(Value::Glob(Glob::new(s))),
-            ValueType::Regex => Ok(Value::Regex(s.to_string(), Regex::new(s)?)),
+            ValueType::Glob => Ok(Value::Glob(Glob::new(s).into())),
+            ValueType::Regex => Ok(Value::Regex(std::sync::Arc::from((
+                s.to_string(),
+                Regex::new(s)?,
+            )))),
             ValueType::File => Ok(Value::from(s)),
             ValueType::Float => Ok(Value::Float(s.parse::<f64>()?)),
             ValueType::Bool => Ok(Value::Bool(s.parse::<bool>()?)),
