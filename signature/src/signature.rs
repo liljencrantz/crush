@@ -16,7 +16,7 @@ pub struct TypeData {
     pub mappings: TokenStream,
     pub unnamed_mutate: Option<TokenStream>,
     pub assign: TokenStream,
-    pub crush_internal_type: TokenStream,
+    pub crush_internal_type: types::ValueType,
     pub signature: String,
     pub allowed_values: Option<Vec<TokenTree>>,
     /// Overrides the `` `name` `` shown at the start of this field's bullet in the
@@ -105,7 +105,7 @@ impl Signature {
 
         Ok(TypeData {
             bullet_name: None,
-            crush_internal_type: simple_type.value_type(),
+            crush_internal_type: simple_type.value_type_real(),
             signature: if self.default.is_none() {
                 format!(
                     "{}={}",
@@ -184,10 +184,10 @@ impl Signature {
         Ok(TypeData {
             bullet_name: None,
             allowed_values: None,
-            crush_internal_type: quote! {crate::lang::value::ValueType::one_of(vec![
-                crate::lang::value::ValueType::Integer,
-                crate::lang::value::ValueType::Float,
-            ])},
+            crush_internal_type: types::ValueType::OneOf(std::borrow::Cow::Owned(vec![
+                types::ValueType::Integer,
+                types::ValueType::Float,
+            ])),
             signature: format!("{}=$(one_of $float $integer)", self.name_str()),
             initialize: quote! { let mut #name = None; },
             mappings: quote! {
@@ -253,11 +253,11 @@ impl Signature {
         Ok(TypeData {
             bullet_name: None,
             allowed_values: None,
-            crush_internal_type: quote! {crate::lang::value::ValueType::one_of(vec![
-                crate::lang::value::ValueType::String,
-                crate::lang::value::ValueType::File,
-                crate::lang::value::ValueType::Binary,
-            ])},
+            crush_internal_type: types::ValueType::OneOf(std::borrow::Cow::Owned(vec![
+                types::ValueType::String,
+                types::ValueType::File,
+                types::ValueType::Binary,
+            ])),
             signature: format!("{}=$(one_of $string $file $binary)", self.name_str()),
             initialize: quote! { let mut #name = None; },
             mappings: quote! {
@@ -364,11 +364,11 @@ impl Signature {
                 })
             },
             assign: quote! { #name, },
-            crush_internal_type: quote! {crate::lang::value::ValueType::one_of(vec![
-                crate::lang::value::ValueType::String,
-                crate::lang::value::ValueType::Glob,
-                crate::lang::value::ValueType::Regex,
-            ])},
+            crush_internal_type: types::ValueType::OneOf(std::borrow::Cow::Owned(vec![
+                types::ValueType::String,
+                types::ValueType::Glob,
+                types::ValueType::Regex,
+            ])),
         })
     }
 
@@ -410,7 +410,7 @@ impl Signature {
             }
             }),
             assign: quote! { #name, },
-            crush_internal_type: simple_type.value_type(),
+            crush_internal_type: simple_type.value_type_real(),
         })
     }
 
@@ -424,7 +424,7 @@ impl Signature {
         }
         let mutator = simple_type.mutator(&None);
         let value_type = simple_type.value();
-        let sub_type = simple_type.value_type();
+        let sub_type = simple_type.value_type_real();
 
         Ok(TypeData {
             bullet_name: Some(format!("<any>=${}", simple_type.description())),
@@ -449,7 +449,7 @@ impl Signature {
         let mutator = simple_type.mutator(&None);
         let dump_all = Ident::new(simple_type.dump_list(), self.span.clone());
         let value_type = simple_type.value();
-        let sub_type = simple_type.value_type();
+        let sub_type = simple_type.value_type_real();
         let name_literal = proc_macro2::Literal::string(&self.name_str());
         let type_name = simple_type.name();
 
@@ -466,9 +466,9 @@ impl Signature {
             // candidate that isn't itself a list. A *named* `Vec<T>` (`foo=[1, 2, 3]`)
             // takes the list as a single value, so `List(T)` is correct there.
             crush_internal_type: if self.is_unnamed_target {
-                quote! { #sub_type }
+                sub_type
             } else {
-                quote! {crate::lang::value::ValueType::List(Box::from(#sub_type))}
+                types::ValueType::List(Box::from(sub_type))
             },
             signature: format!(
                 "[{}={}...]",

@@ -13,6 +13,7 @@ use syn::{Attribute, Item};
 
 mod signature;
 mod simple_signature;
+mod value_type_tokens;
 
 macro_rules! fail {
     ($span:expr, $msg:literal) => {
@@ -516,52 +517,49 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                         .bullet_name
                         .clone()
                         .unwrap_or_else(|| unraw(name));
-                    let bullet_name_lit = Literal::string(&bullet_name);
-                    let description_lit = Literal::string(description);
-                    // Borrowed, not moved -- `type_data.crush_internal_type` is moved into
-                    // `crush_internal_type` further down, once this bullet is done with it.
-                    let internal_type_ref = &type_data.crush_internal_type;
 
                     // The type is only shown when there's no default -- a defaulted argument's
                     // bullet already communicates its shape via the default value itself (e.g.
-                    // `(default: 5)`), so adding the type too would be redundant.
-                    let type_and_default: TokenStream = match (&default_value, &type_data.allowed_values) {
-                        (Some(_), _) => {
-                            let markdown = Literal::string(&default_and_allowed_as_markdown(
-                                &default_value,
-                                &type_data.allowed_values,
-                            ));
-                            quote! { #markdown }
-                        }
+                    // `(default: 5)`), so adding the type too would be redundant. Every piece
+                    // here -- `crush_internal_type`'s real value, `simple_name()`/`Display` on
+                    // it, `token_trees_to_markdown` -- runs right now, during the macro's own
+                    // compilation, against the real `types::ValueType` the field actually has;
+                    // the whole bullet line below is therefore a single string known in full
+                    // at macro-expansion time, not assembled piecemeal at `create_command()`
+                    // runtime.
+                    let type_and_default: String = match (&default_value, &type_data.allowed_values) {
+                        (Some(_), _) => default_and_allowed_as_markdown(
+                            &default_value,
+                            &type_data.allowed_values,
+                        ),
                         (None, Some(a)) => {
-                            let allowed_markdown =
-                                Literal::string(&format!(", allowed: {}", token_trees_to_markdown(a)));
-                            // `simple_name()` is a `const fn` on `ValueType` covering every
-                            // non-parametrized variant (plain `string`, `integer`, ...) with a
-                            // fixed `&'static str` -- skipping `Display`/`.to_string()` (and the
-                            // allocation that implies) for the common case. Only a parametrized
-                            // type (`list`, `one_of`, ...) falls through to the dynamic path,
-                            // which still defers to the real `Display` impl so this can never
-                            // drift from it.
-                            quote! {
-                                match (#internal_type_ref).simple_name() {
-                                    Some(_name) => format!(" ({}{})", _name, #allowed_markdown),
-                                    None => format!(" ({}{})", (#internal_type_ref).to_string(), #allowed_markdown),
-                                }
-                            }
+                            let type_name = type_data
+                                .crush_internal_type
+                                .simple_name()
+                                .map(|s| s.to_string())
+                                .unwrap_or_else(|| type_data.crush_internal_type.to_string());
+                            format!(
+                                " ({}, allowed: {})",
+                                type_name,
+                                token_trees_to_markdown(a)
+                            )
                         }
                         (None, None) => {
-                            quote! {
-                                match (#internal_type_ref).simple_name() {
-                                    Some(_name) => format!(" ({})", _name),
-                                    None => format!(" ({})", (#internal_type_ref).to_string()),
-                                }
-                            }
+                            let type_name = type_data
+                                .crush_internal_type
+                                .simple_name()
+                                .map(|s| s.to_string())
+                                .unwrap_or_else(|| type_data.crush_internal_type.to_string());
+                            format!(" ({})", type_name)
                         }
                     };
 
+                    let bullet_lit = Literal::string(&format!(
+                        "* `{}`{} {}",
+                        bullet_name, type_and_default, description
+                    ));
                     section_stmts.extend(quote! {
-                        _sections.push(crate::lang::any_str::AnyStr::Owned(format!("* `{}`{} {}", #bullet_name_lit, #type_and_default, #description_lit)));
+                        _sections.push(crate::lang::any_str::AnyStr::Borrowed(#bullet_lit));
                     });
                 }
 
@@ -576,7 +574,8 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                 assignments.extend(type_data.assign);
                 had_unnamed_target |= is_unnamed_target;
                 had_named_target |= is_named_target;
-                let crush_internal_type = type_data.crush_internal_type;
+                let crush_internal_type =
+                    crate::value_type_tokens::value_type_to_tokens(&type_data.crush_internal_type);
 
                 let allowed_values = match &type_data.allowed_values {
                     None => quote! { None },

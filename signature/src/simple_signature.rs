@@ -118,45 +118,47 @@ impl SimpleSignature {
         }
     }
 
-    pub fn value_type(&self) -> TokenStream {
+    /// The real `types::ValueType` value this field type corresponds to -- the single
+    /// source of truth `value_type()` (the generated code's `Parameter.value_type`) and
+    /// the `#[signature(...)]` macro's own argument-bullet text (rendered once, at macro
+    /// expansion time, via this value's real `Display` impl) both derive from, so there's
+    /// no longer a hand-written string anywhere that could drift from the real type.
+    pub fn value_type_real(&self) -> types::ValueType {
+        use types::ValueType;
         match self {
-            SimpleSignature::String => quote! {crate::lang::value::ValueType::String},
-            SimpleSignature::Bool => quote! {crate::lang::value::ValueType::Bool},
-            SimpleSignature::I128 => quote! {crate::lang::value::ValueType::Integer},
-            SimpleSignature::Usize => quote! {crate::lang::value::ValueType::Integer},
-            SimpleSignature::U64 => quote! {crate::lang::value::ValueType::Integer},
-            SimpleSignature::I64 => quote! {crate::lang::value::ValueType::Integer},
-            SimpleSignature::U32 => quote! {crate::lang::value::ValueType::Integer},
-            SimpleSignature::I32 => quote! {crate::lang::value::ValueType::Integer},
-            SimpleSignature::ValueType => quote! {crate::lang::value::ValueType::Type},
-            SimpleSignature::F64 => quote! {crate::lang::value::ValueType::Float},
-            SimpleSignature::Char => quote! {crate::lang::value::ValueType::String},
-            SimpleSignature::Command => quote! {crate::lang::value::ValueType::Command},
-            SimpleSignature::Duration => quote! {crate::lang::value::ValueType::Duration},
-            SimpleSignature::Struct => quote! {crate::lang::value::ValueType::Struct},
-            SimpleSignature::Dict => quote! {crate::lang::value::ValueType::Struct},
-            SimpleSignature::Stream => quote! {crate::lang::value::ValueType::Any},
-            SimpleSignature::Value => quote! {crate::lang::value::ValueType::Any},
-            SimpleSignature::PathBuf => quote! {crate::lang::value::ValueType::File},
-            SimpleSignature::Scope => quote! {crate::lang::value::ValueType::Scope},
-            SimpleSignature::BinaryInput => quote! {crate::lang::value::ValueType::OneOf(
-                std::borrow::Cow::Borrowed(&[
-                    crate::lang::value::ValueType::File,
-                    crate::lang::value::ValueType::Glob,
-                    crate::lang::value::ValueType::Regex,
-                    crate::lang::value::ValueType::String,
-                    crate::lang::value::ValueType::Binary,
-                    crate::lang::value::ValueType::BinaryInputStream,
-                ])
-            )},
-            SimpleSignature::Files => quote! {crate::lang::value::ValueType::OneOf(
-                std::borrow::Cow::Borrowed(&[
-                    crate::lang::value::ValueType::String,
-                    crate::lang::value::ValueType::File,
-                    crate::lang::value::ValueType::Glob,
-                    crate::lang::value::ValueType::Regex,
-                ])
-            )},
+            SimpleSignature::String => ValueType::String,
+            SimpleSignature::Bool => ValueType::Bool,
+            SimpleSignature::I128 => ValueType::Integer,
+            SimpleSignature::Usize => ValueType::Integer,
+            SimpleSignature::U64 => ValueType::Integer,
+            SimpleSignature::I64 => ValueType::Integer,
+            SimpleSignature::U32 => ValueType::Integer,
+            SimpleSignature::I32 => ValueType::Integer,
+            SimpleSignature::ValueType => ValueType::Type,
+            SimpleSignature::F64 => ValueType::Float,
+            SimpleSignature::Char => ValueType::String,
+            SimpleSignature::Command => ValueType::Command,
+            SimpleSignature::Duration => ValueType::Duration,
+            SimpleSignature::Struct => ValueType::Struct,
+            SimpleSignature::Dict => ValueType::Struct,
+            SimpleSignature::Stream => ValueType::Any,
+            SimpleSignature::Value => ValueType::Any,
+            SimpleSignature::PathBuf => ValueType::File,
+            SimpleSignature::Scope => ValueType::Scope,
+            SimpleSignature::BinaryInput => ValueType::OneOf(std::borrow::Cow::Owned(vec![
+                ValueType::File,
+                ValueType::Glob,
+                ValueType::Regex,
+                ValueType::String,
+                ValueType::Binary,
+                ValueType::BinaryInputStream,
+            ])),
+            SimpleSignature::Files => ValueType::OneOf(std::borrow::Cow::Owned(vec![
+                ValueType::String,
+                ValueType::File,
+                ValueType::Glob,
+                ValueType::Regex,
+            ])),
         }
     }
 
