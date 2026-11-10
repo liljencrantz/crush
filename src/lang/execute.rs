@@ -28,7 +28,7 @@ pub fn file(
     let cmd = fs::read_to_string(filename)?;
     source(
         global_env,
-        &Source::new(SourceType::File(filename.to_path_buf()), Arc::from(cmd)),
+        &Source::new(SourceType::File(Arc::from(filename)), Arc::from(cmd)),
         LanguageMode::Command,
         output,
         global_state,

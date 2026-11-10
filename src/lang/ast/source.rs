@@ -11,7 +11,13 @@ use std::sync::Arc;
 #[derive(Clone, Debug)]
 pub enum SourceType {
     Input,
-    File(PathBuf),
+    // Arc<Path>, not PathBuf -- Source (and everything that embeds one: Job,
+    // CommandInvocation, ValueDefinition's Source-carrying variants, ...) derives
+    // Clone, and a plain PathBuf clone allocates a fresh heap copy of the path every
+    // time, on every one of those -- which is on the hot path of literally every job
+    // and command evaluation for any script run from a file (SourceType::Input only
+    // covers interactive one-liners). An Arc<Path> clone is just a refcount bump.
+    File(Arc<Path>),
 }
 
 /// A Source tracks the start and end of the definition of something in source code. It is used
@@ -86,7 +92,7 @@ impl Source {
     pub fn file(&self) -> Option<&Path> {
         match &self.source_type {
             SourceType::Input => None,
-            SourceType::File(file) => Some(file.as_path()),
+            SourceType::File(file) => Some(file),
         }
     }
 
@@ -213,9 +219,9 @@ impl Serializable<Source> for Source {
                 let source_type = match s.source_type.as_ref() {
                     None => SourceType::Input,
                     Some(source::SourceType::Input(_)) => SourceType::Input,
-                    Some(source::SourceType::File(idx)) => {
-                        SourceType::File(PathBuf::deserialize(*idx as usize, elements, state)?)
-                    }
+                    Some(source::SourceType::File(idx)) => SourceType::File(Arc::from(
+                        PathBuf::deserialize(*idx as usize, elements, state)?,
+                    )),
                 };
                 Ok(Source {
                     string: Arc::deserialize(s.string as usize, elements, state)?,
@@ -247,7 +253,9 @@ impl Serializable<Source> for Source {
 
         let source_type = Some(match &self.source_type {
             SourceType::Input => source::SourceType::Input(true),
-            SourceType::File(f) => source::SourceType::File(f.serialize(elements, state)? as u64),
+            SourceType::File(f) => {
+                source::SourceType::File(f.to_path_buf().serialize(elements, state)? as u64)
+            }
         });
 
         let idx = elements.len();

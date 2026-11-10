@@ -116,11 +116,14 @@ impl CommandInvocation {
         // Captured once, here, while `self` (the whole invocation -- command position
         // plus every argument, exactly as written) is still available: by the time
         // dispatch reaches `eval_command` below, only the already-*resolved* `Command`
-        // value is left, which can't reconstruct the original invocation text on its
-        // own (its own `Display` is just its bare name). Threaded down as plain data
-        // instead, for `JobHandle::set_command_info` (see `commands`, the builtin this
-        // exists for) to record once the command's own `CommandId` is minted.
-        let definition = self.to_string();
+        // value is left, which has no way back to the original invocation at all. A
+        // cheap `Source` clone (an `Arc<str>` refcount bump in the common case, see
+        // `Source`'s own fields), not `self.to_string()` -- rendering `self`'s `Display`
+        // (command plus every argument) would allocate a fresh `String` on *every*
+        // command dispatch, just for `JobHandle::set_command_info` (see `commands`, the
+        // builtin this exists for) to maybe never have it read. Threaded down as plain
+        // data instead, to record once the command's own `CommandId` is minted.
+        let definition = self.source.clone();
         if !self.command.can_block(&mut EvalContext::from(&context)) {
             eval_command_definition(&self.command, &self.arguments, context, &self.source, definition)
         } else {
@@ -152,7 +155,7 @@ pub fn eval_command_definition(
     arguments: &Vec<ArgumentDefinition>,
     context: JobContext,
     source: &Source,
-    definition: String,
+    definition: Source,
 ) -> CrushResult<Option<ThreadHandle>> {
     match command.eval(&mut EvalContext::from(&context)) {
         Ok((this, value)) => {
@@ -219,7 +222,7 @@ fn eval_type(
     local_arguments: Vec<ArgumentDefinition>,
     context: JobContext,
     source: &Source,
-    definition: String,
+    definition: Source,
 ) -> CrushResult<Option<ThreadHandle>> {
     match value_type.fields().get("__call__") {
         None => {
@@ -249,7 +252,7 @@ fn eval_struct(
     local_arguments: Vec<ArgumentDefinition>,
     context: JobContext,
     source: &Source,
-    definition: String,
+    definition: Source,
 ) -> CrushResult<Option<ThreadHandle>> {
     match struct_value.get("__call__") {
         Some(Value::Command(call)) => eval_command(
@@ -294,7 +297,7 @@ fn eval_command(
     local_arguments: Vec<ArgumentDefinition>,
     context: JobContext,
     source: &Source,
-    definition: String,
+    definition: Source,
 ) -> CrushResult<Option<ThreadHandle>> {
     if !command.might_block(&local_arguments, &mut EvalContext::from(&context))
         && !arg_can_block(&local_arguments, &mut EvalContext::from(&context))

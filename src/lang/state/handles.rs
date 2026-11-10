@@ -157,7 +157,7 @@ impl JobHandle {
     /// Records `command_id`'s static identity (its own invocation source text and
     /// kind) for the `commands` builtin -- see `JobControlData::commands`'s own doc
     /// comment for why this never needs to be removed again.
-    pub fn set_command_info(&self, command_id: CommandId, definition: String, kind: &'static str) {
+    pub fn set_command_info(&self, command_id: CommandId, definition: Source, kind: &'static str) {
         let mut live_job = self.live_job.lock().unwrap();
         live_job
             .commands
@@ -330,10 +330,12 @@ pub struct JobControlData {
 /// A command's static identity, for the `commands` builtin -- see `JobControlData::commands`.
 #[derive(Clone)]
 pub struct CommandInfo {
-    /// The command's own invocation, as source text (`CommandInvocation`'s `Display`) --
-    /// distinct from the owning job's `definition`, which is the whole job's text (every
-    /// pipeline stage, `" | "`-joined) rather than just this one command's.
-    pub definition: String,
+    /// The command's own invocation, as literal source text -- distinct from the owning
+    /// job's `definition`, which is the whole job's text (every pipeline stage, `" | "`-
+    /// joined) rather than just this one command's. `Source`, not `String` -- see
+    /// `JobControlData::definition`'s own doc comment for why (cheap to clone, rendered
+    /// to text only where `commands` actually reads it).
+    pub definition: Source,
     /// "builtin", "external", or "closure" -- see `CrushCommand::kind`.
     pub kind: &'static str,
 }
