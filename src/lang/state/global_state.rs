@@ -311,9 +311,8 @@ impl GlobalState {
         match last_input.recv() {
             Ok(Value::TableInputStream(stream)) => {
                 self.threads().try_join_job(job.id())?;
-                Ok(Value::TableInputStream(
-                    stream.with_producer_job(job.clone(), self.threads().clone(), handles),
-                ))
+                stream.with_producer_job(job.clone(), self.threads().clone(), handles);
+                Ok(Value::TableInputStream(stream))
             }
             Ok(Value::BinaryInputStream(mut reader)) => {
                 self.threads().try_join_job(job.id())?;

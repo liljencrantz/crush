@@ -21,6 +21,7 @@ use crate::lang::value::ValueType;
 use crate::state::global_state::FormatData;
 use crate::util::hex::to_hex;
 use chrono::Duration;
+use std::sync::Arc;
 use std::cmp::max;
 use std::io::{BufReader, Read};
 use std::thread;
@@ -333,7 +334,7 @@ impl PrettyPrinter {
         mut r: Vec<Value>,
         indent: usize,
         rows: &mut Vec<Table>,
-        outputs: &mut Vec<TableInputStream>,
+        outputs: &mut Vec<Arc<TableInputStream>>,
         binaries: &mut Vec<Box<dyn BinaryReader>>,
         columns: &[ColumnType],
         col_count: usize,

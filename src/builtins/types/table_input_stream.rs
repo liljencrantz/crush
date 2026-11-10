@@ -177,8 +177,8 @@ fn pipe(mut context: CommandContext) -> CrushResult<()> {
             let (output, input) = streams(subtype)?;
             context.output.send(Value::Struct(Struct::new(
                 vec![
-                    ("read", Value::TableInputStream(input)),
-                    ("output", Value::TableOutputStream(output)),
+                    ("read", input.into()),
+                    ("output", output.into()),
                     ("write", write_value().clone()),
                     ("close", close_value().clone()),
                 ],

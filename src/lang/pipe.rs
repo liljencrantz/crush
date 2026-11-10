@@ -46,7 +46,7 @@ impl ValueSender {
 
     pub fn initialize(&self, signature: &[ColumnType]) -> CrushResult<TableOutputStream> {
         let (output, input) = streams(signature.to_vec())?;
-        self.send(Value::TableInputStream(input))?;
+        self.send(input.into())?;
         Ok(output)
     }
 
@@ -299,9 +299,8 @@ impl TableInputStream {
     /// this job's own still-outstanding `ThreadHandle`s (see `Job::eval`'s doc comment)
     /// -- held here, protecting them from `ThreadStore::reap`'s unscoped sweep, for as
     /// long as this stream itself lives.
-    pub fn with_producer_job(self, job: JobHandle, threads: ThreadStore, handles: Vec<ThreadHandle>) -> Self {
+    pub fn with_producer_job(&self, job: JobHandle, threads: ThreadStore, handles: Vec<ThreadHandle>) {
         *self.producer.lock().unwrap() = Some((job, threads, handles));
-        self
     }
 
     /// A disconnected channel looks identical whether the producer finished cleanly or
@@ -608,6 +607,41 @@ impl TableStreamReader for TableInputStream {
 
     fn types(&self) -> &[ColumnType] {
         self.types()
+    }
+}
+
+// `Value::TableInputStream` holds an `Arc<TableInputStream>` (see that type's own
+// doc comment on why the whole stream, not just one field, is shared), so a stream
+// read directly off a `Value` needs this impl -- trait-object coercion doesn't
+// auto-deref through `Arc` the way a plain method call does. All of
+// `TableInputStream`'s own read methods only need `&self` (the underlying crossbeam
+// `Receiver` is itself safely shareable), so this never needs mutable access to the
+// `Arc`'s contents, only to the `Arc` handle a caller holds.
+impl TableStreamReader for Arc<TableInputStream> {
+    fn read(&mut self) -> Result<Row, CrushError> {
+        self.recv()
+    }
+
+    fn read_timeout(&mut self, timeout: Duration) -> CrushResult<Row> {
+        self.recv_timeout(timeout)
+    }
+
+    fn types(&self) -> &[ColumnType] {
+        // Not `self.types()` -- that resolves to *this* impl's own method (infinite
+        // recursion), since it's a closer match than TableInputStream's inherent one.
+        TableInputStream::types(self)
+    }
+}
+
+impl Into<Value> for TableInputStream {
+    fn into(self) -> Value {
+        Value::TableInputStream(Arc::new(self))
+    }
+}
+
+impl Into<Value> for TableOutputStream {
+    fn into(self) -> Value {
+        Value::TableOutputStream(Arc::new(self))
     }
 }
 

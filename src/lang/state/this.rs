@@ -52,8 +52,8 @@ pub trait This {
     fn duration(&mut self) -> CrushResult<Duration>;
     fn time(&mut self) -> CrushResult<DateTime<Local>>;
     fn table(&mut self) -> CrushResult<Table>;
-    fn table_input_stream(&mut self) -> CrushResult<TableInputStream>;
-    fn table_output_stream(&mut self) -> CrushResult<TableOutputStream>;
+    fn table_input_stream(&mut self) -> CrushResult<std::sync::Arc<TableInputStream>>;
+    fn table_output_stream(&mut self) -> CrushResult<std::sync::Arc<TableOutputStream>>;
     fn binary(&mut self) -> CrushResult<Vec<u8>>;
     fn scope(&mut self) -> CrushResult<Scope>;
 }
@@ -115,13 +115,13 @@ impl This for Option<Value> {
     this_method!(scope, Scope, Scope, "scope");
     this_method!(
         table_input_stream,
-        TableInputStream,
+        std::sync::Arc<TableInputStream>,
         TableInputStream,
         "table_input_stream"
     );
     this_method!(
         table_output_stream,
-        TableOutputStream,
+        std::sync::Arc<TableOutputStream>,
         TableOutputStream,
         "table_output_stream"
     );

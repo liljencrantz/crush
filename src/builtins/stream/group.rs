@@ -112,7 +112,7 @@ fn aggregate(
             1 => {
                 let (input_sender, input_receiver) = pipe();
                 let (output_sender, output_receiver) = pipe();
-                input_sender.send(Value::TableInputStream(rows))?;
+                input_sender.send(rows.into())?;
                 drop(input_sender);
                 commands[0].eval(
                     CommandContext::new(
