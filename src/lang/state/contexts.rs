@@ -150,8 +150,8 @@ impl JobContext {
         }
     }
 
-    pub fn set_name(&self, name: impl Into<String>) {
-        self.handle.set_name(name);
+    pub fn set_name(&self, source: Source) {
+        self.handle.set_name(source);
     }
 
     pub fn with_io(&self, input: ValueReceiver, output: ValueSender) -> JobContext {

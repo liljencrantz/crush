@@ -40,7 +40,7 @@ $n = $(pty_run $t $n "{cmd sleep 7413} &")
 $pid := $(pty_child_pid $t ^(.*sleep))
 $host.signal $pid signal=SIGKILL
 
-$n = $(pty_run $t $n "$status := ($(jobs | where {$definition.starts_with \"\\$cmd \\\"sleep\\\" 7413\"} | select status))[0].status")
+$n = $(pty_run $t $n "$status := ($(jobs | where {$definition.starts_with \"cmd sleep 7413\"} | select status))[0].status")
 $t.write "echo $(\"NESTED_CHECK_{}\".format $status)\n"
 $t.wait_for "NESTED_CHECK_Terminated"
 

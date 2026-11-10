@@ -37,7 +37,7 @@ $snapshot := $($($list.of $(jobs | materialize))[0])
 # empty/none) -- matched by definition prefix, the same technique used elsewhere in this
 # suite, since `like`/`=~` only do exact equality against a string pattern despite the
 # name.
-$snapshot_rows := $($snapshot | where {$definition.starts_with "\$jobs "} | materialize)
+$snapshot_rows := $($snapshot | where {$definition.starts_with "jobs "} | materialize)
 $snapshot_row_count := $($snapshot_rows | count)
 assert ($snapshot_row_count == 1) "the jobs substitution itself should be visible in its own snapshot"
 $snapshot_parent_id := $($($snapshot_rows | select parent | $list.collect)[0])

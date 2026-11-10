@@ -1,3 +1,4 @@
+use crate::lang::ast::source::{Source, SourceType};
 use crate::lang::errors::CrushResult;
 use crate::lang::job_control::{JobController, StreamControlMessage};
 use crate::lang::state::id::CommandId;
@@ -18,7 +19,7 @@ impl JobHandle {
         JobHandle {
             id,
             live_job: Arc::from(Mutex::from(JobControlData {
-                definition: String::new(),
+                definition: Source::new(SourceType::Input, Arc::from("")),
                 senders: HashMap::new(),
                 next_command_id: CommandId::first(),
                 status: JobStatus::Running,
@@ -32,9 +33,17 @@ impl JobHandle {
         JobHandle { id, live_job }
     }
 
-    pub fn set_name(&self, name: impl Into<String>) {
+    /// Takes the job's own `Source` (its invocation, as literally written) directly,
+    /// rather than a `String` rendered from it -- `Source::clone()` is a cheap
+    /// `Arc<str>` refcount bump in the common case (see `Source`'s own fields), so this
+    /// costs nothing until something actually displays the name (`jobs`/
+    /// `crush.threads`), unlike the old `self.to_string()` this replaced, which
+    /// re-rendered the job's whole command pipeline through `Display` -- a
+    /// re-synthesized approximation of the source, not the source itself -- on every
+    /// single evaluation.
+    pub fn set_name(&self, source: Source) {
         let mut live_job = self.live_job.lock().unwrap();
-        live_job.definition = name.into();
+        live_job.definition = source;
     }
 
     pub fn command_handle(&self, id: CommandId) -> CommandHandle {
@@ -134,7 +143,7 @@ impl JobHandle {
 
     pub fn definition(&self) -> String {
         let live_job = self.live_job.lock().unwrap();
-        live_job.definition.clone()
+        live_job.definition.string()
     }
 
     /// This job's current status (Running/Paused/Terminated) -- see `commands`'s own
@@ -276,7 +285,12 @@ pub struct JobInfo {
 
 pub struct JobControlData {
     /// The job's definition, i.e. the invocation that started it, as source text.
-    pub definition: String,
+    /// `Source`, not a rendered `String` -- cloning it is cheap in the common case (an
+    /// `Arc<str>` refcount bump, see `Source`'s own fields), so `set_name` can store
+    /// this on every job evaluation without the allocation that rendering a `String`
+    /// from it up front would cost; the real text is only built, via `.string()`, when
+    /// something actually displays it (`jobs`/`crush.threads`).
+    pub definition: Source,
     status: JobStatus,
     /// True once `terminate` (not `mark_terminated`) has been called on this job --
     /// i.e. an *explicit* termination was actually requested, as opposed to `status`

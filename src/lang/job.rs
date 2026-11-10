@@ -71,7 +71,7 @@ impl Job {
     /// real error as a plain disconnection instead (see `ThreadHandle`'s own doc
     /// comment).
     pub fn eval(&self, context: JobContext) -> CrushResult<Vec<ThreadHandle>> {
-        context.set_name(self.to_string());
+        context.set_name(self.source.clone());
         if self.is_background {
             // Before *any* stage dispatches -- a closure in an earlier pipeline stage
             // creates nested jobs too, and they inherit this at creation time (see
