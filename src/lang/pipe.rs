@@ -149,7 +149,7 @@ pub fn empty_channel() -> ValueReceiver {
 pub struct TableOutputStream {
     sender: Sender<Row>,
     control: Option<Receiver<StreamControlMessage>>,
-    types: Vec<ColumnType>,
+    types: Arc<[ColumnType]>,
 }
 
 impl TableOutputStream {
@@ -253,7 +253,7 @@ impl TableOutputStream {
 #[derive(Clone)]
 pub struct TableInputStream {
     receiver: Receiver<Row>,
-    types: Vec<ColumnType>,
+    types: Arc<[ColumnType]>,
     /// The job (if any) still responsible for producing this stream's rows, tagged by
     /// `GlobalState::recv_job_result` when it hands back a `Value::TableInputStream`
     /// without waiting for that job to fully finish first. Checked once the stream is
@@ -538,15 +538,16 @@ pub fn streams(signature: Vec<ColumnType>) -> CrushResult<(TableOutputStream, Ta
             },
         }
     }
+    let types: Arc<[ColumnType]> = Arc::from(signature);
     Ok((
         TableOutputStream {
             sender: output,
-            types: signature.clone(),
+            types: types.clone(),
             control: None,
         },
         TableInputStream {
             receiver: input,
-            types: signature,
+            types,
             producer: Arc::new(Mutex::new(None)),
         },
     ))
@@ -554,15 +555,16 @@ pub fn streams(signature: Vec<ColumnType>) -> CrushResult<(TableOutputStream, Ta
 
 pub fn unlimited_streams(signature: Vec<ColumnType>) -> (TableOutputStream, TableInputStream) {
     let (output, input) = unbounded();
+    let types: Arc<[ColumnType]> = Arc::from(signature);
     (
         TableOutputStream {
             sender: output,
-            types: signature.clone(),
+            types: types.clone(),
             control: None,
         },
         TableInputStream {
             receiver: input,
-            types: signature,
+            types,
             producer: Arc::new(Mutex::new(None)),
         },
     )
