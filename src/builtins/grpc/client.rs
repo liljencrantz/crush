@@ -591,7 +591,7 @@ impl GrpcClient {
                         let vv = Self::convert_protobuf_value_to_crush_value(&value_field, v)?;
                         dict.insert(kv, vv)?;
                     }
-                    Ok(Value::Dict(dict))
+                    Ok(Value::Dict(std::sync::Arc::new(dict)))
                 } else {
                     command_error("Type mismatch")
                 }

@@ -6,13 +6,14 @@ use super::{DeserializationState, Serializable, SerializationState};
 use crate::lang::data::dict::Dict;
 use crate::util::identity_arc::Identity;
 use std::collections::hash_map::Entry;
+use std::sync::Arc;
 
-impl Serializable<Dict> for Dict {
+impl Serializable<Arc<Dict>> for Arc<Dict> {
     fn deserialize(
         id: usize,
         elements: &[Element],
         state: &mut DeserializationState,
-    ) -> CrushResult<Dict> {
+    ) -> CrushResult<Arc<Dict>> {
         match state.dicts.entry(id) {
             Entry::Occupied(o) => Ok(o.get().clone()),
             Entry::Vacant(_) => {
@@ -20,7 +21,7 @@ impl Serializable<Dict> for Dict {
                     let key_type = ValueType::deserialize(d.key_type as usize, elements, state)?;
                     let value_type =
                         ValueType::deserialize(d.value_type as usize, elements, state)?;
-                    let dict = Dict::new(key_type, value_type)?;
+                    let dict = Arc::new(Dict::new(key_type, value_type)?);
                     state.dicts.insert(id, dict.clone());
 
                     for pair in d.elements[..].chunks(2) {

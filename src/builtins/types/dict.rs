@@ -440,7 +440,7 @@ fn join(mut context: CommandContext) -> CrushResult<()> {
     let mut dicts = cfg.dicts;
 
     if let Some(Value::Dict(this)) = context.this {
-        dicts.insert(0, this);
+        dicts.insert(0, this.copy());
     }
     let mut key_types = HashSet::new();
     let mut value_types = HashSet::new();

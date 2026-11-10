@@ -36,7 +36,7 @@ pub struct DeserializationState {
     pub values: HashMap<usize, Value>,
     pub lists: HashMap<usize, List>,
     pub types: HashMap<usize, ValueType>,
-    pub dicts: HashMap<usize, Dict>,
+    pub dicts: HashMap<usize, Arc<Dict>>,
     pub structs: HashMap<usize, Struct>,
     pub scopes: HashMap<usize, Scope>,
 }

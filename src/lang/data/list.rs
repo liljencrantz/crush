@@ -255,7 +255,7 @@ impl List {
         let cells = self.cells.lock().unwrap();
         for el in cells.iter() {
             match el {
-                Value::Dict(s) => destination.push(s.clone()),
+                Value::Dict(s) => destination.push(s.copy()),
                 _ => return error("Wrong element type"),
             }
         }

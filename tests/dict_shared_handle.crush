@@ -1,0 +1,10 @@
+# A plain assignment of a dict value creates another alias to the SAME underlying
+# dict, not an independent copy -- mutating through one variable must be visible
+# through the other. This guards the Value::Dict Arc-wrapping refactor (sharing now
+# lives at Value::Dict(Arc<Dict>), not inside Dict's own entries field).
+$d1 := $($(dict $string $integer).new)
+$d1["a"] = 1
+$d2 := $d1
+$d2["b"] = 2
+assert ($($d1.len) == 2) "mutating through one alias of a dict should be visible through another"
+assert ($d1["b"] == 2) "mutating through one alias of a dict should be visible through another"

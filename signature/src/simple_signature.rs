@@ -228,6 +228,10 @@ impl SimpleSignature {
                 SimpleSignature::Files => {
                     quote! { crate::lang::errors::with_source(crate::lang::signature::files::Files::try_from(_value), &_source)? }
                 }
+                // Value::Dict wraps an Arc<Dict> (a shared, mutable handle) -- a
+                // command argument gets its own independent snapshot instead, since
+                // nothing here should let a command silently alias the caller's dict.
+                SimpleSignature::Dict => quote! { (*_value).copy() },
                 _ => quote! {_value},
             },
             Some(allowed) => match self {

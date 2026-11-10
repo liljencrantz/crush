@@ -121,7 +121,9 @@ impl Serializable<Value> for Value {
                     element::Element::UserScope(_) | element::Element::InternalScope(_) => {
                         Ok(Value::Scope(Scope::deserialize(id, elements, state)?))
                     }
-                    element::Element::Dict(_) => Ok(Dict::deserialize(id, elements, state)?.into()),
+                    element::Element::Dict(_) => {
+                        Ok(std::sync::Arc::<Dict>::deserialize(id, elements, state)?.into())
+                    }
 
                     element::Element::TrackedString(_)
                     | element::Element::Strings(_)

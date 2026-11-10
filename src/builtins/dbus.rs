@@ -887,7 +887,7 @@ fn decode(iter: &mut dbus::arg::Iter) -> CrushResult<Value> {
                 for (key, value) in entries {
                     dict.insert(key, value)?;
                 }
-                Value::Dict(dict)
+                Value::Dict(std::sync::Arc::new(dict))
             } else {
                 let values = collect_values(&mut sub)?;
                 let types = values.iter().map(|v| v.value_type()).collect();

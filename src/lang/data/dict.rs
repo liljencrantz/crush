@@ -11,16 +11,15 @@ use std::collections::HashSet;
 use std::fmt::{Display, Formatter};
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone)]
 pub struct Dict {
     key_type: ValueType,
     value_type: ValueType,
-    entries: Arc<Mutex<OrderedMap<Value, Value>>>,
+    entries: Mutex<OrderedMap<Value, Value>>,
 }
 
 impl Identity for Dict {
     fn id(&self) -> u64 {
-        self.entries.id()
+        self as *const Dict as u64
     }
 }
 
@@ -32,7 +31,7 @@ impl Dict {
             Ok(Dict {
                 key_type,
                 value_type,
-                entries: Arc::new(Mutex::new(OrderedMap::new())),
+                entries: Mutex::new(OrderedMap::new()),
             })
         }
     }
@@ -48,7 +47,7 @@ impl Dict {
             Ok(Dict {
                 key_type,
                 value_type,
-                entries: Arc::new(Mutex::new(entries)),
+                entries: Mutex::new(entries),
             })
         }
     }
@@ -68,7 +67,7 @@ impl Dict {
         Dict {
             key_type: self.key_type.clone(),
             value_type: self.value_type.clone(),
-            entries: Arc::new(Mutex::new(entries.clone())),
+            entries: Mutex::new(entries.clone()),
         }
     }
 
@@ -129,7 +128,7 @@ impl Dict {
             .collect()
     }
 
-    pub fn materialize(self) -> CrushResult<Dict> {
+    pub fn materialize(&self) -> CrushResult<Dict> {
         let entries = self.entries.lock().unwrap();
         let mut map = OrderedMap::with_capacity(entries.len());
         for (k, v) in entries.iter() {
@@ -138,7 +137,7 @@ impl Dict {
         Ok(Dict {
             key_type: self.key_type.materialize()?,
             value_type: self.value_type.materialize()?,
-            entries: Arc::new(Mutex::new(map)),
+            entries: Mutex::new(map),
         })
     }
 }
@@ -217,7 +216,7 @@ pub struct DictReader {
 }
 
 impl DictReader {
-    pub fn new(dict: Dict) -> DictReader {
+    pub fn new(dict: Arc<Dict>) -> DictReader {
         DictReader {
             types: vec![
                 ColumnType::new("key", dict.key_type.clone(), "the entry's key."),
@@ -251,6 +250,12 @@ impl TableStreamReader for DictReader {
 }
 
 impl Into<Value> for Dict {
+    fn into(self) -> Value {
+        Value::Dict(Arc::new(self))
+    }
+}
+
+impl Into<Value> for Arc<Dict> {
     fn into(self) -> Value {
         Value::Dict(self)
     }
