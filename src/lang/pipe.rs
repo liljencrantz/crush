@@ -15,6 +15,7 @@ use crate::lang::pipe::SenderType::{BlackHole, LastElement, Pipeline, Printer};
 use crate::lang::state::handles::JobHandle;
 use crate::lang::threads::{ThreadHandle, ThreadStore};
 use crate::lang::value::Value;
+use crate::lang::value::value_type::ValueTypeExt;
 use chrono::Duration;
 use crossbeam::channel::{Receiver, Select, Sender, bounded, unbounded};
 use crossbeam::select;

@@ -15,6 +15,7 @@ use crate::lang::signature::binary_input::BinaryInput;
 use crate::lang::signature::binary_input::ToReader;
 use crate::lang::state::scope::ScopeLoader;
 use crate::lang::value::ValueType;
+use crate::lang::value::value_type::ValueTypeExt;
 use signature::signature;
 
 /// The names of `From`'s own fields other than `columns` -- every other named argument is

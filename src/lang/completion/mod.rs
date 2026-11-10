@@ -12,6 +12,7 @@ use crate::lang::parser::Parser;
   Main entry point for tab completion code
 */
 use crate::lang::state::scope::Scope;
+use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::value::{Value, ValueType};
 use crate::util::directory_lister::DirectoryLister;
 use crate::util::escape::escape_without_quotes;

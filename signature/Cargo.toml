@@ -11,3 +11,4 @@ proc-macro = true
 syn = { version = "1.0.98", features = [ "full"] }
 quote = "1.0.3"
 proc-macro2 = "1.0.10"
+types = { path = "../types" }

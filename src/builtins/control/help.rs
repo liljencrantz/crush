@@ -3,6 +3,7 @@ use crate::lang::command::OutputType::Known;
 use crate::lang::help::Help;
 use crate::lang::value::Value;
 use crate::lang::value::ValueType;
+use crate::lang::value::value_type::ValueTypeExt;
 use crate::state::contexts::CommandContext;
 use crate::util::highlight::highlight_colors;
 use signature::signature;

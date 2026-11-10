@@ -21,6 +21,7 @@ members = [
     "signature",
     "test_finder",
     "ordered_map",
+    "types",
     "grpc-service",
     "ssh-service",
     "dns-service",
@@ -34,6 +35,9 @@ path = "signature"
 
 [dependencies.ordered_map]
 path = "ordered_map"
+
+[dependencies.types]
+path = "types"
 
 [dependencies]
 parking_lot = "0.12.5"

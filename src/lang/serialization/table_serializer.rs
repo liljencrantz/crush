@@ -1,33 +1,30 @@
 use crate::data::table::ColumnFormat;
 use crate::lang::data::table::{ColumnType, Row};
-use crate::lang::errors::{CrushError, CrushResult, error};
+use crate::lang::errors::{CrushResult, error};
 use crate::lang::serialization::model;
 use crate::lang::serialization::model::{Element, element};
 use crate::lang::serialization::{DeserializationState, Serializable, SerializationState};
 use crate::lang::value::{Value, ValueType};
 
-impl TryFrom<i32> for ColumnFormat {
-    type Error = CrushError;
-
-    fn try_from(value: i32) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(ColumnFormat::None),
-            1 => Ok(ColumnFormat::Percentage),
-            2 => Ok(ColumnFormat::Temperature),
-            3 => Ok(ColumnFormat::ByteUnit),
-            _ => error("Unknown column format"),
-        }
+// Plain functions, not `TryFrom`/`Into` impls -- `ColumnFormat` now lives in the standalone
+// `types` crate (see that crate's docs), and implementing a foreign trait for a foreign
+// type is blocked by the orphan rule.
+fn column_format_from_i32(value: i32) -> CrushResult<ColumnFormat> {
+    match value {
+        0 => Ok(ColumnFormat::None),
+        1 => Ok(ColumnFormat::Percentage),
+        2 => Ok(ColumnFormat::Temperature),
+        3 => Ok(ColumnFormat::ByteUnit),
+        _ => error("Unknown column format"),
     }
 }
 
-impl Into<i32> for ColumnFormat {
-    fn into(self) -> i32 {
-        match self {
-            ColumnFormat::None => 0,
-            ColumnFormat::Percentage => 1,
-            ColumnFormat::Temperature => 2,
-            ColumnFormat::ByteUnit => 3,
-        }
+fn column_format_to_i32(format: ColumnFormat) -> i32 {
+    match format {
+        ColumnFormat::None => 0,
+        ColumnFormat::Percentage => 1,
+        ColumnFormat::Temperature => 2,
+        ColumnFormat::ByteUnit => 3,
     }
 }
 
@@ -42,7 +39,7 @@ impl Serializable<ColumnType> for ColumnType {
             // text is always empty -- there's nothing to recover it from.
             Ok(ColumnType::new_with_format_from_string(
                 String::deserialize(t.name as usize, elements, state)?,
-                ColumnFormat::try_from(t.format)?,
+                column_format_from_i32(t.format)?,
                 ValueType::deserialize(t.r#type as usize, elements, state)?,
                 String::new(),
             ))
@@ -61,7 +58,7 @@ impl Serializable<ColumnType> for ColumnType {
         let mut stype = model::ColumnType::default();
         stype.name = self.name().to_string().serialize(elements, state)? as u64;
         stype.r#type = self.cell_type.serialize(elements, state)? as u64;
-        stype.format = self.format.into();
+        stype.format = column_format_to_i32(self.format);
         elements[idx].element = Some(element::Element::ColumnType(stype));
         Ok(idx)
     }

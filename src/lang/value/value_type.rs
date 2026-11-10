@@ -1,85 +1,59 @@
 use crate::builtins::types;
-use crate::lang::any_sequence::AnySequence;
-use crate::lang::command::OutputType::Known;
 /// All the different types a value can have.
-use crate::lang::command::{Command, OutputType};
+///
+/// The type itself, along with its self-contained methods and `Display` impl, now lives in
+/// the standalone `types` crate (see that crate's docs for why) and is re-exported here under
+/// its traditional path. Everything below is the part that couldn't move with it: methods
+/// that need `crush`-only machinery (`Command`, `Value`, `CrushResult`, the builtin type
+/// registry) live on the `ValueTypeExt` extension trait instead of as inherent methods,
+/// since only the crate that defines a type may add inherent impls for it.
+use crate::lang::command::Command;
+use crate::lang::data::table::ColumnTypeExt;
 use crate::lang::errors::{CrushResult, command_error, error};
 use crate::lang::help::Help;
 use crate::lang::{data::table::ColumnType, value::Value};
 use crate::util::glob::Glob;
+use const_format::formatcp;
 use itertools::Itertools;
 use ordered_map::OrderedMap;
 use regex::Regex;
-use std::fmt::{Display, Formatter};
 use std::sync::{Arc, OnceLock};
-use const_format::formatcp;
-
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
-pub enum ValueType {
-    String,
-    Integer,
-    Time,
-    Duration,
-    Glob,
-    Regex,
-    Command,
-    File,
-    TableInputStream(Vec<ColumnType>),
-    TableOutputStream(Vec<ColumnType>),
-    Table(Vec<ColumnType>),
-    Struct,
-    List(Box<ValueType>),
-    Dict(Box<ValueType>, Box<ValueType>),
-    Scope,
-    Bool,
-    Float,
-    Empty,
-    Any,
-    BinaryInputStream,
-    Binary,
-    Type,
-    OneOf(AnySequence<ValueType>),
-}
+// `::types` (leading `::`), not `types` -- this file's `use crate::builtins::types;` above
+// (needed by `fields()` below) shadows the bare name `types` with that local module, so an
+// unqualified `types::ValueType` would try to resolve inside `crate::builtins::types`
+// instead of the external `types` crate this type now actually lives in.
+pub use ::types::ValueType;
 
 pub fn empty_methods() -> &'static OrderedMap<String, Command> {
     static CELL: OnceLock<OrderedMap<String, Command>> = OnceLock::new();
     CELL.get_or_init(|| OrderedMap::new())
 }
 
-impl Into<Value> for ValueType {
-    fn into(self) -> Value {
-        Value::Type(Arc::new(self))
+impl From<ValueType> for Value {
+    fn from(value: ValueType) -> Value {
+        Value::Type(Arc::new(value))
     }
 }
 
-impl Into<Value> for Arc<ValueType> {
-    fn into(self) -> Value {
-        Value::Type(self)
+impl From<Arc<ValueType>> for Value {
+    fn from(value: Arc<ValueType>) -> Value {
+        Value::Type(value)
     }
 }
 
-impl ValueType {
-    pub fn table_input_stream(columns: &[ColumnType]) -> ValueType {
-        ValueType::TableInputStream(columns.to_vec())
-    }
+/// `ValueType` methods that need `crush`-only machinery (`Command`, `Value`, `CrushResult`,
+/// the builtin type registry) and so can't live in the standalone `types` crate alongside
+/// the type itself -- see that crate's docs. Call sites use these exactly like inherent
+/// methods (`some_value_type.fields()`); this trait only needs to be in scope.
+pub trait ValueTypeExt {
+    fn fields(&self) -> &OrderedMap<String, Command>;
+    fn is(&self, value: &Value) -> bool;
+    fn materialize(&self) -> CrushResult<ValueType>;
+    fn parse(&self, s: &str) -> CrushResult<Value>;
+}
 
-    pub fn output_type(&self) -> OutputType {
-        Known(self.clone())
-    }
-
-    pub fn one_of(options: Vec<ValueType>) -> ValueType {
-        let mut res = Vec::new();
-        for vt in options {
-            match vt {
-                ValueType::Any => return ValueType::Any,
-                ValueType::OneOf(vt) => res.extend(vt.iter().cloned()),
-                _ => res.push(vt),
-            }
-        }
-        ValueType::OneOf(std::borrow::Cow::Owned(res))
-    }
-
-    pub fn fields(&self) -> &OrderedMap<String, Command> {
+impl ValueTypeExt for ValueType {
+    fn fields(&self) -> &OrderedMap<String, Command> {
         match self {
             ValueType::List(_) => &types::list::methods(),
             ValueType::Dict(_, _) => &types::dict::methods(),
@@ -103,19 +77,11 @@ impl ValueType {
         }
     }
 
-    pub fn is(&self, value: &Value) -> bool {
+    fn is(&self, value: &Value) -> bool {
         self.is_compatible_with(&value.value_type())
     }
 
-    pub fn is_compatible_with(&self, pattern: &ValueType) -> bool {
-        match self {
-            ValueType::Any => true,
-            ValueType::OneOf(types) => types.iter().any(|t| t.is_compatible_with(pattern)),
-            _ => self == pattern,
-        }
-    }
-
-    pub fn materialize(&self) -> CrushResult<ValueType> {
+    fn materialize(&self) -> CrushResult<ValueType> {
         Ok(match self {
             ValueType::String
             | ValueType::Integer
@@ -153,26 +119,7 @@ impl ValueType {
         })
     }
 
-    pub fn is_hashable(&self) -> bool {
-        match self {
-            ValueType::Scope
-            | ValueType::List(_)
-            | ValueType::Dict(_, _)
-            | ValueType::Command
-            | ValueType::BinaryInputStream
-            | ValueType::TableInputStream(_)
-            | ValueType::Struct
-            | ValueType::Table(_) => false,
-            ValueType::OneOf(types) => types.iter().all(|t| t.is_hashable()),
-            _ => true,
-        }
-    }
-
-    pub fn is_comparable(&self) -> bool {
-        self.is_hashable()
-    }
-
-    pub fn parse(&self, s: &str) -> CrushResult<Value> {
+    fn parse(&self, s: &str) -> CrushResult<Value> {
         match self {
             ValueType::String => Ok(Value::from(s)),
             ValueType::Integer => match s.parse::<i128>() {
@@ -189,68 +136,6 @@ impl ValueType {
             ValueType::Bool => Ok(Value::Bool(s.parse::<bool>()?)),
             _ => error(format!("Can't parse string into value of type `{}`", self)),
         }
-    }
-
-    pub fn is_parametrized(&self) -> bool {
-        match self {
-            ValueType::List(_)
-            | ValueType::Dict(_, _)
-            | ValueType::TableOutputStream(_)
-            | ValueType::TableInputStream(_)
-            | ValueType::Table(_)
-            | ValueType::OneOf(_) => true,
-            _ => false,
-        }
-    }
-
-    /// The rendered name of every variant that isn't parametrized (see `is_parametrized`)
-    /// -- these always render as one fixed word, with no recursion into nested types, so
-    /// unlike the composite variants (`List`, `Dict`, `Table*`, `OneOf`) the name can be
-    /// returned as a `&'static str` with no formatting or allocation at all. `Display`
-    /// below delegates to this for exactly these variants, so this is the single place
-    /// that maps a simple variant to its name -- callers needing a type's name without
-    /// going through `Display`/`ToString` (e.g. the `#[signature(...)]` macro's generated
-    /// argument-bullet text) can call this directly and only pay for `Display`'s recursive
-    /// formatting when a variant genuinely needs it.
-    pub const fn simple_name(&self) -> Option<&'static str> {
-        match self {
-            ValueType::String => Some("string"),
-            ValueType::Integer => Some("integer"),
-            ValueType::Time => Some("time"),
-            ValueType::Duration => Some("duration"),
-            ValueType::Glob => Some("glob"),
-            ValueType::Regex => Some("re"),
-            ValueType::Command => Some("command"),
-            ValueType::File => Some("file"),
-            ValueType::Struct => Some("struct"),
-            ValueType::Scope => Some("scope"),
-            ValueType::Bool => Some("bool"),
-            ValueType::Float => Some("float"),
-            ValueType::Empty => Some("empty"),
-            ValueType::Any => Some("any"),
-            ValueType::BinaryInputStream => Some("binary_stream"),
-            ValueType::Binary => Some("binary"),
-            ValueType::Type => Some("type"),
-            ValueType::TableInputStream(_)
-            | ValueType::TableOutputStream(_)
-            | ValueType::Table(_)
-            | ValueType::List(_)
-            | ValueType::Dict(_, _)
-            | ValueType::OneOf(_) => None,
-        }
-    }
-
-    pub fn subfmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        if self.is_parametrized() {
-            f.write_str("$(")?;
-        } else {
-            f.write_str("$")?;
-        }
-        self.fmt(f)?;
-        if self.is_parametrized() {
-            f.write_str(")")?;
-        }
-        Ok(())
     }
 }
 
@@ -546,74 +431,5 @@ accepts any one of several types:
 fn long_help_methods(fields: &Vec<(&String, &Command)>, lines: &mut Vec<String>) {
     for (k, v) in fields {
         lines.push(format!(" * `{}` {}", k, v.short_help()));
-    }
-}
-
-impl Display for ValueType {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        if let Some(name) = self.simple_name() {
-            return f.write_str(name);
-        }
-        match self {
-            ValueType::String
-            | ValueType::Integer
-            | ValueType::Time
-            | ValueType::Duration
-            | ValueType::Glob
-            | ValueType::Regex
-            | ValueType::Command
-            | ValueType::File
-            | ValueType::Struct
-            | ValueType::Scope
-            | ValueType::Bool
-            | ValueType::Float
-            | ValueType::Empty
-            | ValueType::Any
-            | ValueType::BinaryInputStream
-            | ValueType::Binary
-            | ValueType::Type => unreachable!("simple_name() handled this variant above"),
-            ValueType::TableInputStream(columns) => {
-                f.write_str("table_input_stream")?;
-                for i in columns.iter() {
-                    f.write_str(" ")?;
-                    i.fmt(f)?;
-                }
-                Ok(())
-            }
-            ValueType::TableOutputStream(columns) => {
-                f.write_str("table_output_stream")?;
-                for i in columns.iter() {
-                    f.write_str(" ")?;
-                    i.fmt(f)?;
-                }
-                Ok(())
-            }
-            ValueType::Table(columns) => {
-                f.write_str("table")?;
-                for i in columns.iter() {
-                    f.write_str(" ")?;
-                    i.fmt(f)?;
-                }
-                Ok(())
-            }
-            ValueType::List(value_type) => {
-                f.write_str("list ")?;
-                value_type.subfmt(f)
-            }
-            ValueType::Dict(key_type, value_type) => {
-                f.write_str("dict ")?;
-                key_type.subfmt(f)?;
-                f.write_str(" ")?;
-                value_type.subfmt(f)
-            }
-            ValueType::OneOf(types) => {
-                f.write_str("one_of")?;
-                for i in types.iter() {
-                    f.write_str(" ")?;
-                    i.subfmt(f)?;
-                }
-                Ok(())
-            }
-        }
     }
 }

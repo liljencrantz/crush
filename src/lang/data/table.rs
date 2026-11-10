@@ -1,4 +1,3 @@
-use crate::lang::any_str::AnyStr;
 /**
 Code related to Table, TableInputStream and
  */
@@ -7,10 +6,10 @@ use crate::lang::pipe::TableStreamReader;
 use crate::lang::serialization::model::{Element, element};
 use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, model};
 use crate::lang::value::ValueType;
+use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::{data::r#struct::Struct, value::Value};
 use chrono::Duration;
 use std::collections::HashSet;
-use std::fmt::{Display, Formatter};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -198,55 +197,13 @@ impl From<Row> for Vec<Value> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ColumnFormat {
-    None,
-    Percentage,
-    Temperature,
-    ByteUnit,
-}
-
-#[derive(Clone, Debug)]
-pub struct ColumnType {
-    name: AnyStr,
-    pub format: ColumnFormat,
-    pub cell_type: ValueType,
-    help: AnyStr,
-}
-
-// `help` is documentation, not logical content -- and, unlike `name`/`format`/`cell_type`,
-// isn't even preserved across serialization (the wire format has no field for it yet, see
-// table_serializer.rs), so a deserialized ColumnType's `help` is always empty. Excluding it
-// here (the same way Table excludes its own `materialized` bookkeeping flag above) means two
-// columns with the same name/format/type are still equal regardless of what, if anything,
-// documents either one -- including a column that just round-tripped through serialization.
-impl PartialEq for ColumnType {
-    fn eq(&self, other: &ColumnType) -> bool {
-        self.name == other.name && self.format == other.format && self.cell_type == other.cell_type
-    }
-}
-
-impl Eq for ColumnType {}
-
-impl std::hash::Hash for ColumnType {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.name.hash(state);
-        self.format.hash(state);
-        self.cell_type.hash(state);
-    }
-}
-
-impl PartialOrd for ColumnType {
-    fn partial_cmp(&self, other: &ColumnType) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for ColumnType {
-    fn cmp(&self, other: &ColumnType) -> std::cmp::Ordering {
-        (&self.name, self.format, &self.cell_type).cmp(&(&other.name, other.format, &other.cell_type))
-    }
-}
+// `ColumnFormat`/`ColumnType` themselves, along with their self-contained methods and
+// `Display` impl, now live in the standalone `types` crate (see that crate's docs) and are
+// re-exported here under their traditional path. `ColumnType::materialize` couldn't move
+// with them -- it depends on `ValueType::materialize`, which needs `crush`-only
+// `CrushResult`/`command_error` -- so it's an extension trait here instead, exactly like
+// `ValueTypeExt` in `src/lang/value/value_type.rs`.
+pub use types::{ColumnFormat, ColumnType};
 
 pub fn find_string_columns(input: &[ColumnType], mut cfg: Vec<String>) -> Vec<usize> {
     if cfg.is_empty() {
@@ -270,81 +227,28 @@ pub fn find_string_columns(input: &[ColumnType], mut cfg: Vec<String>) -> Vec<us
     }
 }
 
-impl ColumnType {
-    pub fn name(&self) -> &str {
-        self.name.as_ref()
-    }
+/// `ColumnType::materialize` needs `crush`-only `CrushResult`/`command_error` (via
+/// `ValueType::materialize`), so it can't live in the standalone `types` crate alongside
+/// `ColumnType` itself -- see that crate's docs. Called exactly like an inherent
+/// associated function (`ColumnType::materialize(cols)`); this trait only needs to be in
+/// scope.
+pub trait ColumnTypeExt {
+    fn materialize(input: &[ColumnType]) -> CrushResult<Vec<ColumnType>>;
+}
 
-    pub fn help(&self) -> &str {
-        self.help.as_ref()
-    }
-
-    pub fn materialize(input: &[ColumnType]) -> CrushResult<Vec<ColumnType>> {
+impl ColumnTypeExt for ColumnType {
+    fn materialize(input: &[ColumnType]) -> CrushResult<Vec<ColumnType>> {
         let mut res = Vec::new();
 
         for col in input.iter() {
-            res.push(ColumnType {
-                name: col.name.clone(),
-                format: col.format,
-                cell_type: col.cell_type.materialize()?,
-                help: col.help.clone(),
-            });
+            res.push(ColumnType::with_any(
+                col.name_any().clone(),
+                col.format,
+                col.cell_type.materialize()?,
+                col.help_any().clone(),
+            ));
         }
         Ok(res)
-    }
-
-    pub const fn new(name: &'static str, cell_type: ValueType, help: &'static str) -> ColumnType {
-        ColumnType {
-            name: AnyStr::Borrowed(name),
-            format: ColumnFormat::None,
-            cell_type,
-            help: AnyStr::Borrowed(help),
-        }
-    }
-
-    pub fn new_from_string(name: String, cell_type: ValueType, help: String) -> ColumnType {
-        ColumnType {
-            name: name.into(),
-            format: ColumnFormat::None,
-            cell_type,
-            help: AnyStr::Owned(help),
-        }
-    }
-
-    pub const fn new_with_format(
-        name: &'static str,
-        format: ColumnFormat,
-        cell_type: ValueType,
-        help: &'static str,
-    ) -> ColumnType {
-        ColumnType {
-            name: AnyStr::Borrowed(name),
-            format,
-            cell_type,
-            help: AnyStr::Borrowed(help),
-        }
-    }
-
-    pub fn new_with_format_from_string(
-        name: String,
-        format: ColumnFormat,
-        cell_type: ValueType,
-        help: String,
-    ) -> ColumnType {
-        ColumnType {
-            name: name.into(),
-            format,
-            cell_type,
-            help: AnyStr::Owned(help),
-        }
-    }
-}
-
-impl Display for ColumnType {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        self.name.fmt(f)?;
-        f.write_str("=")?;
-        self.cell_type.subfmt(f)
     }
 }
 
@@ -363,7 +267,7 @@ pub trait ColumnVec {
 impl ColumnVec for &[ColumnType] {
     fn find(&self, needle: &str) -> CrushResult<usize> {
         for (idx, field) in self.iter().enumerate() {
-            if field.name.as_ref() == needle {
+            if field.name() == needle {
                 return Ok(idx);
             }
         }
@@ -372,7 +276,7 @@ impl ColumnVec for &[ColumnType] {
                 "Unknown column {}, available columns are {}",
                 needle,
                 self.iter()
-                    .map(|t| t.name.to_string())
+                    .map(|t| t.name().to_string())
                     .collect::<Vec<String>>()
                     .join(", "),
             )
@@ -391,7 +295,7 @@ impl ColumnVec for &[ColumnType] {
                     name = format!("{}_{}", c.name(), version);
                 }
                 seen.insert(name.clone());
-                ColumnType::new_with_format_from_string(name, c.format, c.cell_type.clone(), c.help.to_string())
+                ColumnType::new_with_format_from_string(name, c.format, c.cell_type.clone(), c.help().to_string())
             })
             .collect()
     }

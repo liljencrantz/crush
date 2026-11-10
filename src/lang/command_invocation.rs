@@ -15,6 +15,7 @@ use crate::lang::command::Command;
 use crate::lang::errors::{argument_error, command_error, error, CrushResult};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::contexts::{EvalContext, JobContext};
+use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::value::{ValueDefinition, ValueType};
 use crate::lang::{argument::ArgumentDefinition, argument::ArgumentEvaluator, value::Value};
 use crate::util::directory_lister::{DirectoryLister, directory_lister};

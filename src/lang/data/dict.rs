@@ -1,5 +1,6 @@
 use crate::lang::errors::{CrushResult, command_error, error, eof_error};
 use crate::lang::pipe::TableStreamReader;
+use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::{data::table::ColumnType, data::table::Row, value::Value, value::ValueType};
 use crate::util::display_non_recursive::DisplayNonRecursive;
 use crate::util::identity_arc::Identity;

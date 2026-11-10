@@ -1,0 +1,7 @@
+[package]
+name = "types"
+version = "0.1.0"
+authors = ["Axel Liljencrantz <liljencrantz@gmail.com>"]
+edition = "2024"
+
+[dependencies]

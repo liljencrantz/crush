@@ -2,7 +2,7 @@
 The type representing any value in crush.
  */
 mod value_definition;
-mod value_type;
+pub mod value_type;
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -17,10 +17,11 @@ use crate::lang::data::r#struct::Struct;
 use crate::lang::data::r#struct::StructReader;
 use crate::lang::data::{
     binary::BinaryReader, dict::Dict, dict::DictReader, list::List, table::ColumnType,
-    table::TableReader,
+    table::ColumnTypeExt, table::TableReader,
 };
 use crate::lang::argument::Argument;
 use crate::lang::errors::{CrushError, CrushResult, command_error, data_error};
+use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::pipe::{Stream, TableInputStream, TableOutputStream, pipe};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Scope;

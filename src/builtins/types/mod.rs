@@ -10,6 +10,7 @@ use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Scope;
 use crate::lang::state::this::This;
 use crate::lang::value::ValueType;
+use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::{data::r#struct::Struct, value::Value};
 use signature::signature;
 
