@@ -393,14 +393,16 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
     // hand-duplicated compile-time string, which has drifted from the real type before (e.g.
     // the `Number` synopsis's hardcoded "one_of $float $integer" vs. the real declared
     // `Integer, Float` order). `section_stmts` accumulates the Rust statements that push each
-    // section's text into a local `_sections: Vec<String>` at runtime; `has_content` mirrors
+    // section's text into a local `_sections: Vec<AnyStr>` at runtime; `has_content` mirrors
     // that Vec's emptiness at compile time, since which sections exist -- just not their
-    // bullets' exact text -- is fully known at macro-expansion time.
+    // bullets' exact text -- is fully known at macro-expansion time. Using `AnyStr` (rather
+    // than `String`) means every static section -- which is almost all of them, the per-
+    // argument bullet line being the one exception -- costs nothing to push.
     let mut section_stmts = TokenStream::new();
     let mut has_content = false;
     if !metadata.long_description.is_empty() {
         let text = Literal::string(&metadata.long_description.join("\n"));
-        section_stmts.extend(quote! { _sections.push(#text.to_string()); });
+        section_stmts.extend(quote! { _sections.push(crate::lang::any_str::AnyStr::Borrowed(#text)); });
         has_content = true;
     }
     let mut signature = vec![metadata.name.to_string()];
@@ -499,13 +501,13 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                 if let Some(description) = &description {
                     if !had_field_description {
                         if has_content {
-                            section_stmts.extend(quote! { _sections.push("".to_string()); });
+                            section_stmts.extend(quote! { _sections.push(crate::lang::any_str::AnyStr::Borrowed("")); });
                         }
                         section_stmts.extend(quote! {
-                            _sections.push("## Input signature".to_string());
-                            _sections.push("".to_string());
-                            _sections.push("This command accepts the following arguments:".to_string());
-                            _sections.push("".to_string());
+                            _sections.push(crate::lang::any_str::AnyStr::Borrowed("## Input signature"));
+                            _sections.push(crate::lang::any_str::AnyStr::Borrowed(""));
+                            _sections.push(crate::lang::any_str::AnyStr::Borrowed("This command accepts the following arguments:"));
+                            _sections.push(crate::lang::any_str::AnyStr::Borrowed(""));
                         });
                         has_content = true;
                         had_field_description = true;
@@ -542,7 +544,7 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                     };
 
                     section_stmts.extend(quote! {
-                        _sections.push(format!("* `{}`{} {}", #bullet_name_lit, #type_and_default, #description_lit));
+                        _sections.push(crate::lang::any_str::AnyStr::Owned(format!("* `{}`{} {}", #bullet_name_lit, #type_and_default, #description_lit)));
                     });
                 }
 
@@ -600,12 +602,12 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
 
             if !metadata.example.is_empty() {
                 if has_content {
-                    section_stmts.extend(quote! { _sections.push("".to_string()); });
+                    section_stmts.extend(quote! { _sections.push(crate::lang::any_str::AnyStr::Borrowed("")); });
                 }
                 let mut example_lines = vec!["# Examples".to_string(), "".to_string()];
                 example_lines.extend(metadata.example.iter().map(|e| format!("    {}", e)));
                 let text = Literal::string(&example_lines.join("\n"));
-                section_stmts.extend(quote! { _sections.push(#text.to_string()); });
+                section_stmts.extend(quote! { _sections.push(crate::lang::any_str::AnyStr::Borrowed(#text)); });
                 has_content = true;
             }
 
@@ -614,7 +616,7 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
             let long_description = if has_content {
                 quote! {
                     Some({
-                        let mut _sections: Vec<String> = Vec::new();
+                        let mut _sections: Vec<crate::lang::any_str::AnyStr> = Vec::new();
                         #section_stmts
                         _sections.join("\n")
                     })

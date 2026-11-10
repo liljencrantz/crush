@@ -344,7 +344,7 @@ footer {
   {
     "path": "$control.eval",
     "anchor": "control-eval",
-    "short": "Evaluate a string, binary blob, or stream of crush code.",
+    "short": "Evaluate a string or binary blob of crush code.",
     "kind": "command"
   },
   {
@@ -2838,20 +2838,16 @@ see <a href="#control-jobs"><code>jobs</code></a> for the job-level view a pipel
 </article>
 <article class="cmd" id="control-eval">
 <h3 class="cmd-title"><code>$control.eval</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$control.eval</span> <span class="tok-string_literal">input</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a></code></pre>
-<p>Evaluate a string, binary blob, or stream of crush code.</p>
+<div class="cmd-doc"><pre><code><span class="tok-command">$control.eval</span> <span class="tok-string_literal">input</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span></code></pre>
+<p>Evaluate a string or binary blob of crush code.</p>
 <p>The return value of <a href="#control-eval"><code>eval</code></a> is the value of the last command actually
 executed in <code>input</code> -- either the last top-level statement, or an earlier
 <a href="#control-return"><code>return</code></a> (which also stops the rest of the input from running, same as
 inside a closure). Every other statement&#39;s value is discarded.</p>
-<p><code>input</code> may also be a file, glob or regex, in which case <a href="#control-eval"><code>eval</code></a> behaves
-exactly like <a href="#control-source"><code>source</code></a>: a glob/regex matching more than one file counts each
-matched file separately for the &quot;only the last one&#39;s value counts&quot; rule
-above.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>input</code> (one_of $file $glob $re $string $binary $binary_stream) the code to evaluate.</p>
+<li><p><code>input</code> (one_of $string $file $binary) the code to evaluate.</p>
 </li>
 </ul>
 <h1>Examples</h1>
@@ -5215,7 +5211,7 @@ more numerically precise than going through a general-purpose <code>pow</code>.<
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#pty-create"><code>$pty.create</code></a></li></ul></nav>
 <article class="cmd" id="pty-create">
 <h3 class="cmd-title"><code>$pty.create</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$pty.create</span> <span class="tok-string_literal">command</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a><span class="tok-operator">)</span> <span class="tok-operator">[</span><span class="tok-string_literal">arguments</span><span class="tok-operator">=</span><span class="tok-file_literal">string...</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">rows</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">cols</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$pty.create</span> <span class="tok-string_literal">command</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span> <span class="tok-operator">[</span><span class="tok-string_literal">arguments</span><span class="tok-operator">=</span><span class="tok-file_literal">string...</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">rows</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">cols</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span></code></pre>
 <p>Spawn a command attached to a fresh virtual terminal, for driving and inspecting a real interactive session from a script.</p>
 <p>Returns a struct with one method per operation (<code>write</code>, <code>wait_for</code>, <code>contents</code>,
 <code>close</code>, plus <code>pid</code>/<code>alive</code>). Always call <code>close</code> once done, to release the
@@ -5224,7 +5220,7 @@ underlying process. For control characters (e.g. Ctrl-Z), use the module-level
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>command</code> (one_of $string $file) the program to run, e.g. <a href="#crush"><code>crush</code></a>.</p>
+<li><p><code>command</code> (one_of $string $file $binary) the program to run, e.g. <a href="#crush"><code>crush</code></a>.</p>
 </li>
 <li><p><code>arguments</code> (string) arguments to pass to the program.</p>
 </li>
@@ -6552,12 +6548,12 @@ of paths rather than naming a single one.</p>
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#types-file-__getitem__"><code>$types.file.__getitem__</code></a></li><li class="idx-cmd"><a href="#types-file-chmod"><code>$types.file.chmod</code></a></li><li class="idx-cmd"><a href="#types-file-chown"><code>$types.file.chown</code></a></li><li class="idx-cmd"><a href="#types-file-exists"><code>$types.file.exists</code></a></li><li class="idx-cmd"><a href="#types-file-mkdir"><code>$types.file.mkdir</code></a></li><li class="idx-cmd"><a href="#types-file-name"><code>$types.file.name</code></a></li><li class="idx-cmd"><a href="#types-file-parent"><code>$types.file.parent</code></a></li><li class="idx-cmd"><a href="#types-file-read"><code>$types.file.read</code></a></li><li class="idx-cmd"><a href="#types-file-remove"><code>$types.file.remove</code></a></li><li class="idx-cmd"><a href="#types-file-touch"><code>$types.file.touch</code></a></li><li class="idx-cmd"><a href="#types-file-write"><code>$types.file.write</code></a></li></ul></nav>
 <article class="cmd" id="types-file-__getitem__">
 <h4 class="cmd-title"><code>$types.file.__getitem__</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.file.__getitem__</span><span class="tok-operator">[</span><span class="tok-string_literal">name</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.file.__getitem__</span><span class="tok-operator">[</span><span class="tok-string_literal">name</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span></code></pre>
 <p>Return a file or subdirectory in the specified base directory.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>name</code> (one_of $string $file) the name of the file or subdirectory.</p>
+<li><p><code>name</code> (one_of $string $file $binary) the name of the file or subdirectory.</p>
 </li>
 </ul>
 <h1>Examples</h1>
