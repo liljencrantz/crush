@@ -1,67 +1,14 @@
-use std::cmp::Ordering;
-use std::hash::{Hash, Hasher};
-use std::ops::Deref;
-
 /**
-    An enum representing some type of sequence of values. Can be used in situations where you want
-    to either use a static slice or a Vec instance and you're not OK with turning the slice into a
-    Vec, e.g. because you want to use a const function.
+    A sequence of values that's usually a `&'static [T]` slice literal (zero allocation,
+    e.g. a fixed set of alternatives known at compile time) but can also be an owned `Vec<T>`
+    (for a sequence genuinely built at runtime).
+
+    This is exactly `std::borrow::Cow`'s own use case, so `AnySequence` is just a named alias
+    for it rather than a hand-rolled enum -- which means `Deref<Target = [T]>` (so every slice
+    method, like `.iter()` or `.len()`, just works), `PartialEq`/`Eq`/`Hash`/`Ord`, `Clone`,
+    and `From<&'static [T]>`/`From<Vec<T>>` (so `.into()` picks the right variant
+    automatically) all come from `std` for free, exactly as `AnyStr` does for strings.
+    Construct one explicitly with `Cow::Borrowed(slice)` or `Cow::Owned(vec)` when `.into()`
+    can't infer the target type, e.g. in a struct literal field.
 */
-#[derive(Clone, Debug, Eq)]
-pub enum AnySequence<T: 'static> {
-    Slice(&'static [T]),
-    Vec(Vec<T>),
-}
-
-impl<T: 'static> From<&'static [T]> for AnySequence<T> {
-    fn from(value: &'static [T]) -> Self {
-        AnySequence::Slice(value)
-    }
-}
-
-impl<T: 'static> From<Vec<T>> for AnySequence<T> {
-    fn from(value: Vec<T>) -> Self {
-        AnySequence::Vec(value)
-    }
-}
-
-impl<T: 'static> AnySequence<T> {
-    pub fn as_slice(&self) -> &[T] {
-        match self {
-            AnySequence::Slice(s) => s,
-            AnySequence::Vec(v) => v,
-        }
-    }
-}
-
-impl<T: 'static + PartialEq> PartialEq for AnySequence<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_slice().eq(other.as_slice())
-    }
-}
-
-impl<T: 'static + PartialOrd> PartialOrd for AnySequence<T> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        self.as_slice().partial_cmp(other.as_slice())
-    }
-}
-
-impl<T: 'static + Ord> Ord for AnySequence<T> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.as_slice().cmp(other.as_slice())
-    }
-}
-
-impl<T: 'static + Hash> Hash for AnySequence<T> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_slice().hash(state)
-    }
-}
-
-impl<T: 'static> Deref for AnySequence<T> {
-    type Target = [T];
-
-    fn deref(&self) -> &[T] {
-        self.as_slice()
-    }
-}
+pub type AnySequence<T> = std::borrow::Cow<'static, [T]>;

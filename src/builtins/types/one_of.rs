@@ -1,4 +1,3 @@
-use crate::lang::any_sequence::AnySequence;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
 use crate::lang::errors::CrushResult;
@@ -35,5 +34,5 @@ fn __call__(mut context: CommandContext) -> CrushResult<()> {
     let cfg = Call::parse(context.remove_arguments(), &context.global_state.printer())?;
     context
         .output
-        .send(ValueType::OneOf(AnySequence::Vec(cfg.types)).into())
+        .send(ValueType::OneOf(std::borrow::Cow::Owned(cfg.types)).into())
 }

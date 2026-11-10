@@ -1,6 +1,5 @@
 use crate::builtins::term::{CYAN, GREEN, MAGENTA, RED, YELLOW};
 use crate::data::list::List;
-use crate::lang::any_sequence::AnySequence;
 use crate::lang::ast::lexer::LanguageMode;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
@@ -290,10 +289,10 @@ mod warn {
 
     static LIST_OUTPUT_TYPE: [ColumnType; 5] = [
         ColumnType::new("timestamp", ValueType::Time, "when the warning was recorded."),
-        ColumnType::new("command", ValueType::OneOf(AnySequence::Slice(&[ValueType::String, ValueType::Empty])), "the name of the command that reported the warning, if known."),
+        ColumnType::new("command", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::String, ValueType::Empty])), "the name of the command that reported the warning, if known."),
         ColumnType::new("message", ValueType::String, "the warning message."),
-        ColumnType::new("file", ValueType::OneOf(AnySequence::Slice(&[ValueType::String, ValueType::Empty])), "the source file the warning was reported from, if known."),
-        ColumnType::new("location", ValueType::OneOf(AnySequence::Slice(&[ValueType::String, ValueType::Empty])), "the location within the source file the warning was reported from, if known."),
+        ColumnType::new("file", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::String, ValueType::Empty])), "the source file the warning was reported from, if known."),
+        ColumnType::new("location", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::String, ValueType::Empty])), "the location within the source file the warning was reported from, if known."),
     ];
 
     #[signature(

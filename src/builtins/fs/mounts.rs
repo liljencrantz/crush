@@ -1,5 +1,4 @@
 use crate::data::table::Row;
-use crate::lang::any_sequence::AnySequence;
 use crate::lang::command::OutputType::Known;
 use crate::lang::data::table::ColumnFormat;
 use crate::lang::data::table::ColumnType;
@@ -10,12 +9,12 @@ use mountpoints::mountinfos;
 use signature::signature;
 
 static OUTPUT_TYPE: [ColumnType; 7] = [
-    ColumnType::new_with_format("size", ColumnFormat::ByteUnit, ValueType::OneOf(AnySequence::Slice(&[ValueType::Integer, ValueType::Empty])), "size in bytes, if known."),
-    ColumnType::new_with_format("available", ColumnFormat::ByteUnit, ValueType::OneOf(AnySequence::Slice(&[ValueType::Integer, ValueType::Empty])), "available space in bytes, if known."),
-    ColumnType::new_with_format("usage", ColumnFormat::Percentage, ValueType::OneOf(AnySequence::Slice(&[ValueType::Float, ValueType::Empty])), "usage percentage, if known."),
-    ColumnType::new("format", ValueType::OneOf(AnySequence::Slice(&[ValueType::String, ValueType::Empty])), "filesystem type (ntfs, ext4, etc.), if known."),
-    ColumnType::new("readonly", ValueType::OneOf(AnySequence::Slice(&[ValueType::Bool, ValueType::Empty])), "whether the filesystem is mounted readonly, if known."),
-    ColumnType::new("name", ValueType::OneOf(AnySequence::Slice(&[ValueType::String, ValueType::Empty])), "name assigned to this mountpoint, if any."),
+    ColumnType::new_with_format("size", ColumnFormat::ByteUnit, ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::Integer, ValueType::Empty])), "size in bytes, if known."),
+    ColumnType::new_with_format("available", ColumnFormat::ByteUnit, ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::Integer, ValueType::Empty])), "available space in bytes, if known."),
+    ColumnType::new_with_format("usage", ColumnFormat::Percentage, ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::Float, ValueType::Empty])), "usage percentage, if known."),
+    ColumnType::new("format", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::String, ValueType::Empty])), "filesystem type (ntfs, ext4, etc.), if known."),
+    ColumnType::new("readonly", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::Bool, ValueType::Empty])), "whether the filesystem is mounted readonly, if known."),
+    ColumnType::new("name", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::String, ValueType::Empty])), "name assigned to this mountpoint, if any."),
     ColumnType::new("path", ValueType::File, "the mount location."),
 ];
 

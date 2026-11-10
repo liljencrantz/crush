@@ -1,4 +1,3 @@
-use crate::lang::any_sequence::AnySequence;
 use crate::lang::ast::lexer::LanguageMode;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
@@ -449,7 +448,7 @@ static JOB_OUTPUT_TYPE: [ColumnType; 5] = [
     ColumnType::new("id", ValueType::Integer, "the job's id."),
     ColumnType::new(
         "parent",
-        ValueType::OneOf(AnySequence::Slice(&[ValueType::Integer, ValueType::Empty])),
+        ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::Integer, ValueType::Empty])),
         "the id of the job this job is nested inside, if any.",
     ),
     ColumnType::new(

@@ -1,4 +1,3 @@
-use crate::lang::any_sequence::AnySequence;
 use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::command::OutputType::Known;
 use crate::lang::command::{Command, CrushCommand, OutputType, PipeInputType};
@@ -548,7 +547,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
             env.declare("table_input_stream", ValueType::TableInputStream(vec![]).into())?;
             env.declare("table_output_stream", ValueType::TableOutputStream(vec![]).into())?;
             env.declare("struct", ValueType::Struct.into())?;
-            env.declare("one_of", ValueType::OneOf(AnySequence::Slice(&[])).into())?;
+            env.declare("one_of", ValueType::OneOf(std::borrow::Cow::Borrowed(&[])).into())?;
             Ok(())
         }))?;
     root.r#use(&e);

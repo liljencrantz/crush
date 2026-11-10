@@ -72,11 +72,11 @@ impl ValueType {
         for vt in options {
             match vt {
                 ValueType::Any => return ValueType::Any,
-                ValueType::OneOf(vt) => res.extend(vt.as_slice().iter().cloned()),
+                ValueType::OneOf(vt) => res.extend(vt.iter().cloned()),
                 _ => res.push(vt),
             }
         }
-        ValueType::OneOf(AnySequence::Vec(res))
+        ValueType::OneOf(std::borrow::Cow::Owned(res))
     }
 
     pub fn fields(&self) -> &OrderedMap<String, Command> {
@@ -144,7 +144,7 @@ impl ValueType {
                 ValueType::Dict(Box::from(k.materialize()?), Box::from(v.materialize()?))
             }
 
-            ValueType::OneOf(types) => ValueType::OneOf(AnySequence::Vec(
+            ValueType::OneOf(types) => ValueType::OneOf(std::borrow::Cow::Owned(
                 types
                     .iter()
                     .map(|t| t.materialize())

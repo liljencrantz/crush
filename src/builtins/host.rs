@@ -1,4 +1,3 @@
-use crate::lang::any_sequence::AnySequence;
 use crate::lang::command::OutputType::Known;
 use crate::lang::data::r#struct::Struct;
 use crate::lang::data::table::ColumnFormat;
@@ -44,17 +43,17 @@ fn uptime(context: CommandContext) -> CrushResult<()> {
 }
 
 static BATTERY_OUTPUT_TYPE: [ColumnType; 11] = [
-    ColumnType::new("vendor", ValueType::OneOf(AnySequence::Slice(&[ValueType::String, ValueType::Empty])), "the battery's manufacturer, if known."),
-    ColumnType::new("model", ValueType::OneOf(AnySequence::Slice(&[ValueType::String, ValueType::Empty])), "the battery's model name, if known."),
+    ColumnType::new("vendor", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::String, ValueType::Empty])), "the battery's manufacturer, if known."),
+    ColumnType::new("model", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::String, ValueType::Empty])), "the battery's model name, if known."),
     ColumnType::new("technology", ValueType::String, "the battery's chemistry, e.g. lithium-ion."),
-    ColumnType::new("cycle_count", ValueType::OneOf(AnySequence::Slice(&[ValueType::Integer, ValueType::Empty])), "the number of charge cycles the battery has gone through, if known."),
-    ColumnType::new_with_format("temperature", ColumnFormat::Temperature, ValueType::OneOf(AnySequence::Slice(&[ValueType::Float, ValueType::Empty])), "the battery's current temperature, if known."),
+    ColumnType::new("cycle_count", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::Integer, ValueType::Empty])), "the number of charge cycles the battery has gone through, if known."),
+    ColumnType::new_with_format("temperature", ColumnFormat::Temperature, ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::Float, ValueType::Empty])), "the battery's current temperature, if known."),
     ColumnType::new("voltage", ValueType::Float, "the battery's current voltage."),
     ColumnType::new_with_format("health", ColumnFormat::Percentage, ValueType::Float, "the battery's remaining capacity relative to when it was new."),
     ColumnType::new("state", ValueType::String, "the battery's current charging state, e.g. charging or discharging."),
     ColumnType::new_with_format("charge", ColumnFormat::Percentage, ValueType::Float, "the battery's current charge level."),
-    ColumnType::new("time_to_full", ValueType::OneOf(AnySequence::Slice(&[ValueType::Duration, ValueType::Empty])), "how long until the battery is fully charged, if known."),
-    ColumnType::new("time_to_empty", ValueType::OneOf(AnySequence::Slice(&[ValueType::Duration, ValueType::Empty])), "how long until the battery is fully depleted, if known."),
+    ColumnType::new("time_to_full", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::Duration, ValueType::Empty])), "how long until the battery is fully charged, if known."),
+    ColumnType::new("time_to_empty", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::Duration, ValueType::Empty])), "how long until the battery is fully depleted, if known."),
 ];
 
 #[signature(
@@ -198,7 +197,7 @@ mod cpu {
 
 static PROCS_OUTPUT_TYPE: [ColumnType; 8] = [
     ColumnType::new("pid", ValueType::Integer, "the process id."),
-    ColumnType::new("ppid", ValueType::OneOf(AnySequence::Slice(&[ValueType::Integer, ValueType::Empty])), "the parent process's id, if known."),
+    ColumnType::new("ppid", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::Integer, ValueType::Empty])), "the parent process's id, if known."),
     ColumnType::new("user", ValueType::String, "the name of the user running the process."),
     ColumnType::new_with_format("rss", ColumnFormat::ByteUnit, ValueType::Integer, "the process's resident set size, i.e. physical memory in use."),
     ColumnType::new_with_format("vms", ColumnFormat::ByteUnit, ValueType::Integer, "the process's virtual memory size."),
@@ -340,7 +339,7 @@ mod linux {
 
     static THREADS_OUTPUT_TYPE: [ColumnType; 7] = [
         ColumnType::new("tid", ValueType::Integer, "the thread id."),
-        ColumnType::new("pid", ValueType::OneOf(AnySequence::Slice(&[ValueType::Integer, ValueType::Empty])), "the id of the process this thread belongs to, if known."),
+        ColumnType::new("pid", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::Integer, ValueType::Empty])), "the id of the process this thread belongs to, if known."),
         ColumnType::new("user", ValueType::String, "the name of the user running the thread's process."),
         ColumnType::new_with_format("rss", ColumnFormat::ByteUnit, ValueType::Integer, "the thread's resident set size, i.e. physical memory in use."),
         ColumnType::new_with_format("vms", ColumnFormat::ByteUnit, ValueType::Integer, "the thread's virtual memory size."),

@@ -140,7 +140,7 @@ impl SimpleSignature {
             SimpleSignature::PathBuf => quote! {crate::lang::value::ValueType::File},
             SimpleSignature::Scope => quote! {crate::lang::value::ValueType::Scope},
             SimpleSignature::BinaryInput => quote! {crate::lang::value::ValueType::OneOf(
-                crate::lang::any_sequence::AnySequence::Slice(&[
+                std::borrow::Cow::Borrowed(&[
                     crate::lang::value::ValueType::File,
                     crate::lang::value::ValueType::Glob,
                     crate::lang::value::ValueType::Regex,
@@ -150,7 +150,7 @@ impl SimpleSignature {
                 ])
             )},
             SimpleSignature::Files => quote! {crate::lang::value::ValueType::OneOf(
-                crate::lang::any_sequence::AnySequence::Slice(&[
+                std::borrow::Cow::Borrowed(&[
                     crate::lang::value::ValueType::String,
                     crate::lang::value::ValueType::File,
                     crate::lang::value::ValueType::Glob,

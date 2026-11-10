@@ -1,4 +1,3 @@
-use crate::lang::any_sequence::AnySequence;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
 use crate::lang::completion::Completion;
@@ -34,7 +33,7 @@ static IDENTITY_OUTPUT_TYPE: [ColumnType; 2] = [
 ];
 
 static HOST_OUTPUT_TYPE: [ColumnType; 2] = [
-    ColumnType::new("host", ValueType::OneOf(AnySequence::Slice(&[ValueType::String, ValueType::Empty])), "the hostname, if the key has one."),
+    ColumnType::new("host", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::String, ValueType::Empty])), "the hostname, if the key has one."),
     ColumnType::new("public_key", ValueType::String, "the host's public key."),
 ];
 

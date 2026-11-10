@@ -1,4 +1,3 @@
-use crate::lang::any_sequence::AnySequence;
 use crate::lang::command::OutputType::Known;
 use crate::lang::command::OutputType::Unknown;
 use crate::lang::command::{Command, CrushCommand};
@@ -37,7 +36,7 @@ fn me(context: CommandContext) -> CrushResult<()> {
 static CURRENT_OUTPUT_TYPE: [ColumnType; 5] = [
     ColumnType::new("name", ValueType::String, "the username."),
     ColumnType::new("tty", ValueType::String, "the terminal the session is connected to."),
-    ColumnType::new("host", ValueType::OneOf(AnySequence::Slice(&[ValueType::String, ValueType::Empty])), "the remote host the session originated from, if known."),
+    ColumnType::new("host", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::String, ValueType::Empty])), "the remote host the session originated from, if known."),
     ColumnType::new("time", ValueType::Time, "when the session began."),
     ColumnType::new("pid", ValueType::Integer, "the id of the session's login process."),
 ];
