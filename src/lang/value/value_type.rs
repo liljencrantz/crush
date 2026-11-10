@@ -203,6 +203,43 @@ impl ValueType {
         }
     }
 
+    /// The rendered name of every variant that isn't parametrized (see `is_parametrized`)
+    /// -- these always render as one fixed word, with no recursion into nested types, so
+    /// unlike the composite variants (`List`, `Dict`, `Table*`, `OneOf`) the name can be
+    /// returned as a `&'static str` with no formatting or allocation at all. `Display`
+    /// below delegates to this for exactly these variants, so this is the single place
+    /// that maps a simple variant to its name -- callers needing a type's name without
+    /// going through `Display`/`ToString` (e.g. the `#[signature(...)]` macro's generated
+    /// argument-bullet text) can call this directly and only pay for `Display`'s recursive
+    /// formatting when a variant genuinely needs it.
+    pub const fn simple_name(&self) -> Option<&'static str> {
+        match self {
+            ValueType::String => Some("string"),
+            ValueType::Integer => Some("integer"),
+            ValueType::Time => Some("time"),
+            ValueType::Duration => Some("duration"),
+            ValueType::Glob => Some("glob"),
+            ValueType::Regex => Some("re"),
+            ValueType::Command => Some("command"),
+            ValueType::File => Some("file"),
+            ValueType::Struct => Some("struct"),
+            ValueType::Scope => Some("scope"),
+            ValueType::Bool => Some("bool"),
+            ValueType::Float => Some("float"),
+            ValueType::Empty => Some("empty"),
+            ValueType::Any => Some("any"),
+            ValueType::BinaryInputStream => Some("binary_stream"),
+            ValueType::Binary => Some("binary"),
+            ValueType::Type => Some("type"),
+            ValueType::TableInputStream(_)
+            | ValueType::TableOutputStream(_)
+            | ValueType::Table(_)
+            | ValueType::List(_)
+            | ValueType::Dict(_, _)
+            | ValueType::OneOf(_) => None,
+        }
+    }
+
     pub fn subfmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         if self.is_parametrized() {
             f.write_str("$(")?;
@@ -514,15 +551,27 @@ fn long_help_methods(fields: &Vec<(&String, &Command)>, lines: &mut Vec<String>)
 
 impl Display for ValueType {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        if let Some(name) = self.simple_name() {
+            return f.write_str(name);
+        }
         match self {
-            ValueType::String => f.write_str("string"),
-            ValueType::Integer => f.write_str("integer"),
-            ValueType::Time => f.write_str("time"),
-            ValueType::Duration => f.write_str("duration"),
-            ValueType::Glob => f.write_str("glob"),
-            ValueType::Regex => f.write_str("re"),
-            ValueType::Command => f.write_str("command"),
-            ValueType::File => f.write_str("file"),
+            ValueType::String
+            | ValueType::Integer
+            | ValueType::Time
+            | ValueType::Duration
+            | ValueType::Glob
+            | ValueType::Regex
+            | ValueType::Command
+            | ValueType::File
+            | ValueType::Struct
+            | ValueType::Scope
+            | ValueType::Bool
+            | ValueType::Float
+            | ValueType::Empty
+            | ValueType::Any
+            | ValueType::BinaryInputStream
+            | ValueType::Binary
+            | ValueType::Type => unreachable!("simple_name() handled this variant above"),
             ValueType::TableInputStream(columns) => {
                 f.write_str("table_input_stream")?;
                 for i in columns.iter() {
@@ -547,7 +596,6 @@ impl Display for ValueType {
                 }
                 Ok(())
             }
-            ValueType::Struct => f.write_str("struct"),
             ValueType::List(value_type) => {
                 f.write_str("list ")?;
                 value_type.subfmt(f)
@@ -558,14 +606,6 @@ impl Display for ValueType {
                 f.write_str(" ")?;
                 value_type.subfmt(f)
             }
-            ValueType::Scope => f.write_str("scope"),
-            ValueType::Bool => f.write_str("bool"),
-            ValueType::Float => f.write_str("float"),
-            ValueType::Empty => f.write_str("empty"),
-            ValueType::Any => f.write_str("any"),
-            ValueType::BinaryInputStream => f.write_str("binary_stream"),
-            ValueType::Binary => f.write_str("binary"),
-            ValueType::Type => f.write_str("type"),
             ValueType::OneOf(types) => {
                 f.write_str("one_of")?;
                 for i in types.iter() {

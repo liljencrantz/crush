@@ -531,15 +531,32 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                                 &default_value,
                                 &type_data.allowed_values,
                             ));
-                            quote! { #markdown.to_string() }
+                            quote! { #markdown }
                         }
                         (None, Some(a)) => {
                             let allowed_markdown =
                                 Literal::string(&format!(", allowed: {}", token_trees_to_markdown(a)));
-                            quote! { format!(" ({}{})", (#internal_type_ref).to_string(), #allowed_markdown) }
+                            // `simple_name()` is a `const fn` on `ValueType` covering every
+                            // non-parametrized variant (plain `string`, `integer`, ...) with a
+                            // fixed `&'static str` -- skipping `Display`/`.to_string()` (and the
+                            // allocation that implies) for the common case. Only a parametrized
+                            // type (`list`, `one_of`, ...) falls through to the dynamic path,
+                            // which still defers to the real `Display` impl so this can never
+                            // drift from it.
+                            quote! {
+                                match (#internal_type_ref).simple_name() {
+                                    Some(_name) => format!(" ({}{})", _name, #allowed_markdown),
+                                    None => format!(" ({}{})", (#internal_type_ref).to_string(), #allowed_markdown),
+                                }
+                            }
                         }
                         (None, None) => {
-                            quote! { format!(" ({})", (#internal_type_ref).to_string()) }
+                            quote! {
+                                match (#internal_type_ref).simple_name() {
+                                    Some(_name) => format!(" ({})", _name),
+                                    None => format!(" ({})", (#internal_type_ref).to_string()),
+                                }
+                            }
                         }
                     };
 
