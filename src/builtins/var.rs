@@ -30,7 +30,7 @@ struct Let {
 pub fn r#let(mut context: CommandContext) -> CrushResult<()> {
     let cfg = Let::parse(context.remove_arguments(), context.global_state.printer())?;
     for arg in cfg.variables {
-        context.scope.declare(&arg.0, arg.1)?;
+        context.scope.declare(arg.0, arg.1)?;
     }
     context.output.send(Value::Empty)
 }
@@ -127,7 +127,7 @@ struct LetDestructure {
 pub fn let_destructure(mut context: CommandContext) -> CrushResult<()> {
     let cfg = LetDestructure::parse(context.remove_arguments(), context.global_state.printer())?;
     let values = destructure(cfg.value, cfg.names.len())?;
-    for (name, value) in cfg.names.iter().zip(values) {
+    for (name, value) in cfg.names.into_iter().zip(values) {
         context.scope.declare(name, value)?;
     }
     context.output.send(Value::Empty)

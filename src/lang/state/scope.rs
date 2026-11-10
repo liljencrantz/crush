@@ -52,19 +52,20 @@ The ScopeLoader type allows us to lazy-load namespaces.
 Without it, every single module in Crush would be loaded on startup.
  */
 pub struct ScopeLoader {
-    mapping: OrderedMap<String, Value>,
+    mapping: OrderedMap<AnyStr, Value>,
     parent: Scope,
     scope: Scope,
 }
 
 impl ScopeLoader {
-    pub fn declare(&mut self, name: &str, value: Value) -> CrushResult<()> {
-        if self.mapping.contains_key(name) {
+    pub fn declare(&mut self, name: impl Into<AnyStr>, value: Value) -> CrushResult<()> {
+        let name = name.into();
+        if self.mapping.contains_key(name.as_ref()) {
             return error(
                 format!("Tried to declare variable {}, but it already exists", name).as_str(),
             );
         }
-        self.mapping.insert(name.to_string(), value);
+        self.mapping.insert(name, value);
         Ok(())
     }
 
@@ -91,11 +92,11 @@ impl ScopeLoader {
                 loader,
             ))),
         };
-        self.declare(name.as_ref(), Value::Scope(res.clone()))?;
+        self.declare(name, Value::Scope(res.clone()))?;
         Ok(res)
     }
 
-    fn copy_into(&mut self, target: &mut OrderedMap<String, Value>) {
+    fn copy_into(&mut self, target: &mut OrderedMap<AnyStr, Value>) {
         for (k, v) in self.mapping.drain() {
             target.insert(k, v);
         }
@@ -177,7 +178,7 @@ pub struct ScopeData {
     pub uses: Vec<Scope>,
 
     /// The actual data of this scope.
-    pub mapping: OrderedMap<String, Value>,
+    pub mapping: OrderedMap<AnyStr, Value>,
 
     /// The type of scope this is. We need to track loop scopes differently in order to be able to
     /// implement break, continue, etc.
@@ -383,7 +384,7 @@ impl Scope {
                 loader,
             ))),
         };
-        self.declare(name.as_ref(), Value::Scope(res.clone()))?;
+        self.declare(name, Value::Scope(res.clone()))?;
         Ok(res)
     }
 
@@ -667,14 +668,15 @@ impl Scope {
             }
         }
 
-    pub fn declare(&self, name: &str, value: Value) -> CrushResult<()> {
+    pub fn declare(&self, name: impl Into<AnyStr>, value: Value) -> CrushResult<()> {
+        let name = name.into();
         if name.starts_with("__") {
             return command_error(format!(
                 "Illegal operation: Can't declare variables beginning with double underscores. ({})",
                 name
             ));
         }
-        if RESERVED_DECLARATION_NAMES.contains(&name) {
+        if RESERVED_DECLARATION_NAMES.contains(&name.as_ref()) {
             return command_error(format!(
                 "Illegal operation: `{}` is a reserved word and can't be used as a variable name.",
                 name
@@ -684,12 +686,12 @@ impl Scope {
         if data.is_readonly {
             return error("Scope is read only");
         }
-        if data.mapping.contains_key(name) {
+        if data.mapping.contains_key(name.as_ref()) {
             return error(
                 format!("Tried to declare variable {}, but it already exists", name).as_str(),
             );
         }
-        data.mapping.insert(name.to_string(), value);
+        data.mapping.insert(name, value);
         Ok(())
     }
 
@@ -714,7 +716,7 @@ impl Scope {
         if data.is_readonly {
             return error("Scope is read only");
         }
-        data.mapping.insert(name.to_string(), value);
+        data.mapping.insert(AnyStr::Owned(name.to_string()), value);
         Ok(())
     }
 
@@ -746,7 +748,7 @@ impl Scope {
                 name,
                 name).as_str())
         } else {
-            data.mapping.insert(name.to_string(), value);
+            data.mapping.insert(AnyStr::Owned(name.to_string()), value);
             Ok(())
         }
     }
@@ -999,7 +1001,7 @@ impl Help for Scope {
     }
 }
 
-fn long_help_methods(fields: &mut Vec<(String, Value)>, lines: &mut Vec<String>) {
+fn long_help_methods(fields: &mut Vec<(AnyStr, Value)>, lines: &mut Vec<String>) {
     for (k, v) in fields.drain(..) {
         lines.push(format!(" * `{}` {}", k, v.short_help()));
     }
