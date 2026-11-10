@@ -33,7 +33,7 @@ pub fn close_value() -> &'static Value {
         Value::Command(<dyn CrushCommand>::command(
             close,
             false,
-            &["global", "types", "pipe", "close"],
+            ["global", "types", "pipe", "close"],
             "pipe.close",
             "Close the specified pipe.",
             None::<AnyStr>,
@@ -50,7 +50,7 @@ pub fn write_value() -> &'static Value {
         Value::Command(<dyn CrushCommand>::command(
             write,
             true,
-            &["global", "types", "pipe", "write"],
+            ["global", "types", "pipe", "write"],
             "pipe.write",
             "Write sink for this pipe.",
             None::<AnyStr>,

@@ -81,7 +81,7 @@ pub fn user_struct() -> &'static Struct {
         let do_cmd = <dyn CrushCommand>::command(
             r#do,
             true,
-            &["global", "user"],
+            ["global", "user"],
             "users[USERNAME].do command=command",
             "Run specified closure or command as another user.",
             Some("# Example\

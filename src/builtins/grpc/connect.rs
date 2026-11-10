@@ -105,7 +105,7 @@ async fn connect_async(mut context: CommandContext) -> CrushResult<()> {
                     Value::Command(<dyn CrushCommand>::command(
                         grpc_close_call,
                         true,
-                        &["global", "grpc", "connect", "close", "__call__"],
+                        ["global", "grpc", "connect", "close", "__call__"],
                         format!("close"),
                         "Close this gRPC connection and release all related resources.",
                         None::<AnyStr>,
@@ -150,7 +150,13 @@ async fn connect_async(mut context: CommandContext) -> CrushResult<()> {
                                 Value::Command(<dyn CrushCommand>::command(
                                     method_call::grpc_method_call,
                                     true,
-                                    &["global", "grpc", "connect", method, "__call__"],
+                                    [
+                                        "global".to_string(),
+                                        "grpc".to_string(),
+                                        "connect".to_string(),
+                                        method.to_string(),
+                                        "__call__".to_string(),
+                                    ],
                                     format!("{} {}", method, signature_str),
                                     format!(
                                         "Call the {} method of the {} gRPC service.",

@@ -157,7 +157,7 @@ pub trait CrushCommand: Help + Display {
 pub trait TypeMap {
     fn declare(
         &mut self,
-        path: Vec<&str>,
+        path: Vec<&'static str>,
         call: fn(context: CommandContext) -> CrushResult<()>,
         can_block: bool,
         signature: &'static str,
@@ -172,7 +172,7 @@ pub trait TypeMap {
 impl TypeMap for OrderedMap<String, Command> {
     fn declare(
         &mut self,
-        path: Vec<&str>,
+        path: Vec<&'static str>,
         call: fn(CommandContext) -> CrushResult<()>,
         can_block: bool,
         signature: &'static str,
@@ -182,12 +182,13 @@ impl TypeMap for OrderedMap<String, Command> {
         completion_data: impl Into<Vec<Parameter>>,
         dynamic_output: Option<DynamicOutputFn>,
     ) {
+        let name = path[path.len() - 1].to_string();
         self.insert(
-            path[path.len() - 1].to_string(),
+            name,
             <dyn CrushCommand>::command(
                 call,
                 can_block,
-                &path,
+                path,
                 signature,
                 short_help,
                 long_help,
@@ -202,7 +203,7 @@ impl TypeMap for OrderedMap<String, Command> {
 struct SimpleCommand {
     call: fn(context: CommandContext) -> CrushResult<()>,
     can_block: bool,
-    full_name: Vec<String>,
+    full_name: Vec<AnyStr>,
     signature: AnyStr,
     short_help: AnyStr,
     long_help: Option<AnyStr>,
@@ -216,7 +217,7 @@ A command that can block iff any of its arguments can block, e.g. `and` or `or`.
 */
 struct ConditionCommand {
     call: fn(context: CommandContext) -> CrushResult<()>,
-    full_name: Vec<String>,
+    full_name: Vec<AnyStr>,
     signature: &'static str,
     short_help: &'static str,
     long_help: Option<&'static str>,
@@ -249,7 +250,7 @@ impl dyn CrushCommand {
     pub fn command(
         call: fn(context: CommandContext) -> CrushResult<()>,
         can_block: bool,
-        full_name: impl IntoIterator<Item = impl AsRef<str>>,
+        full_name: impl IntoIterator<Item = impl Into<AnyStr>>,
         signature: impl Into<AnyStr>,
         short_help: impl Into<AnyStr>,
         long_help: Option<impl Into<AnyStr>>,
@@ -260,10 +261,7 @@ impl dyn CrushCommand {
         Arc::from(SimpleCommand {
             call,
             can_block,
-            full_name: full_name
-                .into_iter()
-                .map(|a| a.as_ref().to_string())
-                .collect(),
+            full_name: full_name.into_iter().map(|a| a.into()).collect(),
             signature: signature.into(),
             short_help: short_help.into(),
             long_help: long_help.map(|h| h.into()),
@@ -275,7 +273,7 @@ impl dyn CrushCommand {
 
     pub fn condition(
         call: fn(context: CommandContext) -> CrushResult<()>,
-        full_name: Vec<String>,
+        full_name: impl IntoIterator<Item = impl Into<AnyStr>>,
         signature: &'static str,
         short_help: &'static str,
         long_help: Option<&'static str>,
@@ -283,7 +281,7 @@ impl dyn CrushCommand {
     ) -> Command {
         Arc::from(ConditionCommand {
             call,
-            full_name,
+            full_name: full_name.into_iter().map(|a| a.into()).collect(),
             signature,
             short_help,
             long_help,
@@ -330,7 +328,7 @@ impl Display for SimpleCommand {
 }
 
 struct Foo<'a> {
-    path: &'a Vec<String>,
+    path: &'a Vec<AnyStr>,
 }
 
 impl Into<String> for Foo<'_> {
@@ -355,7 +353,7 @@ impl CrushCommand for SimpleCommand {
     }
 
     fn name(&self) -> &str {
-        &self.full_name[self.full_name.len() - 1]
+        self.full_name[self.full_name.len() - 1].as_ref()
     }
 
     fn serialize(
@@ -363,7 +361,8 @@ impl CrushCommand for SimpleCommand {
         elements: &mut Vec<Element>,
         state: &mut SerializationState,
     ) -> CrushResult<usize> {
-        let strings_idx = self.full_name.serialize(elements, state)?;
+        let strings: Vec<String> = self.full_name.iter().map(|s| s.to_string()).collect();
+        let strings_idx = strings.serialize(elements, state)?;
         let idx = elements.len();
         elements.push(Element {
             element: Some(element::Element::Command(strings_idx as u64)),
@@ -391,7 +390,7 @@ impl CrushCommand for SimpleCommand {
     }
 
     fn kind(&self) -> &'static str {
-        if self.full_name.iter().map(|s| s.as_str()).eq(["global", "control", "cmd"]) {
+        if self.full_name.iter().map(|s| s.as_ref()).eq(["global", "control", "cmd"]) {
             "external"
         } else {
             "builtin"
@@ -468,7 +467,8 @@ impl CrushCommand for ConditionCommand {
         elements: &mut Vec<Element>,
         state: &mut SerializationState,
     ) -> CrushResult<usize> {
-        let strings_idx = self.full_name.serialize(elements, state)?;
+        let strings: Vec<String> = self.full_name.iter().map(|s| s.to_string()).collect();
+        let strings_idx = strings.serialize(elements, state)?;
         elements.push(Element {
             element: Some(element::Element::Command(strings_idx as u64)),
         });

@@ -104,7 +104,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                 Value::Command(
                     <dyn CrushCommand>::condition(
                         and,
-                        vec!["cond".to_string(), "and".to_string()],
+                        ["cond", "and"],
                         "and condition:(bool|command)... -> boolean",
                         "`$true` if all arguments are true.",
                         Some("Every argument to and must be either a boolean or a command that returns a boolean.
@@ -133,7 +133,7 @@ and $($file.exists) {$(stat $file)[0].is_symlink}
                 Value::Command(
                     <dyn CrushCommand>::condition(
                         or,
-                        vec!["cond".to_string(), "or".to_string()],
+                        ["cond", "or"],
                         "or condition:(bool|command)... -> boolean",
                         "`$true` if any argument is true.",
                         Some("Every argument to or must be either a `boolean` or a command that returns a `boolean`.
