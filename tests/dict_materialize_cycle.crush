@@ -1,0 +1,26 @@
+# Dict::materialize used to hold its entries lock for the whole function while
+# recursively materializing each value -- so a dict that (directly or indirectly)
+# contains itself deadlocked the job on $pup.to (which materializes before
+# serializing). Fixed by releasing the lock before recursing and tracking
+# in-progress dict ids so a cycle is reported as a normal error instead of
+# deadlocking (or, once the lock issue alone is fixed, overflowing the stack).
+$cyclic := $($(dict $string $any).new)
+$cyclic["self"] = $cyclic
+$cyclic["n"] = 1
+
+$msg := ""
+try {
+    val $cyclic | $pup.to ./.test_file_cyclic_dict
+} catch {
+    |$e| $msg = $e.message
+}
+assert ($msg == "Can't materialize a dict that (directly or indirectly) contains itself") \
+    "a self-referential dict should fail to materialize/serialize cleanly, not hang or crash"
+
+# A normal, non-cyclic dict must still round-trip through pup unchanged.
+$normal := $($dict.of a=1 b=2)
+val $normal | $pup.to ./.test_file_cyclic_dict
+$restored := $($pup.from ./.test_file_cyclic_dict)
+assert ($restored == $normal) "a normal, non-cyclic dict should still round-trip through pup"
+
+rm ./.test_file_cyclic_dict

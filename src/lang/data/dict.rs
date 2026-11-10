@@ -11,6 +11,13 @@ use std::collections::HashSet;
 use std::fmt::{Display, Formatter};
 use std::sync::{Arc, Mutex};
 
+thread_local! {
+    // The ids of dicts currently being materialized on this thread, so a dict that
+    // (directly or indirectly, possibly through an intervening list/struct) contains
+    // itself is reported as an error instead of recursing forever.
+    static MATERIALIZING: std::cell::RefCell<HashSet<u64>> = std::cell::RefCell::new(HashSet::new());
+}
+
 pub struct Dict {
     key_type: ValueType,
     value_type: ValueType,
@@ -129,7 +136,24 @@ impl Dict {
     }
 
     pub fn materialize(&self) -> CrushResult<Dict> {
-        let entries = self.entries.lock().unwrap();
+        let id = self.id();
+        if !MATERIALIZING.with(|m| m.borrow_mut().insert(id)) {
+            return error("Can't materialize a dict that (directly or indirectly) contains itself");
+        }
+        let res = self.materialize_impl();
+        MATERIALIZING.with(|m| {
+            m.borrow_mut().remove(&id);
+        });
+        res
+    }
+
+    fn materialize_impl(&self) -> CrushResult<Dict> {
+        // Snapshot and release the lock *before* materializing each entry -- a value
+        // being materialized can itself be (or contain) this same dict, and
+        // materializing it recurses back into this method, which would try to lock
+        // the same Mutex again on the same thread and deadlock if the lock were
+        // still held here.
+        let entries = self.entries.lock().unwrap().clone();
         let mut map = OrderedMap::with_capacity(entries.len());
         for (k, v) in entries.iter() {
             map.insert(k.clone().materialize()?, v.clone().materialize()?);
