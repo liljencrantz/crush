@@ -77,7 +77,7 @@ pub enum Value {
     Float(f64),
     BinaryInputStream(BinaryInputStream),
     Binary(Arc<[u8]>),
-    Type(ValueType),
+    Type(Arc<ValueType>),
 }
 
 #[derive(Copy, Clone, Debug)]

@@ -44,11 +44,9 @@ fn __call__(mut context: CommandContext) -> CrushResult<()> {
             if c.is_empty() {
                 context
                     .output
-                    .send(Value::Type(ValueType::TableInputStream(column_types(
-                        &cfg.columns,
-                    ))))
+                    .send(ValueType::TableInputStream(column_types(&cfg.columns)).into())
             } else if cfg.columns.is_empty() {
-                context.output.send(Value::Type(ValueType::Table(c)))
+                context.output.send(ValueType::Table(c).into())
             } else {
                 command_error("Tried to set columns on a table type that already has columns")
             }

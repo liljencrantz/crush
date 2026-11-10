@@ -210,7 +210,7 @@ fn convert_dynamic_output(
             continue;
         }
         return match &arg.value {
-            ArgumentValue::Value(Value::Type(t)) => Ok(OutputType::Known(t.clone())),
+            ArgumentValue::Value(Value::Type(t)) => Ok(OutputType::Known((**t).clone())),
             ArgumentValue::Unknown | ArgumentValue::Type(_) => Ok(OutputType::Unknown),
             _ => arg.error("`target_type` must be given a type"),
         };
@@ -243,7 +243,7 @@ struct TypeOf {
 pub fn r#typeof(mut context: CommandContext) -> CrushResult<()> {
     let cfg: TypeOf = TypeOf::parse(context.remove_arguments(), &context.global_state.printer())?;
     let value = context.input.recv_or(cfg.value)?;
-    context.output.send(Value::Type(value.value_type()))
+    context.output.send(value.value_type().into())
 }
 
 #[signature(
@@ -472,7 +472,7 @@ fn members(mut context: CommandContext) -> CrushResult<()> {
     for ct in input.types() {
         output.send(Row::new(vec![
             Value::from(ct.name().to_string()),
-            Value::Type(ct.cell_type.clone()),
+            ct.cell_type.clone().into(),
         ]))?;
     }
     Ok(())
@@ -523,32 +523,32 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
             Member::declare(env)?;
             Members::declare(env)?;
 
-            env.declare("file", Value::Type(ValueType::File))?;
-            env.declare("type", Value::Type(ValueType::Type))?;
-            env.declare("any", Value::Type(ValueType::Any))?;
-            env.declare("bool", Value::Type(ValueType::Bool))?;
-            env.declare("command", Value::Type(ValueType::Command))?;
-            env.declare("scope", Value::Type(ValueType::Scope))?;
-            env.declare("binary", Value::Type(ValueType::Binary))?;
-            env.declare("binary_stream", Value::Type(ValueType::BinaryInputStream))?;
-            env.declare("empty", Value::Type(ValueType::Empty))?;
-            env.declare("float", Value::Type(ValueType::Float))?;
-            env.declare("integer", Value::Type(ValueType::Integer))?;
-            env.declare("list", Value::Type(ValueType::List(Box::from(ValueType::Any))))?;
-            env.declare("string", Value::Type(ValueType::String))?;
-            env.declare("glob", Value::Type(ValueType::Glob))?;
-            env.declare("re", Value::Type(ValueType::Regex))?;
-            env.declare("duration", Value::Type(ValueType::Duration))?;
-            env.declare("time", Value::Type(ValueType::Time))?;
-            env.declare("dict", Value::Type(ValueType::Dict(
+            env.declare("file", ValueType::File.into())?;
+            env.declare("type", ValueType::Type.into())?;
+            env.declare("any", ValueType::Any.into())?;
+            env.declare("bool", ValueType::Bool.into())?;
+            env.declare("command", ValueType::Command.into())?;
+            env.declare("scope", ValueType::Scope.into())?;
+            env.declare("binary", ValueType::Binary.into())?;
+            env.declare("binary_stream", ValueType::BinaryInputStream.into())?;
+            env.declare("empty", ValueType::Empty.into())?;
+            env.declare("float", ValueType::Float.into())?;
+            env.declare("integer", ValueType::Integer.into())?;
+            env.declare("list", ValueType::List(Box::from(ValueType::Any)).into())?;
+            env.declare("string", ValueType::String.into())?;
+            env.declare("glob", ValueType::Glob.into())?;
+            env.declare("re", ValueType::Regex.into())?;
+            env.declare("duration", ValueType::Duration.into())?;
+            env.declare("time", ValueType::Time.into())?;
+            env.declare("dict", ValueType::Dict(
                 Box::from(ValueType::Empty),
-                Box::from(ValueType::Empty))))?;
+                Box::from(ValueType::Empty)).into())?;
 
-            env.declare("table", Value::Type(ValueType::Table(vec![])))?;
-            env.declare("table_input_stream", Value::Type(ValueType::TableInputStream(vec![])))?;
-            env.declare("table_output_stream", Value::Type(ValueType::TableOutputStream(vec![])))?;
-            env.declare("struct", Value::Type(ValueType::Struct))?;
-            env.declare("one_of", Value::Type(ValueType::OneOf(AnySequence::Slice(&[]))))?;
+            env.declare("table", ValueType::Table(vec![]).into())?;
+            env.declare("table_input_stream", ValueType::TableInputStream(vec![]).into())?;
+            env.declare("table_output_stream", ValueType::TableOutputStream(vec![]).into())?;
+            env.declare("struct", ValueType::Struct.into())?;
+            env.declare("one_of", ValueType::OneOf(AnySequence::Slice(&[])).into())?;
             Ok(())
         }))?;
     root.r#use(&e);
@@ -583,7 +583,7 @@ mod tests {
     #[test]
     fn convert_with_positional_target_type_is_known() {
         let args = [
-            unnamed_arg(ArgumentValue::Value(Value::Type(ValueType::Integer))),
+            unnamed_arg(ArgumentValue::Value(ValueType::Integer.into())),
             unnamed_arg(ArgumentValue::Value(Value::from("1.8"))),
         ];
         let out = convert_dynamic_output(PipeInputType::None, &args).unwrap();
@@ -594,7 +594,7 @@ mod tests {
     fn convert_with_named_target_type_is_known() {
         let args = [named_arg(
             "target_type",
-            ArgumentValue::Value(Value::Type(ValueType::String)),
+            ArgumentValue::Value(ValueType::String.into()),
         )];
         let out = convert_dynamic_output(PipeInputType::None, &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::String)));

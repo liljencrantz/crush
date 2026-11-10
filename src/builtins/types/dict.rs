@@ -66,16 +66,15 @@ fn __call__(mut context: CommandContext) -> CrushResult<()> {
                         cfg.key_type
                     ));
                 }
-                context.output.send(Value::Type(ValueType::Dict(
-                    Box::new(cfg.key_type),
-                    Box::new(cfg.value_type),
-                )))
+                context.output.send(
+                    ValueType::Dict(Box::new(cfg.key_type), Box::new(cfg.value_type)).into(),
+                )
             }
             (t1, t2) => {
                 if context.arguments.is_empty() {
                     context
                         .output
-                        .send(Value::Type(ValueType::Dict(Box::from(t1), Box::from(t2))))
+                        .send(ValueType::Dict(Box::from(t1), Box::from(t2)).into())
                 } else {
                     command_error("Tried to set subtype on a `dict` that already has a subtype.")
                 }
@@ -357,7 +356,7 @@ fn key_type(mut context: CommandContext) -> CrushResult<()> {
     context.arguments.check_len(0)?;
     context
         .output
-        .send(Value::Type(context.this.dict()?.key_type()))
+        .send(context.this.dict()?.key_type().into())
 }
 
 #[signature(
@@ -372,7 +371,7 @@ fn value_type(mut context: CommandContext) -> CrushResult<()> {
     context.arguments.check_len(0)?;
     context
         .output
-        .send(Value::Type(context.this.dict()?.value_type()))
+        .send(context.this.dict()?.value_type().into())
 }
 
 #[signature(

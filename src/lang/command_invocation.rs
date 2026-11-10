@@ -1,4 +1,5 @@
 use crate::data::r#struct::Struct;
+use std::sync::Arc;
 use crate::lang::ast::source::Source;
 use crate::lang::command::Command;
 /// A single command from a larger Job.
@@ -213,7 +214,7 @@ pub fn eval_command_definition(
 }
 
 fn eval_type(
-    value_type: ValueType,
+    value_type: Arc<ValueType>,
     local_arguments: Vec<ArgumentDefinition>,
     context: JobContext,
     source: &Source,

@@ -51,7 +51,7 @@ impl Serializable<Arc<List>> for Arc<List> {
                 elements.push(model::Element::default());
                 v.insert(idx);
 
-                let type_idx = Value::Type(self.element_type()).serialize(elements, state)?;
+                let type_idx = Value::Type(self.element_type().into()).serialize(elements, state)?;
                 let mut ll = model::List::default();
                 ll.elements.reserve(self.len());
                 for el in self.iter() {

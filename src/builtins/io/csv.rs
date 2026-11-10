@@ -45,7 +45,7 @@ fn from_dynamic_output(
             ArgumentValue::Value(Value::Type(t)) => {
                 columns.push(ColumnType::new_from_string(
                     name.clone(),
-                    t.clone(),
+                    (**t).clone(),
                     "a column defined by the caller.".to_string(),
                 ));
             }
@@ -176,8 +176,8 @@ mod tests {
     fn computes_columns_from_named_type_arguments() {
         let args = vec![
             column_arg("separator", ArgumentValue::Value(Value::from(','))),
-            column_arg("name", ArgumentValue::Value(Value::Type(ValueType::String))),
-            column_arg("age", ArgumentValue::Value(Value::Type(ValueType::Integer))),
+            column_arg("name", ArgumentValue::Value(Value::Type(ValueType::String.into()))),
+            column_arg("age", ArgumentValue::Value(Value::Type(ValueType::Integer.into()))),
         ];
         match from_dynamic_output(PipeInputType::None, &args).unwrap() {
             OutputType::Known(ValueType::TableInputStream(columns)) => {

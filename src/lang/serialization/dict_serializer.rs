@@ -52,8 +52,8 @@ impl Serializable<Arc<Dict>> for Arc<Dict> {
                 v.insert(idx);
 
                 let mut dd = model::Dict {
-                    key_type: Value::Type(self.key_type()).serialize(elements, state)? as u64,
-                    value_type: Value::Type(self.value_type()).serialize(elements, state)? as u64,
+                    key_type: Value::Type(self.key_type().into()).serialize(elements, state)? as u64,
+                    value_type: Value::Type(self.value_type().into()).serialize(elements, state)? as u64,
                     elements: Vec::with_capacity(self.len() * 2),
                 };
                 for (key, value) in self.elements() {

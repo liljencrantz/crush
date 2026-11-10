@@ -440,7 +440,7 @@ fn compile_signature(
                     .eval(&mut EvalContext::new(env.clone(), state.clone(), None))?
                     .1
                 {
-                    Value::Type(vt) => vt,
+                    Value::Type(vt) => (*vt).clone(),
                     _ => {
                         return argument_error(
                             format!("Invalid type for argument `{}`.", &name.string),

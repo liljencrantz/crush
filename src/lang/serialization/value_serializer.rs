@@ -105,7 +105,7 @@ impl Serializable<Value> for Value {
                         Ok(std::sync::Arc::<List>::deserialize(id, elements, state)?.into())
                     }
                     element::Element::Type(_) => {
-                        Ok(Value::Type(ValueType::deserialize(id, elements, state)?))
+                        Ok(Value::Type(Arc::new(ValueType::deserialize(id, elements, state)?)))
                     }
                     element::Element::Table(_) => {
                         Ok(Value::Table(std::sync::Arc::<Table>::deserialize(id, elements, state)?))

@@ -11,7 +11,7 @@ use itertools::Itertools;
 use ordered_map::OrderedMap;
 use regex::Regex;
 use std::fmt::{Display, Formatter};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use const_format::formatcp;
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
@@ -44,6 +44,18 @@ pub enum ValueType {
 pub fn empty_methods() -> &'static OrderedMap<String, Command> {
     static CELL: OnceLock<OrderedMap<String, Command>> = OnceLock::new();
     CELL.get_or_init(|| OrderedMap::new())
+}
+
+impl Into<Value> for ValueType {
+    fn into(self) -> Value {
+        Value::Type(Arc::new(self))
+    }
+}
+
+impl Into<Value> for Arc<ValueType> {
+    fn into(self) -> Value {
+        Value::Type(self)
+    }
 }
 
 impl ValueType {

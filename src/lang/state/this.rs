@@ -104,12 +104,29 @@ impl This for Option<Value> {
         }
     }
 
+    // Not `this_method!` -- callers pattern-match on the returned ValueType's own
+    // variants (e.g. `ValueType::List(c) => ...`), which Arc<ValueType> can't be
+    // matched against directly, so this clones the ValueType out of the Arc rather
+    // than handing back the Arc the way the other accessors do.
+    fn r#type(&mut self) -> CrushResult<ValueType> {
+        let mut this = None;
+        swap(self, &mut this);
+
+        match this {
+            Some(Value::Type(v)) => Ok((*v).clone()),
+            None => command_error("Expected `this` to be a `type`, but was not set."),
+            Some(v) => command_error(format!(
+                "Expected `this` to be a `type`, but it was a `{}`.",
+                v.value_type()
+            )),
+        }
+    }
+
     this_method!(r#struct, Struct, Struct, "struct");
     this_method!(table, std::sync::Arc<Table>, Table, "table");
     this_method!(glob, std::sync::Arc<Glob>, Glob, "glob");
     this_method!(integer, i128, Integer, "integer");
     this_method!(float, f64, Float, "float");
-    this_method!(r#type, ValueType, Type, "type");
     this_method!(duration, Duration, Duration, "duration");
     this_method!(time, DateTime<Local>, Time, "time");
     this_method!(scope, Scope, Scope, "scope");

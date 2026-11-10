@@ -232,6 +232,10 @@ impl SimpleSignature {
                 // command argument gets its own independent snapshot instead, since
                 // nothing here should let a command silently alias the caller's dict.
                 SimpleSignature::Dict => quote! { (*_value).copy() },
+                // Value::Type wraps an Arc<ValueType> now too (plain immutable data, no
+                // aliasing concern -- just avoiding a clone on every Value::clone()), but
+                // a command argument field is still declared as a plain ValueType.
+                SimpleSignature::ValueType => quote! { (*_value).clone() },
                 _ => quote! {_value},
             },
             Some(allowed) => match self {

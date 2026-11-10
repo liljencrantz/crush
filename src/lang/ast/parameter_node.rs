@@ -2,7 +2,7 @@ use super::tracked_string::TrackedString;
 use super::{Node, NodeContext};
 use crate::CrushResult;
 use crate::lang::command::ParameterDefinition;
-use crate::lang::value::{Value, ValueDefinition, ValueType};
+use crate::lang::value::{ValueDefinition, ValueType};
 
 #[derive(Clone, Debug)]
 pub enum ParameterNode {
@@ -66,7 +66,7 @@ impl ParameterNode {
                     .as_ref()
                     .map(|t| t.compile_argument(ctx)?.unnamed_value())
                     .unwrap_or(Ok(ValueDefinition::Value(
-                        Value::Type(ValueType::Any),
+                        ValueType::Any.into(),
                         ctx.source.subtrackedstring(name),
                     )))?,
                 default

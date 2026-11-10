@@ -1159,7 +1159,7 @@ mod tests {
 
         let s = scope_with_function();
         s.declare("tumbleweed", Value::Empty).unwrap();
-        s.declare("type", Value::Type(ValueType::Empty)).unwrap();
+        s.declare("type", Value::Type(ValueType::Empty.into())).unwrap();
         let completions = complete(line, cursor, &s, &parser(), &empty_lister()).unwrap();
         assert_eq!(completions.len(), 1);
         assert_eq!(

@@ -84,13 +84,13 @@ fn __call__(mut context: CommandContext) -> CrushResult<()> {
                     Call::parse(context.remove_arguments(), &context.global_state.printer())?;
                 context
                     .output
-                    .send(Value::Type(ValueType::List(Box::new(cfg.value_type))))
+                    .send(ValueType::List(Box::new(cfg.value_type)).into())
             }
             c => {
                 if context.arguments.is_empty() {
                     context
                         .output
-                        .send(Value::Type(ValueType::List(Box::from(c))))
+                        .send(ValueType::List(Box::from(c)).into())
                 } else {
                     command_error(format!(
                         "Tried to set subtype on a `list` that already has the subtype `{}`.",
