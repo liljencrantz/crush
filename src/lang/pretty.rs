@@ -333,7 +333,7 @@ impl PrettyPrinter {
         w: &[usize],
         mut r: Vec<Value>,
         indent: usize,
-        rows: &mut Vec<Table>,
+        rows: &mut Vec<Arc<Table>>,
         outputs: &mut Vec<Arc<TableInputStream>>,
         binaries: &mut Vec<Box<dyn BinaryReader>>,
         columns: &[ColumnType],

@@ -68,7 +68,7 @@ pub enum Value {
     TableInputStream(Arc<TableInputStream>),
     TableOutputStream(Arc<TableOutputStream>),
     File(Arc<Path>),
-    Table(Table),
+    Table(Arc<Table>),
     Struct(Struct),
     List(Arc<List>),
     Dict(Arc<Dict>),
@@ -607,17 +607,14 @@ impl Value {
                         Err(e) => return Err(e),
                     }
                 }
-                Value::Table(Table::from((
-                    ColumnType::materialize(output.types())?,
-                    rows,
-                )))
+                Table::from((ColumnType::materialize(output.types())?, rows)).into()
             }
             Value::BinaryInputStream(mut s) => {
                 let mut vec = Vec::new();
                 std::io::copy(s.as_mut(), &mut vec)?;
                 Value::from(vec)
             }
-            Value::Table(r) => Value::Table(r.materialize()?),
+            Value::Table(r) => r.materialize()?.into(),
             Value::Dict(d) => d.materialize()?.into(),
             Value::Struct(r) => Value::Struct(r.materialize()?),
             Value::List(l) => l.materialize()?.into(),

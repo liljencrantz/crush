@@ -3,6 +3,7 @@ use crate::builtins::grpc::client::GrpcClient;
 use crate::lang::data::table::{ColumnType, Row, Table, TableReader};
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::pipe::Stream;
+use std::sync::Arc;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::this::This;
 use crate::lang::value::Value;
@@ -36,10 +37,10 @@ async fn grpc_method_call_async(mut context: CommandContext) -> CrushResult<()> 
                         );
                     }
                 }
-                Box::from(TableReader::new(Table::from((
+                Box::from(TableReader::new(Arc::new(Table::from((
                     input_signature,
                     vec![Row::new(fields)],
-                ))))
+                )))))
             };
 
             grpc_client

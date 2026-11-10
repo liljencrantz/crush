@@ -51,7 +51,7 @@ pub trait This {
     fn r#type(&mut self) -> CrushResult<ValueType>;
     fn duration(&mut self) -> CrushResult<Duration>;
     fn time(&mut self) -> CrushResult<DateTime<Local>>;
-    fn table(&mut self) -> CrushResult<Table>;
+    fn table(&mut self) -> CrushResult<std::sync::Arc<Table>>;
     fn table_input_stream(&mut self) -> CrushResult<std::sync::Arc<TableInputStream>>;
     fn table_output_stream(&mut self) -> CrushResult<std::sync::Arc<TableOutputStream>>;
     fn binary(&mut self) -> CrushResult<Vec<u8>>;
@@ -105,7 +105,7 @@ impl This for Option<Value> {
     }
 
     this_method!(r#struct, Struct, Struct, "struct");
-    this_method!(table, Table, Table, "table");
+    this_method!(table, std::sync::Arc<Table>, Table, "table");
     this_method!(glob, std::sync::Arc<Glob>, Glob, "glob");
     this_method!(integer, i128, Integer, "integer");
     this_method!(float, f64, Float, "float");

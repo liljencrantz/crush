@@ -16,7 +16,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct Table {
     types: Vec<ColumnType>,
-    rows: Arc<[Row]>,
+    rows: Box<[Row]>,
     materialized: bool,
 }
 
@@ -61,14 +61,14 @@ impl From<(Vec<ColumnType>, Vec<Row>)> for Table {
     fn from((types, rows): (Vec<ColumnType>, Vec<Row>)) -> Self {
         Table {
             types,
-            rows: Arc::from(rows),
+            rows: Box::from(rows),
             materialized: false,
         }
     }
 }
 
 impl Table {
-    pub fn materialize(self) -> CrushResult<Table> {
+    pub fn materialize(&self) -> CrushResult<Table> {
         if self.materialized {
             Ok(self.clone())
         } else {
@@ -81,7 +81,7 @@ impl Table {
             Ok(Table {
                 types: ColumnType::materialize(&self.types)?,
                 materialized: true,
-                rows: Arc::from(rows),
+                rows: Box::from(rows),
             })
         }
     }
@@ -110,13 +110,25 @@ impl Table {
     }
 }
 
+impl Into<Value> for Table {
+    fn into(self) -> Value {
+        Value::Table(Arc::new(self))
+    }
+}
+
+impl Into<Value> for Arc<Table> {
+    fn into(self) -> Value {
+        Value::Table(self)
+    }
+}
+
 pub struct TableReader {
     idx: usize,
-    rows: Table,
+    rows: Arc<Table>,
 }
 
 impl TableReader {
-    pub fn new(rows: Table) -> TableReader {
+    pub fn new(rows: Arc<Table>) -> TableReader {
         TableReader { idx: 0, rows }
     }
 }
@@ -385,12 +397,12 @@ impl ColumnVec for &[ColumnType] {
     }
 }
 
-impl Serializable<Table> for Table {
+impl Serializable<Arc<Table>> for Arc<Table> {
     fn deserialize(
         id: usize,
         elements: &[Element],
         state: &mut DeserializationState,
-    ) -> CrushResult<Table> {
+    ) -> CrushResult<Arc<Table>> {
         if let element::Element::Table(lt) = elements[id].element.as_ref().unwrap() {
             let mut column_types = Vec::new();
             let mut rows = Vec::new();
@@ -400,7 +412,7 @@ impl Serializable<Table> for Table {
             for r in &lt.rows {
                 rows.push(Row::deserialize(*r as usize, elements, state)?);
             }
-            Ok(Table::from((column_types, rows)))
+            Ok(Arc::new(Table::from((column_types, rows))))
         } else {
             error("Expected a table")
         }

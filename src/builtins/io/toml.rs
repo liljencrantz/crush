@@ -51,10 +51,11 @@ fn from_toml(toml_value: &toml::Value) -> CrushResult<Value> {
                                     _ => error("Impossible!"),
                                 })
                                 .collect::<CrushResult<Vec<Row>>>()?;
-                            Ok(Value::Table(Table::from((
+                            Ok(Table::from((
                                 struct_types.iter().next().unwrap().clone(),
                                 row_list,
-                            ))))
+                            ))
+                            .into())
                         }
                         _ => Ok(List::new(list_type.clone(), lst).into()),
                     }

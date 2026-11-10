@@ -108,7 +108,7 @@ impl Serializable<Value> for Value {
                         Ok(Value::Type(ValueType::deserialize(id, elements, state)?))
                     }
                     element::Element::Table(_) => {
-                        Ok(Value::Table(Table::deserialize(id, elements, state)?))
+                        Ok(Value::Table(std::sync::Arc::<Table>::deserialize(id, elements, state)?))
                     }
                     element::Element::Struct(_) => {
                         Ok(Value::Struct(Struct::deserialize(id, elements, state)?))

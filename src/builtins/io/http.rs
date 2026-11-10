@@ -110,7 +110,7 @@ fn http(mut context: CommandContext) -> CrushResult<()> {
         vec![
             ("status_code", Value::Integer(status.as_u16() as i128)),
             ("status_name", Value::from(status.to_string())),
-            ("headers", Value::Table(headers)),
+            ("headers", headers.into()),
             ("body", Value::BinaryInputStream(input)),
         ],
         None,
