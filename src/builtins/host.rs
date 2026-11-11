@@ -232,7 +232,7 @@ fn procs(context: CommandContext) -> CrushResult<()> {
                 proc.user_id()
                     .and_then(|i| users.get(i))
                     .map(|s| Value::from(s))
-                    .unwrap_or_else(|| Value::from("?")),
+                    .unwrap_or_else(|| crate::value_literal!("?")),
                 Value::from(proc.memory()),
                 Value::from(proc.virtual_memory()),
                 Value::from(Duration::milliseconds(proc.accumulated_cpu_time() as i64)),
@@ -369,7 +369,7 @@ mod linux {
                     proc.user_id()
                         .and_then(|uid| users.get(uid))
                         .map(|s| Value::from(s))
-                        .unwrap_or_else(|| Value::from("?")),
+                        .unwrap_or_else(|| crate::value_literal!("?")),
                     Value::from(proc.memory()),
                     Value::from(proc.virtual_memory()),
                     Value::from(Duration::milliseconds(proc.accumulated_cpu_time() as i64)),

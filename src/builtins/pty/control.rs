@@ -13,9 +13,9 @@ pub fn control_value() -> &'static Value {
     CELL.get_or_init(|| {
         Value::Struct(Struct::new(
             vec![
-                ("c", Value::from("\x03")), // Ctrl-C / SIGINT
-                ("d", Value::from("\x04")), // Ctrl-D / EOF
-                ("z", Value::from("\x1a")), // Ctrl-Z / SIGTSTP
+                ("c", crate::value_literal!("\x03")), // Ctrl-C / SIGINT
+                ("d", crate::value_literal!("\x04")), // Ctrl-D / EOF
+                ("z", crate::value_literal!("\x1a")), // Ctrl-Z / SIGTSTP
             ],
             None,
         ))

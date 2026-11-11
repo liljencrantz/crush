@@ -1676,7 +1676,7 @@ mod tests {
         let mut content = String::new();
         stream.read_to_string(&mut content)?;
         assert_eq!(content, "hello");
-        assert!(round_trip("h", Value::from("not a file")).is_err());
+        assert!(round_trip("h", crate::value_literal!("not a file")).is_err());
         Ok(())
     }
 
@@ -1740,14 +1740,14 @@ mod tests {
     #[test]
     fn basic_values_round_trip() -> CrushResult<()> {
         assert!(round_trip("u", Value::Integer(42))? == Value::Integer(42));
-        assert!(round_trip("s", Value::from("hello"))? == Value::from("hello"));
+        assert!(round_trip("s", crate::value_literal!("hello"))? == crate::value_literal!("hello"));
         assert!(round_trip("d", Value::Integer(2))? == Value::Float(2.0));
-        assert!(round_trip("o", Value::from("/a/b"))? == Value::from("/a/b"));
+        assert!(round_trip("o", crate::value_literal!("/a/b"))? == crate::value_literal!("/a/b"));
         assert!(round_trip("v", Value::Bool(true))? == Value::Bool(true));
         assert!(round_trip("u", Value::Integer(-1)).is_err());
         assert!(round_trip("y", Value::Integer(256)).is_err());
-        assert!(round_trip("o", Value::from("not a path")).is_err());
-        assert!(round_trip("b", Value::from("true")).is_err());
+        assert!(round_trip("o", crate::value_literal!("not a path")).is_err());
+        assert!(round_trip("b", crate::value_literal!("true")).is_err());
         Ok(())
     }
 
@@ -1769,7 +1769,7 @@ mod tests {
             Struct::new(
                 vec![
                     ("a", Value::Integer(1)),
-                    ("b", Value::from("x")),
+                    ("b", crate::value_literal!("x")),
                     ("c", Value::Bool(false)),
                 ],
                 None,
@@ -1778,7 +1778,7 @@ mod tests {
         )?;
         let expected: Value = List::new(
             ValueType::Any,
-            vec![Value::Integer(1), Value::from("x"), Value::Bool(false)],
+            vec![Value::Integer(1), crate::value_literal!("x"), Value::Bool(false)],
         )
         .into();
         assert!(fields == expected);
@@ -1786,13 +1786,13 @@ mod tests {
 
         let options = round_trip(
             "a{sv}",
-            Struct::new(vec![("n", Value::Integer(7)), ("s", Value::from("x"))], None).into(),
+            Struct::new(vec![("n", Value::Integer(7)), ("s", crate::value_literal!("x"))], None).into(),
         )?;
         let Value::Dict(options) = options else {
             panic!("expected a dict");
         };
-        assert!(options.get(&Value::from("n")) == Some(Value::Integer(7)));
-        assert!(options.get(&Value::from("s")) == Some(Value::from("x")));
+        assert!(options.get(&crate::value_literal!("n")) == Some(Value::Integer(7)));
+        assert!(options.get(&crate::value_literal!("s")) == Some(crate::value_literal!("x")));
         Ok(())
     }
 }

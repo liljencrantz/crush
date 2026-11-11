@@ -1,5 +1,4 @@
 use std::borrow::Borrow;
-use std::cmp::max;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt::{Display, Formatter};
 use std::hash::{Hash, Hasher};
@@ -180,7 +179,13 @@ pub struct OrderedMap<K: Eq + Hash, V> {
 
 impl<K: Eq + Hash, V> OrderedMap<K, V> {
     pub fn new() -> OrderedMap<K, V> {
-        OrderedMap::with_capacity(8)
+        // Capacity 0, not 8 -- Vec::with_capacity(0)/vec![None; 0] don't allocate at
+        // all, so a map that never gets anything inserted (common: plenty of scopes
+        // never declare a variable) now costs nothing up front. reallocate's own
+        // floor jumps straight to 16 on the first real insert, so a map that *does*
+        // get used pays exactly the same one-time allocation it always did, just
+        // deferred to when it's actually needed instead of paid unconditionally.
+        OrderedMap::with_capacity(0)
     }
 
     pub fn with_capacity(capacity: usize) -> OrderedMap<K, V> {
@@ -204,7 +209,12 @@ impl<K: Eq + Hash, V> OrderedMap<K, V> {
     }
 
     fn reallocate(&mut self, mut new_capacity: usize) {
-        new_capacity = max(new_capacity, 1);
+        // new_capacity is always 0 exactly when the current capacity is 0 (the only
+        // caller passes self.capacity() * 2, and doubling anything >= 1 is >= 2) --
+        // i.e. this is the first real growth a lazily-empty map (see `new`) has ever
+        // needed. Jump straight to 16 there, the same one-time cost `new` used to pay
+        // unconditionally, instead of the doubling sequence's usual next step (1).
+        new_capacity = if new_capacity == 0 { 16 } else { new_capacity };
         self.lookup = vec![None; new_capacity];
         if self.tombstones == 0 {
             self.values.reserve(new_capacity - self.values.len());

@@ -228,8 +228,8 @@ struct ConditionCommand {
 impl dyn CrushCommand {
     pub fn closure_command(
         name: Option<Source>,
-        signature: Vec<ParameterDefinition>,
-        job_definitions: Vec<Job>,
+        signature: Arc<[ParameterDefinition]>,
+        job_definitions: Arc<[Job]>,
         env: &Scope,
         state: &GlobalState,
         source: Source,
@@ -244,7 +244,7 @@ impl dyn CrushCommand {
         )?))
     }
 
-    pub fn closure_block(job_definitions: Vec<Job>, env: &Scope, source: Source) -> Command {
+    pub fn closure_block(job_definitions: Arc<[Job]>, env: &Scope, source: Source) -> Command {
         Arc::from(Closure::block(job_definitions, env, source))
     }
 

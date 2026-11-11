@@ -105,10 +105,10 @@ mod tests {
     #[test]
     fn struct_parent_survives_pup_round_trip() {
         let parent = Struct::new(
-            vec![("greeting", Value::from("hello from parent"))],
+            vec![("greeting", crate::value_literal!("hello from parent"))],
             None,
         );
-        let child = Struct::new(vec![("name", Value::from("child"))], Some(parent));
+        let child = Struct::new(vec![("name", crate::value_literal!("child"))], Some(parent));
 
         let mut buf = Vec::new();
         serialize(&Value::Struct(child), &mut buf).unwrap();
@@ -123,12 +123,12 @@ mod tests {
 
         // The child's own field must survive the round trip.
         assert!(
-            restored_struct.get("name") == Some(Value::from("child")),
+            restored_struct.get("name") == Some(crate::value_literal!("child")),
             "child's own field `name` did not survive the round trip",
         );
         // The field inherited from the parent must also survive.
         assert!(
-            restored_struct.get("greeting") == Some(Value::from("hello from parent")),
+            restored_struct.get("greeting") == Some(crate::value_literal!("hello from parent")),
             "field `greeting` inherited from the parent did not survive the round trip \
              (the parent link was likely dropped during serialization)",
         );

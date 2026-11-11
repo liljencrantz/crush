@@ -317,7 +317,7 @@ mod tests {
 
     #[test]
     fn selecting_an_existing_column_by_name_keeps_its_type() {
-        let args = vec![unnamed_arg(ArgumentValue::Value(Value::from("file")))];
+        let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("file")))];
         match select_dynamic_output(known_input(), &args).unwrap() {
             OutputType::Known(ValueType::TableInputStream(columns)) => {
                 assert_eq!(columns.len(), 1);
@@ -330,7 +330,7 @@ mod tests {
 
     #[test]
     fn selecting_an_unknown_column_by_name_is_an_error() {
-        let args = vec![unnamed_arg(ArgumentValue::Value(Value::from("nonexistent")))];
+        let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("nonexistent")))];
         assert!(select_dynamic_output(known_input(), &args).is_err());
     }
 

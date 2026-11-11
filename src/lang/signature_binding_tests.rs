@@ -61,7 +61,7 @@ struct TwoScalars {
 fn unnamed_args_bind_in_declaration_order() {
     let (printer, _) = crate::lang::printer::init(None);
     let parsed = TwoScalars::parse(
-        vec![unnamed(Value::Integer(1)), unnamed(Value::from("x"))],
+        vec![unnamed(Value::Integer(1)), unnamed(crate::value_literal!("x"))],
         &printer,
     )
     .unwrap();
@@ -73,7 +73,7 @@ fn unnamed_args_bind_in_declaration_order() {
 fn named_argument_fills_its_slot_so_unnamed_fills_what_remains() {
     let (printer, _) = crate::lang::printer::init(None);
     let parsed = TwoScalars::parse(
-        vec![named("b", Value::from("named-b")), unnamed(Value::Integer(7))],
+        vec![named("b", crate::value_literal!("named-b")), unnamed(Value::Integer(7))],
         &printer,
     )
     .unwrap();
@@ -112,7 +112,7 @@ fn duplicate_named_argument_last_one_wins() {
         vec![
             named("a", Value::Integer(1)),
             named("a", Value::Integer(2)),
-            unnamed(Value::from("x")),
+            unnamed(crate::value_literal!("x")),
         ],
         &printer,
     )
@@ -126,7 +126,7 @@ fn stray_unnamed_argument_errors_when_struct_has_no_collector() {
     let result = TwoScalars::parse(
         vec![
             unnamed(Value::Integer(1)),
-            unnamed(Value::from("x")),
+            unnamed(crate::value_literal!("x")),
             unnamed(Value::Integer(99)),
         ],
         &printer,
@@ -147,7 +147,7 @@ fn missing_required_argument_errors_clearly() {
 fn unnamed_argument_of_wrong_type_errors_instead_of_silently_coercing() {
     let (printer, _) = crate::lang::printer::init(None);
     let result = TwoScalars::parse(
-        vec![unnamed(Value::Bool(true)), unnamed(Value::from("x"))],
+        vec![unnamed(Value::Bool(true)), unnamed(crate::value_literal!("x"))],
         &printer,
     );
     assert!(result.is_err());
@@ -191,8 +191,8 @@ fn unnamed_collector_takes_everything_left_after_earlier_fields() {
     let parsed = LeadThenCollect::parse(
         vec![
             unnamed(Value::Integer(1)),
-            unnamed(Value::from("a")),
-            unnamed(Value::from("b")),
+            unnamed(crate::value_literal!("a")),
+            unnamed(crate::value_literal!("b")),
         ],
         &printer,
     )
@@ -215,7 +215,7 @@ fn unnamed_collector_can_also_be_fed_by_name() {
     let parsed = LeadThenCollect::parse(
         vec![
             unnamed(Value::Integer(1)),
-            named("rest", Value::from("named-item")),
+            named("rest", crate::value_literal!("named-item")),
         ],
         &printer,
     )
@@ -246,7 +246,7 @@ fn field_after_unnamed_collector_can_be_set_by_name() {
         vec![
             unnamed(Value::Integer(1)),
             unnamed(Value::Integer(2)),
-            named("label", Value::from("x")),
+            named("label", crate::value_literal!("x")),
         ],
         &printer,
     )
@@ -267,7 +267,7 @@ fn field_after_unnamed_collector_cannot_be_set_positionally() {
         vec![
             unnamed(Value::Integer(1)),
             unnamed(Value::Integer(2)),
-            unnamed(Value::from("x")),
+            unnamed(crate::value_literal!("x")),
         ],
         &printer,
     );
@@ -317,7 +317,7 @@ fn field_after_unnamed_collector_with_default_falls_back_rather_than_stealing_a_
 fn field_after_unnamed_collector_with_default_can_still_be_set_by_name() {
     let (printer, _) = crate::lang::printer::init(None);
     let parsed = CollectThenDefaulted::parse(
-        vec![unnamed(Value::Integer(1)), named("label", Value::from("explicit"))],
+        vec![unnamed(Value::Integer(1)), named("label", crate::value_literal!("explicit"))],
         &printer,
     )
     .unwrap();
@@ -344,7 +344,7 @@ struct NamedCollectorThenPositional {
 fn field_after_named_collector_can_still_bind_positionally() {
     let (printer, _) = crate::lang::printer::init(None);
     let parsed = NamedCollectorThenPositional::parse(
-        vec![named("i", Value::Integer(5)), unnamed(Value::from("the-body"))],
+        vec![named("i", Value::Integer(5)), unnamed(crate::value_literal!("the-body"))],
         &printer,
     )
     .unwrap();
@@ -360,9 +360,9 @@ fn named_collector_gathers_every_unmatched_named_argument() {
     let (printer, _) = crate::lang::printer::init(None);
     let parsed = NamedCollectorThenPositional::parse(
         vec![
-            named("foo", Value::from("a")),
-            named("bar", Value::from("b")),
-            unnamed(Value::from("body-value")),
+            named("foo", crate::value_literal!("a")),
+            named("bar", crate::value_literal!("b")),
+            unnamed(crate::value_literal!("body-value")),
         ],
         &printer,
     )
@@ -371,16 +371,16 @@ fn named_collector_gathers_every_unmatched_named_argument() {
     let extra = parsed.extra.into_iter().collect::<Vec<_>>();
     assert_eq!(extra.len(), 2);
     assert_eq!(extra[0].0, "foo");
-    assert!(extra[0].1 == Value::from("a"));
+    assert!(extra[0].1 == crate::value_literal!("a"));
     assert_eq!(extra[1].0, "bar");
-    assert!(extra[1].1 == Value::from("b"));
+    assert!(extra[1].1 == crate::value_literal!("b"));
 }
 
 #[test]
 fn named_collector_can_be_empty() {
     let (printer, _) = crate::lang::printer::init(None);
     let parsed = NamedCollectorThenPositional::parse(
-        vec![unnamed(Value::from("only-body"))],
+        vec![unnamed(crate::value_literal!("only-body"))],
         &printer,
     )
     .unwrap();

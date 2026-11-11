@@ -75,7 +75,7 @@ fn parse_catches(raw: Vec<Value>) -> CrushResult<Vec<CatchClause>> {
     let mut iter = raw.into_iter();
     while let Some(kw) = iter.next() {
         match &kw {
-            Value::String(s) if s.as_ref() == "catch" => {}
+            Value::String(s) if s.as_str() == "catch" => {}
             v => {
                 return command_error(format!(
                     "Expected the word `catch`, got `{}`. Did you misspell catch?",

@@ -4,20 +4,22 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::lang::errors::{CrushResult, data_error, error};
 use nix::libc::passwd;
-use nix::unistd::getuid;
+use nix::unistd::{User, getuid};
 use std::ffi::CStr;
 use std::path::PathBuf;
 
 static USER_MUTEX: Mutex<i32> = Mutex::new(0i32);
 
 pub fn get_current_username() -> CrushResult<&'static str> {
+    // User::from_uid (a thin, safe wrapper over getpwuid_r) looks up exactly the
+    // current uid -- unlike create_user_map's sysinfo::Users::new_with_refreshed_list(),
+    // this doesn't enumerate (and allocate a String for) every account on the system
+    // just to throw away all but one. See home_dir_for_user's own doc comment for the
+    // same reasoning applied to a different lookup.
     static CELL: OnceLock<CrushResult<String>> = OnceLock::new();
-    let cu = CELL.get_or_init(|| match create_user_map() {
-        Ok(mut map) => match map.remove(&sysinfo::Uid::try_from(getuid().as_raw() as usize)?) {
-            Some(v) => Ok(v),
-            None => error("Unknown user"),
-        },
-        Err(e) => Err(e),
+    let cu = CELL.get_or_init(|| match User::from_uid(getuid())? {
+        Some(user) => Ok(user.name),
+        None => error("Unknown user"),
     });
     match cu {
         Ok(s) => Ok(s.as_str()),
@@ -75,14 +77,44 @@ impl UserData {
             })
         }
     }
+
+    fn from_nix_user(user: User) -> CrushResult<UserData> {
+        Ok(UserData {
+            name: user.name,
+            home: user.dir,
+            shell: user.shell,
+            information: user.gecos.to_str()?.to_string(),
+            uid: sysinfo::Uid::try_from(user.uid.as_raw() as usize)?,
+            gid: sysinfo::Gid::try_from(user.gid.as_raw() as usize)?,
+        })
+    }
 }
 
+/// Look up a single user by name, without `get_all_users`'s cost of building a full
+/// `UserData` for every *other* account on the system just to throw it away -- see
+/// `home_dir_for_user`'s own doc comment for the same reasoning applied to a
+/// different lookup. This is also why this matters more than it might look: the
+/// default interactive prompt (`set_default_prompt`) calls `$users.me`, which goes
+/// through this function, on *every* prompt redraw -- not just once at startup.
+/// `User::from_name` (a safe wrapper over `getpwnam_r`) does the equivalent of
+/// `home_dir_for_user`'s raw `getpwent` loop internally, without another unsafe
+/// block here.
 pub fn get_user(input_name: &str) -> CrushResult<UserData> {
-    let all = get_all_users()?;
-    Ok(all
-        .into_iter()
-        .find(|u| u.name == input_name)
-        .ok_or(format!("Unknown user {}", input_name))?)
+    match User::from_name(input_name)? {
+        Some(user) => UserData::from_nix_user(user),
+        None => error(format!("Unknown user {}", input_name)),
+    }
+}
+
+/// Same as `get_user`, but by uid -- via `User::from_uid` (`getpwuid_r`) instead of
+/// `User::from_name` (`getpwnam_r`). Lets a caller that already has the uid (e.g. the
+/// `users.me` builtin, which has it from `getuid()`) skip `get_current_username`'s own
+/// separate by-uid-then-by-name round trip and do a single passwd lookup instead.
+pub fn get_user_by_uid(uid: nix::unistd::Uid) -> CrushResult<UserData> {
+    match User::from_uid(uid)? {
+        Some(user) => UserData::from_nix_user(user),
+        None => error(format!("Unknown uid {}", uid)),
+    }
 }
 
 /// Look up a single user's home directory by name, without `get_all_users`'s cost of

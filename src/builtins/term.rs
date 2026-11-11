@@ -23,9 +23,9 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                 .into(),
         ),
         Box::new(move |fd| {
-            fd.declare("normal", Value::from("\x1b[0m"))?;
+            fd.declare("normal", crate::value_literal!("\x1b[0m"))?;
             fd.declare("bold", Value::from(BOLD))?;
-            fd.declare("underline", Value::from("\x1b[4m"))?;
+            fd.declare("underline", crate::value_literal!("\x1b[4m"))?;
             fd.declare("black", Value::from(BLACK))?;
             fd.declare("red", Value::from(RED))?;
             fd.declare("green", Value::from(GREEN))?;
@@ -33,7 +33,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
             fd.declare("blue", Value::from(BLUE))?;
             fd.declare("magenta", Value::from(MAGENTA))?;
             fd.declare("cyan", Value::from(CYAN))?;
-            fd.declare("white", Value::from("\x1b[37m"))?;
+            fd.declare("white", crate::value_literal!("\x1b[37m"))?;
             Ok(())
         }),
     )?;

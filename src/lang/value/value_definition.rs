@@ -10,6 +10,7 @@ use crate::{
     lang::errors::CrushResult, lang::pipe::empty_channel, lang::pipe::pipe, lang::value::Value,
 };
 use std::fmt::{Display, Formatter, Pointer};
+use std::sync::Arc;
 
 /// The definition of a value, as found in a Job.
 #[derive(Clone)]
@@ -17,12 +18,12 @@ pub enum ValueDefinition {
     Value(Value, Source),
     ClosureDefinition {
         name: Option<Source>,
-        signature: Option<Vec<ParameterDefinition>>,
-        jobs: Vec<Job>,
+        signature: Option<Arc<[ParameterDefinition]>>,
+        jobs: Arc<[Job]>,
         source: Source,
     },
-    JobDefinition(Job),
-    JobListDefinition(Vec<Job>, Source),
+    JobDefinition(Arc<Job>),
+    JobListDefinition(Arc<[Job]>, Source),
     /// A name resolved by scope lookup. The `bool` is whether it was written with an
     /// explicit `$` sigil (`$pwd`) as opposed to a bare word promoted to a command
     /// name by command-position syntax (`pwd`) -- see `Node::compile`'s
@@ -32,7 +33,11 @@ pub enum ValueDefinition {
     /// a plain shell's own `$VAR` vs bare-word distinction), since an explicit `$`
     /// sigil is a deliberate, unambiguous request for a real binding.
     Identifier(Source, bool),
-    GetAttr(Box<ValueDefinition>, Source),
+    // Arc, not Rc: a ValueDefinition ends up embedded in a Closure (directly, via
+    // ClosureDefinition/JobDefinition/JobListDefinition, or transitively through Job/
+    // CommandInvocation), which must stay Send + Sync to be usable as a Command
+    // (Arc<dyn CrushCommand + Send + Sync>). Still just a refcount bump on clone.
+    GetAttr(Arc<ValueDefinition>, Source),
 }
 
 impl ValueDefinition {
@@ -174,26 +179,36 @@ impl Display for ValueDefinition {
                 f.write_str("{ ")?;
                 if let Some(params) = signature {
                     f.write_str("| ")?;
-                    for p in params {
+                    for p in params.iter() {
                         p.fmt(f)?;
                         f.write_str(" ")?
                     }
                     f.write_str("| ")?;
                 }
 
-                for j in jobs {
+                for j in jobs.iter() {
                     j.fmt(f)?;
                     f.write_str(";\n")?;
                 }
                 f.write_str(" }")
             }
-            ValueDefinition::JobDefinition(j) => j.fmt(f),
+            ValueDefinition::JobDefinition(j) => Display::fmt(j.as_ref(), f),
             ValueDefinition::GetAttr(v, l) => {
                 std::fmt::Display::fmt(&v, f)?;
                 f.write_str(".")?;
                 l.fmt(f)
             }
-            ValueDefinition::JobListDefinition(jl, _) => jl.fmt(f),
+            ValueDefinition::JobListDefinition(jl, _) => {
+                let mut first = true;
+                for j in jl.iter() {
+                    if !first {
+                        f.write_str("; ")?;
+                    }
+                    first = false;
+                    j.fmt(f)?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -212,14 +227,14 @@ impl Repr for ValueDefinition {
                 f.write_str("{ ")?;
                 if let Some(params) = signature {
                     f.write_str("| ")?;
-                    for p in params {
+                    for p in params.iter() {
                         p.fmt(f)?;
                         f.write_str(" ")?
                     }
                     f.write_str("| ")?;
                 }
 
-                for j in jobs {
+                for j in jobs.iter() {
                     j.fmt(f)?;
                     f.write_str("; ")?;
                 }
@@ -227,7 +242,7 @@ impl Repr for ValueDefinition {
             }
             ValueDefinition::JobDefinition(j) => {
                 f.write_str("$(")?;
-                j.fmt(f)?;
+                Display::fmt(j.as_ref(), f)?;
                 f.write_str(")")
             }
             ValueDefinition::GetAttr(v, l) => {
@@ -238,7 +253,7 @@ impl Repr for ValueDefinition {
             ValueDefinition::JobListDefinition(jl, _) => {
                 f.write_str("$(")?;
                 let mut first = true;
-                for j in jl {
+                for j in jl.iter() {
                     if !first {
                         f.write_str("; ")?;
                         first = false;

@@ -14,6 +14,7 @@ use crate::util::glob::Glob;
 use chrono::Duration as ChronoDuration;
 use regex::Regex;
 use std::ops::Deref;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Copy)]
 pub enum TextLiteralStyle {
@@ -254,11 +255,11 @@ impl Node {
                 }
             },
 
-            Node::GetItem(a, o) => ValueDefinition::JobDefinition(Job::new(
+            Node::GetItem(a, o) => ValueDefinition::JobDefinition(Arc::new(Job::new(
                 vec![self.compile_as_special_command(ctx)?.unwrap()],
                 ctx.source.substring(a.location().union(o.location())),
                 false,
-            )),
+            ))),
 
             Node::Unary(op, r) => match op.string.as_str() {
                 "@" => {
@@ -315,7 +316,7 @@ impl Node {
                 ctx.source.subtrackedstring(s),
             ),
             Node::GetAttr(node, identifier) => ValueDefinition::GetAttr(
-                Box::new(node.compile(ctx, is_command)?.unnamed_value()?),
+                Arc::new(node.compile(ctx, is_command)?.unnamed_value()?),
                 ctx.source.subtrackedstring(identifier),
             ),
 
@@ -327,7 +328,7 @@ impl Node {
                     );
                 }
                 ValueDefinition::JobListDefinition(
-                    s.compile(ctx)?,
+                    Arc::from(s.compile(ctx)?),
                     ctx.source.substring(s.location),
                 )
             }
@@ -339,13 +340,13 @@ impl Node {
                 });
                 let p = match param {
                     None => None,
-                    Some(Ok(p)) => Some(p),
+                    Some(Ok(p)) => Some(Arc::from(p)),
                     Some(Err(e)) => return Err(e),
                 };
                 ValueDefinition::ClosureDefinition {
                     name: None,
                     signature: p,
-                    jobs: jobs.compile(ctx)?,
+                    jobs: Arc::from(jobs.compile(ctx)?),
                     source: ctx.source.substring(*location),
                 }
             }
@@ -375,7 +376,7 @@ impl Node {
                     location: *location,
                 };
                 ValueDefinition::JobListDefinition(
-                    job_list.compile(ctx)?,
+                    Arc::from(job_list.compile(ctx)?),
                     ctx.source.substring(*location),
                 )
             }
@@ -397,7 +398,7 @@ impl Node {
                     location: *location,
                 };
                 ValueDefinition::JobListDefinition(
-                    job_list.compile(ctx)?,
+                    Arc::from(job_list.compile(ctx)?),
                     ctx.source.substring(*location),
                 )
             }
@@ -604,7 +605,7 @@ impl Node {
     ) -> CrushResult<Option<CommandInvocation>> {
         Ok(Some(CommandInvocation::new(
             ValueDefinition::GetAttr(
-                Box::from(self.compile(ctx, as_command)?.unnamed_value()?),
+                Arc::from(self.compile(ctx, as_command)?.unnamed_value()?),
                 ctx.source.subtrackedstring(name),
             ),
             ctx.source.clone(),

@@ -591,7 +591,7 @@ mod tests {
     fn convert_with_positional_target_type_is_known() {
         let args = [
             unnamed_arg(ArgumentValue::Value(ValueType::Integer.into())),
-            unnamed_arg(ArgumentValue::Value(Value::from("1.8"))),
+            unnamed_arg(ArgumentValue::Value(crate::value_literal!("1.8"))),
         ];
         let out = convert_dynamic_output(PipeInputType::None, &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Integer)));
@@ -609,7 +609,7 @@ mod tests {
 
     #[test]
     fn convert_with_non_type_target_is_an_error() {
-        let args = [unnamed_arg(ArgumentValue::Value(Value::from("oops")))];
+        let args = [unnamed_arg(ArgumentValue::Value(crate::value_literal!("oops")))];
         assert!(convert_dynamic_output(PipeInputType::None, &args).is_err());
     }
 

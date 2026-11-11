@@ -51,15 +51,29 @@ use std::fmt::{Display, Formatter};
 use std::io::Read;
 use std::ops::Add;
 use std::sync::Arc;
+use arcstr::ArcStr;
 use bytes::Bytes;
 pub use value_definition::ValueDefinition;
 pub use value_type::ValueType;
 
 pub type BinaryInputStream = Box<dyn BinaryReader + Send + Sync>;
 
+/// Builds a `Value::String` from a string literal with no runtime allocation, via
+/// `arcstr::literal!` -- the literal's bytes are embedded as `'static` data and
+/// `ArcStr` recognizes that representation (see `ArcStr::is_static`), so even its
+/// *clone* never touches the heap or a refcount. Use this in place of
+/// `crate::value_literal!("...")` (which goes through `ArcStr::from(&str)`, an ordinary
+/// allocating copy) wherever the text is a literal known at compile time.
+#[macro_export]
+macro_rules! value_literal {
+    ($text:expr) => {
+        $crate::lang::value::Value::String(arcstr::literal!($text))
+    };
+}
+
 pub enum Value {
     Empty,
-    String(Arc<str>),
+    String(ArcStr),
     Integer(i128),
     Time(DateTime<Local>),
     Duration(Duration),
@@ -203,7 +217,7 @@ fn add_keys<T>(map: &OrderedMap<String, T>, res: &mut Vec<String>) {
 
 impl From<&str> for Value {
     fn from(s: &str) -> Value {
-        Value::String(Arc::from(s))
+        Value::String(ArcStr::from(s))
     }
 }
 
@@ -270,31 +284,31 @@ impl From<&[u8]> for Value {
 
 impl From<&String> for Value {
     fn from(s: &String) -> Value {
-        Value::String(Arc::from(s.as_str()))
+        Value::String(ArcStr::from(s.as_str()))
     }
 }
 
 impl From<&TrackedString> for Value {
     fn from(s: &TrackedString) -> Value {
-        Value::String(Arc::from(s.string.as_str()))
+        Value::String(ArcStr::from(s.string.as_str()))
     }
 }
 
 impl From<TrackedString> for Value {
     fn from(s: TrackedString) -> Value {
-        Value::String(Arc::from(s.string))
+        Value::String(ArcStr::from(s.string))
     }
 }
 
 impl From<String> for Value {
     fn from(s: String) -> Value {
-        Value::String(Arc::from(s))
+        Value::String(ArcStr::from(s))
     }
 }
 
 impl From<char> for Value {
     fn from(v: char) -> Value {
-        Value::String(Arc::from(v.to_string()))
+        Value::String(ArcStr::from(v.to_string()))
     }
 }
 
@@ -1065,13 +1079,13 @@ mod tests {
     #[test]
     fn text_casts() {
         assert_eq!(
-            Value::from("112432").convert(ValueType::Integer).is_err(),
+            crate::value_literal!("112432").convert(ValueType::Integer).is_err(),
             false
         );
-        assert_eq!(Value::from("1d").convert(ValueType::Integer).is_err(), true);
-        assert_eq!(Value::from("1d").convert(ValueType::Glob).is_err(), false);
-        assert_eq!(Value::from("1d").convert(ValueType::File).is_err(), false);
-        assert_eq!(Value::from("1d").convert(ValueType::Time).is_err(), true);
+        assert_eq!(crate::value_literal!("1d").convert(ValueType::Integer).is_err(), true);
+        assert_eq!(crate::value_literal!("1d").convert(ValueType::Glob).is_err(), false);
+        assert_eq!(crate::value_literal!("1d").convert(ValueType::File).is_err(), false);
+        assert_eq!(crate::value_literal!("1d").convert(ValueType::Time).is_err(), true);
     }
 
     #[test]

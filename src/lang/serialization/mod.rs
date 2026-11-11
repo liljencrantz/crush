@@ -114,7 +114,7 @@ impl Serializable<Arc<str>> for Arc<str> {
         state: &mut DeserializationState,
     ) -> CrushResult<Arc<str>> {
         match Value::deserialize(id, elements, state)? {
-            Value::String(s) => Ok(s),
+            Value::String(s) => Ok(Arc::from(s)),
             _ => data_error("Expected string"),
         }
     }
@@ -124,6 +124,6 @@ impl Serializable<Arc<str>> for Arc<str> {
         elements: &mut Vec<Element>,
         state: &mut SerializationState,
     ) -> CrushResult<usize> {
-        Value::String(self.clone()).serialize(elements, state)
+        Value::String(arcstr::ArcStr::from(self.clone())).serialize(elements, state)
     }
 }

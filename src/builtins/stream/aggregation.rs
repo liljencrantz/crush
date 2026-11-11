@@ -718,7 +718,7 @@ mod tests {
 
     #[test]
     fn sum_with_field_picks_the_named_column() {
-        let args = [named_arg("field", ArgumentValue::Value(Value::from("cpu")))];
+        let args = [named_arg("field", ArgumentValue::Value(crate::value_literal!("cpu")))];
         let out = sum_dynamic_output(known(two_columns()), &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Float)));
     }
@@ -727,7 +727,7 @@ mod tests {
     fn sum_with_unknown_field_is_an_error() {
         let args = [named_arg(
             "field",
-            ArgumentValue::Value(Value::from("nonexistent")),
+            ArgumentValue::Value(crate::value_literal!("nonexistent")),
         )];
         assert!(sum_dynamic_output(known(two_columns()), &args).is_err());
     }
@@ -782,8 +782,8 @@ mod tests {
         // `concat name ":"` -- the first unnamed arg (the field name) must win, not the
         // second (the separator), even though both are plain unnamed string arguments.
         let args = [
-            unnamed_arg(ArgumentValue::Value(Value::from("name"))),
-            unnamed_arg(ArgumentValue::Value(Value::from(":"))),
+            unnamed_arg(ArgumentValue::Value(crate::value_literal!("name"))),
+            unnamed_arg(ArgumentValue::Value(crate::value_literal!(":"))),
         ];
         let out = concat_dynamic_output(known(two_columns()), &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::String)));

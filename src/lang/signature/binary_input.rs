@@ -7,6 +7,7 @@ use crate::lang::value::{BinaryInputStream, Value};
 use crate::util::file::cwd;
 use crate::util::glob::Glob;
 use crate::util::regex::RegexFileMatcher;
+use arcstr::ArcStr;
 use crossbeam::channel::unbounded;
 use regex::Regex;
 use std::collections::VecDeque;
@@ -32,7 +33,7 @@ pub enum BinaryInput {
     BinaryInputStream(BinaryInputStream),
     Binary(Arc<[u8]>),
     /// Will be implicitly converted to bytes using utf-8 encoding.
-    String(Arc<str>),
+    String(ArcStr),
     File(Arc<Path>),
     Glob(Glob),
     Regex(Regex),

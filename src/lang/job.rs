@@ -15,7 +15,13 @@ use std::sync::Arc;
 /// An executable pipeline of one or more commands.
 #[derive(Clone)]
 pub struct Job {
-    commands: Vec<CommandInvocation>,
+    // Arc<[_]>, not Vec -- a Job is cloned on every dispatch of the job that defines it
+    // (see Job::eval's own callers), and a plain Vec clone copies every
+    // CommandInvocation in the pipeline every time. An Arc clone is a refcount bump.
+    // Arc, not Rc: Job ends up embedded in Closure (via ClosureDefinition/JobDefinition/
+    // JobListDefinition), which must stay Send + Sync to be usable as a Command
+    // (Arc<dyn CrushCommand + Send + Sync>) -- see that type's own doc comment.
+    commands: Arc<[CommandInvocation]>,
     source: Source,
     /// True only for a job written with a trailing `&` (e.g. `seq 100 | $pipe.write &`).
     /// A background job is its own independent execution context: `eval()` dispatches
@@ -36,7 +42,7 @@ impl Job {
 
     pub fn new(commands: Vec<CommandInvocation>, source: Source, is_background: bool) -> Job {
         Job {
-            commands,
+            commands: Arc::from(commands),
             source,
             is_background,
         }

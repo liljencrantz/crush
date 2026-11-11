@@ -215,7 +215,7 @@ mod tests {
 
     #[test]
     fn non_type_column_value_is_an_error() {
-        let args = vec![column_arg("name", ArgumentValue::Value(Value::from("oops")))];
+        let args = vec![column_arg("name", ArgumentValue::Value(crate::value_literal!("oops")))];
         assert!(from_dynamic_output(PipeInputType::None, &args).is_err());
     }
 }

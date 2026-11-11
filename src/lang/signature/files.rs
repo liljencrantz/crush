@@ -9,6 +9,7 @@ use crate::lang::value::{Value, ValueType};
 use crate::util::file::cwd;
 use crate::util::glob::Glob;
 use crate::util::regex::RegexFileMatcher;
+use arcstr::ArcStr;
 use crossbeam::channel::unbounded;
 use regex::Regex;
 use std::convert::TryFrom;
@@ -24,7 +25,7 @@ pub enum Files {
     File(Arc<Path>),
     Glob(Glob),
     Regex(Regex),
-    String(Arc<str>),
+    String(ArcStr),
 }
 
 impl TryFrom<Value> for Files {
@@ -49,7 +50,7 @@ impl TryInto<Vec<PathBuf>> for Files {
 
     fn try_into(self) -> CrushResult<Vec<PathBuf>> {
         match self {
-            Files::String(p) => Ok(vec![PathBuf::from(p.as_ref())]),
+            Files::String(p) => Ok(vec![PathBuf::from(p.as_str())]),
             Files::File(p) => Ok(vec![p.to_path_buf()]),
             Files::Glob(pattern) => {
                 let mut tmp = Vec::new();
@@ -197,14 +198,14 @@ mod tests {
 
     #[test]
     fn an_unnamed_file_argument_is_empty() {
-        let args = [unnamed_arg(ArgumentValue::Value(Value::from("out.bin")))];
+        let args = [unnamed_arg(ArgumentValue::Value(crate::value_literal!("out.bin")))];
         let out = writer_dynamic_output(PipeInputType::None, &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Empty)));
     }
 
     #[test]
     fn a_named_file_argument_is_empty() {
-        let args = [named_arg("file", ArgumentValue::Value(Value::from("out.bin")))];
+        let args = [named_arg("file", ArgumentValue::Value(crate::value_literal!("out.bin")))];
         let out = writer_dynamic_output(PipeInputType::None, &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Empty)));
     }
@@ -222,7 +223,7 @@ mod tests {
     #[test]
     fn a_second_unnamed_argument_does_not_change_the_result() {
         let args = [
-            unnamed_arg(ArgumentValue::Value(Value::from("out.bin"))),
+            unnamed_arg(ArgumentValue::Value(crate::value_literal!("out.bin"))),
             unnamed_arg(ArgumentValue::Value(Value::Bool(true))),
         ];
         let out = writer_dynamic_output(PipeInputType::None, &args).unwrap();

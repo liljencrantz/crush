@@ -674,15 +674,15 @@ mod tests {
 
     #[test]
     fn no_record_type_defaults_to_a() {
-        let args = vec![unnamed_arg(ArgumentValue::Value(Value::from("example.com")))];
+        let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("example.com")))];
         assert_eq!(column_names(&args), vec!["target", "ttl"]);
     }
 
     #[test]
     fn positional_record_type_is_respected() {
         let args = vec![
-            unnamed_arg(ArgumentValue::Value(Value::from("example.com"))),
-            unnamed_arg(ArgumentValue::Value(Value::from("MX"))),
+            unnamed_arg(ArgumentValue::Value(crate::value_literal!("example.com"))),
+            unnamed_arg(ArgumentValue::Value(crate::value_literal!("MX"))),
         ];
         assert_eq!(column_names(&args), vec!["target", "preference", "ttl"]);
     }
@@ -690,8 +690,8 @@ mod tests {
     #[test]
     fn named_record_type_is_respected() {
         let args = vec![
-            unnamed_arg(ArgumentValue::Value(Value::from("example.com"))),
-            named_arg("record_type", ArgumentValue::Value(Value::from("SOA"))),
+            unnamed_arg(ArgumentValue::Value(crate::value_literal!("example.com"))),
+            named_arg("record_type", ArgumentValue::Value(crate::value_literal!("SOA"))),
         ];
         assert_eq!(
             column_names(&args),
@@ -701,13 +701,13 @@ mod tests {
 
     #[test]
     fn srv_and_txt_have_their_own_columns() {
-        let srv_args = vec![named_arg("record_type", ArgumentValue::Value(Value::from("SRV")))];
+        let srv_args = vec![named_arg("record_type", ArgumentValue::Value(crate::value_literal!("SRV")))];
         assert_eq!(
             column_names(&srv_args),
             vec!["target", "priority", "weight", "port", "ttl"]
         );
 
-        let txt_args = vec![named_arg("record_type", ArgumentValue::Value(Value::from("TXT")))];
+        let txt_args = vec![named_arg("record_type", ArgumentValue::Value(crate::value_literal!("TXT")))];
         assert_eq!(column_names(&txt_args), vec!["text", "ttl"]);
     }
 
@@ -730,7 +730,7 @@ mod tests {
     fn invalid_record_type_literal_is_an_error() {
         let args = vec![named_arg(
             "record_type",
-            ArgumentValue::Value(Value::from("NOT_A_REAL_TYPE")),
+            ArgumentValue::Value(crate::value_literal!("NOT_A_REAL_TYPE")),
         )];
         assert!(query_dynamic_output(PipeInputType::None, &args).is_err());
     }
@@ -738,7 +738,7 @@ mod tests {
     #[test]
     fn unrelated_named_arguments_are_ignored() {
         let args = vec![
-            unnamed_arg(ArgumentValue::Value(Value::from("example.com"))),
+            unnamed_arg(ArgumentValue::Value(crate::value_literal!("example.com"))),
             named_arg("tcp", ArgumentValue::Value(Value::Bool(true))),
         ];
         assert_eq!(column_names(&args), vec!["target", "ttl"]);

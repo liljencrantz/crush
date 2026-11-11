@@ -348,12 +348,12 @@ fn remove_outcome_to_row<ErrType: ToString>(path: Arc<Path>, result: Result<(), 
         Ok(_) => Row::new(vec![
             Value::File(path),
             Value::Bool(true),
-            Value::String(Arc::from("Deleted")),
+            crate::value_literal!("Deleted"),
         ]),
         Err(e) => Row::new(vec![
             Value::File(path),
             Value::Bool(false),
-            Value::String(Arc::from(e.to_string())),
+            Value::String(arcstr::ArcStr::from(e.to_string())),
         ]),
     }
 }

@@ -1352,7 +1352,7 @@ mod tests {
         for arg in arguments {
             if arg.argument_type.is_none() {
                 if let ArgumentValue::Value(Value::String(s)) = &arg.value {
-                    if s.as_ref() == "bad" {
+                    if s.as_str() == "bad" {
                         return arg.error("bad argument value");
                     }
                 }

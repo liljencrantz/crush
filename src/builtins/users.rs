@@ -12,7 +12,8 @@ use crate::lang::state::this::This;
 use crate::lang::value::{Value, ValueType};
 use crate::lang::{data::table::ColumnType, data::table::Row};
 use crate::util::logins;
-use crate::util::user_map::{get_all_users, get_current_username, get_user};
+use crate::util::user_map::{get_all_users, get_user};
+use nix::unistd::getuid;
 use signature::signature;
 use std::io::{Read, Write};
 use std::process;
@@ -30,9 +31,7 @@ use std::sync::OnceLock;
 struct Me {}
 
 fn me(context: CommandContext) -> CrushResult<()> {
-    context
-        .output
-        .send(get_user_value(&get_current_username()?)?)
+    context.output.send(get_user_by_uid(getuid())?)
 }
 
 static CURRENT_OUTPUT_TYPE: [ColumnType; 5] = [
@@ -230,14 +229,37 @@ struct GetItem {
 
 fn __getitem__(mut context: CommandContext) -> CrushResult<()> {
     let cfg: GetItem = GetItem::parse(context.remove_arguments(), &context.global_state.printer())?;
-    context.output.send(get_user_value(&cfg.name)?)
+    context.output.send(get_user_by_name(&cfg.name)?)
 }
 
-fn get_user_value(input_name: &str) -> CrushResult<Value> {
+fn get_user_by_name(input_name: &str) -> CrushResult<Value> {
     match get_user(input_name) {
         Ok(user) => Ok(Value::Struct(Struct::new(
             vec![
                 ("username", Value::from(input_name)),
+                ("name", Value::from(user.name)),
+                ("home", Value::from(user.home)),
+                ("shell", Value::from(user.shell)),
+                ("information", Value::from(user.information)),
+                ("uid", Value::from(user.uid)),
+                ("gid", Value::from(user.gid)),
+            ],
+            Some(user_struct().clone()),
+        ))),
+        Err(e) => Err(e),
+    }
+}
+
+/// Same as `get_user_by_name`, but keyed by uid -- for `me`, which already has its own
+/// uid from `getuid()` and would otherwise pay for a by-uid-then-by-name round trip
+/// through the passwd database (`get_current_username` to resolve the name, then this
+/// function's own lookup to resolve it right back to a `UserData`) to get a value this
+/// gets in one lookup.
+fn get_user_by_uid(uid: nix::unistd::Uid) -> CrushResult<Value> {
+    match crate::util::user_map::get_user_by_uid(uid) {
+        Ok(user) => Ok(Value::Struct(Struct::new(
+            vec![
+                ("username", Value::from(user.name.clone())),
                 ("name", Value::from(user.name)),
                 ("home", Value::from(user.home)),
                 ("shell", Value::from(user.shell)),

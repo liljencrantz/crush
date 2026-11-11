@@ -125,8 +125,8 @@ mod tests {
     #[test]
     fn dropped_columns_are_removed() {
         let args = [
-            unnamed_arg(ArgumentValue::Value(Value::from("vms"))),
-            unnamed_arg(ArgumentValue::Value(Value::from("rss"))),
+            unnamed_arg(ArgumentValue::Value(crate::value_literal!("vms"))),
+            unnamed_arg(ArgumentValue::Value(crate::value_literal!("rss"))),
         ];
         match drop_dynamic_output(known(), &args).unwrap() {
             OutputType::Known(ValueType::TableInputStream(c)) => {
@@ -147,7 +147,7 @@ mod tests {
 
     #[test]
     fn unknown_column_is_an_error() {
-        let args = [unnamed_arg(ArgumentValue::Value(Value::from("nonexistent")))];
+        let args = [unnamed_arg(ArgumentValue::Value(crate::value_literal!("nonexistent")))];
         assert!(drop_dynamic_output(known(), &args).is_err());
     }
 

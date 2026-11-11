@@ -83,7 +83,7 @@ pub fn unescape_raw(s: &str) -> CrushResult<String> {
                 if c == '\\' {
                     state = Backslash;
                 } else {
-                    res += &c.to_string();
+                    res.push(c);
                 }
             }
 

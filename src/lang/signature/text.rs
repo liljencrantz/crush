@@ -1,4 +1,5 @@
 use crate::lang::errors::CrushResult;
+use arcstr::ArcStr;
 use std::os::unix::ffi::OsStrExt;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ accept any type of text value as arguments, e.g. the string matching functions i
 */
 pub enum Text {
     File(Arc<Path>),
-    String(Arc<str>),
+    String(ArcStr),
     Binary(Arc<[u8]>),
 }
 

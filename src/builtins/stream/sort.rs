@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn passes_through_known_input_when_sort_key_is_valid() {
-        let args = vec![unnamed_arg(ArgumentValue::Value(Value::from("file")))];
+        let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("file")))];
         match sort_dynamic_output(
             PipeInputType::Known(ValueType::TableInputStream(columns())),
             &args,
@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn errors_on_unknown_sort_key() {
-        let args = vec![unnamed_arg(ArgumentValue::Value(Value::from("nonexistent")))];
+        let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("nonexistent")))];
         assert!(
             sort_dynamic_output(
                 PipeInputType::Known(ValueType::TableInputStream(columns())),
@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn ignores_named_arguments_like_reverse() {
         let args = vec![
-            unnamed_arg(ArgumentValue::Value(Value::from("file"))),
+            unnamed_arg(ArgumentValue::Value(crate::value_literal!("file"))),
             named_arg("reverse", ArgumentValue::Value(Value::Bool(true))),
         ];
         assert!(
@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn unknown_input_type_is_passthrough() {
-        let args = vec![unnamed_arg(ArgumentValue::Value(Value::from("file")))];
+        let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("file")))];
         match sort_dynamic_output(PipeInputType::Unknown, &args).unwrap() {
             OutputType::Passthrough => {}
             other => panic!("expected Passthrough, got {:?}", other),
@@ -264,13 +264,13 @@ mod tests {
 
     #[test]
     fn non_stream_known_input_is_an_error() {
-        let args = vec![unnamed_arg(ArgumentValue::Value(Value::from("file")))];
+        let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("file")))];
         assert!(sort_dynamic_output(PipeInputType::Known(ValueType::Integer), &args).is_err());
     }
 
     #[test]
     fn no_input_at_all_is_an_error() {
-        let args = vec![unnamed_arg(ArgumentValue::Value(Value::from("file")))];
+        let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("file")))];
         assert!(sort_dynamic_output(PipeInputType::None, &args).is_err());
     }
 }

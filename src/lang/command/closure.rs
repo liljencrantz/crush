@@ -344,7 +344,7 @@ impl ClosureType {
 }
 
 pub struct Closure {
-    jobs: Vec<Job>,
+    jobs: Arc<[Job]>,
     parent_scope: Scope,
     closure_type: ClosureType,
     source: Source,
@@ -421,7 +421,7 @@ impl CrushCommand for Closure {
 }
 
 fn compile_signature(
-    signature: &Vec<ParameterDefinition>,
+    signature: &[ParameterDefinition],
     env: &Scope,
     state: &GlobalState,
 ) -> CrushResult<Vec<Parameter>> {
@@ -509,7 +509,7 @@ fn create_signature_string(name: &Option<String>, signature: &Vec<Parameter>) ->
     )
 }
 
-fn create_short_help(signature: &Vec<ParameterDefinition>) -> String {
+fn create_short_help(signature: &[ParameterDefinition]) -> String {
     signature
         .iter()
         .flat_map(|p| match p {
@@ -525,7 +525,7 @@ fn create_short_help(signature: &Vec<ParameterDefinition>) -> String {
         .collect()
 }
 
-fn create_long_help(signature: &Vec<ParameterDefinition>) -> String {
+fn create_long_help(signature: &[ParameterDefinition]) -> String {
     let mut long_help = Vec::new();
     let mut param_help = Vec::new();
     let mut example = Vec::new();
@@ -612,8 +612,8 @@ fn create_long_help(signature: &Vec<ParameterDefinition>) -> String {
 impl Closure {
     pub fn command(
         name: Option<Source>,
-        signature: Vec<ParameterDefinition>,
-        job_definitions: Vec<Job>,
+        signature: Arc<[ParameterDefinition]>,
+        job_definitions: Arc<[Job]>,
         parent_scope: &Scope,
         state: &GlobalState,
         source: Source,
@@ -634,7 +634,7 @@ impl Closure {
         })
     }
 
-    pub fn block(job_definitions: Vec<Job>, parent_scope: &Scope, source: Source) -> Closure {
+    pub fn block(job_definitions: Arc<[Job]>, parent_scope: &Scope, source: Source) -> Closure {
         Closure {
             jobs: job_definitions,
             parent_scope: parent_scope.clone(),
@@ -800,7 +800,7 @@ impl Display for Closure {
             _ => {}
         }
         let mut first = true;
-        for j in &self.jobs {
+        for j in self.jobs.iter() {
             if first {
                 first = false;
             } else {
@@ -867,7 +867,7 @@ impl<'a> ClosureSerializer<'a> {
 
         serialized.source = source;
 
-        for j in &closure.jobs {
+        for j in closure.jobs.iter() {
             serialized.job_definitions.push(self.job(j)?)
         }
 
@@ -915,7 +915,7 @@ impl<'a> ClosureSerializer<'a> {
 
     fn signature_definition(
         &mut self,
-        signature: &Option<Vec<ParameterDefinition>>,
+        signature: &Option<Arc<[ParameterDefinition]>>,
     ) -> CrushResult<Option<model::closure_definition::Signature>> {
         Ok(Some(if let Some(s) = signature {
             model::closure_definition::Signature::SignatureValue(self.signature2(s)?)
@@ -1146,7 +1146,8 @@ impl<'a> ClosureDeserializer<'a> {
                         .job_definitions
                         .iter()
                         .map(|j| self.job(j))
-                        .collect::<CrushResult<Vec<_>>>()?,
+                        .collect::<CrushResult<Vec<_>>>()
+                        .map(Arc::from)?,
 
                     closure_type: match &s.closure_type {
                         Some(model::closure::ClosureType::Block(_)) => ClosureType::Block,
@@ -1396,26 +1397,27 @@ impl<'a> ClosureDeserializer<'a> {
                                 None
                             }
                             Some(model::closure_definition::Signature::SignatureValue(sig)) => {
-                                Some(self.signature_definition(sig)?)
+                                Some(Arc::from(self.signature_definition(sig)?))
                             }
                         },
                         jobs: c
                             .job_definitions
                             .iter()
                             .map(|j| self.job(j))
-                            .collect::<CrushResult<Vec<_>>>()?,
+                            .collect::<CrushResult<Vec<_>>>()
+                            .map(Arc::from)?,
                         source: Source::deserialize(c.source as usize, self.elements, self.state)?,
                     }
                 }
                 model::value_definition::ValueDefinition::Job(j) => {
-                    ValueDefinition::JobDefinition(Job::new(
+                    ValueDefinition::JobDefinition(Arc::new(Job::new(
                         j.commands
                             .iter()
                             .map(|c| self.command(c))
                             .collect::<CrushResult<Vec<_>>>()?,
                         Source::deserialize(j.source as usize, self.elements, self.state)?,
                         j.is_background,
-                    ))
+                    )))
                 }
                 model::value_definition::ValueDefinition::JobList(jobs) => {
                     let mut res = Vec::new();
@@ -1429,7 +1431,7 @@ impl<'a> ClosureDeserializer<'a> {
                             j.is_background,
                         ));
                     }
-                    ValueDefinition::JobListDefinition(res, Source::deserialize(
+                    ValueDefinition::JobListDefinition(Arc::from(res), Source::deserialize(
                         jobs.source as usize,
                         self.elements,
                         self.state,
@@ -1444,7 +1446,7 @@ impl<'a> ClosureDeserializer<'a> {
                 }
                 model::value_definition::ValueDefinition::GetAttr(a) => {
                     ValueDefinition::GetAttr(
-                        Box::from(self.value_definition(
+                        Arc::new(self.value_definition(
                             a.parent.as_ref().ok_or("Invalid value definition")?,
                         )?),
                         Source::deserialize(a.element as usize, self.elements, self.state)?,

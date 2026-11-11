@@ -80,11 +80,11 @@ fn insert_entity(
             Column::User => sysinfo::Uid::try_from(meta.uid() as usize)
                 .ok()
                 .and_then(|uid| users.get(&uid).map(|n| Value::from(n)))
-                .unwrap_or_else(|| Value::from("?")),
+                .unwrap_or_else(|| crate::value_literal!("?")),
             Column::Group => sysinfo::Gid::try_from(meta.gid() as usize)
                 .ok()
                 .and_then(|gid| groups.get(&gid).map(|n| Value::from(n)))
-                .unwrap_or_else(|| Value::from("?")),
+                .unwrap_or_else(|| crate::value_literal!("?")),
             Column::Size => Value::from(meta.len()),
             Column::Blocks => Value::from(meta.blocks()),
             Column::Modified => {
@@ -569,7 +569,7 @@ mod tests {
 
     #[test]
     fn non_boolean_column_value_is_an_error() {
-        let args = [bool_arg("size", ArgumentValue::Value(Value::from("oops")))];
+        let args = [bool_arg("size", ArgumentValue::Value(crate::value_literal!("oops")))];
         assert!(files_dynamic_output(PipeInputType::None, &args).is_err());
     }
 

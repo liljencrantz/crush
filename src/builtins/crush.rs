@@ -581,18 +581,18 @@ configurable here."
             crush.declare("ppid", Value::Integer(Pid::parent().as_raw() as i128))?;
 
             let highlight = Dict::new(ValueType::String, ValueType::String)?;
-            highlight.insert(Value::from("operator"), Value::from(CYAN))?;
-            highlight.insert(Value::from("string_literal"), Value::from(CYAN))?;
-            highlight.insert(Value::from("file_literal"), Value::from(CYAN))?;
-            highlight.insert(Value::from("identifier"), Value::from(CYAN))?;
-            highlight.insert(Value::from("numeric_literal"), Value::from(CYAN))?;
-            highlight.insert(Value::from("glob_literal"), Value::from(CYAN))?;
-            highlight.insert(Value::from("regex_literal"), Value::from(CYAN))?;
-            highlight.insert(Value::from("command"), Value::from(GREEN))?;
-            highlight.insert(Value::from("keyword"), Value::from(MAGENTA))?;
-            highlight.insert(Value::from("error"), Value::from(RED))?;
-            highlight.insert(Value::from("warning"), Value::from(YELLOW))?;
-            highlight.insert(Value::from("comment"), Value::from(YELLOW))?;
+            highlight.insert(crate::value_literal!("operator"), Value::from(CYAN))?;
+            highlight.insert(crate::value_literal!("string_literal"), Value::from(CYAN))?;
+            highlight.insert(crate::value_literal!("file_literal"), Value::from(CYAN))?;
+            highlight.insert(crate::value_literal!("identifier"), Value::from(CYAN))?;
+            highlight.insert(crate::value_literal!("numeric_literal"), Value::from(CYAN))?;
+            highlight.insert(crate::value_literal!("glob_literal"), Value::from(CYAN))?;
+            highlight.insert(crate::value_literal!("regex_literal"), Value::from(CYAN))?;
+            highlight.insert(crate::value_literal!("command"), Value::from(GREEN))?;
+            highlight.insert(crate::value_literal!("keyword"), Value::from(MAGENTA))?;
+            highlight.insert(crate::value_literal!("error"), Value::from(RED))?;
+            highlight.insert(crate::value_literal!("warning"), Value::from(YELLOW))?;
+            highlight.insert(crate::value_literal!("comment"), Value::from(YELLOW))?;
             crush.declare("highlight", highlight.into())?;
 
             crush.declare("arguments", make_arguments())?;

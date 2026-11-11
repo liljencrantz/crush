@@ -365,7 +365,7 @@ mod tests {
             if arg.argument_type.as_deref() == Some("foo") {
                 if let ArgumentValue::Value(Value::String(s)) = &arg.value {
                     return Ok(crate::lang::command::OutputType::Known(
-                        if s.as_ref() == "table" {
+                        if s.as_str() == "table" {
                             ValueType::Table(vec![])
                         } else {
                             ValueType::String
@@ -398,7 +398,7 @@ mod tests {
         let args = vec![ValidationArgument {
             argument_type: Some("foo".to_string()),
             switch_style: SwitchStyle::None,
-            value: ArgumentValue::Value(Value::from("table")),
+            value: ArgumentValue::Value(crate::value_literal!("table")),
             source: Source::new(SourceType::Input, Arc::from("")),
         }];
         match f(crate::lang::command::PipeInputType::None, &args).unwrap() {
@@ -436,7 +436,7 @@ mod tests {
         let a = AllowedValuesStringSignature::parse(
             vec![Argument::named(
                 "str_val",
-                Value::from("aa"),
+                crate::value_literal!("aa"),
                 &Source::new(SourceType::Input, Arc::from("")),
             )],
             &printer,
@@ -447,7 +447,7 @@ mod tests {
             AllowedValuesStringSignature::parse(
                 vec![Argument::named(
                     "str_val",
-                    Value::from("zz"),
+                    crate::value_literal!("zz"),
                     &Source::new(SourceType::Input, Arc::from("")),
                 )],
                 &printer,
@@ -458,7 +458,7 @@ mod tests {
         let a = AllowedValuesCharSignature::parse(
             vec![Argument::named(
                 "char_val",
-                Value::from("a"),
+                crate::value_literal!("a"),
                 &Source::new(SourceType::Input, Arc::from("")),
             )],
             &printer,
@@ -469,7 +469,7 @@ mod tests {
             AllowedValuesCharSignature::parse(
                 vec![Argument::named(
                     "char_val",
-                    Value::from("z"),
+                    crate::value_literal!("z"),
                     &Source::new(SourceType::Input, Arc::from("")),
                 )],
                 &printer,
@@ -571,17 +571,17 @@ mod tests {
                 vec![
                     Argument::named(
                         "list_val",
-                        Value::from("a"),
+                        crate::value_literal!("a"),
                         &Source::new(SourceType::Input, Arc::from("")),
                     ),
                     Argument::named(
                         "list_val",
-                        Value::from("b"),
+                        crate::value_literal!("b"),
                         &Source::new(SourceType::Input, Arc::from("")),
                     ),
                     Argument::named(
                         "list_val",
-                        Value::from("c"),
+                        crate::value_literal!("c"),
                         &Source::new(SourceType::Input, Arc::from("")),
                     ),
                 ],
@@ -602,17 +602,17 @@ mod tests {
                 vec![
                     Argument::named(
                         "list_val",
-                        Value::from("a"),
+                        crate::value_literal!("a"),
                         &Source::new(SourceType::Input, Arc::from("")),
                     ),
                     Argument::named(
                         "list_val",
-                        List::new(ValueType::String, [Value::from("b"), Value::from("c")],).into(),
+                        List::new(ValueType::String, [crate::value_literal!("b"), crate::value_literal!("c")],).into(),
                         &Source::new(SourceType::Input, Arc::from("")),
                     ),
                     Argument::named(
                         "list_val",
-                        Value::from("d"),
+                        crate::value_literal!("d"),
                         &Source::new(SourceType::Input, Arc::from("")),
                     ),
                 ],
@@ -643,17 +643,17 @@ mod tests {
                 vec![
                     Argument::named(
                         "a",
-                        Value::from("A"),
+                        crate::value_literal!("A"),
                         &Source::new(SourceType::Input, Arc::from("")),
                     ),
                     Argument::named(
                         "b",
-                        Value::from("B"),
+                        crate::value_literal!("B"),
                         &Source::new(SourceType::Input, Arc::from("")),
                     ),
                     Argument::named(
                         "c",
-                        Value::from("C"),
+                        crate::value_literal!("C"),
                         &Source::new(SourceType::Input, Arc::from("")),
                     ),
                 ],
@@ -684,7 +684,7 @@ mod tests {
         let s: NamedSignature2 = NamedSignature2::parse(
             vec![Argument::named(
                 "foo",
-                Value::from("s"),
+                crate::value_literal!("s"),
                 &Source::new(SourceType::Input, Arc::from("")),
             )],
             &printer,

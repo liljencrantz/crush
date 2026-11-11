@@ -414,7 +414,7 @@ mod tests {
 
     #[test]
     fn abs_of_non_number_literal_is_an_error() {
-        let args = [unnamed_arg(ArgumentValue::Value(Value::from("oops")))];
+        let args = [unnamed_arg(ArgumentValue::Value(crate::value_literal!("oops")))];
         assert!(abs_sign_dynamic_output(PipeInputType::None, &args).is_err());
     }
 
