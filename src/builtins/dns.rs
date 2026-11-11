@@ -6,6 +6,7 @@ use crate::lang::command::OutputType::Known;
 use crate::lang::command::{OutputType, PipeInputType};
 use crate::lang::errors::{command_error, data_error};
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
 use chrono::Duration;
@@ -609,8 +610,16 @@ fn domain(context: CommandContext) -> CrushResult<()> {
     )
 }
 
+static DNS_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "query" => Entry::Value(|| Ok(Value::Command(Query::create_command()))),
+    "query_reverse" => Entry::Value(|| Ok(Value::Command(QueryReverse::create_command()))),
+    "nameserver" => Entry::Value(|| Ok(Value::Command(Nameserver::create_command()))),
+    "search_paths" => Entry::Value(|| Ok(Value::Command(SearchPaths::create_command()))),
+    "domain" => Entry::Value(|| Ok(Value::Command(Domain::create_command()))),
+};
+
 pub fn declare(root: &Scope) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "dns",
         "DNS querying and metadata.",
         Some(
@@ -626,14 +635,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              `$dns.nameserver`) long before it needs to walk that whole chain."
                 .into(),
         ),
-        Box::new(move |dns| {
-            Query::declare(dns)?;
-            QueryReverse::declare(dns)?;
-            Nameserver::declare(dns)?;
-            SearchPaths::declare(dns)?;
-            Domain::declare(dns)?;
-            Ok(())
-        }),
+        &DNS_COMMANDS,
     )?;
     Ok(())
 }

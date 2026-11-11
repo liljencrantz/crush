@@ -1,6 +1,7 @@
 use crate::lang::command::OutputType::Known;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::ScopeLoader;
 use crate::lang::value::{Value, ValueType};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -81,8 +82,13 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
     context.output.send(Value::from(decoded))
 }
 
+static PERCENT_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "to" => Entry::Value(|| Ok(Value::Command(To::create_command()))),
+    "from" => Entry::Value(|| Ok(Value::Command(From::create_command()))),
+};
+
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "percent",
         "Percent-encoding (URL-style) conversions.",
         Some(
@@ -90,11 +96,7 @@ pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
              every character outside the unreserved alphanumeric set is escaped on the way out."
                 .into(),
         ),
-        Box::new(move |env| {
-            To::declare(env)?;
-            From::declare(env)?;
-            Ok(())
-        }),
+        &PERCENT_COMMANDS,
     )?;
     Ok(())
 }

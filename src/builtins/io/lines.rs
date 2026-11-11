@@ -5,6 +5,7 @@ use crate::lang::signature::binary_input::ToReader;
 use crate::lang::signature::files;
 use crate::lang::signature::files::Files;
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::ScopeLoader;
 use crate::lang::{data::table::ColumnType, data::table::Row, value::Value, value::ValueType};
 use signature::signature;
@@ -102,8 +103,13 @@ pub fn to(mut context: CommandContext) -> CrushResult<()> {
     Ok(())
 }
 
+static LINES_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "from" => Entry::Value(|| Ok(Value::Command(FromSignature::create_command()))),
+    "to" => Entry::Value(|| Ok(Value::Command(To::create_command()))),
+};
+
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "lines",
         "Line based I/O.",
         Some(
@@ -111,11 +117,7 @@ pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
              on newlines."
                 .into(),
         ),
-        Box::new(move |env| {
-            FromSignature::declare(env)?;
-            To::declare(env)?;
-            Ok(())
-        }),
+        &LINES_COMMANDS,
     )?;
     Ok(())
 }

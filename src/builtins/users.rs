@@ -7,6 +7,7 @@ use crate::lang::data::r#struct::Struct;
 use crate::lang::errors::{CrushResult, command_error, error};
 use crate::lang::serialization::{deserialize, serialize};
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::state::this::This;
 use crate::lang::value::{Value, ValueType};
@@ -273,8 +274,15 @@ fn get_user_by_uid(uid: nix::unistd::Uid) -> CrushResult<Value> {
     }
 }
 
+static USERS_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "me" => Entry::Value(|| Ok(Value::Command(Me::create_command()))),
+    "current" => Entry::Value(|| Ok(Value::Command(Current::create_command()))),
+    "list" => Entry::Value(|| Ok(Value::Command(List::create_command()))),
+    "__getitem__" => Entry::Value(|| Ok(Value::Command(GetItem::create_command()))),
+};
+
 pub fn declare(root: &Scope) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "users",
         "User commands.",
         Some(
@@ -287,13 +295,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              provider."
                 .into(),
         ),
-        Box::new(move |users| {
-            Me::declare(users)?;
-            Current::declare(users)?;
-            List::declare(users)?;
-            GetItem::declare(users)?;
-            Ok(())
-        }),
+        &USERS_COMMANDS,
     )?;
     Ok(())
 }

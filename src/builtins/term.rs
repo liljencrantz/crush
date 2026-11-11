@@ -1,4 +1,5 @@
 use crate::lang::errors::CrushResult;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::Value;
 
@@ -11,8 +12,22 @@ pub static MAGENTA: &'static str = "\x1b[35m";
 pub static BLACK: &'static str = "\x1b[30m";
 pub static BOLD: &'static str = "\x1b[1m";
 
+static TERM_ENTRIES: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "normal" => Entry::Value(|| Ok(crate::value_literal!("\x1b[0m"))),
+    "bold" => Entry::Value(|| Ok(Value::from(BOLD))),
+    "underline" => Entry::Value(|| Ok(crate::value_literal!("\x1b[4m"))),
+    "black" => Entry::Value(|| Ok(Value::from(BLACK))),
+    "red" => Entry::Value(|| Ok(Value::from(RED))),
+    "green" => Entry::Value(|| Ok(Value::from(GREEN))),
+    "yellow" => Entry::Value(|| Ok(Value::from(YELLOW))),
+    "blue" => Entry::Value(|| Ok(Value::from(BLUE))),
+    "magenta" => Entry::Value(|| Ok(Value::from(MAGENTA))),
+    "cyan" => Entry::Value(|| Ok(Value::from(CYAN))),
+    "white" => Entry::Value(|| Ok(crate::value_literal!("\x1b[37m"))),
+};
+
 pub fn declare(root: &Scope) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "term",
         "Constants useful for manipulating the terminal, such as changing text color and text weight.",
         Some(
@@ -22,20 +37,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              string, e.g. via `.format`, most often to build a colorful `$crush.prompt`."
                 .into(),
         ),
-        Box::new(move |fd| {
-            fd.declare("normal", crate::value_literal!("\x1b[0m"))?;
-            fd.declare("bold", Value::from(BOLD))?;
-            fd.declare("underline", crate::value_literal!("\x1b[4m"))?;
-            fd.declare("black", Value::from(BLACK))?;
-            fd.declare("red", Value::from(RED))?;
-            fd.declare("green", Value::from(GREEN))?;
-            fd.declare("yellow", Value::from(YELLOW))?;
-            fd.declare("blue", Value::from(BLUE))?;
-            fd.declare("magenta", Value::from(MAGENTA))?;
-            fd.declare("cyan", Value::from(CYAN))?;
-            fd.declare("white", crate::value_literal!("\x1b[37m"))?;
-            Ok(())
-        }),
+        &TERM_ENTRIES,
     )?;
     Ok(())
 }

@@ -702,6 +702,13 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
 
             #[allow(unused_parens)] // TODO: don't emit unnecessary parenthesis in the first place
             impl #struct_name {
+                /// This command's own bare name (not its full dotted path) -- the exact
+                /// literal `declare`/`declare_method` already use, exposed so a module's
+                /// hand-written `declare()` can build a `(name, constructor)` table entry
+                /// for `Scope::create_lazy_namespace` without retyping the name as a
+                /// second string literal.
+                pub const NAME: &'static str = #command_name;
+
                 pub fn declare(_env: &mut crate::lang::state::scope::ScopeLoader) -> crate::lang::errors::CrushResult <()> {
                     _env.declare(#command_name, crate::lang::value::Value::Command(#struct_name::create_command()))
                 }

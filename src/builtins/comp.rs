@@ -1,6 +1,7 @@
 use crate::lang::command::OutputType::Known;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::Value;
 use crate::lang::value::ValueType;
@@ -156,8 +157,18 @@ pub fn not(mut context: CommandContext) -> CrushResult<()> {
     context.output.send(Value::Bool(!cfg.argument))
 }
 
+static COMP_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "gt" => Entry::Value(|| Ok(Value::Command(Gt::create_command()))),
+    "gte" => Entry::Value(|| Ok(Value::Command(Gte::create_command()))),
+    "lt" => Entry::Value(|| Ok(Value::Command(Lt::create_command()))),
+    "lte" => Entry::Value(|| Ok(Value::Command(Lte::create_command()))),
+    "eq" => Entry::Value(|| Ok(Value::Command(Eq::create_command()))),
+    "neq" => Entry::Value(|| Ok(Value::Command(Neq::create_command()))),
+    "not" => Entry::Value(|| Ok(Value::Command(Not::create_command()))),
+};
+
 pub fn declare(root: &Scope) -> CrushResult<()> {
-    let e = root.create_namespace(
+    let e = root.create_lazy_namespace(
         "comp",
         "Comparison operators.",
         Some(
@@ -168,16 +179,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              both forms are always available."
                 .into(),
         ),
-        Box::new(|env| {
-            env.declare("gt", Value::Command(Gt::create_command()))?;
-            env.declare("gte", Value::Command(Gte::create_command()))?;
-            env.declare("lt", Value::Command(Lt::create_command()))?;
-            env.declare("lte", Value::Command(Lte::create_command()))?;
-            env.declare("eq", Value::Command(Eq::create_command()))?;
-            env.declare("neq", Value::Command(Neq::create_command()))?;
-            env.declare("not", Value::Command(Not::create_command()))?;
-            Ok(())
-        }),
+        &COMP_COMMANDS,
     )?;
     root.r#use(&e);
     Ok(())

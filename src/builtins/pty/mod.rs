@@ -1,15 +1,22 @@
 use crate::CrushResult;
 use crate::builtins::pty::control::control_value;
 use crate::builtins::pty::create::Create;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
+use crate::lang::value::Value;
 
 mod control;
 mod create;
 mod methods;
 mod session;
 
+static PTY_ENTRIES: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "create" => Entry::Value(|| Ok(Value::Command(Create::create_command()))),
+    "control" => Entry::Value(|| Ok(control_value().clone())),
+};
+
 pub fn declare(root: &Scope) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "pty",
         "Pseudo-terminal sessions, for driving and inspecting a real interactive session from a script.",
         Some(
@@ -22,11 +29,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              but useful for scripting any terminal program that expects a human at the keyboard."
                 .into(),
         ),
-        Box::new(move |env| {
-            Create::declare(env)?;
-            env.declare("control", control_value().clone())?;
-            Ok(())
-        }),
+        &PTY_ENTRIES,
     )?;
     Ok(())
 }

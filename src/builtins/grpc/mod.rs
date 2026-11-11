@@ -1,6 +1,8 @@
 use crate::CrushResult;
 use crate::builtins::grpc::connect::Connect;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
+use crate::lang::value::Value;
 use std::sync::LazyLock;
 use tokio::runtime::Runtime;
 
@@ -20,8 +22,12 @@ fn runtime() -> &'static Runtime {
     &RUNTIME
 }
 
+static GRPC_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "connect" => Entry::Value(|| Ok(Value::Command(Connect::create_command()))),
+};
+
 pub fn declare(root: &Scope) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "grpc",
         "gRPC connection.",
         Some(
@@ -31,10 +37,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              streaming."
                 .into(),
         ),
-        Box::new(move |grpc| {
-            Connect::declare(grpc)?;
-            Ok(())
-        }),
+        &GRPC_COMMANDS,
     )?;
     Ok(())
 }

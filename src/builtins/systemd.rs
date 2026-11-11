@@ -4,6 +4,7 @@ use crate::lang::data::table::Row;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::ordered_string_map::OrderedStringMap;
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::Value;
 use crate::lang::{data::table::ColumnType, value::ValueType};
@@ -136,8 +137,12 @@ fn journal(mut context: CommandContext) -> CrushResult<()> {
     Ok(())
 }
 
+static SYSTEMD_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "journal" => Entry::Value(|| Ok(Value::Command(JournalSignature::create_command()))),
+};
+
 pub fn declare(root: &Scope) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "systemd",
         "Systemd commands.",
         Some(
@@ -145,10 +150,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              every systemd-managed service writes to -- the same data `journalctl` reads."
                 .to_string(),
         ),
-        Box::new(move |systemd| {
-            JournalSignature::declare(systemd)?;
-            Ok(())
-        }),
+        &SYSTEMD_COMMANDS,
     )?;
     Ok(())
 }

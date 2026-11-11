@@ -4,6 +4,7 @@ use crate::lang::data::table::ColumnFormat;
 use crate::lang::data::table::ColumnType;
 use crate::lang::errors::CrushResult;
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::util::user_map::create_user_map;
 use crate::{data::table::Row, lang::value::Value, lang::value::ValueType};
@@ -416,8 +417,49 @@ fn signal(mut context: CommandContext) -> CrushResult<()> {
     context.output.empty()
 }
 
+#[cfg(target_os = "macos")]
+fn threads_command() -> Value {
+    Value::Command(macos::Threads::create_command())
+}
+
+#[cfg(target_os = "linux")]
+fn threads_command() -> Value {
+    Value::Command(linux::Threads::create_command())
+}
+
+static OS_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "name" => Entry::Value(|| Ok(Value::Command(os::Name::create_command()))),
+    "version" => Entry::Value(|| Ok(Value::Command(os::Version::create_command()))),
+};
+
+static CPU_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "arch" => Entry::Value(|| Ok(Value::Command(cpu::Arch::create_command()))),
+    "count" => Entry::Value(|| Ok(Value::Command(cpu::Count::create_command()))),
+    "load" => Entry::Value(|| Ok(Value::Command(cpu::Load::create_command()))),
+};
+
+static HOST_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "battery" => Entry::Value(|| Ok(Value::Command(Battery::create_command()))),
+    "memory" => Entry::Value(|| Ok(Value::Command(Memory::create_command()))),
+    "name" => Entry::Value(|| Ok(Value::Command(Name::create_command()))),
+    "uptime" => Entry::Value(|| Ok(Value::Command(Uptime::create_command()))),
+    "procs" => Entry::Value(|| Ok(Value::Command(Procs::create_command()))),
+    "threads" => Entry::Value(|| Ok(threads_command())),
+    "signal" => Entry::Value(|| Ok(Value::Command(Signal::create_command()))),
+    "os" => Entry::Namespace {
+        description: "Metadata about the operating system this host is running.",
+        long_help: "",
+        table: &OS_COMMANDS,
+    },
+    "cpu" => Entry::Namespace {
+        description: "Metadata about the CPUs of this host.",
+        long_help: "",
+        table: &CPU_COMMANDS,
+    },
+};
+
 pub fn declare(root: &Scope) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "host",
         "Information about the host this crush session is running on.",
         Some(
@@ -427,40 +469,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              `crush`, which is about the Crush process itself, not the machine underneath it."
                 .into(),
         ),
-        Box::new(move |host| {
-            Battery::declare(host)?;
-            Memory::declare(host)?;
-            Name::declare(host)?;
-            Uptime::declare(host)?;
-            Procs::declare(host)?;
-            #[cfg(target_os = "macos")]
-            macos::Threads::declare(host)?;
-            #[cfg(target_os = "linux")]
-            linux::Threads::declare(host)?;
-            Signal::declare(host)?;
-            host.create_namespace(
-                "os",
-                "Metadata about the operating system this host is running.",
-                None,
-                Box::new(move |env| {
-                    os::Name::declare(env)?;
-                    os::Version::declare(env)?;
-                    Ok(())
-                }),
-            )?;
-            host.create_namespace(
-                "cpu",
-                "Metadata about the CPUs of this host.",
-                None,
-                Box::new(move |env| {
-                    cpu::Arch::declare(env)?;
-                    cpu::Count::declare(env)?;
-                    cpu::Load::declare(env)?;
-                    Ok(())
-                }),
-            )?;
-            Ok(())
-        }),
+        &HOST_COMMANDS,
     )?;
     Ok(())
 }

@@ -2,6 +2,7 @@ use crate::lang::command::OutputType::Known;
 use crate::lang::data::r#struct::Struct;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
 use crate::lang::{data::table::ColumnType, data::table::Row};
@@ -68,8 +69,13 @@ fn get_group_value(input_name: &str) -> CrushResult<Value> {
     command_error(format!("unknown group {}.", input_name))
 }
 
+static GROUPS_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "list" => Entry::Value(|| Ok(Value::Command(List::create_command()))),
+    "__getitem__" => Entry::Value(|| Ok(Value::Command(GetItem::create_command()))),
+};
+
 pub fn declare(root: &Scope) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "groups",
         "User group commands.",
         Some(
@@ -78,11 +84,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              but for groups rather than individual accounts."
                 .into(),
         ),
-        Box::new(move |groups| {
-            List::declare(groups)?;
-            GetItem::declare(groups)?;
-            Ok(())
-        }),
+        &GROUPS_COMMANDS,
     )?;
     Ok(())
 }

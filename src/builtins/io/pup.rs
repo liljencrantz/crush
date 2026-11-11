@@ -6,7 +6,9 @@ use crate::lang::signature::binary_input::ToReader;
 use crate::lang::signature::files;
 use crate::lang::signature::files::Files;
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::ScopeLoader;
+use crate::lang::value::Value;
 use signature::signature;
 
 #[signature(
@@ -53,8 +55,13 @@ fn from(mut context: CommandContext) -> CrushResult<()> {
     )?)
 }
 
+static PUP_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "from" => Entry::Value(|| Ok(Value::Command(From::create_command()))),
+    "to" => Entry::Value(|| Ok(Value::Command(To::create_command()))),
+};
+
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "pup",
         "Pup I/O.",
         Some(
@@ -64,11 +71,7 @@ pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
              e.g. when `sudo` or `$remote.exec` runs a closure in another process."
                 .into(),
         ),
-        Box::new(move |env| {
-            From::declare(env)?;
-            To::declare(env)?;
-            Ok(())
-        }),
+        &PUP_COMMANDS,
     )?;
     Ok(())
 }

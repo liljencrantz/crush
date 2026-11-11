@@ -8,6 +8,7 @@ use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::errors::{command_error, error, CrushResult};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::global_state::RunMode;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
 use nix::unistd::Pid;
@@ -563,8 +564,120 @@ mod byte_unit {
     }
 }
 
+fn highlight_value() -> CrushResult<Value> {
+    let highlight = Dict::new(ValueType::String, ValueType::String)?;
+    highlight.insert(crate::value_literal!("operator"), Value::from(CYAN))?;
+    highlight.insert(crate::value_literal!("string_literal"), Value::from(CYAN))?;
+    highlight.insert(crate::value_literal!("file_literal"), Value::from(CYAN))?;
+    highlight.insert(crate::value_literal!("identifier"), Value::from(CYAN))?;
+    highlight.insert(crate::value_literal!("numeric_literal"), Value::from(CYAN))?;
+    highlight.insert(crate::value_literal!("glob_literal"), Value::from(CYAN))?;
+    highlight.insert(crate::value_literal!("regex_literal"), Value::from(CYAN))?;
+    highlight.insert(crate::value_literal!("command"), Value::from(GREEN))?;
+    highlight.insert(crate::value_literal!("keyword"), Value::from(MAGENTA))?;
+    highlight.insert(crate::value_literal!("error"), Value::from(RED))?;
+    highlight.insert(crate::value_literal!("warning"), Value::from(YELLOW))?;
+    highlight.insert(crate::value_literal!("comment"), Value::from(YELLOW))?;
+    Ok(highlight.into())
+}
+
+static PROMPT_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "set" => Entry::Value(|| Ok(Value::Command(prompt::Set::create_command()))),
+    "get" => Entry::Value(|| Ok(Value::Command(prompt::Get::create_command()))),
+};
+
+static TITLE_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "set" => Entry::Value(|| Ok(Value::Command(title::Set::create_command()))),
+    "get" => Entry::Value(|| Ok(Value::Command(title::Get::create_command()))),
+};
+
+static WARN_LIMIT_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "get" => Entry::Value(|| Ok(Value::Command(warn::limit::Get::create_command()))),
+    "set" => Entry::Value(|| Ok(Value::Command(warn::limit::Set::create_command()))),
+};
+
+static WARN_PRINT_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "get" => Entry::Value(|| Ok(Value::Command(warn::print::Get::create_command()))),
+    "set" => Entry::Value(|| Ok(Value::Command(warn::print::Set::create_command()))),
+};
+
+static WARN_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "new" => Entry::Value(|| Ok(Value::Command(warn::New::create_command()))),
+    "list" => Entry::Value(|| Ok(Value::Command(warn::List::create_command()))),
+    "limit" => Entry::Namespace {
+        description: "How many warnings $crush.warn.list keeps before evicting the oldest.",
+        long_help: "",
+        table: &WARN_LIMIT_COMMANDS,
+    },
+    "print" => Entry::Namespace {
+        description: "Whether warnings are printed to the screen as they happen.",
+        long_help: "",
+        table: &WARN_PRINT_COMMANDS,
+    },
+};
+
+static LOCALE_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "list" => Entry::Value(|| Ok(Value::Command(locale::List::create_command()))),
+    "get" => Entry::Value(|| Ok(Value::Command(locale::Get::create_command()))),
+    "set" => Entry::Value(|| Ok(Value::Command(locale::Set::create_command()))),
+};
+
+static ENV_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "__getitem__" => Entry::Value(|| Ok(Value::Command(env::GetItem::create_command()))),
+    "__setitem__" => Entry::Value(|| Ok(Value::Command(env::SetItem::create_command()))),
+    "list" => Entry::Value(|| Ok(Value::Command(env::List::create_command()))),
+    "unset" => Entry::Value(|| Ok(Value::Command(env::Unset::create_command()))),
+};
+
+static BYTE_UNIT_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "list" => Entry::Value(|| Ok(Value::Command(byte_unit::List::create_command()))),
+    "get" => Entry::Value(|| Ok(Value::Command(byte_unit::Get::create_command()))),
+    "set" => Entry::Value(|| Ok(Value::Command(byte_unit::Set::create_command()))),
+};
+
+static CRUSH_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "pid" => Entry::Value(|| Ok(Value::Integer(Pid::this().as_raw() as i128))),
+    "ppid" => Entry::Value(|| Ok(Value::Integer(Pid::parent().as_raw() as i128))),
+    "highlight" => Entry::Value(highlight_value),
+    "arguments" => Entry::Value(|| Ok(make_arguments())),
+    "prompt" => Entry::Namespace {
+        description: "Prompt data for Crush.",
+        long_help: "",
+        table: &PROMPT_COMMANDS,
+    },
+    "run_mode" => Entry::Value(|| Ok(Value::Command(RunModeArg::create_command()))),
+    "language_mode" => Entry::Value(|| Ok(Value::Command(LanguageModeArg::create_command()))),
+    "title" => Entry::Namespace {
+        description: "Title data for Crush.",
+        long_help: "",
+        table: &TITLE_COMMANDS,
+    },
+    "threads" => Entry::Value(|| Ok(Value::Command(Threads::create_command()))),
+    "history" => Entry::Value(|| Ok(Value::Command(HistoryCommand::create_command()))),
+    "warn" => Entry::Namespace {
+        description: "Warnings reported by commands that experienced a partial failure.",
+        long_help: "",
+        table: &WARN_COMMANDS,
+    },
+    "locale" => Entry::Namespace {
+        description: "Locale data for Crush.",
+        long_help: "",
+        table: &LOCALE_COMMANDS,
+    },
+    "env" => Entry::Namespace {
+        description: "Environment variables.",
+        long_help: "",
+        table: &ENV_COMMANDS,
+    },
+    "byte_unit" => Entry::Namespace {
+        description: "Formatting style for table columns containing byte sizes.",
+        long_help: "",
+        table: &BYTE_UNIT_COMMANDS,
+    },
+};
+
 pub fn declare(root: &Scope) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "crush",
         "Information about this Crush session.",
         Some(
@@ -576,125 +689,7 @@ variables, and inspect running threads. See `docs/config.md` for a guided tour o
 configurable here."
                 .into(),
         ),
-        Box::new(move |crush| {
-            crush.declare("pid", Value::Integer(Pid::this().as_raw() as i128))?;
-            crush.declare("ppid", Value::Integer(Pid::parent().as_raw() as i128))?;
-
-            let highlight = Dict::new(ValueType::String, ValueType::String)?;
-            highlight.insert(crate::value_literal!("operator"), Value::from(CYAN))?;
-            highlight.insert(crate::value_literal!("string_literal"), Value::from(CYAN))?;
-            highlight.insert(crate::value_literal!("file_literal"), Value::from(CYAN))?;
-            highlight.insert(crate::value_literal!("identifier"), Value::from(CYAN))?;
-            highlight.insert(crate::value_literal!("numeric_literal"), Value::from(CYAN))?;
-            highlight.insert(crate::value_literal!("glob_literal"), Value::from(CYAN))?;
-            highlight.insert(crate::value_literal!("regex_literal"), Value::from(CYAN))?;
-            highlight.insert(crate::value_literal!("command"), Value::from(GREEN))?;
-            highlight.insert(crate::value_literal!("keyword"), Value::from(MAGENTA))?;
-            highlight.insert(crate::value_literal!("error"), Value::from(RED))?;
-            highlight.insert(crate::value_literal!("warning"), Value::from(YELLOW))?;
-            highlight.insert(crate::value_literal!("comment"), Value::from(YELLOW))?;
-            crush.declare("highlight", highlight.into())?;
-
-            crush.declare("arguments", make_arguments())?;
-
-            crush.create_namespace(
-                "prompt",
-                "Prompt data for Crush.",
-                None,
-                Box::new(move |env| {
-                    prompt::Set::declare(env)?;
-                    prompt::Get::declare(env)?;
-
-                    Ok(())
-                }),
-            )?;
-
-            RunModeArg::declare(crush)?;
-            LanguageModeArg::declare(crush)?;
-
-            crush.create_namespace(
-                "title",
-                "Title data for Crush.",
-                None,
-                Box::new(move |env| {
-                    title::Set::declare(env)?;
-                    title::Get::declare(env)?;
-                    Ok(())
-                }),
-            )?;
-
-            Threads::declare(crush)?;
-            HistoryCommand::declare(crush)?;
-
-            crush.create_namespace(
-                "warn",
-                "Warnings reported by commands that experienced a partial failure.",
-                None,
-                Box::new(move |env| {
-                    warn::New::declare(env)?;
-                    warn::List::declare(env)?;
-                    env.create_namespace(
-                        "limit",
-                        "How many warnings $crush.warn.list keeps before evicting the oldest.",
-                        None,
-                        Box::new(move |env| {
-                            warn::limit::Get::declare(env)?;
-                            warn::limit::Set::declare(env)?;
-                            Ok(())
-                        }),
-                    )?;
-                    env.create_namespace(
-                        "print",
-                        "Whether warnings are printed to the screen as they happen.",
-                        None,
-                        Box::new(move |env| {
-                            warn::print::Get::declare(env)?;
-                            warn::print::Set::declare(env)?;
-                            Ok(())
-                        }),
-                    )?;
-                    Ok(())
-                }),
-            )?;
-
-            crush.create_namespace(
-                "locale",
-                "Locale data for Crush.",
-                None,
-                Box::new(move |env| {
-                    locale::List::declare(env)?;
-                    locale::Get::declare(env)?;
-                    locale::Set::declare(env)?;
-                    Ok(())
-                }),
-            )?;
-
-            crush.create_namespace(
-                "env",
-                "Environment variables.",
-                None,
-                Box::new(move |loader| {
-                    env::GetItem::declare(loader)?;
-                    env::SetItem::declare(loader)?;
-                    env::List::declare(loader)?;
-                    env::Unset::declare(loader)?;
-                    Ok(())
-                }),
-            )?;
-
-            crush.create_namespace(
-                "byte_unit",
-                "Formatting style for table columns containing byte sizes.",
-                None,
-                Box::new(move |env| {
-                    byte_unit::List::declare(env)?;
-                    byte_unit::Get::declare(env)?;
-                    byte_unit::Set::declare(env)?;
-                    Ok(())
-                }),
-            )?;
-            Ok(())
-        }),
+        &CRUSH_COMMANDS,
     )?;
     Ok(())
 }

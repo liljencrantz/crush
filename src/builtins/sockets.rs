@@ -6,6 +6,7 @@ use crate::lang::data::list::List;
 use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::errors::CrushResult;
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
 
@@ -87,8 +88,13 @@ fn udp(mut context: CommandContext) -> CrushResult<()> {
     Ok(())
 }
 
+static SOCKETS_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "tcp" => Entry::Value(|| Ok(Value::Command(TCP::create_command()))),
+    "udp" => Entry::Value(|| Ok(Value::Command(UDP::create_command()))),
+};
+
 pub fn declare(root: &Scope) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "sockets",
         "List opened sockets.",
         Some(
@@ -98,11 +104,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              has no way to open a connection of its own."
                 .into(),
         ),
-        Box::new(move |sockets| {
-            TCP::declare(sockets)?;
-            UDP::declare(sockets)?;
-            Ok(())
-        }),
+        &SOCKETS_COMMANDS,
     )?;
     Ok(())
 }

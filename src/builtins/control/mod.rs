@@ -11,6 +11,7 @@ use crate::lang::signature::files::{Files, into_paths};
 use crate::lang::state::contexts::{CommandContext, JobContext};
 use crate::lang::state::handles::JobType::Background;
 use crate::lang::state::id::JobId;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::{data::binary::BinaryReader, value::Value, value::ValueType};
 use chrono::{Duration, Local};
@@ -790,8 +791,40 @@ fn which(mut context: CommandContext) -> CrushResult<()> {
     ))
 }
 
+static CONTROL_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "if" => Entry::Value(|| Ok(Value::Command(r#if::If::create_command()))),
+    "match" => Entry::Value(|| Ok(Value::Command(r#match::Match::create_command()))),
+    "try" => Entry::Value(|| Ok(Value::Command(r#try::Try::create_command()))),
+    "while" => Entry::Value(|| Ok(Value::Command(r#while::While::create_command()))),
+    "loop" => Entry::Value(|| Ok(Value::Command(r#loop::Loop::create_command()))),
+    "for" => Entry::Value(|| Ok(Value::Command(r#for::For::create_command()))),
+    "cmd" => Entry::Value(|| Ok(Value::Command(cmd::Cmd::create_command()))),
+    "break" => Entry::Value(|| Ok(Value::Command(Break::create_command()))),
+    "return" => Entry::Value(|| Ok(Value::Command(Return::create_command()))),
+    "timeit" => Entry::Value(|| Ok(Value::Command(timeit::TimeIt::create_command()))),
+    "timer" => Entry::Value(|| Ok(Value::Command(timer::Timer::create_command()))),
+    "schedule" => Entry::Value(|| Ok(Value::Command(schedule::Schedule::create_command()))),
+    "continue" => Entry::Value(|| Ok(Value::Command(Continue::create_command()))),
+    "assert" => Entry::Value(|| Ok(Value::Command(Assert::create_command()))),
+    "throw" => Entry::Value(|| Ok(Value::Command(Throw::create_command()))),
+    "sleep" => Entry::Value(|| Ok(Value::Command(Sleep::create_command()))),
+    "timeout" => Entry::Value(|| Ok(Value::Command(Timeout::create_command()))),
+    "bg" => Entry::Value(|| Ok(Value::Command(Bg::create_command()))),
+    "fg" => Entry::Value(|| Ok(Value::Command(Fg::create_command()))),
+    "jobs" => Entry::Value(|| Ok(Value::Command(Jobs::create_command()))),
+    "commands" => Entry::Value(|| Ok(Value::Command(Commands::create_command()))),
+    "terminate" => Entry::Value(|| Ok(Value::Command(Terminate::create_command()))),
+    "pause" => Entry::Value(|| Ok(Value::Command(Pause::create_command()))),
+    "resume" => Entry::Value(|| Ok(Value::Command(Resume::create_command()))),
+    "exit" => Entry::Value(|| Ok(Value::Command(Exit::create_command()))),
+    "help" => Entry::Value(|| Ok(Value::Command(help::HelpSignature::create_command()))),
+    "source" => Entry::Value(|| Ok(Value::Command(Source::create_command()))),
+    "eval" => Entry::Value(|| Ok(Value::Command(Eval::create_command()))),
+    "which" => Entry::Value(|| Ok(Value::Command(Which::create_command()))),
+};
+
 pub fn declare(root: &Scope) -> CrushResult<()> {
-    let e = root.create_namespace(
+    let e = root.create_lazy_namespace(
         "control",
         "Commands to control crush behavior.",
         Some(
@@ -806,38 +839,7 @@ In practice everything here is almost always written bare, since these are
 effectively the language's own keywords."
                 .into(),
         ),
-        Box::new(move |env| {
-            r#if::If::declare(env)?;
-            r#match::Match::declare(env)?;
-            r#try::Try::declare(env)?;
-            r#while::While::declare(env)?;
-            r#loop::Loop::declare(env)?;
-            r#for::For::declare(env)?;
-            cmd::Cmd::declare(env)?;
-            Break::declare(env)?;
-            Return::declare(env)?;
-            timeit::TimeIt::declare(env)?;
-            timer::Timer::declare(env)?;
-            schedule::Schedule::declare(env)?;
-            Continue::declare(env)?;
-            Assert::declare(env)?;
-            Throw::declare(env)?;
-            Sleep::declare(env)?;
-            Timeout::declare(env)?;
-            Bg::declare(env)?;
-            Fg::declare(env)?;
-            Jobs::declare(env)?;
-            Commands::declare(env)?;
-            Terminate::declare(env)?;
-            Pause::declare(env)?;
-            Resume::declare(env)?;
-            Exit::declare(env)?;
-            help::HelpSignature::declare(env)?;
-            Source::declare(env)?;
-            Eval::declare(env)?;
-            Which::declare(env)?;
-            Ok(())
-        }),
+        &CONTROL_COMMANDS,
     )?;
     root.r#use(&e);
     Ok(())

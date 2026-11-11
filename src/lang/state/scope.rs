@@ -57,6 +57,65 @@ pub struct ScopeLoader {
     scope: Scope,
 }
 
+/// How a lazy namespace's contents get built, the first time something in it is
+/// actually needed.
+enum Loader {
+    /// The original mechanism: a single closure that declares every member of the
+    /// namespace, unconditionally, the first time *anything* in the namespace is
+    /// looked up. Simple, but means looking up one command out of a namespace of N
+    /// pays for constructing all N of them.
+    Closure(Box<dyn Send + Fn(&mut ScopeLoader) -> CrushResult<()>>),
+    /// A compile-time perfect-hash table of name -> `Entry` -- `Scope::get` can look
+    /// up just the one name being looked up in O(1) and materialize only that entry,
+    /// never touching the other entries at all. Still used by `declare`/`dump`/
+    /// anything else that genuinely needs every member present, which falls back to
+    /// materializing every entry at once -- see `Scope::lock_for`.
+    Table(&'static phf::Map<&'static str, Entry>),
+}
+
+/// One member of a `Loader::Table` namespace.
+pub enum Entry {
+    /// An ordinary value -- a command or a constant -- built fresh the first time
+    /// this name is looked up. No namespace/`Scope` context needed, since nothing
+    /// about this value depends on where it lives.
+    Value(fn() -> CrushResult<Value>),
+    /// A nested namespace, itself `Loader::Table`-backed. `Scope::lock_for` builds
+    /// its `Scope` directly (see `materialize`) rather than going through
+    /// `create_namespace`/`create_lazy_namespace`, which would call `declare` on the
+    /// *parent* scope -- and the parent is exactly the scope `lock_for` already has
+    /// locked while materializing this entry, so re-entering `declare` (which
+    /// re-locks it) would deadlock.
+    Namespace {
+        description: &'static str,
+        long_help: &'static str,
+        table: &'static phf::Map<&'static str, Entry>,
+    },
+}
+
+impl Entry {
+    /// Builds this entry's `Value`, given the `Scope` it will live in (needed only
+    /// by `Namespace`, to set the new sub-scope's `parent_scope`).
+    fn materialize(&self, name: &'static str, parent: &Scope) -> CrushResult<Value> {
+        match self {
+            Entry::Value(ctor) => ctor(),
+            Entry::Namespace {
+                description,
+                long_help,
+                table,
+            } => Ok(Value::Scope(Scope {
+                data: Arc::from(Mutex::new(ScopeData::lazy_namespace(
+                    None,
+                    Some(parent.clone()),
+                    Some(AnyStr::Borrowed(name)),
+                    AnyStr::Borrowed(description),
+                    AnyStr::Borrowed(long_help),
+                    Loader::Table(table),
+                ))),
+            })),
+        }
+    }
+}
+
 impl ScopeLoader {
     pub fn declare(&mut self, name: impl Into<AnyStr>, value: Value) -> CrushResult<()> {
         let name = name.into();
@@ -80,6 +139,31 @@ impl ScopeLoader {
         description: impl Into<AnyStr>,
         long_help: Option<AnyStr>,
         loader: Box<dyn Send + Fn(&mut ScopeLoader) -> CrushResult<()>>,
+    ) -> CrushResult<Scope> {
+        self.create_namespace_with_loader(name, description, long_help, Loader::Closure(loader))
+    }
+
+    /**
+    Create a namespace backed by a static table of (name, constructor) pairs instead
+    of a loader closure -- see `Loader::Table`'s own doc comment for why: looking up
+    one member doesn't pay for constructing every other member of the namespace.
+     */
+    pub fn create_lazy_namespace(
+        &mut self,
+        name: impl Into<AnyStr>,
+        description: impl Into<AnyStr>,
+        long_help: Option<AnyStr>,
+        table: &'static phf::Map<&'static str, Entry>,
+    ) -> CrushResult<Scope> {
+        self.create_namespace_with_loader(name, description, long_help, Loader::Table(table))
+    }
+
+    fn create_namespace_with_loader(
+        &mut self,
+        name: impl Into<AnyStr>,
+        description: impl Into<AnyStr>,
+        long_help: Option<AnyStr>,
+        loader: Loader,
     ) -> CrushResult<Scope> {
         let name: AnyStr = name.into();
         let res = Scope {
@@ -219,7 +303,7 @@ pub struct ScopeData {
     is_loaded: bool,
 
     /// Lazy loading initializer
-    loader: Option<Box<dyn Send + Fn(&mut ScopeLoader) -> CrushResult<()>>>,
+    loader: Option<Loader>,
 }
 
 impl ScopeData {
@@ -254,7 +338,7 @@ impl ScopeData {
         name: Option<AnyStr>,
         description: AnyStr,
         long_help: AnyStr,
-        loader: Box<dyn Send + Fn(&mut ScopeLoader) -> CrushResult<()>>,
+        loader: Loader,
     ) -> ScopeData {
         ScopeData {
             parent_scope,
@@ -372,6 +456,28 @@ impl Scope {
         description: impl Into<AnyStr>,
         long_help: Option<AnyStr>,
         loader: Box<dyn Send + Fn(&mut ScopeLoader) -> CrushResult<()>>,
+    ) -> CrushResult<Scope> {
+        self.create_namespace_with_loader(name, description, long_help, Loader::Closure(loader))
+    }
+
+    /// Same as `create_namespace`, but see `Loader::Table`'s doc comment: looking up one
+    /// member of the namespace doesn't construct every other member too.
+    pub fn create_lazy_namespace(
+        &self,
+        name: impl Into<AnyStr>,
+        description: impl Into<AnyStr>,
+        long_help: Option<AnyStr>,
+        table: &'static phf::Map<&'static str, Entry>,
+    ) -> CrushResult<Scope> {
+        self.create_namespace_with_loader(name, description, long_help, Loader::Table(table))
+    }
+
+    fn create_namespace_with_loader(
+        &self,
+        name: impl Into<AnyStr>,
+        description: impl Into<AnyStr>,
+        long_help: Option<AnyStr>,
+        loader: Loader,
     ) -> CrushResult<Scope> {
         let name: AnyStr = name.into();
         let res = Scope {
@@ -500,7 +606,21 @@ impl Scope {
         self.lock().unwrap().return_value.take()
     }
 
+    /// Fully materializes the namespace (every member, not just one) -- used by
+    /// everything except `get`, which has its own `lock_for_lookup` fast path.
     fn lock(&self) -> CrushResult<MutexGuard<'_, ScopeData>> {
+        self.lock_for(None)
+    }
+
+    /// `get`'s own entry point: for a `Loader::Table` namespace not yet fully loaded,
+    /// materializes *only* `name`, if the table has it, leaving every other member
+    /// unconstructed. Every other loader shape (`Loader::Closure`, or a `Loader::Table`
+    /// that's already fully loaded) behaves exactly like plain `lock`.
+    fn lock_for_lookup(&self, name: &str) -> CrushResult<MutexGuard<'_, ScopeData>> {
+        self.lock_for(Some(name))
+    }
+
+    fn lock_for(&self, want: Option<&str>) -> CrushResult<MutexGuard<'_, ScopeData>> {
         let mut data = self.data.lock().unwrap();
         if data.is_loaded {
             return Ok(data);
@@ -512,19 +632,59 @@ impl Scope {
         if data.is_loaded {
             return Ok(data);
         }
-        let mut tmp = ScopeLoader {
-            mapping: OrderedMap::new(),
-            parent: data.calling_scope.as_ref().unwrap().clone(),
-            scope: self.clone(),
+
+        // Copy the loader's own `&'static` payload out (both variants are Copy: a
+        // phf::Map reference, or -- for the closure case, taken via as_ref() right
+        // where it's used below -- a reference) so the match doesn't hold a borrow of
+        // `data.loader` across the `data.mapping` mutations that follow.
+        let table = match data.loader.as_ref().ok_or("Missing module loader")? {
+            Loader::Table(t) => Some(*t),
+            Loader::Closure(_) => None,
         };
-        // The loader is kept rather than consumed, and the scope is only marked as loaded once
-        // the loader succeeds. A loader that fails (e.g. because it talks to an external service
-        // that is temporarily unavailable) is retried the next time the scope is used, instead
-        // of leaving behind a permanently empty scope.
-        data.loader.as_ref().ok_or("Missing module loader")?(&mut tmp)?;
-        tmp.copy_into(&mut data.mapping);
-        data.is_loaded = true;
-        data.is_readonly = true;
+
+        match table {
+            None => {
+                let mut tmp = ScopeLoader {
+                    mapping: OrderedMap::new(),
+                    parent: data.calling_scope.as_ref().unwrap().clone(),
+                    scope: self.clone(),
+                };
+                // The loader is kept rather than consumed, and the scope is only marked as
+                // loaded once the loader succeeds. A loader that fails (e.g. because it talks
+                // to an external service that is temporarily unavailable) is retried the next
+                // time the scope is used, instead of leaving behind a permanently empty scope.
+                let Loader::Closure(f) = data.loader.as_ref().unwrap() else {
+                    unreachable!()
+                };
+                f(&mut tmp)?;
+                tmp.copy_into(&mut data.mapping);
+                data.is_loaded = true;
+                data.is_readonly = true;
+            }
+            Some(table) => match want {
+                Some(name) => {
+                    if !data.mapping.contains_key(name) {
+                        if let Some((entry_name, entry)) = table.get_entry(name) {
+                            let value = entry.materialize(*entry_name, self)?;
+                            data.mapping.insert(AnyStr::Borrowed(*entry_name), value);
+                        }
+                    }
+                    // Not necessarily fully loaded -- leave is_loaded false so a later
+                    // lookup for some other name still gets its own chance here, rather
+                    // than silently missing because this scope looks "done".
+                }
+                None => {
+                    for (entry_name, entry) in table.entries() {
+                        if !data.mapping.contains_key(*entry_name) {
+                            let value = entry.materialize(*entry_name, self)?;
+                            data.mapping.insert(AnyStr::Borrowed(*entry_name), value);
+                        }
+                    }
+                    data.is_loaded = true;
+                    data.is_readonly = true;
+                }
+            },
+        }
 
         Ok(data)
     }
@@ -802,7 +962,7 @@ impl Scope {
     }
 
     pub fn get(&self, name: &str) -> CrushResult<Option<Value>> {
-        let data = self.lock()?;
+        let data = self.lock_for_lookup(name)?;
         match lookup(name, &data) {
             Some(v) => Ok(Some(v)),
             None => {
@@ -814,7 +974,12 @@ impl Scope {
                     }
                 }
 
-                let data = self.lock()?;
+                // name wasn't in this scope's own table/mapping and no `use`d scope had
+                // it either -- re-locking here (rather than reusing the dropped `data`)
+                // only ever needs parent_scope, which is fixed at construction, so this
+                // never needs to force a full load on a Loader::Table scope that only
+                // had `name` checked so far.
+                let data = self.lock_for_lookup(name)?;
 
                 match data.parent_scope.clone() {
                     Some(p) => {
@@ -828,7 +993,7 @@ impl Scope {
     }
 
     pub fn get_local(&self, name: &str) -> CrushResult<Option<Value>> {
-        let data = self.lock()?;
+        let data = self.lock_for_lookup(name)?;
         match lookup(name, &data) {
             Some(v) => Ok(Some(v)),
             None => Ok(None),

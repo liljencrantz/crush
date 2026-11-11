@@ -9,6 +9,7 @@ use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::ordered_string_map::OrderedStringMap;
 use crate::lang::pipe::black_hole;
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::state::this::This;
 use crate::lang::value::ValueType;
@@ -480,8 +481,74 @@ fn members(mut context: CommandContext) -> CrushResult<()> {
     Ok(())
 }
 
+fn root_struct_value() -> Value {
+    let root =
+        Struct::new(vec![
+            ("__setattr__", Value::Command(SetAttr::create_command())),
+            ("__getitem__", Value::Command(GetItem::create_command())),
+            ("__setitem__", Value::Command(SetItem::create_command())),
+            ("new", Value::Command(<dyn CrushCommand>::command(
+                new, true,
+                AnySequence::Borrowed(&[
+                    AnyStr::Borrowed("global"),
+                    AnyStr::Borrowed("types"),
+                    AnyStr::Borrowed("root"),
+                    AnyStr::Borrowed("new"),
+                ]),
+                "root.new @unnamed @@named",
+                "Create a new instance of the specified type.",
+                Some("The `new` method ignores any arguments and returns a new instance of the type. If there parent struct has a `__init__` method, it will be called with all the named and unnnamed arguments passed in."),
+                Known(ValueType::Struct),
+                AnySequence::Borrowed(&[]),
+                None,
+            ))),
+        ], None);
+    Value::Struct(root)
+}
+
+static TYPES_ENTRIES: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "root" => Entry::Value(|| Ok(root_struct_value())),
+    "class" => Entry::Value(|| Ok(Value::Command(Class::create_command()))),
+    "convert" => Entry::Value(|| Ok(Value::Command(Convert::create_command()))),
+    "typeof" => Entry::Value(|| Ok(Value::Command(TypeOf::create_command()))),
+    "like" => Entry::Value(|| Ok(Value::Command(Like::create_command()))),
+    "materialize" => Entry::Value(|| Ok(Value::Command(Materialize::create_command()))),
+    "definition" => Entry::Value(|| Ok(Value::Command(Definition::create_command()))),
+    "val" => Entry::Value(|| Ok(Value::Command(Val::create_command()))),
+    "dir" => Entry::Value(|| Ok(Value::Command(Dir::create_command()))),
+    "member" => Entry::Value(|| Ok(Value::Command(Member::create_command()))),
+    "members" => Entry::Value(|| Ok(Value::Command(Members::create_command()))),
+
+    "file" => Entry::Value(|| Ok(ValueType::File.into())),
+    "type" => Entry::Value(|| Ok(ValueType::Type.into())),
+    "any" => Entry::Value(|| Ok(ValueType::Any.into())),
+    "bool" => Entry::Value(|| Ok(ValueType::Bool.into())),
+    "command" => Entry::Value(|| Ok(ValueType::Command.into())),
+    "scope" => Entry::Value(|| Ok(ValueType::Scope.into())),
+    "binary" => Entry::Value(|| Ok(ValueType::Binary.into())),
+    "binary_stream" => Entry::Value(|| Ok(ValueType::BinaryInputStream.into())),
+    "empty" => Entry::Value(|| Ok(ValueType::Empty.into())),
+    "float" => Entry::Value(|| Ok(ValueType::Float.into())),
+    "integer" => Entry::Value(|| Ok(ValueType::Integer.into())),
+    "list" => Entry::Value(|| Ok(ValueType::List(Box::from(ValueType::Any)).into())),
+    "string" => Entry::Value(|| Ok(ValueType::String.into())),
+    "glob" => Entry::Value(|| Ok(ValueType::Glob.into())),
+    "re" => Entry::Value(|| Ok(ValueType::Regex.into())),
+    "duration" => Entry::Value(|| Ok(ValueType::Duration.into())),
+    "time" => Entry::Value(|| Ok(ValueType::Time.into())),
+    "dict" => Entry::Value(|| Ok(ValueType::Dict(
+        Box::from(ValueType::Empty),
+        Box::from(ValueType::Empty)).into())),
+
+    "table" => Entry::Value(|| Ok(ValueType::Table(vec![]).into())),
+    "table_input_stream" => Entry::Value(|| Ok(ValueType::TableInputStream(vec![]).into())),
+    "table_output_stream" => Entry::Value(|| Ok(ValueType::TableOutputStream(vec![]).into())),
+    "struct" => Entry::Value(|| Ok(ValueType::Struct.into())),
+    "one_of" => Entry::Value(|| Ok(ValueType::OneOf(std::borrow::Cow::Borrowed(&[])).into())),
+};
+
 pub fn declare(root: &Scope) -> CrushResult<()> {
-    let e = root.create_namespace(
+    let e = root.create_lazy_namespace(
         "types",
         "Crush built in types and type related builtins.",
         Some(
@@ -495,69 +562,8 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              bare `string` refer to the same type."
                 .into(),
         ),
-        Box::new(move |env| {
-            let root =
-                Struct::new(vec![
-                    ("__setattr__", Value::Command(SetAttr::create_command())),
-                    ("__getitem__", Value::Command(GetItem::create_command())),
-                    ("__setitem__", Value::Command(SetItem::create_command())),
-                    ("new", Value::Command(<dyn CrushCommand>::command(
-                        new, true,
-                        AnySequence::Borrowed(&[
-                            AnyStr::Borrowed("global"),
-                            AnyStr::Borrowed("types"),
-                            AnyStr::Borrowed("root"),
-                            AnyStr::Borrowed("new"),
-                        ]),
-                        "root.new @unnamed @@named",
-                        "Create a new instance of the specified type.",
-                        Some("The `new` method ignores any arguments and returns a new instance of the type. If there parent struct has a `__init__` method, it will be called with all the named and unnnamed arguments passed in."),
-                        Known(ValueType::Struct),
-                        AnySequence::Borrowed(&[]),
-                        None,
-                    ))),
-                ], None);
-
-            env.declare("root", Value::Struct(root))?;
-            Class::declare(env)?;
-            Convert::declare(env)?;
-            TypeOf::declare(env)?;
-            Like::declare(env)?;
-            Materialize::declare(env)?;
-            Definition::declare(env)?;
-            Val::declare(env)?;
-            Dir::declare(env)?;
-            Member::declare(env)?;
-            Members::declare(env)?;
-
-            env.declare("file", ValueType::File.into())?;
-            env.declare("type", ValueType::Type.into())?;
-            env.declare("any", ValueType::Any.into())?;
-            env.declare("bool", ValueType::Bool.into())?;
-            env.declare("command", ValueType::Command.into())?;
-            env.declare("scope", ValueType::Scope.into())?;
-            env.declare("binary", ValueType::Binary.into())?;
-            env.declare("binary_stream", ValueType::BinaryInputStream.into())?;
-            env.declare("empty", ValueType::Empty.into())?;
-            env.declare("float", ValueType::Float.into())?;
-            env.declare("integer", ValueType::Integer.into())?;
-            env.declare("list", ValueType::List(Box::from(ValueType::Any)).into())?;
-            env.declare("string", ValueType::String.into())?;
-            env.declare("glob", ValueType::Glob.into())?;
-            env.declare("re", ValueType::Regex.into())?;
-            env.declare("duration", ValueType::Duration.into())?;
-            env.declare("time", ValueType::Time.into())?;
-            env.declare("dict", ValueType::Dict(
-                Box::from(ValueType::Empty),
-                Box::from(ValueType::Empty)).into())?;
-
-            env.declare("table", ValueType::Table(vec![]).into())?;
-            env.declare("table_input_stream", ValueType::TableInputStream(vec![]).into())?;
-            env.declare("table_output_stream", ValueType::TableOutputStream(vec![]).into())?;
-            env.declare("struct", ValueType::Struct.into())?;
-            env.declare("one_of", ValueType::OneOf(std::borrow::Cow::Borrowed(&[])).into())?;
-            Ok(())
-        }))?;
+        &TYPES_ENTRIES,
+    )?;
     root.r#use(&e);
     Ok(())
 }

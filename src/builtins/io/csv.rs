@@ -13,6 +13,7 @@ use crate::lang::errors::{CrushResult, error};
 use crate::lang::ordered_string_map::OrderedStringMap;
 use crate::lang::signature::binary_input::BinaryInput;
 use crate::lang::signature::binary_input::ToReader;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::ScopeLoader;
 use crate::lang::value::ValueType;
 use crate::lang::value::value_type::ValueTypeExt;
@@ -220,8 +221,12 @@ mod tests {
     }
 }
 
+static CSV_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "from" => Entry::Value(|| Ok(Value::Command(From::create_command()))),
+};
+
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "csv",
         "CSV I/O.",
         Some(
@@ -232,10 +237,7 @@ pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
              be any character."
                 .into(),
         ),
-        Box::new(move |env| {
-            From::declare(env)?;
-            Ok(())
-        }),
+        &CSV_COMMANDS,
     )?;
     Ok(())
 }

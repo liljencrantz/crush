@@ -4,7 +4,7 @@ use crate::lang::command::CrushCommand;
 use crate::lang::errors::{CrushResult, argument_error};
 use crate::lang::pipe::pipe;
 use crate::lang::state::contexts::CommandContext;
-use crate::lang::state::scope::{Scope, ScopeType};
+use crate::lang::state::scope::{Entry, Scope, ScopeType};
 use crate::lang::value::Value;
 
 pub fn and(mut context: CommandContext) -> CrushResult<()> {
@@ -88,28 +88,13 @@ pub fn or(mut context: CommandContext) -> CrushResult<()> {
     context.output.send(Value::Bool(res))
 }
 
-pub fn declare(root: &Scope) -> CrushResult<()> {
-    let e = root.create_namespace(
-        "cond",
-        "Logical operators (`and` and `or`).",
-        Some(
-            "The commands behind the `and` and `or` operators in expression mode -- \
-             `$a and $b` is exactly `$cond.and $a $b` under the hood. Both are short-circuiting \
-             and accept booleans or commands that return a boolean; see `help $cond.and` or \
-             `help $cond.or` for the full semantics and examples. Imported into the global \
-             scope, so both forms are always available."
-                .into(),
-        ),
-        Box::new(|env| {
-            env.declare(
-                "and",
-                Value::Command(
-                    <dyn CrushCommand>::condition(
-                        and,
-                        AnySequence::Borrowed(&[AnyStr::Borrowed("cond"), AnyStr::Borrowed("and")]),
-                        "and condition:(bool|command)... -> boolean",
-                        "`$true` if all arguments are true.",
-                        Some("Every argument to and must be either a boolean or a command that returns a boolean.
+fn and_command() -> Value {
+    Value::Command(<dyn CrushCommand>::condition(
+        and,
+        AnySequence::Borrowed(&[AnyStr::Borrowed("cond"), AnyStr::Borrowed("and")]),
+        "and condition:(bool|command)... -> boolean",
+        "`$true` if all arguments are true.",
+        Some("Every argument to and must be either a boolean or a command that returns a boolean.
 The and command will check all arguments in order, and if any of them are false, and
 will return false. If all conditions are true, and returns true.
 
@@ -127,18 +112,17 @@ and $($file.exists) {$(stat $file)[0].is_symlink}
 ($file.exists() and {stat($file)[0].is_symlink})
 ```
 "),
-                        vec![],
-                    )))?;
+        vec![],
+    ))
+}
 
-            env.declare(
-                "or",
-                Value::Command(
-                    <dyn CrushCommand>::condition(
-                        or,
-                        AnySequence::Borrowed(&[AnyStr::Borrowed("cond"), AnyStr::Borrowed("or")]),
-                        "or condition:(bool|command)... -> boolean",
-                        "`$true` if any argument is true.",
-                        Some("Every argument to or must be either a `boolean` or a command that returns a `boolean`.
+fn or_command() -> Value {
+    Value::Command(<dyn CrushCommand>::condition(
+        or,
+        AnySequence::Borrowed(&[AnyStr::Borrowed("cond"), AnyStr::Borrowed("or")]),
+        "or condition:(bool|command)... -> boolean",
+        "`$true` if any argument is true.",
+        Some("Every argument to or must be either a `boolean` or a command that returns a `boolean`.
 The or command will check all arguments in order, and if any of them are `true`, or
 will return `true`. If all conditions are `false`, or returns `false`.
 
@@ -158,10 +142,29 @@ or $stat_out.is_symlink $stat_out.is_dir
 ($stat_out.is_symlink or $stat_out.is_dir)
 ```
 "),
-                        vec![],
-                    )))?;
-            Ok(())
-        }))?;
+        vec![],
+    ))
+}
+
+static COND_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "and" => Entry::Value(|| Ok(and_command())),
+    "or" => Entry::Value(|| Ok(or_command())),
+};
+
+pub fn declare(root: &Scope) -> CrushResult<()> {
+    let e = root.create_lazy_namespace(
+        "cond",
+        "Logical operators (`and` and `or`).",
+        Some(
+            "The commands behind the `and` and `or` operators in expression mode -- \
+             `$a and $b` is exactly `$cond.and $a $b` under the hood. Both are short-circuiting \
+             and accept booleans or commands that return a boolean; see `help $cond.and` or \
+             `help $cond.or` for the full semantics and examples. Imported into the global \
+             scope, so both forms are always available."
+                .into(),
+        ),
+        &COND_COMMANDS,
+    )?;
     root.r#use(&e);
     Ok(())
 }

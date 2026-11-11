@@ -3,6 +3,7 @@ use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::signature::files::Files;
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::Value;
 use crate::lang::value::ValueType;
@@ -161,8 +162,24 @@ fn cwd(context: CommandContext) -> CrushResult<()> {
     context.output.send(Value::from(crate::util::file::cwd()?))
 }
 
+// A plain name->constructor table, not a loader closure: looking up e.g. just
+// `$fs.cd` only ever calls Cd::create_command, never touching the other six
+// commands' constructors. The string on the left of each `=>` has to be the same
+// literal already given to that command's own `#[signature(fs.xxx, ...)]` --
+// phf_map! computes its hash layout at macro-expansion time, before type checking,
+// so it can only ever see a literal here, never a path like `Cd::NAME`.
+static FS_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "files" => Entry::Value(|| Ok(Value::Command(files::FilesSignature::create_command()))),
+    "cd" => Entry::Value(|| Ok(Value::Command(Cd::create_command()))),
+    "mounts" => Entry::Value(|| Ok(Value::Command(mounts::Mounts::create_command()))),
+    "cwd" => Entry::Value(|| Ok(Value::Command(Cwd::create_command()))),
+    "stat" => Entry::Value(|| Ok(Value::Command(Stat::create_command()))),
+    "usage" => Entry::Value(|| Ok(Value::Command(usage::Usage::create_command()))),
+    "watch" => Entry::Value(|| Ok(Value::Command(watch::Watch::create_command()))),
+};
+
 pub fn declare(root: &Scope) -> CrushResult<()> {
-    let e = root.create_namespace(
+    let e = root.create_lazy_namespace(
         "fs",
         "File system functionality.",
         Some(
@@ -172,16 +189,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              into the global scope, so e.g. `$fs.cd` and bare `cd` are the same command."
                 .into(),
         ),
-        Box::new(move |fs| {
-            files::FilesSignature::declare(fs)?;
-            Cd::declare(fs)?;
-            mounts::Mounts::declare(fs)?;
-            Cwd::declare(fs)?;
-            Stat::declare(fs)?;
-            usage::Usage::declare(fs)?;
-            watch::Watch::declare(fs)?;
-            Ok(())
-        }),
+        &FS_COMMANDS,
     )?;
     root.r#use(&e);
     Ok(())

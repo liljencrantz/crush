@@ -4,6 +4,7 @@ use crate::lang::pipe::TableOutputStream;
 use crate::lang::signature::binary_input::BinaryInput;
 use crate::lang::signature::binary_input::ToReader;
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::ScopeLoader;
 use crate::lang::{data::table::ColumnType, data::table::Row, value::Value, value::ValueType};
 use signature::signature;
@@ -63,8 +64,12 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
     Ok(())
 }
 
+static WORDS_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "from" => Entry::Value(|| Ok(Value::Command(From::create_command()))),
+};
+
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "words",
         "Word splitting I/O.",
         Some(
@@ -72,10 +77,7 @@ pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
              See `split` for a configurable separator instead of whitespace."
                 .into(),
         ),
-        Box::new(move |env| {
-            From::declare(env)?;
-            Ok(())
-        }),
+        &WORDS_COMMANDS,
     )?;
     Ok(())
 }

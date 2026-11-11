@@ -5,6 +5,7 @@ use crate::lang::signature::binary_input::ToReader;
 use crate::lang::signature::files;
 use crate::lang::signature::files::Files;
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::ScopeLoader;
 use crate::lang::value::{Value, ValueType};
 use signature::signature;
@@ -66,8 +67,13 @@ pub fn to(mut context: CommandContext) -> CrushResult<()> {
     }
 }
 
+static BIN_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "from" => Entry::Value(|| Ok(Value::Command(From::create_command()))),
+    "to" => Entry::Value(|| Ok(Value::Command(To::create_command()))),
+};
+
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "bin",
         "Binary data I/O.",
         Some(
@@ -76,11 +82,7 @@ pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
              commands that just need a `binary_stream` from a file or the pipeline."
                 .into(),
         ),
-        Box::new(move |env| {
-            From::declare(env)?;
-            To::declare(env)?;
-            Ok(())
-        }),
+        &BIN_COMMANDS,
     )?;
     Ok(())
 }

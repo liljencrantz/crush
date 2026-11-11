@@ -10,6 +10,7 @@ use crate::lang::errors::{CrushResult, error};
 use crate::lang::signature::binary_input::BinaryInput;
 use crate::lang::signature::files;
 use crate::lang::signature::files::Files;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::ScopeLoader;
 use crate::lang::{data::list::List, data::r#struct::Struct, data::table::Table};
 use signature::signature;
@@ -193,8 +194,13 @@ fn to(mut context: CommandContext) -> CrushResult<()> {
     Ok(())
 }
 
+static JSON_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "from" => Entry::Value(|| Ok(Value::Command(FromSignature::create_command()))),
+    "to" => Entry::Value(|| Ok(Value::Command(To::create_command()))),
+};
+
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "json",
         "JSON I/O.",
         Some(
@@ -203,11 +209,7 @@ pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
              -- see `help $json.to` for the full list."
                 .into(),
         ),
-        Box::new(move |env| {
-            FromSignature::declare(env)?;
-            To::declare(env)?;
-            Ok(())
-        }),
+        &JSON_COMMANDS,
     )?;
     Ok(())
 }

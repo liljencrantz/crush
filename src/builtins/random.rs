@@ -3,6 +3,7 @@ use crate::lang::command::OutputType::Known;
 use crate::lang::errors::CrushResult;
 use crate::lang::signature::number::Number;
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::Value;
 use crate::lang::value::ValueType;
@@ -98,8 +99,15 @@ fn integer_stream(mut context: CommandContext) -> CrushResult<()> {
     }
 }
 
+static RANDOM_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "float" => Entry::Value(|| Ok(Value::Command(Float::create_command()))),
+    "float_stream" => Entry::Value(|| Ok(Value::Command(FloatStream::create_command()))),
+    "integer" => Entry::Value(|| Ok(Value::Command(Integer::create_command()))),
+    "integer_stream" => Entry::Value(|| Ok(Value::Command(IntegerStream::create_command()))),
+};
+
 pub fn declare(root: &Scope) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "random",
         "Random number generation.",
         Some(
@@ -109,13 +117,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              unless a different bound is given."
                 .into(),
         ),
-        Box::new(move |env| {
-            Float::declare(env)?;
-            FloatStream::declare(env)?;
-            Integer::declare(env)?;
-            IntegerStream::declare(env)?;
-            Ok(())
-        }),
+        &RANDOM_COMMANDS,
     )?;
     Ok(())
 }

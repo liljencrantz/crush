@@ -11,6 +11,7 @@ use crate::lang::signature::files::Files;
 use crate::lang::signature::patterns::Patterns;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::handles::CommandHandle;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::Value;
 use crate::lang::value::ValueType;
@@ -627,8 +628,24 @@ mod host {
     }
 }
 
+static REMOTE_HOST_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "list" => Entry::Value(|| Ok(Value::Command(host::List::create_command()))),
+    "remove" => Entry::Value(|| Ok(Value::Command(host::Remove::create_command()))),
+};
+
+static REMOTE_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "exec" => Entry::Value(|| Ok(Value::Command(Exec::create_command()))),
+    "pexec" => Entry::Value(|| Ok(Value::Command(Pexec::create_command()))),
+    "identity" => Entry::Value(|| Ok(Value::Command(Identity::create_command()))),
+    "host" => Entry::Namespace {
+        description: "Known remote hosts.",
+        long_help: "",
+        table: &REMOTE_HOST_COMMANDS,
+    },
+};
+
 pub fn declare(scope: &Scope) -> CrushResult<()> {
-    scope.create_namespace(
+    scope.create_lazy_namespace(
         "remote",
         "Remote code execution.",
         Some(
@@ -638,24 +655,7 @@ pub fn declare(scope: &Scope) -> CrushResult<()> {
              tracks known-hosts entries, the same trust store `ssh` itself uses."
                 .into(),
         ),
-        Box::new(move |remote| {
-            Exec::declare(remote)?;
-            Pexec::declare(remote)?;
-            Identity::declare(remote)?;
-
-            remote.create_namespace(
-                "host",
-                "Known remote hosts.",
-                None,
-                Box::new(move |env| {
-                    host::List::declare(env)?;
-                    host::Remove::declare(env)?;
-                    Ok(())
-                }),
-            )?;
-
-            Ok(())
-        }),
+        &REMOTE_COMMANDS,
     )?;
     Ok(())
 }

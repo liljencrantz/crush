@@ -10,6 +10,7 @@ use crate::lang::errors::{CrushResult, error};
 use crate::lang::signature::binary_input::BinaryInput;
 use crate::lang::signature::files;
 use crate::lang::signature::files::Files;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::ScopeLoader;
 use crate::lang::{data::list::List, data::table::Table};
 use signature::signature;
@@ -180,8 +181,13 @@ fn to(mut context: CommandContext) -> CrushResult<()> {
     Ok(())
 }
 
+static YAML_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "from" => Entry::Value(|| Ok(Value::Command(FromSignature::create_command()))),
+    "to" => Entry::Value(|| Ok(Value::Command(To::create_command()))),
+};
+
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "yaml",
         "YAML I/O.",
         Some(
@@ -189,11 +195,7 @@ pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
              files, with a less punctuation-heavy syntax than JSON and support for comments."
                 .into(),
         ),
-        Box::new(move |env| {
-            FromSignature::declare(env)?;
-            To::declare(env)?;
-            Ok(())
-        }),
+        &YAML_COMMANDS,
     )?;
     Ok(())
 }

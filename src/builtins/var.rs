@@ -3,6 +3,7 @@ use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::ordered_string_map::OrderedStringMap;
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
 use signature::signature;
@@ -309,8 +310,21 @@ pub fn local(context: CommandContext) -> CrushResult<()> {
     context.output.send(Value::Scope(context.scope))
 }
 
+static VAR_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "let" => Entry::Value(|| Ok(Value::Command(Let::create_command()))),
+    "set" => Entry::Value(|| Ok(Value::Command(Set::create_command()))),
+    "let_destructure" => Entry::Value(|| Ok(Value::Command(LetDestructure::create_command()))),
+    "set_destructure" => Entry::Value(|| Ok(Value::Command(SetDestructure::create_command()))),
+    "get" => Entry::Value(|| Ok(Value::Command(Get::create_command()))),
+    "unset" => Entry::Value(|| Ok(Value::Command(Unset::create_command()))),
+    "use" => Entry::Value(|| Ok(Value::Command(Use::create_command()))),
+    "unuse" => Entry::Value(|| Ok(Value::Command(Unuse::create_command()))),
+    "list" => Entry::Value(|| Ok(Value::Command(List::create_command()))),
+    "local" => Entry::Value(|| Ok(Value::Command(Local::create_command()))),
+};
+
 pub fn declare(root: &Scope) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "var",
         "Commands related to variables.",
         Some(
@@ -323,19 +337,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              `let`."
                 .into(),
         ),
-        Box::new(move |ns| {
-            Let::declare(ns)?;
-            Set::declare(ns)?;
-            LetDestructure::declare(ns)?;
-            SetDestructure::declare(ns)?;
-            Get::declare(ns)?;
-            Unset::declare(ns)?;
-            Use::declare(ns)?;
-            Unuse::declare(ns)?;
-            List::declare(ns)?;
-            Local::declare(ns)?;
-            Ok(())
-        }),
+        &VAR_COMMANDS,
     )?;
     Ok(())
 }

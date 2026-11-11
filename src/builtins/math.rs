@@ -4,6 +4,7 @@ use crate::lang::command::{OutputType, PipeInputType};
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::signature::number::Number;
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::Value;
 use crate::lang::value::ValueType;
@@ -329,8 +330,31 @@ fn clamp(mut context: CommandContext) -> CrushResult<()> {
     }
 }
 
+static MATH_ENTRIES: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "sin" => Entry::Value(|| Ok(Value::Command(Sin::create_command()))),
+    "cos" => Entry::Value(|| Ok(Value::Command(Cos::create_command()))),
+    "tan" => Entry::Value(|| Ok(Value::Command(Tan::create_command()))),
+    "sqrt" => Entry::Value(|| Ok(Value::Command(Sqrt::create_command()))),
+    "asin" => Entry::Value(|| Ok(Value::Command(ASin::create_command()))),
+    "acos" => Entry::Value(|| Ok(Value::Command(ACos::create_command()))),
+    "atan" => Entry::Value(|| Ok(Value::Command(ATan::create_command()))),
+    "ln" => Entry::Value(|| Ok(Value::Command(Ln::create_command()))),
+    "exp" => Entry::Value(|| Ok(Value::Command(Exp::create_command()))),
+    "floor" => Entry::Value(|| Ok(Value::Command(Floor::create_command()))),
+    "ceil" => Entry::Value(|| Ok(Value::Command(Ceil::create_command()))),
+    "log" => Entry::Value(|| Ok(Value::Command(Log::create_command()))),
+    "pow" => Entry::Value(|| Ok(Value::Command(Pow::create_command()))),
+    "abs" => Entry::Value(|| Ok(Value::Command(Abs::create_command()))),
+    "sign" => Entry::Value(|| Ok(Value::Command(Sign::create_command()))),
+    "round" => Entry::Value(|| Ok(Value::Command(Round::create_command()))),
+    "clamp" => Entry::Value(|| Ok(Value::Command(Clamp::create_command()))),
+    "pi" => Entry::Value(|| Ok(Value::Float(std::f64::consts::PI))),
+    "tau" => Entry::Value(|| Ok(Value::Float(std::f64::consts::PI * 2.0))),
+    "e" => Entry::Value(|| Ok(Value::Float(std::f64::consts::E))),
+};
+
 pub fn declare(root: &Scope) -> CrushResult<()> {
-    root.create_namespace(
+    root.create_lazy_namespace(
         "math",
         "Math commands.",
         Some(
@@ -339,29 +363,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              `round`, `clamp`, `abs`, `sign`) functions, plus the constants `pi`, `tau`, and `e`."
                 .into(),
         ),
-        Box::new(move |env| {
-            Sin::declare(env)?;
-            Cos::declare(env)?;
-            Tan::declare(env)?;
-            Sqrt::declare(env)?;
-            ASin::declare(env)?;
-            ACos::declare(env)?;
-            ATan::declare(env)?;
-            Ln::declare(env)?;
-            Exp::declare(env)?;
-            Floor::declare(env)?;
-            Ceil::declare(env)?;
-            Log::declare(env)?;
-            Pow::declare(env)?;
-            Abs::declare(env)?;
-            Sign::declare(env)?;
-            Round::declare(env)?;
-            Clamp::declare(env)?;
-            env.declare("pi", Value::Float(std::f64::consts::PI))?;
-            env.declare("tau", Value::Float(std::f64::consts::PI * 2.0))?;
-            env.declare("e", Value::Float(std::f64::consts::E))?;
-            Ok(())
-        }),
+        &MATH_ENTRIES,
     )?;
     Ok(())
 }
