@@ -1,15 +1,39 @@
 # Regression test: `$remote.pexec` already cooperates with job control correctly --
 # each worker thread registers its own controller via `run_remote` (see
 # src/builtins/remote.rs) -- confirmed during this plan's audit of every
-# stream-source command. Not expected to find a bug; here so a future regression
-# gets caught. Uses the in-process test sshd fixture (same pattern as
-# tests/ssh_pexec_partial_failure.crush), never a real network host.
+# stream-source command.
+#
+# Also guards a real race found later while investigating unrelated PTY test
+# flakiness: with `parallel=2` against the same address, both worker threads race
+# each other's own `run_remote` call into registering a controller against
+# `terminate $job_id`'s own one-time controller snapshot (see
+# `JobControlData::terminate`). A worker whose SSH connect/handshake/auth happens to
+# still be in flight when that snapshot is taken registers too late to ever receive
+# it, and -- `run_remote` not checking `JobHandle::termination_requested()` right
+# after registering, unlike the equivalent, already-existing check in
+# `cmd.rs`'s `wait_for_child_inner` -- kept running its remote `crush --pup` child
+# to completion regardless, orphaned (ppid pointing at the in-process ssh-service
+# fixture, not this test's own pty session) for as long as that child's own command
+# (here, the full 100s) took. Fixed by adding the same `termination_requested()`
+# check `run_remote` was missing. Detected below by counting, via $host.procs,
+# how many `crush --pup` children of the ssh-service fixture exist while the job is
+# known to be running (both workers, == before + 2) versus some time after
+# `terminate` (back down to the pre-job baseline) -- not by pid, since neither
+# worker's own pid is observable from out here.
 source tests/pty_test_helpers.crush
 $host_file := $(convert $file $("/tmp/.ssh_known_hosts_pexec_job_control_{}".format $($random.integer 1000000000)))
 $bin.from "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPABgyOJckbS7f/mCs1K+zm7WApZ5fxPvES1xyrKWqef\n" | $bin.to $host_file
 
+$crush_bin := $($crush.env["CRUSH_BIN"])
 $t := $(pty_spawn)
 $n := $(pty_enable_counted_prompt $t)
+
+$ssh_service_count := $($host.procs | where {$name.ends_with "ssh-service"} | count)
+assert ($ssh_service_count == 1) $("expected exactly one running ssh-service fixture, found {}".format $ssh_service_count)
+$ssh_service_pids := $($host.procs | where {$name.ends_with "ssh-service"} | select pid | $list.collect pid)
+$ssh_service_pid := $ssh_service_pids[0]
+$orphan_count := {$host.procs | where {(($name == $crush_bin) and ($ppid == $ssh_service_pid))} | count}
+$before := $($orphan_count)
 
 $n = $(pty_run $t $n $("$host_file := {}".format $host_file))
 $n = $(pty_run $t $n $("$addr := \"127.0.0.1:{}\"".format ($($crush.env["SSHD_PORT"]))))
@@ -19,8 +43,22 @@ $n = $(pty_run $t $n "$pass := \"crushtest-password\"")
 $n = $(pty_run $t $n "$remote.pexec {sleep 100s} $addr $addr username=$user password=$pass host_file=$host_file parallel=2 | count &")
 pty_assert_job_status $t 0 "Running"
 
+$tries := 0
+while {(($tries < 20) and (($($orphan_count)) != ($before + 2)))} {
+    sleep 50ms
+    $tries = ($tries + 1)
+}
+assert (($($orphan_count)) == ($before + 2)) "expected both remote exec children to appear as children of the ssh-service fixture while running"
+
 $n = $(pty_run $t $n "terminate 0")
 pty_assert_job_status $t 0 "Terminated"
+
+$tries = 0
+while {(($tries < 20) and (($($orphan_count)) > $before))} {
+    sleep 100ms
+    $tries = ($tries + 1)
+}
+assert (($($orphan_count)) == $before) "terminate should kill both remote crush --pup processes, not leave them running orphaned"
 
 $t.close
 $host_file.remove

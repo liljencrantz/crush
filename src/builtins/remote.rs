@@ -252,6 +252,23 @@ fn run_remote(
     const POLL_INTERVAL_MS: u32 = 50;
     let (control_sender, control_receiver) = bounded(1);
     command_handle.register(Arc::from(ChannelBasedController::new(control_sender)));
+
+    // If a terminate already happened by the time this registers -- e.g. `remote:pexec`
+    // racing several hosts' worker threads each into their own `run_remote` call against
+    // one `terminate $job_id` that fires while some are still mid-handshake/auth, well
+    // before they reach the `register` line above -- the broadcast in
+    // `GlobalState::terminate` already ran and will never run again for this job (see
+    // `JobControlData::termination_requested`'s own doc comment: once true, always
+    // true). Exactly the same race `cmd.rs`'s own `wait_for_child_inner` guards against
+    // right after its own `register` call. `channel.close()` here for the same reason
+    // as the main loop's own terminate handling below -- the remote `crush --pup` has
+    // already been exec'd by this point (see `channel.exec` above), so simply returning
+    // would abandon it running, orphaned, exactly like the bug this whole function's
+    // close-on-terminate handling exists to fix.
+    if command_handle.job_handle.termination_requested() {
+        let _ = channel.close();
+        return terminate();
+    }
     sess.set_timeout(POLL_INTERVAL_MS);
     let mut out_buf = Vec::new();
     let mut chunk = [0u8; 16384];
@@ -267,14 +284,31 @@ fn run_remote(
             Err(e) => return Err(e.into()),
         }
         match control_receiver.try_recv() {
-            Ok(StreamControlMessage::Terminate) => return terminate(),
+            // channel.close() sends SSH_MSG_CHANNEL_CLOSE, which is what tells the
+            // remote end (see ssh-service's own channel_close handler, the test
+            // fixture standing in for a real sshd here) to actually kill the `crush
+            // --pup` child it's running on our behalf. Without this, dropping the
+            // local Channel/Session on the way out just closes our end of the TCP
+            // connection -- the remote process, having produced no output since (e.g.
+            // mid-`sleep`), never notices and keeps running orphaned until it finishes
+            // on its own.
+            Ok(StreamControlMessage::Terminate) => {
+                let _ = channel.close();
+                return terminate();
+            }
             Ok(StreamControlMessage::Pause) => loop {
                 match control_receiver.recv() {
-                    Ok(StreamControlMessage::Terminate) => return terminate(),
+                    Ok(StreamControlMessage::Terminate) => {
+                        let _ = channel.close();
+                        return terminate();
+                    }
                     Ok(StreamControlMessage::Resume)
                     | Ok(StreamControlMessage::ResumeForeground) => break,
                     Ok(StreamControlMessage::Pause) => {}
-                    Err(_) => return terminate(),
+                    Err(_) => {
+                        let _ = channel.close();
+                        return terminate();
+                    }
                 }
             },
             Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) | Err(_) => {}

@@ -107,6 +107,7 @@ impl russh::server::Server for SshTestServer {
         ClientHandler {
             crush_bin: self.crush_bin.clone(),
             stdins: Arc::new(Mutex::new(HashMap::new())),
+            children: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -114,6 +115,12 @@ impl russh::server::Server for SshTestServer {
 struct ClientHandler {
     crush_bin: Arc<String>,
     stdins: Arc<Mutex<HashMap<ChannelId, ChildStdin>>>,
+    // Keyed by the same ChannelId as `stdins`, so a channel's child can be killed from
+    // `channel_close` even while the exec_request's own relay task (below) still owns
+    // its stdout handle. Whichever side gets there first (the relay task, when the
+    // child's stdout hits EOF on its own, or `channel_close`, when the client hangs up
+    // early) removes the entry, so the other side's own cleanup is a no-op.
+    children: Arc<Mutex<HashMap<ChannelId, tokio::process::Child>>>,
 }
 
 #[async_trait]
@@ -170,6 +177,8 @@ impl Handler for ClientHandler {
         self.stdins.lock().await.insert(channel, stdin);
 
         let handle = session.handle();
+        let children = self.children.clone();
+        children.lock().await.insert(channel, child);
         tokio::spawn(async move {
             let mut buf = [0u8; 8192];
             loop {
@@ -183,13 +192,34 @@ impl Handler for ClientHandler {
                     Err(_) => break,
                 }
             }
-            let _ = child.wait().await;
+            // Removed here (not just waited on) so a `channel_close` that arrives after
+            // this point -- the child having exited on its own moments before the
+            // client happened to hang up -- finds nothing left to kill.
+            if let Some(mut child) = children.lock().await.remove(&channel) {
+                let _ = child.wait().await;
+            }
             let _ = handle.eof(channel).await;
             let _ = handle.exit_status_request(channel, 0).await;
             let _ = handle.close(channel).await;
         });
 
         session.channel_success(channel);
+        Ok(())
+    }
+
+    async fn channel_close(
+        &mut self,
+        channel: ChannelId,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        // The client (see src/builtins/remote.rs's run_remote) closes its end as soon
+        // as it's told to terminate, even while the child is still running (e.g. mid-
+        // `sleep`, with nothing written to stdout yet for the relay task above to
+        // notice anything through). Without this, that child would just keep running,
+        // orphaned, until it finished on its own.
+        if let Some(mut child) = self.children.lock().await.remove(&channel) {
+            let _ = child.kill().await;
+        }
         Ok(())
     }
 

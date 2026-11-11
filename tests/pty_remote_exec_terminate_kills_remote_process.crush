@@ -1,0 +1,77 @@
+# Regression test: terminating a `$remote.exec`/`$remote.pexec` job must actually kill
+# the remote `crush --pup` process it started, not just stop waiting on it locally.
+#
+# Root cause (found while investigating unrelated PTY test flakiness): `run_remote`
+# (src/builtins/remote.rs) used to handle a `Terminate` control message by simply
+# returning early -- dropping its local `Channel`/`Session` objects without ever
+# calling `channel.close()`. That only tears down *our* end of the TCP connection; the
+# in-process test sshd fixture (ssh-service/src/main.rs) had no handler for the
+# resulting disconnect either, and its relay task only notices a dead channel the next
+# time the child writes to stdout -- which a command like `sleep`, mid-sleep, never
+# does. The remote child just kept running until it finished on its own -- still a
+# direct child of the (long-lived, one-per-test-binary) ssh-service fixture at that
+# point, only reparented to pid 1 much later, whenever that fixture itself eventually
+# exits. Fixed on both sides: the client now sends SSH_MSG_CHANNEL_CLOSE via
+# `channel.close()` on terminate, and the fixture now implements `channel_close` to
+# kill the still-running child.
+#
+# Detected here by polling $host.procs for the *count* of processes matching the exact
+# binary under test ($crush.env["CRUSH_BIN"], never a "crush" found on $PATH, which
+# during `cargo test` may not even be this build) whose parent is the ssh-service
+# fixture itself -- found the same way, by its own executable path ending in
+# "ssh-service" -- rather than by pid, since the remote exec's own pid isn't
+# observable from out here, and rather than by ppid 1, since that reparenting only
+# happens later, well outside this test's own lifetime. Counting against a baseline
+# taken just before terminate (rather than asserting zero outright) tolerates any
+# unrelated orphan already present from something else, while still catching this
+# test's own action leaving the count elevated.
+source tests/pty_test_helpers.crush
+$host_file := $(convert $file $("/tmp/.ssh_known_hosts_exec_terminate_kills_remote_{}".format $($random.integer 1000000000)))
+$bin.from "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPABgyOJckbS7f/mCs1K+zm7WApZ5fxPvES1xyrKWqef\n" | $bin.to $host_file
+
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$t := $(pty_spawn)
+$n := $(pty_enable_counted_prompt $t)
+
+$ssh_service_count := $($host.procs | where {$name.ends_with "ssh-service"} | count)
+assert ($ssh_service_count == 1) $("expected exactly one running ssh-service fixture, found {}".format $ssh_service_count)
+$ssh_service_pids := $($host.procs | where {$name.ends_with "ssh-service"} | select pid | $list.collect pid)
+$ssh_service_pid := $ssh_service_pids[0]
+$orphan_count := {$host.procs | where {(($name == $crush_bin) and ($ppid == $ssh_service_pid))} | count}
+# Taken before the remote exec even starts, so this is a baseline unaffected by this
+# test's own action -- not a "before terminate" snapshot, which would already include
+# the very process whose cleanup this test is trying to verify, making any later
+# comparison against it vacuous.
+$before := $($orphan_count)
+
+$n = $(pty_run $t $n $("$host_file := {}".format $host_file))
+$n = $(pty_run $t $n $("$addr := \"127.0.0.1:{}\"".format ($($crush.env["SSHD_PORT"]))))
+$n = $(pty_run $t $n "$user := \"crushtest\"")
+$n = $(pty_run $t $n "$pass := \"crushtest-password\"")
+
+$n = $(pty_run $t $n "$remote.exec {sleep 100s} $addr username=$user password=$pass host_file=$host_file &")
+pty_assert_job_status $t 0 "Running"
+
+# The crush-side job status going "Running" only proves the local dispatcher has
+# started polling -- the actual remote spawn (TCP connect, SSH handshake, auth, exec)
+# still has to happen over the network before ssh-service's own child shows up here,
+# same reasoning as pty_child_pid's own retry loop in pty_test_helpers.crush.
+$tries := 0
+while {(($tries < 20) and (($($orphan_count)) != ($before + 1)))} {
+    sleep 50ms
+    $tries = ($tries + 1)
+}
+assert (($($orphan_count)) == ($before + 1)) "expected the remote exec's own crush --pup child to appear as a child of the ssh-service fixture while running"
+
+$n = $(pty_run $t $n "terminate 0")
+pty_assert_job_status $t 0 "Terminated"
+
+$tries = 0
+while {(($tries < 20) and (($($orphan_count)) > $before))} {
+    sleep 100ms
+    $tries = ($tries + 1)
+}
+assert (($($orphan_count)) == $before) "terminate should kill the remote crush --pup process, not leave it running orphaned"
+
+$t.close
+$host_file.remove
