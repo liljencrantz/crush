@@ -1413,6 +1413,19 @@ crush# $x
 1
 ```
 
+#### Reserved words
+
+A handful of names can't be declared with `:=` (or `let`), in any scope, because Crush
+reserves them for its own use:
+
+`global`, `true`, `false`, `if`, `else`, `for`, `while`, `try`, `catch`, `match`,
+`break`, `continue`, `help`, `loop`, `return`, `throw`
+
+```shell script
+crush# $if := 5
+Error: Illegal operation: `if` is a reserved word and can't be used as a variable name.
+```
+
 ### Assignment takes exactly one value
 
 `:=` and `=` each take exactly one value on the right-hand side. A single token -- a
