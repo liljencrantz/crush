@@ -21,5 +21,4 @@
 * syntax highlighting does not understand closure signatures
 * syntax highlighting does not understand closure parameters
 * Regular file completion of strings
-* Reserve `$global`. Possibly also `$true`, `$false` and a few more?
 * Drop chmod/chown/touch and more methods from file. Make commands where appropriate.
