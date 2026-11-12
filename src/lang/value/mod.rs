@@ -30,6 +30,7 @@ use crate::{lang::data::table::Table, lang::errors::error, util::file::cwd, util
 use chrono::Duration;
 
 use crate::data::table::ColumnFormat;
+use crate::lang::any_str::AnyStr;
 use crate::lang::ast::tracked_string::TrackedString;
 use crate::lang::command::{Command, CommandBinder};
 use crate::lang::help::Help;
@@ -306,6 +307,18 @@ impl From<String> for Value {
     }
 }
 
+impl From<AnyStr> for Value {
+    fn from(s: AnyStr) -> Value {
+        Value::String(ArcStr::from(s.as_str()))
+    }
+}
+
+impl From<&AnyStr> for Value {
+    fn from(s: &AnyStr) -> Value {
+        Value::String(ArcStr::from(s.as_str()))
+    }
+}
+
 impl From<char> for Value {
     fn from(v: char) -> Value {
         Value::String(ArcStr::from(v.to_string()))
@@ -462,7 +475,9 @@ impl Value {
     pub fn fields(&self) -> Vec<String> {
         let mut res = Vec::new();
         match self {
-            Value::Struct(s) => res.append(&mut s.keys()),
+            Value::Struct(s) => {
+                res.append(&mut s.keys().into_iter().map(|k| k.to_string()).collect())
+            }
             Value::Scope(scope) => {
                 // `dump()`, not `dump_local()`: this must enumerate exactly the names
                 // `Value::field()` above can actually resolve for this same scope, which

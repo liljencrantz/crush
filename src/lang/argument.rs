@@ -57,7 +57,7 @@ impl ArgumentType {
 
     pub fn is_this(&self) -> bool {
         if let ArgumentType::Named(v) = self {
-            v.string() == "this"
+            v.text() == "this"
         } else {
             false
         }
@@ -215,7 +215,7 @@ impl ArgumentEvaluator for Vec<ArgumentDefinition> {
             } else {
                 match &a.argument_type {
                     ArgumentType::Named(name) => res.push(Argument::named_with_style(
-                        &name.string(),
+                        &name.text(),
                         a.switch_style,
                         a.value.eval_and_bind(context)?,
                         &a.source,
@@ -276,13 +276,13 @@ impl Display for ArgumentDefinition {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match (&self.argument_type, &self.value) {
             (ArgumentType::Named(name), ValueDefinition::Identifier(ts, _))
-                if ts.string().eq("true") =>
+                if ts.text().eq("true") =>
             {
                 f.write_str("--")?;
-                f.write_str(name.str())
+                f.write_str(&name.text())
             }
             (ArgumentType::Named(name), _) => {
-                f.write_str(name.str())?;
+                f.write_str(&name.text())?;
                 f.write_str("=")?;
                 self.value.repr(f)
             }

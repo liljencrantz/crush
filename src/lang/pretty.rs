@@ -514,7 +514,7 @@ impl PrettyPrinter {
                     let mut line = " ".repeat(4 * indent);
                     line.push_str(&name);
                     line.push(':');
-                    line.push_str(&" ".repeat(max_name_width - name.width() + 1));
+                    line.push_str(&" ".repeat(max_name_width - name.as_str().width() + 1));
                     line.push_str(&ss);
                     self.printer.line(&line);
                 } else {

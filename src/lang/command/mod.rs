@@ -115,7 +115,7 @@ pub trait CrushCommand: Help + Display {
     /// True if there is a chance that invoking this command will block the thread
     fn might_block(&self, arguments: &[ArgumentDefinition], context: &mut EvalContext) -> bool;
     /// The name of this command
-    fn name(&self) -> &str;
+    fn name(&self) -> AnyStr;
     /// Write this completion into pup format
     fn serialize(
         &self,
@@ -324,7 +324,7 @@ impl dyn CrushCommand {
 
 impl Display for SimpleCommand {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.name())
+        f.write_str(&self.name())
     }
 }
 
@@ -353,8 +353,8 @@ impl CrushCommand for SimpleCommand {
         self.can_block
     }
 
-    fn name(&self) -> &str {
-        self.full_name[self.full_name.len() - 1].as_ref()
+    fn name(&self) -> AnyStr {
+        self.full_name[self.full_name.len() - 1].clone()
     }
 
     fn serialize(
@@ -440,7 +440,7 @@ impl std::fmt::Debug for SimpleCommand {
 
 impl Display for ConditionCommand {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.name())
+        f.write_str(&self.name())
     }
 }
 
@@ -455,8 +455,8 @@ impl CrushCommand for ConditionCommand {
             .with_source_fallback(&source)
     }
 
-    fn name(&self) -> &str {
-        "conditional command"
+    fn name(&self) -> AnyStr {
+        AnyStr::Borrowed("conditional command")
     }
 
     fn might_block(&self, arguments: &[ArgumentDefinition], context: &mut EvalContext) -> bool {
@@ -635,7 +635,7 @@ pub struct BoundCommand {
 
 impl Display for BoundCommand {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.name())
+        f.write_str(&self.name())
     }
 }
 
@@ -653,7 +653,7 @@ impl CrushCommand for BoundCommand {
         self.command.might_block(arguments, context)
     }
 
-    fn name(&self) -> &str {
+    fn name(&self) -> AnyStr {
         self.command.name()
     }
 

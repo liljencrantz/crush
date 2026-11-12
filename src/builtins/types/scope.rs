@@ -3,6 +3,7 @@ use signature::signature;
 use std::sync::OnceLock;
 
 use crate::data::list::List;
+use crate::lang::any_str::AnyStr;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
 use crate::lang::command::OutputType::Unknown;
@@ -47,7 +48,7 @@ fn __getitem__(mut context: CommandContext) -> CrushResult<()> {
     context.output.send(val.get_local(&cfg.name)?.ok_or(format!(
         "Unknown member `${}` in scope `{}`.",
         &cfg.name,
-        val.name().unwrap_or("<Anonymous>".to_string())
+        val.name().unwrap_or(AnyStr::Borrowed("<Anonymous>"))
     ))?)
 }
 
@@ -69,7 +70,7 @@ fn __resolve__(mut context: CommandContext) -> CrushResult<()> {
     context.output.send(val.get(&cfg.name)?.ok_or(format!(
         "Unknown member `${}` in scope `{}`.",
         &cfg.name,
-        val.name().unwrap_or("<Anonymous>".to_string())
+        val.name().unwrap_or(AnyStr::Borrowed("<Anonymous>"))
     ))?)
 }
 

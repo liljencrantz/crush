@@ -72,7 +72,7 @@ impl Parser {
         env: &Scope,
         initial_mode: LanguageMode,
     ) -> CrushResult<Vec<Job>> {
-        let ast = match self.ast(source.str(), initial_mode) {
+        let ast = match self.ast(&source.text(), initial_mode) {
             Ok(jobs) => Ok(jobs),
             Err(err) => Err(err.with_source_fallback(source)),
         };

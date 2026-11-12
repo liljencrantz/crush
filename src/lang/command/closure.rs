@@ -380,8 +380,8 @@ impl CrushCommand for Closure {
         true
     }
 
-    fn name(&self) -> &str {
-        self.closure_type.name()
+    fn name(&self) -> AnyStr {
+        AnyStr::Owned(Arc::from(self.closure_type.name()))
     }
 
     fn serialize(
@@ -618,7 +618,7 @@ impl Closure {
         state: &GlobalState,
         source: Source,
     ) -> CrushResult<Closure> {
-        let name = name.map(|n| n.string());
+        let name = name.map(|n| n.text().to_string());
         let signature_data = compile_signature(&signature, parent_scope, state)?;
         Ok(Closure {
             jobs: job_definitions,

@@ -1,8 +1,9 @@
+use crate::lang::any_str::AnyStr;
 use crate::lang::argument::column_names;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
 use crate::lang::data::r#struct::Struct;
-use crate::lang::data::table::{ColumnType, ColumnVec};
+use crate::lang::data::table::{ColumnFormat, ColumnType, ColumnVec};
 use crate::lang::errors::CrushResult;
 use crate::lang::ordered_string_map::OrderedStringMap;
 use crate::lang::state::contexts::CommandContext;
@@ -75,7 +76,7 @@ struct Join {
 
 fn join(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Join = Join::parse(context.remove_arguments(), &context.global_state.printer())?;
-    let elements: Vec<(String, Value)> = cfg
+    let elements: Vec<(AnyStr, Value)> = cfg
         .structs
         .iter()
         .flat_map(|s| s.local_elements())
@@ -83,10 +84,11 @@ fn join(mut context: CommandContext) -> CrushResult<()> {
     let columns: Vec<ColumnType> = elements
         .iter()
         .map(|(name, value)| {
-            ColumnType::new_from_string(
+            ColumnType::with_any(
                 name.clone(),
+                ColumnFormat::None,
                 value.value_type(),
-                "a field from one of the joined structs.".to_string(),
+                AnyStr::Borrowed("a field from one of the joined structs."),
             )
         })
         .collect();
@@ -95,7 +97,7 @@ fn join(mut context: CommandContext) -> CrushResult<()> {
         .deduplicate_names()
         .into_iter()
         .zip(elements)
-        .map(|(column, (_, value))| (column.name().to_string(), value))
+        .map(|(column, (_, value))| (column.name_any().clone(), value))
         .collect::<Vec<_>>();
     context
         .output

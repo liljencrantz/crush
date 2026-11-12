@@ -1,4 +1,5 @@
-use crate::lang::data::table::ColumnType;
+use crate::lang::any_str::AnyStr;
+use crate::lang::data::table::{ColumnFormat, ColumnType};
 use crate::lang::data::table::Row;
 use crate::lang::errors::{CrushError, CrushResult, eof_error};
 use crate::lang::help::Help;
@@ -24,7 +25,12 @@ static STRUCT_STREAM_TYPE: [ColumnType; 2] = [
 #[derive(Clone)]
 struct StructData {
     parent: Option<Struct>,
-    lookup: OrderedMap<String, usize>,
+    // AnyStr, not String: Struct::eq clones the whole StructData (including every
+    // field name) on every comparison, and field names are very often `&'static str`
+    // literals (declared via #[signature(...)]-generated struct.of calls) or get
+    // compared/cloned repeatedly once a struct is built -- both cases an AnyStr clone
+    // handles for free where a String clone would copy.
+    lookup: OrderedMap<AnyStr, usize>,
     cells: Vec<Value>,
 }
 
@@ -76,11 +82,11 @@ impl PartialOrd for Struct {
 
 impl Struct {
     pub fn empty(parent: Option<Struct>) -> Struct {
-        let v: Vec<(String, Value)> = Vec::new();
+        let v: Vec<(AnyStr, Value)> = Vec::new();
         Struct::new(v, parent)
     }
 
-    pub fn new(mut vec: Vec<(impl Into<String>, Value)>, parent: Option<Struct>) -> Struct {
+    pub fn new(mut vec: Vec<(impl Into<AnyStr>, Value)>, parent: Option<Struct>) -> Struct {
         let mut lookup = OrderedMap::new();
         let mut cells = Vec::new();
         vec.drain(..).for_each(|(key, value)| {
@@ -101,7 +107,7 @@ impl Struct {
         let mut cells = Vec::new();
 
         values.drain(..).zip(types).for_each(|(value, column)| {
-            lookup.insert(column.name().to_string(), cells.len());
+            lookup.insert(column.name_any().clone(), cells.len());
             cells.push(value);
         });
         Struct {
@@ -121,16 +127,17 @@ impl Struct {
             reverse_lookup.insert(value.clone(), key);
         }
         for (idx, value) in data.cells.iter().enumerate() {
-            res.push(ColumnType::new_from_string(
-                reverse_lookup.get(&idx).unwrap().to_string(),
+            res.push(ColumnType::with_any(
+                (*reverse_lookup.get(&idx).unwrap()).clone(),
+                ColumnFormat::None,
                 value.value_type(),
-                "a field of this struct.".to_string(),
+                AnyStr::Borrowed("a field of this struct."),
             ));
         }
         res
     }
 
-    pub fn local_elements(&self) -> Vec<(String, Value)> {
+    pub fn local_elements(&self) -> Vec<(AnyStr, Value)> {
         let mut reverse_lookup = OrderedMap::new();
         let data = self.data.lock().unwrap();
         for (key, value) in &data.lookup {
@@ -139,7 +146,7 @@ impl Struct {
         data.cells
             .iter()
             .enumerate()
-            .map(|(idx, v)| (reverse_lookup[&idx].to_string(), v.clone()))
+            .map(|(idx, v)| (reverse_lookup[&idx].clone(), v.clone()))
             .collect()
     }
 
@@ -162,13 +169,13 @@ impl Struct {
         }
     }
 
-    pub fn keys(&self) -> Vec<String> {
+    pub fn keys(&self) -> Vec<AnyStr> {
         let mut fields = HashSet::new();
         self.fill_keys(&mut fields);
         fields.drain().collect()
     }
 
-    fn fill_keys(&self, dest: &mut HashSet<String>) {
+    fn fill_keys(&self, dest: &mut HashSet<AnyStr>) {
         let data = self.data.lock().unwrap();
         data.lookup.keys().for_each(|name| {
             dest.insert(name.clone());
@@ -180,13 +187,13 @@ impl Struct {
         }
     }
 
-    pub fn map(&self) -> OrderedMap<String, Value> {
+    pub fn map(&self) -> OrderedMap<AnyStr, Value> {
         let mut map = OrderedMap::new();
         self.fill_map(&mut map);
         map
     }
 
-    fn fill_map(&self, dest: &mut OrderedMap<String, Value>) {
+    fn fill_map(&self, dest: &mut OrderedMap<AnyStr, Value>) {
         let data = self.data.lock().unwrap();
         data.lookup.iter().for_each(|(name, idx)| {
             if !dest.contains_key(name) {
@@ -205,7 +212,7 @@ impl Struct {
         match data.lookup.get(name).cloned() {
             None => {
                 let idx = data.lookup.len();
-                data.lookup.insert(name.to_string(), idx);
+                data.lookup.insert(AnyStr::Owned(Arc::from(name)), idx);
                 data.cells.push(value);
                 None
             }
@@ -354,7 +361,7 @@ impl Help for Struct {
 
 pub struct StructReader {
     idx: usize,
-    rows: Vec<(String, Value)>,
+    rows: Vec<(AnyStr, Value)>,
 }
 
 impl StructReader {
@@ -374,7 +381,7 @@ impl TableStreamReader for StructReader {
         self.idx += 1;
         let (k, v) = self
             .rows
-            .replace(self.idx - 1, ("".to_string(), Value::Empty));
+            .replace(self.idx - 1, (AnyStr::Borrowed(""), Value::Empty));
         Ok(Row::new(vec![Value::from(k), v]))
     }
 

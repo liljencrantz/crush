@@ -1,3 +1,4 @@
+use crate::lang::any_str::AnyStr;
 use crate::lang::ast::location::Location;
 use crate::lang::ast::tracked_string::TrackedString;
 use crate::lang::errors::{CrushResult, error};
@@ -27,7 +28,7 @@ pub struct Source {
     source_type: SourceType,
     string: Arc<str>,
     location: Location,
-    replacement: Option<String>,
+    replacement: Option<Arc<str>>,
 }
 
 impl Display for SourceType {
@@ -71,7 +72,7 @@ impl Source {
                 source_type: self.source_type.clone(),
                 string: self.string.clone(),
                 location: ts.location,
-                replacement: Some(ts.string.clone()),
+                replacement: Some(Arc::from(ts.string.as_str())),
             }
         } else {
             Source {
@@ -96,17 +97,19 @@ impl Source {
         }
     }
 
-    pub fn string(&self) -> String {
+    /// The literal text this `Source` refers to, as an `AnyStr` -- zero-copy (just an
+    /// `Arc` clone and a `Location`) in the common case where this source's span is
+    /// exactly what's at that location in the original text; a cheap `Arc<str>` clone
+    /// (not a fresh allocation) in the rarer case where `replacement` is set, i.e. the
+    /// tracked string it came from (see `subtrackedstring`) had already diverged from
+    /// the literal source text (e.g. after escape-sequence processing). Replaces the
+    /// former separate `string()`/`str()` methods -- callers that need an owned
+    /// `String` can still get one via `.to_string()`; most can just use the `AnyStr`
+    /// directly via `Deref<Target = str>`/`Display`.
+    pub fn text(&self) -> AnyStr {
         match &self.replacement {
-            Some(s) => s.clone(),
-            None => self.string[self.location.start..self.location.end].to_string(),
-        }
-    }
-
-    pub fn str(&self) -> &str {
-        match &self.replacement {
-            Some(s) => s.as_str(),
-            None => &self.string[self.location.start..self.location.end],
+            Some(s) => AnyStr::Owned(s.clone()),
+            None => AnyStr::Slice(self.string.clone(), self.location),
         }
     }
 
@@ -212,9 +215,9 @@ impl Serializable<Source> for Source {
                 let replacement = match s.replacement.as_ref() {
                     None => None,
                     Some(Replacement::HasReplacement(_)) => None,
-                    Some(Replacement::ReplacementValue(idx)) => {
-                        Some(String::deserialize(*idx as usize, elements, state)?)
-                    }
+                    Some(Replacement::ReplacementValue(idx)) => Some(Arc::from(
+                        String::deserialize(*idx as usize, elements, state)?.as_str(),
+                    )),
                 };
                 let source_type = match s.source_type.as_ref() {
                     None => SourceType::Input,

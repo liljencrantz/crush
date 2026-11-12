@@ -509,7 +509,7 @@ impl GlobalState {
                 res.push(JobInfo {
                     id: jd.id,
                     job_type: jd.job_type,
-                    definition: live_job.definition.string(),
+                    definition: live_job.definition.text().to_string(),
                     status: live_job.status(),
                     parent: jd.parent,
                 });
@@ -571,7 +571,7 @@ impl GlobalState {
                 .upgrade()
                 .map(|arc| {
                     let live_job = arc.lock().unwrap();
-                    (live_job.status(), live_job.definition.string())
+                    (live_job.status(), live_job.definition.text().to_string())
                 });
 
             if jd.terminated_reported {
@@ -944,7 +944,7 @@ fn terminate_and_snapshot(
     let arc = get_job(data, jid, false)?;
     let (definition, controllers) = {
         let mut guard = arc.lock()?;
-        let definition = guard.definition.string();
+        let definition = guard.definition.text().to_string();
         let controllers = guard.terminate()?;
         (definition, controllers)
     };
@@ -982,7 +982,7 @@ fn mark_terminated_and_snapshot(data: &mut MutexGuard<StateData>, jid: JobId) ->
     let snapshot_definition = {
         let mut guard = arc.lock()?;
         let already_terminated = guard.status() == JobStatus::Terminated;
-        let definition = guard.definition.string();
+        let definition = guard.definition.text().to_string();
         guard.mark_terminated();
         if already_terminated { None } else { Some(definition) }
     };

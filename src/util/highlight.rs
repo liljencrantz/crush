@@ -1,3 +1,4 @@
+use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{ArgumentDefinition, ArgumentValue, SwitchStyle, ValidationArgument};
 use crate::lang::ast::expand_user;
 use crate::lang::ast::lexer::{LanguageMode, Lexer, TokenizerMode};
@@ -192,8 +193,8 @@ impl CrushCommand for PredictedOutputCommand {
         false
     }
 
-    fn name(&self) -> &str {
-        ""
+    fn name(&self) -> AnyStr {
+        AnyStr::Borrowed("")
     }
 
     fn serialize(

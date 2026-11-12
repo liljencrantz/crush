@@ -143,7 +143,7 @@ impl JobHandle {
 
     pub fn definition(&self) -> String {
         let live_job = self.live_job.lock().unwrap();
-        live_job.definition.string()
+        live_job.definition.text().to_string()
     }
 
     /// This job's current status (Running/Paused/Terminated) -- see `commands`'s own

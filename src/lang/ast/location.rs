@@ -1,45 +1,13 @@
 use crate::lang::errors::{CrushResult, error};
 use crate::lang::serialization::model::{Element, element};
 use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, model};
-use std::cmp::{max, min};
 
-/// A Location tracks the start and end of the definition of something in source code. It is used
-/// by jobs, closures, commands, etc in order to be able to give good error reporting.
-#[derive(Clone, Debug, Copy, PartialEq, Eq)]
-pub struct Location {
-    pub start: usize,
-    pub end: usize,
-}
-
-impl Location {
-    pub fn new(start: usize, end: usize) -> Location {
-        Location { start, end }
-    }
-
-    pub fn union(&self, other: Location) -> Location {
-        Location {
-            start: min(self.start, other.start),
-            end: max(self.end, other.end),
-        }
-    }
-
-    pub fn contains(&self, cursor: usize) -> bool {
-        cursor >= self.start && cursor <= self.end
-    }
-
-    pub fn len(&self) -> usize {
-        self.end - self.start
-    }
-}
-
-impl From<usize> for Location {
-    fn from(value: usize) -> Self {
-        Location {
-            start: value,
-            end: value + 1,
-        }
-    }
-}
+/// Defined in the standalone `types` crate (see that crate's docs) so `AnyStr::Slice` -- and
+/// the `#[signature(...)]` macro, which also depends on `types` -- can use it; re-exported
+/// here under its traditional path so every existing `crate::lang::ast::location::Location`
+/// import keeps working. Only the `Serializable` impl below (which needs this crate's own
+/// serialization machinery) stays here rather than moving to `types`.
+pub use types::Location;
 
 impl Serializable<Location> for Location {
     fn deserialize(

@@ -369,9 +369,9 @@ fn try_external_command(
     arguments: Vec<ArgumentDefinition>,
     context: JobContext,
 ) -> CrushResult<Option<ThreadHandle>> {
-    match resolve_external_command(&cmd.str())? {
+    match resolve_external_command(&cmd.text())? {
         None => {
-            let name = cmd.str();
+            let name = cmd.text();
             let suggestions = suggest_similar_commands(&name, &context);
             let message = if suggestions.is_empty() {
                 format!("Unknown command name `{}`", name)
@@ -464,7 +464,7 @@ fn suggest_similar_commands(typed: &str, context: &JobContext) -> Vec<String> {
     if let Ok(dump) = context.scope.dump() {
         for (name, value_type) in dump.iter() {
             if matches!(value_type, ValueType::Command) {
-                candidates.push(name.clone());
+                candidates.push(name.to_string());
             }
         }
     }

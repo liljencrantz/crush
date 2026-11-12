@@ -544,7 +544,7 @@ fn commands(context: CommandContext) -> CrushResult<()> {
         output.send(Row::new(vec![
             Value::from(t.job_id),
             Value::from(t.command_id),
-            Value::from(info.definition.string()),
+            Value::from(info.definition.text()),
             Value::from(info.kind),
             Value::from(job_handle.status().to_string()),
         ]))?;

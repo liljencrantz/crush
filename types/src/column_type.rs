@@ -100,7 +100,7 @@ impl ColumnType {
             name: name.into(),
             format: ColumnFormat::None,
             cell_type,
-            help: AnyStr::Owned(help),
+            help: help.into(),
         }
     }
 
@@ -128,7 +128,7 @@ impl ColumnType {
             name: name.into(),
             format,
             cell_type,
-            help: AnyStr::Owned(help),
+            help: help.into(),
         }
     }
 }

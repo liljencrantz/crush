@@ -133,8 +133,8 @@ impl ValueDefinition {
                 None,
                 context
                     .env
-                    .get(s.str())?
-                    .ok_or(&format!("Unknown variable `{}`", s.str()))?,
+                    .get(&s.text())?
+                    .ok_or(&format!("Unknown variable `{}`", s.text()))?,
             ),
 
             ValueDefinition::GetAttr(parent_def, entry) => {
@@ -157,9 +157,9 @@ impl ValueDefinition {
                 // GetAttr used as a job's command (e.g. `5.no_such_method`) goes through
                 // CommandInvocation::eval() instead of this method, and that's where the
                 // actual bug lives (see the CommandInvocation::eval fix below).
-                let val = parent.field(&entry.string())?.ok_or(&format!(
+                let val = parent.field(&entry.text())?.ok_or(&format!(
                     "Missing field `{}` in value of type `{}`",
-                    entry.str(),
+                    entry.text(),
                     parent.value_type()
                 ))?;
                 (Some(parent), val)
@@ -219,7 +219,7 @@ impl Repr for ValueDefinition {
             ValueDefinition::Value(v, _location) => v.repr(f),
             ValueDefinition::Identifier(v, _) => {
                 f.write_str("$")?;
-                f.write_str(v.str())
+                f.write_str(&v.text())
             }
             ValueDefinition::ClosureDefinition {
                 signature, jobs, ..
@@ -248,7 +248,7 @@ impl Repr for ValueDefinition {
             ValueDefinition::GetAttr(v, l) => {
                 v.repr(f)?;
                 f.write_str(".")?;
-                l.str().fmt(f)
+                l.text().fmt(f)
             }
             ValueDefinition::JobListDefinition(jl, _) => {
                 f.write_str("$(")?;

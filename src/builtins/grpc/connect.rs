@@ -161,7 +161,7 @@ async fn connect_async(mut context: CommandContext) -> CrushResult<()> {
                                         AnyStr::Borrowed("global"),
                                         AnyStr::Borrowed("grpc"),
                                         AnyStr::Borrowed("connect"),
-                                        AnyStr::Owned(method.to_string()),
+                                        method.to_string().into(),
                                         AnyStr::Borrowed("__call__"),
                                     ]),
                                     format!("{} {}", method, signature_str),

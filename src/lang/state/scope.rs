@@ -858,7 +858,7 @@ impl Scope {
     /// Redeclare a variable.
     pub fn redeclare(&self, name: &str, value: Value) -> CrushResult<()> {
         if name.starts_with("$") {
-            return command_error(format!("Illegal name, starts with underscore. ({})", name));
+            return command_error(format!("Illegal name, starts with sigil. ({})", name));
         }
         if name.starts_with("__") {
             return command_error(format!(
@@ -876,7 +876,7 @@ impl Scope {
         if data.is_readonly {
             return error("Scope is read only");
         }
-        data.mapping.insert(AnyStr::Owned(name.to_string()), value);
+        data.mapping.insert(AnyStr::Owned(Arc::from(name)), value);
         Ok(())
     }
 
@@ -908,7 +908,7 @@ impl Scope {
                 name,
                 name).as_str())
         } else {
-            data.mapping.insert(AnyStr::Owned(name.to_string()), value);
+            data.mapping.insert(AnyStr::Owned(Arc::from(name)), value);
             Ok(())
         }
     }
@@ -1023,13 +1023,13 @@ impl Scope {
         self.parent().map(|parent| parent.unuse(other));
     }
 
-    pub fn dump(&self) -> CrushResult<OrderedMap<String, ValueType>> {
+    pub fn dump(&self) -> CrushResult<OrderedMap<AnyStr, ValueType>> {
         let mut res = OrderedMap::new();
         self.dump_internal(&mut res, true)?;
         Ok(res)
     }
 
-    pub fn dump_local(&self) -> CrushResult<OrderedMap<String, ValueType>> {
+    pub fn dump_local(&self) -> CrushResult<OrderedMap<AnyStr, ValueType>> {
         let mut res = OrderedMap::new();
         self.dump_internal(&mut res, false)?;
         Ok(res)
@@ -1037,7 +1037,7 @@ impl Scope {
 
     fn dump_internal(
         &self,
-        map: &mut OrderedMap<String, ValueType>,
+        map: &mut OrderedMap<AnyStr, ValueType>,
         recurse: bool,
     ) -> CrushResult<()> {
         if recurse {
@@ -1053,7 +1053,7 @@ impl Scope {
         }
         let data = self.lock()?;
         for (k, v) in data.mapping.iter() {
-            map.insert(k.to_string(), v.value_type());
+            map.insert(k.clone(), v.value_type());
         }
         Ok(())
     }
@@ -1066,8 +1066,8 @@ impl Scope {
         self.lock().unwrap().is_readonly
     }
 
-    pub fn name(&self) -> Option<String> {
-        self.lock().unwrap().name.clone().map(|n| n.to_string())
+    pub fn name(&self) -> Option<AnyStr> {
+        self.lock().unwrap().name.clone()
     }
 
     pub fn get_use(&self) -> Vec<Scope> {
@@ -1174,7 +1174,7 @@ fn long_help_methods(fields: &mut Vec<(AnyStr, Value)>, lines: &mut Vec<String>)
 
 pub struct ScopeReader {
     idx: usize,
-    rows: Vec<(String, Value)>,
+    rows: Vec<(AnyStr, Value)>,
 }
 
 impl ScopeReader {
@@ -1201,7 +1201,7 @@ impl TableStreamReader for ScopeReader {
         self.idx += 1;
         let (k, v) = self
             .rows
-            .replace(self.idx - 1, ("".to_string(), Value::Empty));
+            .replace(self.idx - 1, (AnyStr::Borrowed(""), Value::Empty));
         Ok(Row::new(vec![Value::from(k), v]))
     }
 

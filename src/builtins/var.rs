@@ -1,3 +1,4 @@
+use crate::lang::any_str::AnyStr;
 use crate::lang::command::OutputType::{Known, Unknown};
 use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::errors::{CrushResult, command_error};
@@ -286,12 +287,12 @@ struct List {}
 pub fn list(context: CommandContext) -> CrushResult<()> {
     let output = context.initialize_output(&LIST_OUTPUT_TYPE)?;
     let values = context.scope.dump()?;
-    let mut keys = values.keys().collect::<Vec<&String>>();
+    let mut keys = values.keys().collect::<Vec<&AnyStr>>();
     keys.sort();
 
     for k in keys {
         output.send(Row::new(vec![
-            Value::from(k.clone()),
+            Value::from(k),
             Value::from(values[k].to_string()),
         ]))?;
     }
