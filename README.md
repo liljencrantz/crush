@@ -54,4 +54,18 @@ and you should have a working binary to try out in `~/.cargo/bin`.
 That directory should already be in your path, so just write `crush` to run
 the shell.
 
+### Overriding the system config directory
+
+Crush looks for a system-wide config file (`config.crush`) and a system-wide
+modules directory (see `docs/config.md`) under `/etc` by default. A packager
+building for a different prefix can override this at build time by setting the
+`CRUSH_SYSCONFDIR` environment variable, the same way `./configure --sysconfdir=...`
+would for an autoconf-based project:
+
+    CRUSH_SYSCONFDIR=/usr/local/etc cargo install --path .
+
+This is baked into the resulting binary at compile time, not read from the
+environment at runtime -- rebuilding (even just `touch build.rs && cargo build`) is
+required to pick up a changed value.
+
 Have fun!

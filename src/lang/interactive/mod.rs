@@ -37,8 +37,11 @@ pub fn config_dir() -> CrushResult<PathBuf> {
         })
 }
 
+/// `CRUSH_SYSCONFDIR` is baked in at compile time by `build.rs` (defaulting to
+/// `/etc`) -- the Cargo analog of autoconf's `--sysconfdir`, letting a packager
+/// building for a nonstandard prefix override it without a runtime env var lookup.
 pub fn sys_conf_dir() -> PathBuf {
-    PathBuf::from("/etc")
+    PathBuf::from(env!("CRUSH_SYSCONFDIR"))
 }
 
 fn crush_history_file() -> CrushResult<PathBuf> {
