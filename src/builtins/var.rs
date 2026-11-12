@@ -62,7 +62,7 @@ struct Set {
 pub fn set(mut context: CommandContext) -> CrushResult<()> {
     let cfg = Set::parse(context.remove_arguments(), context.global_state.printer())?;
     for arg in cfg.variables {
-        context.scope.set(&arg.0, arg.1)?;
+        context.scope.set(arg.0, arg.1)?;
     }
     context.output.send(Value::Empty)
 }
@@ -161,7 +161,7 @@ struct SetDestructure {
 pub fn set_destructure(mut context: CommandContext) -> CrushResult<()> {
     let cfg = SetDestructure::parse(context.remove_arguments(), context.global_state.printer())?;
     let values = destructure(cfg.value, cfg.names.len())?;
-    for (name, value) in cfg.names.iter().zip(values) {
+    for (name, value) in cfg.names.into_iter().zip(values) {
         context.scope.set(name, value)?;
     }
     context.output.send(Value::Empty)

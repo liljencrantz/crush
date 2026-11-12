@@ -84,7 +84,7 @@ impl Serializable<Scope> for Scope {
                         match &elements[*mid as usize].element {
                             Some(Member(m)) => {
                                 res.redeclare(
-                                    &String::deserialize(m.name as usize, elements, state)?,
+                                    String::deserialize(m.name as usize, elements, state)?,
                                     Value::deserialize(m.value as usize, elements, state)?,
                                 )?;
                             }

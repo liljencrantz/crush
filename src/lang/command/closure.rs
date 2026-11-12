@@ -111,7 +111,7 @@ impl ClosureType {
                 for arg in arguments.drain(..) {
                     match arg.argument_type {
                         Some(name) => {
-                            context.env.redeclare(name.as_ref(), arg.value)?;
+                            context.env.redeclare(name, arg.value)?;
                         }
                         None => {
                             unnamed.push(arg.value);
@@ -260,15 +260,15 @@ impl ClosureType {
                 for data in arg_data {
                     match (data.1.value, data.1.default) {
                         (Some(v), _) => {
-                            context.env.redeclare(&data.0, v)?;
+                            context.env.redeclare(data.0, v)?;
                         }
                         (None, Some(default)) => {
-                            context.env.redeclare(&data.0, default.clone())?;
+                            context.env.redeclare(data.0, default.clone())?;
                         }
                         (None, None) => {
                             if let Some(arg) = unnamed.pop_front() {
                                 if data.1.value_type.is(&arg.value) {
-                                    context.env.redeclare(&data.0, arg.value)?;
+                                    context.env.redeclare(data.0, arg.value)?;
                                 } else {
                                     return argument_error(
                                         format!(
@@ -305,7 +305,7 @@ impl ClosureType {
                     }
                     Some(name) => {
                         context.env.redeclare(
-                            &name,
+                            name,
                             List::new(
                                 ValueType::Any,
                                 unnamed.drain(..).map(|a| a.value).collect::<Vec<_>>(),
@@ -325,13 +325,13 @@ impl ClosureType {
                     }
                     (None, Some(name)) => {
                         context.env.redeclare(
-                            &name,
+                            name,
                             Dict::new(ValueType::String, ValueType::Any)?.into(),
                         )?;
                     }
                     (Some(map), Some(name)) => {
                         context.env.redeclare(
-                            &name,
+                            name,
                             Dict::new_with_data(ValueType::String, ValueType::Any, map)?.into(),
                         )?;
                     }

@@ -1,4 +1,3 @@
-use arcstr::ArcStr;
 use crate::data::r#struct::Struct;
 use crate::data::table::{ColumnType, Row};
 use crate::lang::any_str::AnyStr;
@@ -857,7 +856,8 @@ impl Scope {
     }
 
     /// Redeclare a variable.
-    pub fn redeclare(&self, name: &str, value: Value) -> CrushResult<()> {
+    pub fn redeclare(&self, name: impl Into<AnyStr>, value: Value) -> CrushResult<()> {
+        let name = name.into();
         if name.starts_with("$") {
             return command_error(format!("Illegal name, starts with sigil. ({})", name));
         }
@@ -872,17 +872,18 @@ impl Scope {
 
     /// Redeclare a variable while ignoring naming restictions, i.e. even names beginning with "__" are
     /// allowed.
-    pub fn redeclare_reserved(&self, name: &str, value: Value) -> CrushResult<()> {
+    pub fn redeclare_reserved(&self, name: impl Into<AnyStr>, value: Value) -> CrushResult<()> {
         let mut data = self.lock()?;
         if data.is_readonly {
             return error("Scope is read only");
         }
-        data.mapping.insert(AnyStr::Owned(ArcStr::from(name)), value);
+        data.mapping.insert(name.into(), value);
         Ok(())
     }
 
     /// Set a new value for an existing variable
-    pub fn set(&self, name: &str, value: Value) -> CrushResult<()> {
+    pub fn set(&self, name: impl Into<AnyStr>, value: Value) -> CrushResult<()> {
+        let name = name.into();
         if name.starts_with("__") {
             return command_error(format!(
                 "Illegal operation: Can't set variables beginning with double underscores. ({})",
@@ -890,7 +891,7 @@ impl Scope {
             ));
         }
         let mut data = self.lock()?;
-        if !data.mapping.contains_key(name) {
+        if !data.mapping.contains_key(name.as_ref()) {
             match data.parent_scope.clone() {
                 Some(p) => {
                     drop(data);
@@ -903,13 +904,13 @@ impl Scope {
                 "Tried to modify {}, a member of a read-only scope",
                 name
             ))
-        } else if data.mapping[name].value_type() != value.value_type() {
+        } else if data.mapping[name.as_ref()].value_type() != value.value_type() {
             error(format!(
                 "Type mismatch when reassigning variable {}. Use `$var.unset \"{}\"` to remove the old variable if you want to reassign it.",
                 name,
                 name).as_str())
         } else {
-            data.mapping.insert(AnyStr::Owned(ArcStr::from(name)), value);
+            data.mapping.insert(name, value);
             Ok(())
         }
     }
