@@ -15,6 +15,7 @@ pub mod help;
 pub mod interactive;
 pub mod job;
 pub mod job_control;
+pub mod modules;
 pub mod ordered_string_map;
 pub mod parser;
 pub mod pipe;

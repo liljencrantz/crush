@@ -112,7 +112,7 @@ fn run() -> CrushResult<i32> {
 
     let pretty_printer = create_pretty_printer(global_state.printer().clone(), &global_state);
 
-    declare(&root_scope)?;
+    declare(&root_scope, &global_state)?;
 
     match config.mode {
         Mode::Interactive => interactive::run(local_scope, &pretty_printer, &global_state)?,

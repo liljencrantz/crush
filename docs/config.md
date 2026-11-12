@@ -15,6 +15,41 @@ highlighting colors, etc.) overrides what the system file set up. Config files a
 only read in interactive mode — running `crush somefile.crush` does not read either
 one.
 
+## Modules
+
+A `*.crush` file found in either of these directories becomes an importable module,
+available under `$global` as a namespace named after the file:
+
+1. `/etc/crush/modules`, for modules installed system-wide.
+2. `$XDG_CONFIG_HOME/crush/modules`, or `~/.config/crush/modules` if that variable
+   isn't set, for the current user's own.
+
+For example, a file named `fnorp.crush` containing:
+
+```shell script
+$greet := {|$name| echo $("Hello, {}!".format $name)}
+```
+
+becomes available, in every Crush session (interactive or not), as:
+
+```shell script
+crush# $global.fnorp.greet "world"
+Hello, world!
+```
+
+Unlike config files, modules load lazily: Crush lists both directories' filenames at
+startup (so a module's name shows up immediately in `help $global` and tab
+completion) but doesn't read a module's actual contents until the first time
+something inside it is actually used. A module's own file runs once, the first time
+it's touched, with its own declarations (`$greet := ...` above) becoming that
+namespace's members — exactly like any other namespace, it's read-only once loaded.
+
+If the same module name exists in both directories, the user's own takes precedence,
+the same as with the two config files above. If a module's name collides with an
+existing builtin (e.g. a file named `fs.crush`), the builtin always wins — the
+module is simply never reachable under that name — and Crush logs a warning (see
+`$crush.warn.list`) the first time it notices.
+
 ## Crush state
 
 The namespace `crush` contains all the Crush state, including all the aspects of Crush that

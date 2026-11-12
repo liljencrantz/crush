@@ -557,6 +557,18 @@ mod tests {
         Parser::new()
     }
 
+    /// A minimal `GlobalState` for tests that need to `declare` the real builtins
+    /// tree -- `builtins::declare` now also discovers importable modules, which
+    /// needs one to warn through on a name collision.
+    fn test_global_state() -> crate::lang::state::global_state::GlobalState {
+        let (printer, _handle) = crate::lang::printer::noop();
+        crate::lang::state::global_state::GlobalState::new(
+            printer,
+            crate::lang::state::global_state::RunMode::NonInteractive,
+        )
+        .unwrap()
+    }
+
     // Serializes the one test below that overrides the real process-wide `$PATH` --
     // `cargo test`'s default multi-threaded runner would otherwise let it race against
     // any other test that reads `$PATH`.
@@ -805,7 +817,7 @@ mod tests {
     #[test]
     fn test_that_a_non_list_variable_completes_as_an_unnamed_vec_argument() {
         let root = crate::lang::state::scope::Scope::create_root();
-        crate::builtins::declare(&root).unwrap();
+        crate::builtins::declare(&root, &test_global_state()).unwrap();
         let s = root.create_child(&root, crate::lang::state::scope::ScopeType::Namespace);
         s.declare("foo", Value::Integer(5)).unwrap();
         let line = "echo $f";
@@ -1312,7 +1324,7 @@ mod tests {
     #[test]
     fn check_builtin_command_completion_from_real_interactive_session_scope() {
         let root = Scope::create_root();
-        crate::builtins::declare(&root).unwrap();
+        crate::builtins::declare(&root, &test_global_state()).unwrap();
         let session_scope = root.create_child(&root, crate::lang::state::scope::ScopeType::Namespace);
 
         let line = "wh";

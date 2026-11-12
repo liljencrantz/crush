@@ -1,4 +1,6 @@
 use crate::lang::errors::CrushResult;
+use crate::lang::modules;
+use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::scope::Scope;
 
 #[macro_use]
@@ -30,7 +32,7 @@ mod users;
 mod var;
 mod sockets;
 
-pub fn declare(root: &Scope) -> CrushResult<()> {
+pub fn declare(root: &Scope, global_state: &GlobalState) -> CrushResult<()> {
     comp::declare(root)?;
     cond::declare(root)?;
     constants::declare(root)?;
@@ -56,6 +58,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
     users::declare(root)?;
     var::declare(root)?;
     sockets::declare(root)?;
+    modules::declare(root, global_state)?;
     root.read_only();
     Ok(())
 }

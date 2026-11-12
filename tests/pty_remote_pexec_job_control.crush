@@ -43,9 +43,12 @@ $n = $(pty_run $t $n "$pass := \"crushtest-password\"")
 $n = $(pty_run $t $n "$remote.pexec {sleep 100s} $addr $addr username=$user password=$pass host_file=$host_file parallel=2 | count &")
 pty_assert_job_status $t 0 "Running"
 
+# A generous budget (40x100ms, not the usual 20x50ms): under `cargo test`'s full
+# default parallelism, with many other real-subprocess tests contending for the same
+# CPU, two concurrent SSH handshakes can genuinely take longer than 1s.
 $tries := 0
-while {(($tries < 20) and (($($orphan_count)) != ($before + 2)))} {
-    sleep 50ms
+while {(($tries < 40) and (($($orphan_count)) != ($before + 2)))} {
+    sleep 100ms
     $tries = ($tries + 1)
 }
 assert (($($orphan_count)) == ($before + 2)) "expected both remote exec children to appear as children of the ssh-service fixture while running"

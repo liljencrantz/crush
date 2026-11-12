@@ -55,10 +55,14 @@ pty_assert_job_status $t 0 "Running"
 # The crush-side job status going "Running" only proves the local dispatcher has
 # started polling -- the actual remote spawn (TCP connect, SSH handshake, auth, exec)
 # still has to happen over the network before ssh-service's own child shows up here,
-# same reasoning as pty_child_pid's own retry loop in pty_test_helpers.crush.
+# same reasoning as pty_child_pid's own retry loop in pty_test_helpers.crush. A more
+# generous budget than that one's (40x100ms, not 20x50ms): under `cargo test`'s full
+# default parallelism, with many other real-subprocess tests contending for the same
+# CPU, an SSH handshake can genuinely take longer than the 1s pty_child_pid's own
+# OS-process-table-visibility wait needs.
 $tries := 0
-while {(($tries < 20) and (($($orphan_count)) != ($before + 1)))} {
-    sleep 50ms
+while {(($tries < 40) and (($($orphan_count)) != ($before + 1)))} {
+    sleep 100ms
     $tries = ($tries + 1)
 }
 assert (($($orphan_count)) == ($before + 1)) "expected the remote exec's own crush --pup child to appear as a child of the ssh-service fixture while running"
