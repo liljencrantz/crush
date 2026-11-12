@@ -4,7 +4,32 @@ use crossbeam::channel::{Receiver, Sender, unbounded};
 use crossbeam::select;
 use itertools::Either;
 use std::sync::Arc;
-use std::thread::ThreadId;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A synthetic, crush-owned identifier for one `ThreadStore::spawn` call -- not a
+/// real OS thread id. `ThreadStore`'s thread pool (see that module's own doc
+/// comment) means `spawn` must return before any worker thread has necessarily
+/// picked the task up yet, so there's no real `std::thread::ThreadId` available to
+/// report synchronously at that point; generating one here instead (a plain atomic
+/// counter) means every call gets an id immediately, with no risk of two different
+/// tasks ever sharing one. That uniqueness is load-bearing, not cosmetic:
+/// `mark_orphaned`/`join_one`/`reap`/`thread_ids_for_job` all look a `ThreadData`
+/// entry up *by* this id, so two tasks sharing one would make those calls target
+/// whichever entry happens to match first -- confirmed directly, an earlier version
+/// used the *calling* thread's own id as a stand-in, and multiple tasks spawned
+/// from the same caller (e.g. `group`'s own 16 worker threads, all spawned from
+/// `group`'s own single dispatching thread) collided, breaking a wide swath of
+/// job-control tests that key off exactly those lookups.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+pub struct TaskId(u64);
+
+static NEXT_TASK_ID: AtomicU64 = AtomicU64::new(0);
+
+impl TaskId {
+    pub fn new() -> TaskId {
+        TaskId(NEXT_TASK_ID.fetch_add(1, Ordering::SeqCst))
+    }
+}
 
 pub trait JobControl {
     fn terminate(&self) -> CrushResult<()>;
@@ -70,13 +95,13 @@ pub enum StreamControlMessage {
 pub struct InterruptibleJoinHandle<T> {
     result_receiver: Receiver<T>,
     control_receiver: Receiver<StreamControlMessage>,
-    id: ThreadId,
+    id: TaskId,
     name: Option<String>,
 }
 
 impl<T> InterruptibleJoinHandle<T> {
     pub fn new(
-        id: ThreadId,
+        id: TaskId,
         name: Option<&str>,
         result_receiver: Receiver<T>,
         control_receiver: Receiver<StreamControlMessage>,
@@ -89,7 +114,7 @@ impl<T> InterruptibleJoinHandle<T> {
         }
     }
 
-    pub fn id(&self) -> ThreadId {
+    pub fn id(&self) -> TaskId {
         self.id
     }
 

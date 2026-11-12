@@ -1,6 +1,6 @@
 use crate::lang::errors::CrushResult;
 use crate::lang::job_control::{
-    ChannelBasedController, InterruptibleJoinHandle, StreamControlMessage,
+    ChannelBasedController, InterruptibleJoinHandle, StreamControlMessage, TaskId,
 };
 use crate::lang::printer::Printer;
 use crate::lang::state::handles::CommandHandle;
@@ -9,9 +9,119 @@ use chrono::{DateTime, Local, Utc};
 use crossbeam::channel::unbounded;
 use crossbeam::channel::bounded;
 use itertools::Either;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::thread::ThreadId;
+
+/// A thread pool -- a worker here is a real OS thread that, instead of exiting
+/// once its task is done, goes back to waiting on a shared task queue, so most
+/// `ThreadStore::spawn` calls reuse an already-running thread instead of paying
+/// for a fresh OS thread every time. This replaces an earlier, different approach
+/// (skipping the spawn entirely once already off the main thread), which turned
+/// out to have real job-control correctness problems of its own -- see the commit
+/// introducing this.
+///
+/// Thread reuse means thread-local state can now carry over between unrelated
+/// tasks that happen to land on the same worker, where it previously couldn't
+/// (every task used to get a brand new thread, torn down at task end). Checked
+/// against every `thread_local!` in this codebase: `dict.rs`'s `MATERIALIZING` set
+/// is scoped with an insert/remove pair around each call (removed even on error),
+/// so it is unaffected; `dbus.rs`'s per-thread `CONNECTIONS` cache is a deliberate
+/// cross-call cache already, and reuse across unrelated commands landing on the
+/// same worker is a benign extension of that, not a new bug -- its only
+/// consequence is that a connection now stays open for the pool worker's whole
+/// lifetime (until process exit) rather than closing at the end of whichever task
+/// opened it, same general trade-off as the pool's own worker threads not exiting.
+///
+/// Deliberately elastic, not a fixed-size pool: crush's own nested dispatch is
+/// recursive (a closure's body can itself block waiting on another closure call,
+/// which can block waiting on another, arbitrarily deep -- e.g. generate_docs.crush's
+/// own namespace crawl). A *fixed*-size pool deadlocks the moment that nesting depth
+/// exceeds the worker count -- confirmed directly, hung immediately with a
+/// hard-coded worker count sized to `available_parallelism()`, every worker
+/// permanently parked waiting on a nested task with none left to ever run it.
+/// `IDLE_WORKERS` tracks how many workers are currently parked waiting for work;
+/// `spawn` below only trusts the pool to pick a task up when that count is > 0,
+/// and spawns a genuinely fresh thread (which then joins the pool as a new
+/// permanent worker once it's done) otherwise -- so the pool only ever grows to
+/// whatever peak concurrent depth is actually reached, never deadlocks, and still
+/// reuses threads for everything shallower than that peak.
+struct ThreadPool {
+    task_sender: crossbeam::channel::Sender<Box<dyn FnOnce() + Send>>,
+    task_receiver: crossbeam::channel::Receiver<Box<dyn FnOnce() + Send>>,
+}
+
+impl ThreadPool {
+    /// Atomically claims one "idle worker" slot for the task about to be enqueued,
+    /// spawning a fresh worker to make up for it if there wasn't actually one
+    /// available -- called from `ThreadStore::spawn` right before handing off a
+    /// task, so the pool grows to whatever nesting depth is actually reached
+    /// instead of deadlocking once every existing worker is itself parked waiting
+    /// on a nested task.
+    ///
+    /// Confirmed as a real, not just theoretical, bug: an earlier version did a
+    /// plain `load` here (not a claim) and left `worker_loop` doing its own
+    /// decrement on top -- two problems at once. The `load`-then-send was racy (two
+    /// concurrent callers could both see the same one idle worker and both skip
+    /// spawning, even though only one of them can actually claim it, stranding the
+    /// other task in the queue forever with no worker left to notice); reproduced
+    /// directly with `tests/group.crush`, which hung every time, standalone, not
+    /// just under parallel test load. `fetch_sub` here is a single atomic
+    /// read-and-decrement -- the hardware serializes concurrent callers against
+    /// each other, so at most one of them can see any given slot. The double
+    /// decrement was a separate bug on top: `worker_loop` no longer decrements at
+    /// all, since this call already claims the slot at enqueue time, before the
+    /// worker even picks the task up.
+    fn grow_if_no_idle_worker(&self) {
+        if IDLE_WORKERS.fetch_sub(1, Ordering::SeqCst) <= 0 {
+            spawn_worker(self.task_receiver.clone());
+        }
+    }
+}
+
+static POOL: OnceLock<ThreadPool> = OnceLock::new();
+static IDLE_WORKERS: AtomicI64 = AtomicI64::new(0);
+static NEXT_WORKER_ID: AtomicUsize = AtomicUsize::new(0);
+
+fn worker_loop(task_receiver: crossbeam::channel::Receiver<Box<dyn FnOnce() + Send>>) {
+    loop {
+        // No corresponding decrement after `recv()` returns -- the sender already
+        // claimed this slot via `grow_if_no_idle_worker`'s own fetch_sub, at the
+        // moment the task was enqueued, not whenever some worker happens to pick
+        // it up.
+        IDLE_WORKERS.fetch_add(1, Ordering::SeqCst);
+        let Ok(task) = task_receiver.recv() else {
+            return;
+        };
+        task();
+    }
+}
+
+fn spawn_worker(task_receiver: crossbeam::channel::Receiver<Box<dyn FnOnce() + Send>>) {
+    let id = NEXT_WORKER_ID.fetch_add(1, Ordering::SeqCst);
+    thread::Builder::new()
+        .name(format!("pool-worker-{}", id))
+        .spawn(move || worker_loop(task_receiver))
+        .expect("failed to spawn thread pool worker");
+}
+
+fn pool() -> &'static ThreadPool {
+    POOL.get_or_init(|| {
+        let (task_sender, task_receiver) =
+            crossbeam::channel::unbounded::<Box<dyn FnOnce() + Send>>();
+        let workers = thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(8)
+            .max(4);
+        for _ in 0..workers {
+            spawn_worker(task_receiver.clone());
+        }
+        ThreadPool {
+            task_sender,
+            task_receiver,
+        }
+    })
+}
 
 /// A per-spawned-thread receipt, handed back by `ThreadStore::spawn`.
 ///
@@ -38,12 +148,12 @@ use std::thread::ThreadId;
 /// job's own creation) racing a *deferred* claim -- a stream value that hasn't been
 /// drained yet -- which is exactly the gap this closes instead.
 pub struct ThreadHandle {
-    id: ThreadId,
+    id: TaskId,
     store: ThreadStore,
 }
 
 impl ThreadHandle {
-    pub fn id(&self) -> ThreadId {
+    pub fn id(&self) -> TaskId {
         self.id
     }
 }
@@ -114,19 +224,36 @@ impl ThreadStore {
 
         command.register(Arc::from(ChannelBasedController::new(control_sender)));
 
-        let handle = thread::Builder::new()
-            .name(name.to_string())
-            .spawn(move || {
+        // `TaskId::new()` (see job_control.rs) is a synthetic, crush-owned id, not a
+        // real `std::thread::ThreadId` -- the whole point of the pool is that this
+        // call returns before any worker has necessarily picked the task up, so
+        // there's no real OS thread id to report synchronously yet. An earlier
+        // version waited for one via a one-shot channel the task itself reported
+        // `thread::current().id()` into, which reintroduced exactly the problem
+        // pooling is meant to avoid: this call can be made *from* a worker that's
+        // itself on the critical path for something the queued task is waiting
+        // behind, and blocking here to learn an id nothing downstream needs
+        // synchronously is a real, reproducible deadlock -- confirmed directly,
+        // `tests/group.crush` hung on it every time. A second, earlier fix used the
+        // *calling* thread's own id as a non-blocking placeholder instead, but that
+        // collides whenever one thread makes multiple `spawn` calls (e.g. `group`'s
+        // own 16 worker threads, all spawned from `group`'s single dispatching
+        // thread) -- confirmed directly too, it broke `mark_orphaned`/`join_one`/
+        // `reap`'s id-keyed lookups across a wide swath of job-control tests.
+        // `TaskId::new()` is a plain atomic counter: always available immediately,
+        // and always unique per call, with no dependency on any real thread at all.
+        let name_owned = name.to_string();
+        let id = TaskId::new();
+        let pool = pool();
+        pool.grow_if_no_idle_worker();
+        pool
+            .task_sender
+            .send(Box::new(move || {
                 let res = f();
                 let _ = result_sender.send(res);
-            })?;
-        let id = handle.thread().id();
-        let handle2 = InterruptibleJoinHandle::new(
-            id,
-            handle.thread().name(),
-            result_receiver,
-            control_receiver,
-        );
+            }))
+            .expect("thread pool worker queue unexpectedly disconnected");
+        let handle2 = InterruptibleJoinHandle::new(id, Some(&name_owned), result_receiver, control_receiver);
         let mut data = self.data.lock().unwrap();
         data.threads.push(ThreadData {
             handle: handle2,
@@ -146,7 +273,7 @@ impl ThreadStore {
     /// `Drop` impl. A no-op if the thread has already been removed from `self.data`
     /// (joined directly by id elsewhere, or already reaped): a `ThreadHandle` dropping
     /// after its thread was already joined isn't an error, just the common case.
-    fn mark_orphaned(&self, id: ThreadId) {
+    fn mark_orphaned(&self, id: TaskId) {
         let mut data = self.data.lock().unwrap();
         if let Some(t) = data.threads.iter_mut().find(|t| t.handle.id() == id) {
             t.zombie = true;
@@ -185,7 +312,7 @@ impl ThreadStore {
     `catch` clause waiting for it).
     */
     pub fn reap(&self, printer: &Printer) {
-        let ids: Vec<ThreadId> = {
+        let ids: Vec<TaskId> = {
             let data = self.data.lock().unwrap();
             data.threads
                 .iter()
@@ -205,7 +332,7 @@ impl ThreadStore {
     result, so that a failing command actually propagates to the caller instead of only
     ever being printed and discarded here.
     */
-    pub fn join_one(&self, id: ThreadId) -> CrushResult<()> {
+    pub fn join_one(&self, id: TaskId) -> CrushResult<()> {
         let mut data = self.data.lock().unwrap();
         let mut thread_idx = None;
         for idx in 0..data.threads.len() {
@@ -242,7 +369,7 @@ impl ThreadStore {
     /// interested in this one thread, but would silently and permanently throw that
     /// message away for a thread `reap` is only speculatively checking on, one that may
     /// never produce a real result at all).
-    fn try_reap_one(&self, id: ThreadId) -> Option<CrushResult<()>> {
+    fn try_reap_one(&self, id: TaskId) -> Option<CrushResult<()>> {
         let mut data = self.data.lock().unwrap();
         let idx = (0..data.threads.len()).find(|&idx| data.threads[idx].handle.id() == id)?;
         let result = data.threads[idx].handle.try_recv_result()?;
@@ -255,7 +382,7 @@ impl ThreadStore {
     /// is handled exactly as `join_one` handles it (left registered, for the same
     /// pause/resume machinery to find later) and, like anything still running, reported
     /// back as `None`. Never blocks and never touches any thread other than `id`.
-    fn try_join_one(&self, id: ThreadId) -> Option<CrushResult<()>> {
+    fn try_join_one(&self, id: TaskId) -> Option<CrushResult<()>> {
         let mut data = self.data.lock().unwrap();
         let idx = (0..data.threads.len()).find(|&idx| data.threads[idx].handle.id() == id)?;
         match data.threads[idx].handle.try_join() {
@@ -273,7 +400,7 @@ impl ThreadStore {
         }
     }
 
-    fn thread_ids_for_job(&self, job_id: JobId) -> Vec<ThreadId> {
+    fn thread_ids_for_job(&self, job_id: JobId) -> Vec<TaskId> {
         let data = self.data.lock().unwrap();
         data.threads
             .iter()
