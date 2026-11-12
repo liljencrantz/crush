@@ -661,29 +661,41 @@ impl Scope {
                 data.is_loaded = true;
                 data.is_readonly = true;
             }
-            Some(table) => match want {
-                Some(name) => {
-                    if !data.mapping.contains_key(name) {
-                        if let Some((entry_name, entry)) = table.get_entry(name) {
-                            let value = entry.materialize(*entry_name, self)?;
-                            data.mapping.insert(AnyStr::Borrowed(*entry_name), value);
-                        }
-                    }
-                    // Not necessarily fully loaded -- leave is_loaded false so a later
-                    // lookup for some other name still gets its own chance here, rather
-                    // than silently missing because this scope looks "done".
+            Some(table) => {
+                // `table.len()` is the namespace's exact eventual membership, known
+                // statically -- reserve for all of it on the very first entry inserted
+                // (whether this call only materializes one name or every one of them),
+                // rather than growing `data.mapping` from empty via doubling as entries
+                // trickle in one lookup at a time. `capacity() == 0` is precisely "never
+                // sized yet": nothing can have been inserted at zero capacity, so
+                // replacing it here never loses an already-materialized entry.
+                if data.mapping.capacity() == 0 {
+                    data.mapping = OrderedMap::with_capacity(table.len());
                 }
-                None => {
-                    for (entry_name, entry) in table.entries() {
-                        if !data.mapping.contains_key(*entry_name) {
-                            let value = entry.materialize(*entry_name, self)?;
-                            data.mapping.insert(AnyStr::Borrowed(*entry_name), value);
+                match want {
+                    Some(name) => {
+                        if !data.mapping.contains_key(name) {
+                            if let Some((entry_name, entry)) = table.get_entry(name) {
+                                let value = entry.materialize(*entry_name, self)?;
+                                data.mapping.insert(AnyStr::Borrowed(*entry_name), value);
+                            }
                         }
+                        // Not necessarily fully loaded -- leave is_loaded false so a later
+                        // lookup for some other name still gets its own chance here, rather
+                        // than silently missing because this scope looks "done".
                     }
-                    data.is_loaded = true;
-                    data.is_readonly = true;
+                    None => {
+                        for (entry_name, entry) in table.entries() {
+                            if !data.mapping.contains_key(*entry_name) {
+                                let value = entry.materialize(*entry_name, self)?;
+                                data.mapping.insert(AnyStr::Borrowed(*entry_name), value);
+                            }
+                        }
+                        data.is_loaded = true;
+                        data.is_readonly = true;
+                    }
                 }
-            },
+            }
         }
 
         Ok(data)
