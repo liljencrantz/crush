@@ -1,3 +1,4 @@
+use crate::lang::any_str::AnyStr;
 use crate::data::binary::BinaryReader;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
@@ -27,10 +28,10 @@ use crate::lang::value::Value::Empty;
 use crate::util::directory_lister::{DirectoryLister, directory_lister};
 use crate::util::file_remover::{FileRemover, file_remover};
 
-pub fn methods() -> &'static OrderedMap<String, Command> {
-    static CELL: OnceLock<OrderedMap<String, Command>> = OnceLock::new();
+pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
+    static CELL: OnceLock<OrderedMap<AnyStr, Command>> = OnceLock::new();
     CELL.get_or_init(|| {
-        let mut res: OrderedMap<String, Command> = OrderedMap::new();
+        let mut res: OrderedMap<AnyStr, Command> = OrderedMap::new();
         Chown::declare_method(&mut res);
         Chmod::declare_method(&mut res);
         Exists::declare_method(&mut res);

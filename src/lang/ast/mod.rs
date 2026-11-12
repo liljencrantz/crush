@@ -102,7 +102,12 @@ impl From<Node> for JobNode {
     }
 }
 
-fn operator_function(op: &[&str], op_location: Location, l: Box<Node>, r: Box<Node>) -> Box<Node> {
+fn operator_function(
+    op: &[&'static str],
+    op_location: Location,
+    l: Box<Node>,
+    r: Box<Node>,
+) -> Box<Node> {
     let location = op_location.union(l.location()).union(r.location());
     let cmd = attr(op, op_location);
     Box::from(Node::Substitution(
@@ -118,7 +123,7 @@ fn operator_function(op: &[&str], op_location: Location, l: Box<Node>, r: Box<No
     ))
 }
 
-pub fn operator_method(op: &str, op_location: Location, l: Box<Node>, r: Box<Node>) -> Box<Node> {
+pub fn operator_method(op: &'static str, op_location: Location, l: Box<Node>, r: Box<Node>) -> Box<Node> {
     let location = op_location.union(l.location()).union(r.location());
     let cmd = Node::GetAttr(l, TrackedString::new(op, op_location));
     Box::from(Node::Substitution(
@@ -134,7 +139,7 @@ pub fn operator_method(op: &str, op_location: Location, l: Box<Node>, r: Box<Nod
     ))
 }
 
-pub fn unary_operator_method(op: &str, op_location: Location, n: Box<Node>) -> Box<Node> {
+pub fn unary_operator_method(op: &'static str, op_location: Location, n: Box<Node>) -> Box<Node> {
     let location = op_location.union(n.location());
     let cmd = Node::GetAttr(n, TrackedString::new(op, op_location));
     Box::from(Node::Substitution(
@@ -233,7 +238,7 @@ fn propose_name(name: &TrackedString, v: ValueDefinition) -> ValueDefinition {
     }
 }
 
-fn attr(parts: &[&str], location: Location) -> Node {
+fn attr(parts: &[&'static str], location: Location) -> Node {
     let mut res = Node::Identifier(TrackedString::new(parts[0], location));
     for part in &parts[1..] {
         res = Node::GetAttr(Box::from(res), TrackedString::new(part, location));

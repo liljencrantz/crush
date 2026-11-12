@@ -1,3 +1,4 @@
+use crate::lang::any_str::AnyStr;
 use crate::lang::any_sequence::AnySequence;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
@@ -18,10 +19,10 @@ fn full(name: &'static str) -> Vec<&'static str> {
     vec!["global", "types", "time", name]
 }
 
-pub fn methods() -> &'static OrderedMap<String, Command> {
-    static CELL: OnceLock<OrderedMap<String, Command>> = OnceLock::new();
+pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
+    static CELL: OnceLock<OrderedMap<AnyStr, Command>> = OnceLock::new();
     CELL.get_or_init(|| {
-        let mut res: OrderedMap<String, Command> = OrderedMap::new();
+        let mut res: OrderedMap<AnyStr, Command> = OrderedMap::new();
 
         Add::declare_method(&mut res);
         res.declare(

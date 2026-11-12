@@ -79,7 +79,7 @@ pub fn help(mut context: CommandContext) -> CrushResult<()> {
                 names
             })
             .collect(),
-        Some(Value::Type(t)) => t.fields().into_iter().map(|(k, _)| k.clone()).collect(),
+        Some(Value::Type(t)) => t.fields().into_iter().map(|(k, _)| k.to_string()).collect(),
         _ => HashSet::new(),
     };
 

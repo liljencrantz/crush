@@ -85,19 +85,19 @@ impl Parser {
     pub fn ast(&self, s: &str, initial_mode: LanguageMode) -> CrushResult<JobListNode> {
         let lex = Lexer::new(s, initial_mode, SkipComments);
         match initial_mode {
-            LanguageMode::Command => Ok(self.parser.lock().unwrap().parse(s, lex)?),
-            LanguageMode::Expression => Ok(self.expr_parser.lock().unwrap().parse(s, lex)?),
+            LanguageMode::Command => Ok(self.parser.lock().unwrap().parse(lex)?),
+            LanguageMode::Expression => Ok(self.expr_parser.lock().unwrap().parse(lex)?),
         }
     }
 
     /// Return the list of tokens making up this string. This is used by the syntax highlighting
     /// engine.
-    pub fn tokenize<'a>(
+    pub fn tokenize(
         &self,
-        s: &'a str,
+        s: &str,
         initial_mode: LanguageMode,
         tokenizer_mode: TokenizerMode,
-    ) -> CrushResult<Vec<Token<'a>>> {
+    ) -> CrushResult<Vec<Token>> {
         let l = Lexer::new(s, initial_mode, tokenizer_mode);
         l.into_iter()
             .map(|item| item.map(|it| it.1).map_err(|e| CrushError::from(e)))
@@ -204,6 +204,7 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lang::any_str::AnyStr;
     use crate::lang::ast::location::Location;
 
     fn p() -> Parser {
@@ -219,9 +220,9 @@ mod tests {
             tok,
             vec![
                 Token::BlockStart(Location::from(0)),
-                Token::String("aaa", Location::new(1, 4)),
+                Token::String(AnyStr::Borrowed("aaa"), Location::new(1, 4)),
                 Token::BlockEnd(Location::from(4)),
-                Token::Separator("\n", Location::from(5)),
+                Token::Separator(AnyStr::Borrowed("\n"), Location::from(5)),
             ]
         );
     }
@@ -235,14 +236,14 @@ mod tests {
             tok,
             vec![
                 Token::ExprModeStart(Location::new(0, 1)),
-                Token::String("foo", Location::new(1, 4)),
+                Token::String(AnyStr::Borrowed("foo"), Location::new(1, 4)),
                 Token::ExprModeStart(Location::from(4)),
-                Token::Integer("5", Location::from(5)),
-                Token::Separator(",", Location::from(6)),
-                Token::Float("3.3", Location::new(8, 11)),
+                Token::Integer(AnyStr::Borrowed("5"), Location::from(5)),
+                Token::Separator(AnyStr::Borrowed(","), Location::from(6)),
+                Token::Float(AnyStr::Borrowed("3.3"), Location::new(8, 11)),
                 Token::SubEnd(Location::from(11)),
                 Token::SubEnd(Location::from(12)),
-                Token::Separator("\n", Location::from(13)),
+                Token::Separator(AnyStr::Borrowed("\n"), Location::from(13)),
             ]
         );
     }

@@ -33,7 +33,7 @@ use std::sync::Arc;
 enum ClosureType {
     Block,
     Command {
-        name: Option<String>,
+        name: Option<AnyStr>,
         signature_data: Vec<Parameter>,
         signature_string: String,
         short_help: String,
@@ -90,13 +90,12 @@ impl ClosureType {
         }
     }
 
-    fn name(&self) -> &str {
+    fn name(&self) -> AnyStr {
         match self {
-            ClosureType::Block => "<block>",
+            ClosureType::Block => AnyStr::Borrowed("<block>"),
             ClosureType::Command { name, .. } => name
-                .as_ref()
-                .map(|n| n.as_str())
-                .unwrap_or("<anonymous command>"),
+                .clone()
+                .unwrap_or(AnyStr::Borrowed("<anonymous command>")),
         }
     }
 
@@ -381,7 +380,7 @@ impl CrushCommand for Closure {
     }
 
     fn name(&self) -> AnyStr {
-        AnyStr::Owned(Arc::from(self.closure_type.name()))
+        self.closure_type.name()
     }
 
     fn serialize(
@@ -497,7 +496,7 @@ fn format_default(default: &Option<ValueDefinition>) -> String {
     }
 }
 
-fn create_signature_string(name: &Option<String>, signature: &Vec<Parameter>) -> String {
+fn create_signature_string(name: &Option<AnyStr>, signature: &Vec<Parameter>) -> String {
     format!(
         "{} {}",
         name.as_deref().unwrap_or("<anonymous command>"),
@@ -618,7 +617,7 @@ impl Closure {
         state: &GlobalState,
         source: Source,
     ) -> CrushResult<Closure> {
-        let name = name.map(|n| n.text().to_string());
+        let name = name.map(|n| n.text());
         let signature_data = compile_signature(&signature, parent_scope, state)?;
         Ok(Closure {
             jobs: job_definitions,
@@ -1156,7 +1155,7 @@ impl<'a> ClosureDeserializer<'a> {
                                 name: match command_closure.name {
                                     None | Some(model::command_closure::Name::HasName(_)) => None,
                                     Some(model::command_closure::Name::NameValue(idx)) => {
-                                        Some(String::deserialize(
+                                        Some(AnyStr::deserialize(
                                             idx as usize,
                                             self.elements,
                                             self.state,
@@ -1463,7 +1462,7 @@ mod tests {
     use crate::lang::ast::location::Location;
     use crate::lang::ast::source::SourceType;
 
-    fn tracked(s: &str) -> TrackedString {
+    fn tracked(s: &'static str) -> TrackedString {
         TrackedString::new(s, Location::new(0, s.len()))
     }
 
@@ -1495,7 +1494,7 @@ mod tests {
     #[test]
     fn create_signature_string_with_a_name_uses_it() {
         assert_eq!(
-            create_signature_string(&Some("foo".to_string()), &vec![]),
+            create_signature_string(&Some(AnyStr::Borrowed("foo")), &vec![]),
             "foo "
         );
     }

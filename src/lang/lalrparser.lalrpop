@@ -1,3 +1,4 @@
+use crate::lang::any_str::AnyStr;
 use crate::lang::ast::*;
 use crate::lang::ast::node::*;
 use crate::lang::ast::token::*;
@@ -8,7 +9,7 @@ use crate::lang::ast::tracked_string::TrackedString;
 use crate::lang::argument::SwitchStyle;
 use crate::lang::ast::node::TextLiteralStyle::{Quoted, Unquoted};
 
-grammar<'input>(input: &'input str);
+grammar;
 
 pub JobList: JobListNode = {
     Separators? <l:JobListWithoutSeparator> => l,
@@ -459,33 +460,33 @@ extern {
     type Location = usize;
     type Error = LexicalError;
 
-    enum Token<'input> {
-        LogicalOperator=> Token::LogicalOperator(<&'input str>, <Location>),
-        UnaryOperator=> Token::UnaryOperator(<&'input str>, <Location>),
+    enum Token {
+        LogicalOperator=> Token::LogicalOperator(<AnyStr>, <Location>),
+        UnaryOperator=> Token::UnaryOperator(<AnyStr>, <Location>),
         MemberOperator => Token::MemberOperator(<Location>),
         TypeAnnotationColon => Token::TypeAnnotationColon(<Location>),
         Equals=> Token::Equals(<Location>),
         Bang=> Token::Bang(<Location>),
         Declare=> Token::Declare(<Location>),
-        ComparisonOperator=> Token::ComparisonOperator(<&'input str>, <Location>),
+        ComparisonOperator=> Token::ComparisonOperator(<AnyStr>, <Location>),
         Slash=> Token::Slash(<Location>),
         Star=> Token::Star(<Location>),
         Mod=> Token::Mod(<Location>),
         Rem=> Token::Rem(<Location>),
         Plus=> Token::Plus(<Location>),
         Minus=> Token::Minus(<Location>),
-        QuotedString=> Token::QuotedString(<&'input str>, <Location>),
-        String=> Token::String(<&'input str>, <Location>),
-        File=> Token::File(<&'input str>, <Location>),
-        Glob=> Token::Glob(<&'input str>, <Location>),
-        Identifier=> Token::Identifier(<&'input str>, <Location>),
-        Flag=> Token::Flag(<&'input str>, <Location>),
-        QuotedFile=> Token::QuotedFile(<&'input str>, <Location>),
-        Regex=> Token::Regex(<&'input str>, <Location>),
-        Separator=> Token::Separator(<&'input str>, <Location>),
-        Integer=> Token::Integer(<&'input str>, <Location>),
-        Float=> Token::Float(<&'input str>, <Location>),
-        Duration=> Token::Duration(<&'input str>, <Location>),
+        QuotedString=> Token::QuotedString(<AnyStr>, <Location>),
+        String=> Token::String(<AnyStr>, <Location>),
+        File=> Token::File(<AnyStr>, <Location>),
+        Glob=> Token::Glob(<AnyStr>, <Location>),
+        Identifier=> Token::Identifier(<AnyStr>, <Location>),
+        Flag=> Token::Flag(<AnyStr>, <Location>),
+        QuotedFile=> Token::QuotedFile(<AnyStr>, <Location>),
+        Regex=> Token::Regex(<AnyStr>, <Location>),
+        Separator=> Token::Separator(<AnyStr>, <Location>),
+        Integer=> Token::Integer(<AnyStr>, <Location>),
+        Float=> Token::Float(<AnyStr>, <Location>),
+        Duration=> Token::Duration(<AnyStr>, <Location>),
         SubStart=> Token::SubStart(<Location>),
         SubEnd=> Token::SubEnd(<Location>),
         BlockStart=> Token::BlockStart(<Location>),

@@ -274,7 +274,7 @@ fn fetch_value(node: &Node, scope: &Scope, is_command: bool) -> CrushResult<Opti
         Node::Glob(f) => Ok(Some(Value::Glob(Glob::new(&f.string).into()))),
 
         Node::Regex(r) => Ok(Some(Value::Regex(std::sync::Arc::from((
-            r.string.clone(),
+            r.string.to_string(),
             Regex::new(&r.string)?,
         ))))),
 
@@ -306,7 +306,7 @@ fn parse_previous_argument(arg: &Node) -> PreviousArgument {
             (Node::String(name, TextLiteralStyle::Unquoted), "=") => {
                 let inner = parse_previous_argument(value.as_ref());
                 return PreviousArgument {
-                    name: Some(name.string.clone()),
+                    name: Some(name.string.to_string()),
                     value: inner.value,
                 };
             }
@@ -356,26 +356,26 @@ pub fn parse(
             if cmd.location().contains(cursor) {
                 match cmd {
                     Node::Identifier(label) => {
-                        Ok(ParseResult::PartialLabel(label.prefix(cursor).string))
+                        Ok(ParseResult::PartialLabel(label.prefix(cursor).string.to_string()))
                     }
 
                     Node::String(string, TextLiteralStyle::Quoted) => Ok(
-                        ParseResult::PartialQuotedString(string.prefix(cursor).string),
+                        ParseResult::PartialQuotedString(string.prefix(cursor).string.to_string()),
                     ),
 
                     Node::String(label, TextLiteralStyle::Unquoted) => {
-                        Ok(ParseResult::PartialField(label.prefix(cursor).string))
+                        Ok(ParseResult::PartialField(label.prefix(cursor).string.to_string()))
                     }
 
                     Node::GetAttr(parent, field) => Ok(ParseResult::PartialMember(
                         fetch_value(parent, scope, true)?.ok_or("Unknown value")?,
-                        field.prefix(cursor).string,
+                        field.prefix(cursor).string.to_string(),
                     )),
 
                     Node::File(path, quoted) => Ok(ParseResult::PartialFile(
                         match quoted {
                             TextLiteralStyle::Quoted => unescape(&path.string)?,
-                            TextLiteralStyle::Unquoted => path.string.clone(),
+                            TextLiteralStyle::Unquoted => path.string.to_string(),
                         },
                         *quoted,
                     )),
@@ -411,7 +411,7 @@ pub fn parse(
                         (Box::from(target.prefix(cursor)?), None, true)
                     } else {
                         if let Node::Identifier(name) = target.as_ref() {
-                            (value.clone(), Some(name.string.clone()), false)
+                            (value.clone(), Some(name.string.to_string()), false)
                         } else {
                             (value.clone(), None, false)
                         }
@@ -446,7 +446,7 @@ pub fn parse(
                             Ok(ParseResult::PartialArgument(PartialCommandResult {
                                 command: c,
                                 previous_arguments,
-                                last_argument: LastArgument::Label(l.string.clone()),
+                                last_argument: LastArgument::Label(l.string.to_string()),
                                 last_argument_name,
                             }))
                         }
@@ -455,7 +455,7 @@ pub fn parse(
                             Ok(ParseResult::PartialArgument(PartialCommandResult {
                                 command: c,
                                 previous_arguments,
-                                last_argument: LastArgument::Field(l.string.clone()),
+                                last_argument: LastArgument::Field(l.string.to_string()),
                                 last_argument_name,
                             }))
                         }
@@ -466,7 +466,7 @@ pub fn parse(
                                 previous_arguments,
                                 last_argument: LastArgument::Member(
                                     fetch_value(parent, scope, false)?.ok_or("unknown value")?,
-                                    field.prefix(cursor).string,
+                                    field.prefix(cursor).string.to_string(),
                                 ),
                                 last_argument_name,
                             }))
@@ -479,7 +479,7 @@ pub fn parse(
                                 last_argument: LastArgument::File(
                                     match quoted {
                                         TextLiteralStyle::Quoted => unescape(&path.string)?,
-                                        TextLiteralStyle::Unquoted => path.string.clone(),
+                                        TextLiteralStyle::Unquoted => path.string.to_string(),
                                     },
                                     *quoted,
                                 ),
@@ -499,7 +499,7 @@ pub fn parse(
                         Node::Glob(s) => Ok(ParseResult::PartialArgument(PartialCommandResult {
                             command: c,
                             previous_arguments,
-                            last_argument: LastArgument::Glob(s.string.clone()),
+                            last_argument: LastArgument::Glob(s.string.to_string()),
                             last_argument_name,
                         })),
 
@@ -531,7 +531,7 @@ mod tests {
 
     fn ast(s: &str) -> CrushResult<JobListNode> {
         let lexer = Lexer::new(s, LanguageMode::Command, SkipComments);
-        Ok(lalrparser::JobListParser::new().parse(s, lexer)?)
+        Ok(lalrparser::JobListParser::new().parse(lexer)?)
     }
 
     #[test]

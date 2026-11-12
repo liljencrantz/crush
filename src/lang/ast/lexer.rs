@@ -1,5 +1,7 @@
 use super::location::Location;
 use super::token::Token;
+use crate::lang::any_str::AnyStr;
+use arcstr::ArcStr;
 use std::fmt::{Display, Formatter, Write};
 use std::iter::Peekable;
 use std::str::CharIndices;
@@ -20,6 +22,12 @@ pub struct Lexer<'input> {
     mode: Vec<LanguageMode>,
     tokenizer_mode: TokenizerMode,
     full_str: &'input str,
+    /// The same text as `full_str`, but owned/shared rather than borrowed -- every
+    /// text-bearing `Token` this lexer produces is a zero-copy `AnyStr::OwnedSlice`
+    /// of this one `ArcStr` (see `text_at`), so the whole lex pays for exactly one
+    /// allocation (building this field, here, once) instead of one per token the
+    /// way building a fresh `String` per token used to.
+    shared: ArcStr,
     chars: Peekable<CharIndices<'input>>,
     /// Byte offset right after the end of the last token returned. Used, together with
     /// `prev_item_end`, to decide whether a bare `.` encountered in command mode is
@@ -41,7 +49,7 @@ pub struct Lexer<'input> {
     prev_was_member_operator: bool,
 }
 
-pub type Spanned<'input> = Result<(usize, Token<'input>, usize), LexicalError>;
+pub type Spanned = Result<(usize, Token, usize), LexicalError>;
 
 impl<'input> Lexer<'input> {
     pub fn new(
@@ -53,6 +61,7 @@ impl<'input> Lexer<'input> {
             mode: vec![initial_mode],
             tokenizer_mode,
             full_str: input,
+            shared: ArcStr::from(input),
             chars: input.char_indices().peekable(),
             prev_end: 0,
             prev_item_end: false,
@@ -60,7 +69,14 @@ impl<'input> Lexer<'input> {
         }
     }
 
-    fn next_command(&mut self) -> Option<Spanned<'input>> {
+    /// Zero-copy: an `AnyStr` referencing `self.shared[location.start..location.end]`
+    /// -- an `ArcStr` clone (an atomic refcount bump) plus `location` itself, not a
+    /// fresh allocation.
+    fn text_at(&self, location: Location) -> AnyStr {
+        AnyStr::slice_of(self.shared.clone(), location)
+    }
+
+    fn next_command(&mut self) -> Option<Spanned> {
         loop {
             let cc = self.chars.next();
             match cc {
@@ -98,8 +114,12 @@ impl<'input> Lexer<'input> {
                 Some((i, '&')) => return Some(Token::Background(Location::from(i)).into()),
                 Some((i, ']')) => return Some(Token::GetItemEnd(Location::from(i)).into()),
                 Some((i, '|')) => return Some(Token::Pipe(Location::from(i)).into()),
-                Some((i, ';')) => return Some(Token::Separator(";", Location::from(i)).into()),
-                Some((i, '\n')) => return Some(Token::Separator("\n", Location::from(i)).into()),
+                Some((i, ';')) => {
+                    return Some(Token::Separator(AnyStr::Borrowed(";"), Location::from(i)).into());
+                }
+                Some((i, '\n')) => {
+                    return Some(Token::Separator(AnyStr::Borrowed("\n"), Location::from(i)).into());
+                }
                 Some((i, '\\')) => match self.chars.peek() {
                     Some((_, '\n')) => {
                         self.chars.next();
@@ -150,13 +170,8 @@ impl<'input> Lexer<'input> {
                         }
                     }
                     if matches!(self.tokenizer_mode, TokenizerMode::IncludeComments) {
-                        return Some(
-                            Token::Comment(
-                                &self.full_str[i..end_idx + 1],
-                                Location::new(i, end_idx + 1),
-                            )
-                            .into(),
-                        );
+                        let loc = Location::new(i, end_idx + 1);
+                        return Some(Token::Comment(self.text_at(loc), loc).into());
                     }
                 }
 
@@ -197,8 +212,8 @@ impl<'input> Lexer<'input> {
                             for _ in 0..n_chars {
                                 self.chars.next();
                             }
-                            let s = &self.full_str[i..suffix_end + 1];
-                            return Some(Token::Duration(s, Location::new(i, suffix_end + 1)).into());
+                            let loc = Location::new(i, suffix_end + 1);
+                            return Some(Token::Duration(self.text_at(loc), loc).into());
                         }
                     }
 
@@ -225,11 +240,11 @@ impl<'input> Lexer<'input> {
                         }
                     }
 
-                    let s = &self.full_str[i..end_idx + 1];
+                    let loc = Location::new(i, end_idx + 1);
                     if had_period {
-                        return Some(Token::Float(s, Location::new(i, end_idx + 1)).into());
+                        return Some(Token::Float(self.text_at(loc), loc).into());
                     } else {
-                        return Some(Token::Integer(s, Location::new(i, end_idx + 1)).into());
+                        return Some(Token::Integer(self.text_at(loc), loc).into());
                     }
                 }
 
@@ -251,13 +266,8 @@ impl<'input> Lexer<'input> {
                             _ => break,
                         }
                     }
-                    return Some(
-                        Token::Identifier(
-                            &self.full_str[i..end_idx + 1],
-                            Location::new(i, end_idx + 1),
-                        )
-                        .into(),
-                    );
+                    let loc = Location::new(i, end_idx + 1);
+                    return Some(Token::Identifier(self.text_at(loc), loc).into());
                 }
 
                 Some((i, '^')) => match self.chars.peek() {
@@ -296,8 +306,8 @@ impl<'input> Lexer<'input> {
                                 }
                             }
                         }
-                        let s = &self.full_str[i + 2..end];
-                        return Some(Token::Regex(s, Location::new(i, end + 1)).into());
+                        let text = self.text_at(Location::new(i + 2, end));
+                        return Some(Token::Regex(text, Location::new(i, end + 1)).into());
                     }
                     Some((_, ch2)) => {
                         return Some(Err(LexicalError::UnexpectedCharacterWithSuggestion(
@@ -329,13 +339,8 @@ impl<'input> Lexer<'input> {
                             _ => break,
                         }
                     }
-                    return Some(
-                        Token::Flag(
-                            &self.full_str[i..end_idx + 1],
-                            Location::new(i, end_idx + 1),
-                        )
-                        .into(),
-                    );
+                    let loc = Location::new(i, end_idx + 1);
+                    return Some(Token::Flag(self.text_at(loc), loc).into());
                 }
 
                 // A `.` immediately following something a member can be accessed on
@@ -364,13 +369,8 @@ impl<'input> Lexer<'input> {
                             _ => break,
                         }
                     }
-                    return Some(
-                        Token::String(
-                            &self.full_str[i..end_idx + 1],
-                            Location::new(i, end_idx + 1),
-                        )
-                        .into(),
-                    );
+                    let loc = Location::new(i, end_idx + 1);
+                    return Some(Token::String(self.text_at(loc), loc).into());
                 }
 
                 Some((i, ch)) if string_or_file_or_glob_first_char(ch) => {
@@ -397,8 +397,8 @@ impl<'input> Lexer<'input> {
                         }
                     }
 
-                    let s = &self.full_str[i..end_idx + 1];
-                    return Some(Token::QuotedString(s, Location::new(i, end_idx + 1)).into());
+                    let loc = Location::new(i, end_idx + 1);
+                    return Some(Token::QuotedString(self.text_at(loc), loc).into());
                 }
 
                 Some((i, '\'')) => {
@@ -421,8 +421,8 @@ impl<'input> Lexer<'input> {
                         }
                     }
 
-                    let s = &self.full_str[i..end_idx + 1];
-                    return Some(Token::QuotedFile(s, Location::new(i, end_idx + 1)).into());
+                    let loc = Location::new(i, end_idx + 1);
+                    return Some(Token::QuotedFile(self.text_at(loc), loc).into());
                 }
 
                 Some((_, ch)) if whitespace_char(ch) => continue,
@@ -459,7 +459,7 @@ impl<'input> Lexer<'input> {
         &mut self,
         start: usize,
         mut end_idx: usize,
-    ) -> Option<Spanned<'input>> {
+    ) -> Option<Spanned> {
         loop {
             match self.chars.peek() {
                 Some((_, '\\')) => {
@@ -477,17 +477,18 @@ impl<'input> Lexer<'input> {
         }
 
         let s = &self.full_str[start..end_idx + 1];
+        let loc = Location::new(start, end_idx + 1);
 
         Some(if s.contains('*') || s.contains('?') {
-            Token::Glob(s, Location::new(start, end_idx + 1)).into()
+            Token::Glob(self.text_at(loc), loc).into()
         } else if s.contains('/') || s.contains('.') || s.starts_with('~') {
-            Token::File(s, Location::new(start, end_idx + 1)).into()
+            Token::File(self.text_at(loc), loc).into()
         } else {
-            Token::String(s, Location::new(start, end_idx + 1)).into()
+            Token::String(self.text_at(loc), loc).into()
         })
     }
 
-    fn next_expr(&mut self) -> Option<Spanned<'input>> {
+    fn next_expr(&mut self) -> Option<Spanned> {
         loop {
             let cc = self.chars.next();
             match cc {
@@ -532,8 +533,8 @@ impl<'input> Lexer<'input> {
                             }
                         }
 
-                        let s = &self.full_str[i..end_idx + 1];
-                        return Some(Token::Identifier(s, Location::new(i, end_idx + 1)).into());
+                        let loc = Location::new(i, end_idx + 1);
+                        return Some(Token::Identifier(self.text_at(loc), loc).into());
                     }
                     Some((_, ch2)) => {
                         return Some(Err(LexicalError::UnexpectedCharacterWithSuggestion(
@@ -579,8 +580,8 @@ impl<'input> Lexer<'input> {
                                 }
                             }
                         }
-                        let s = &self.full_str[i + 2..end];
-                        return Some(Token::Regex(s, Location::new(i, end + 1)).into());
+                        let text = self.text_at(Location::new(i + 2, end));
+                        return Some(Token::Regex(text, Location::new(i, end + 1)).into());
                     }
                     Some((_, ch2)) => {
                         return Some(Err(LexicalError::UnexpectedCharacterWithSuggestion(
@@ -601,9 +602,9 @@ impl<'input> Lexer<'input> {
                 Some((i, '[')) => return Some(Token::GetItemStart(Location::from(i)).into()),
                 Some((i, ']')) => return Some(Token::GetItemEnd(Location::from(i)).into()),
                 Some((i, '|')) => return Some(Token::Pipe(Location::from(i)).into()),
-                Some((i, ';')) => return Some(Token::Separator(";", Location::from(i)).into()),
-                Some((i, ',')) => return Some(Token::Separator(",", Location::from(i)).into()),
-                Some((i, '\n')) => return Some(Token::Separator("\n", Location::from(i)).into()),
+                Some((i, ';')) => return Some(Token::Separator(AnyStr::Borrowed(";"), Location::from(i)).into()),
+                Some((i, ',')) => return Some(Token::Separator(AnyStr::Borrowed(","), Location::from(i)).into()),
+                Some((i, '\n')) => return Some(Token::Separator(AnyStr::Borrowed("\n"), Location::from(i)).into()),
                 Some((_, '\\')) => match self.chars.peek() {
                     Some((_, '\n')) => {
                         self.chars.next();
@@ -617,33 +618,33 @@ impl<'input> Lexer<'input> {
                     Some((_, '=')) => {
                         self.chars.next();
                         return Some(
-                            Token::ComparisonOperator("<=", Location::new(i, i + 2)).into(),
+                            Token::ComparisonOperator(AnyStr::Borrowed("<="), Location::new(i, i + 2)).into(),
                         );
                     }
-                    _ => return Some(Token::ComparisonOperator("<", Location::from(i)).into()),
+                    _ => return Some(Token::ComparisonOperator(AnyStr::Borrowed("<"), Location::from(i)).into()),
                 },
 
                 Some((i, '>')) => match self.chars.peek() {
                     Some((_, '=')) => {
                         self.chars.next();
                         return Some(
-                            Token::ComparisonOperator(">=", Location::new(i, i + 2)).into(),
+                            Token::ComparisonOperator(AnyStr::Borrowed(">="), Location::new(i, i + 2)).into(),
                         );
                     }
-                    _ => return Some(Token::ComparisonOperator(">", Location::from(i)).into()),
+                    _ => return Some(Token::ComparisonOperator(AnyStr::Borrowed(">"), Location::from(i)).into()),
                 },
 
                 Some((i, '!')) => match self.chars.peek() {
                     Some((_, '=')) => {
                         self.chars.next();
                         return Some(
-                            Token::ComparisonOperator("!=", Location::new(i, i + 2)).into(),
+                            Token::ComparisonOperator(AnyStr::Borrowed("!="), Location::new(i, i + 2)).into(),
                         );
                     }
                     Some((_, '~')) => {
                         self.chars.next();
                         return Some(
-                            Token::ComparisonOperator("!~", Location::new(i, i + 2)).into(),
+                            Token::ComparisonOperator(AnyStr::Borrowed("!~"), Location::new(i, i + 2)).into(),
                         );
                     }
                     _ => return Some(Token::Bang(Location::from(i)).into()),
@@ -669,13 +670,13 @@ impl<'input> Lexer<'input> {
                         Some((_, '=')) => {
                             self.chars.next();
                             return Some(
-                                Token::LogicalOperator("==", Location::new(i, i + 2)).into(),
+                                Token::LogicalOperator(AnyStr::Borrowed("=="), Location::new(i, i + 2)).into(),
                             );
                         }
                         Some((_, '~')) => {
                             self.chars.next();
                             return Some(
-                                Token::ComparisonOperator("=~", Location::new(i, i + 2)).into(),
+                                Token::ComparisonOperator(AnyStr::Borrowed("=~"), Location::new(i, i + 2)).into(),
                             );
                         }
                         _ => return Some(Token::Equals(Location::from(i)).into()),
@@ -727,8 +728,8 @@ impl<'input> Lexer<'input> {
                             for _ in 0..n_chars {
                                 self.chars.next();
                             }
-                            let s = &self.full_str[i..suffix_end + 1];
-                            return Some(Token::Duration(s, Location::new(i, suffix_end + 1)).into());
+                            let loc = Location::new(i, suffix_end + 1);
+                            return Some(Token::Duration(self.text_at(loc), loc).into());
                         }
                     }
 
@@ -752,11 +753,11 @@ impl<'input> Lexer<'input> {
                         }
                     }
 
-                    let s = &self.full_str[i..end_idx + 1];
+                    let loc = Location::new(i, end_idx + 1);
                     if had_period {
-                        return Some(Token::Float(s, Location::new(i, end_idx + 1)).into());
+                        return Some(Token::Float(self.text_at(loc), loc).into());
                     } else {
-                        return Some(Token::Integer(s, Location::new(i, end_idx + 1)).into());
+                        return Some(Token::Integer(self.text_at(loc), loc).into());
                     }
                 }
 
@@ -773,29 +774,26 @@ impl<'input> Lexer<'input> {
                     }
 
                     let s = &self.full_str[i..end_idx + 1];
+                    let loc = Location::new(i, end_idx + 1);
 
                     return match s {
-                        "and" => {
-                            Some(Token::LogicalOperator(s, Location::new(i, end_idx + 1)).into())
-                        }
-                        "or" => {
-                            Some(Token::LogicalOperator(s, Location::new(i, end_idx + 1)).into())
-                        }
-                        "mod" => Some(Token::Mod(Location::new(i, end_idx + 1)).into()),
-                        "rem" => Some(Token::Rem(Location::new(i, end_idx + 1)).into()),
-                        "for" => Some(Token::For(Location::new(i, end_idx + 1)).into()),
-                        "while" => Some(Token::While(Location::new(i, end_idx + 1)).into()),
-                        "loop" => Some(Token::Loop(Location::new(i, end_idx + 1)).into()),
-                        "if" => Some(Token::If(Location::new(i, end_idx + 1)).into()),
-                        "else" => Some(Token::Else(Location::new(i, end_idx + 1)).into()),
-                        "match" => Some(Token::Match(Location::new(i, end_idx + 1)).into()),
-                        "default" => Some(Token::Default(Location::new(i, end_idx + 1)).into()),
-                        "try" => Some(Token::Try(Location::new(i, end_idx + 1)).into()),
-                        "catch" => Some(Token::Catch(Location::new(i, end_idx + 1)).into()),
-                        "return" => Some(Token::Return(Location::new(i, end_idx + 1)).into()),
-                        "break" => Some(Token::Break(Location::new(i, end_idx + 1)).into()),
-                        "continue" => Some(Token::Continue(Location::new(i, end_idx + 1)).into()),
-                        _ => Some(Token::String(s, Location::new(i, end_idx + 1)).into()),
+                        "and" => Some(Token::LogicalOperator(AnyStr::Borrowed("and"), loc).into()),
+                        "or" => Some(Token::LogicalOperator(AnyStr::Borrowed("or"), loc).into()),
+                        "mod" => Some(Token::Mod(loc).into()),
+                        "rem" => Some(Token::Rem(loc).into()),
+                        "for" => Some(Token::For(loc).into()),
+                        "while" => Some(Token::While(loc).into()),
+                        "loop" => Some(Token::Loop(loc).into()),
+                        "if" => Some(Token::If(loc).into()),
+                        "else" => Some(Token::Else(loc).into()),
+                        "match" => Some(Token::Match(loc).into()),
+                        "default" => Some(Token::Default(loc).into()),
+                        "try" => Some(Token::Try(loc).into()),
+                        "catch" => Some(Token::Catch(loc).into()),
+                        "return" => Some(Token::Return(loc).into()),
+                        "break" => Some(Token::Break(loc).into()),
+                        "continue" => Some(Token::Continue(loc).into()),
+                        _ => Some(Token::String(self.text_at(loc), loc).into()),
                     };
                 }
 
@@ -819,8 +817,8 @@ impl<'input> Lexer<'input> {
                         }
                     }
 
-                    let s = &self.full_str[i..end_idx + 1];
-                    return Some(Token::QuotedString(s, Location::new(i, end_idx + 1)).into());
+                    let loc = Location::new(i, end_idx + 1);
+                    return Some(Token::QuotedString(self.text_at(loc), loc).into());
                 }
 
                 Some((i, '\'')) => {
@@ -843,8 +841,8 @@ impl<'input> Lexer<'input> {
                         }
                     }
 
-                    let s = &self.full_str[i..end_idx + 1];
-                    return Some(Token::QuotedFile(s, Location::new(i, end_idx + 1)).into());
+                    let loc = Location::new(i, end_idx + 1);
+                    return Some(Token::QuotedFile(self.text_at(loc), loc).into());
                 }
 
                 Some((_, ch)) if whitespace_char(ch) => continue,
@@ -930,7 +928,7 @@ fn match_duration_suffix(
 }
 
 impl<'input> Iterator for Lexer<'input> {
-    type Item = Spanned<'input>;
+    type Item = Spanned;
 
     fn next(&mut self) -> Option<Self::Item> {
         let was_after_member_operator = self.prev_was_member_operator;

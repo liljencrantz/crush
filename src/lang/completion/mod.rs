@@ -173,7 +173,7 @@ fn complete_label(
                     &k[prefix.len()..],
                     completion_suffix(value.field(k), t, allow_dot_chain)
                 ),
-                display: k.clone(),
+                display: k.to_string(),
                 position: cursor,
             })
             .collect(),

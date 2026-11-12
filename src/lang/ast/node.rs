@@ -145,7 +145,7 @@ impl Node {
         Box::from(Node::DictLiteral(entries, location))
     }
 
-    fn id(s: &str, l: Location) -> Box<Node> {
+    fn id(s: &'static str, l: Location) -> Box<Node> {
         Box::from(Node::Identifier(TrackedString::new(s, l)))
     }
 
@@ -284,8 +284,8 @@ impl Node {
             }
             Node::Regex(l) => ValueDefinition::Value(
                 Value::Regex(std::sync::Arc::from((
-                    l.string.clone(),
-                    Regex::new(&l.string.clone())?,
+                    l.string.to_string(),
+                    Regex::new(&l.string)?,
                 ))),
                 ctx.source.subtrackedstring(l),
             ),
@@ -881,7 +881,7 @@ impl Node {
         ))
     }
 
-    fn get_attr(path: &[&str], location: Location) -> Node {
+    fn get_attr(path: &[&'static str], location: Location) -> Node {
         if path.len() == 1 {
             Node::Identifier(TrackedString::from((path[0], location)))
         } else {
@@ -892,7 +892,7 @@ impl Node {
         }
     }
 
-    fn control_expr(keyword: &str, location: Location) -> Box<Node> {
+    fn control_expr(keyword: &'static str, location: Location) -> Box<Node> {
         Box::from(Node::Substitution(
             JobNode {
                 commands: vec![CommandNode {

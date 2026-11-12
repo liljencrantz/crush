@@ -170,7 +170,7 @@ pub trait TypeMap {
     );
 }
 
-impl TypeMap for OrderedMap<String, Command> {
+impl TypeMap for OrderedMap<AnyStr, Command> {
     fn declare(
         &mut self,
         path: Vec<&'static str>,
@@ -183,7 +183,7 @@ impl TypeMap for OrderedMap<String, Command> {
         completion_data: impl Into<AnySequence<Parameter>>,
         dynamic_output: Option<DynamicOutputFn>,
     ) {
-        let name = path[path.len() - 1].to_string();
+        let name = AnyStr::Borrowed(path[path.len() - 1]);
         self.insert(
             name,
             <dyn CrushCommand>::command(

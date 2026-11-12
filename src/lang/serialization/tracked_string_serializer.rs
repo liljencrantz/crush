@@ -1,3 +1,4 @@
+use crate::lang::any_str::AnyStr;
 use crate::lang::errors::{CrushResult, error};
 use crate::lang::serialization::model;
 use crate::lang::serialization::model::{Element, element};
@@ -13,10 +14,10 @@ impl Serializable<TrackedString> for TrackedString {
         state: &mut DeserializationState,
     ) -> CrushResult<TrackedString> {
         match elements[id].element.as_ref() {
-            Some(element::Element::TrackedString(s)) => Ok(TrackedString::new(
-                &String::deserialize(s.string as usize, elements, state)?,
-                Location::new(s.start as usize, s.end as usize),
-            )),
+            Some(element::Element::TrackedString(s)) => Ok(TrackedString {
+                string: AnyStr::deserialize(s.string as usize, elements, state)?,
+                location: Location::new(s.start as usize, s.end as usize),
+            }),
             None => error(format!("No value found for TrackedString {}", id)),
             _ => error("Expected string"),
         }

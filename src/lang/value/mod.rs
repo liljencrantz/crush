@@ -212,8 +212,8 @@ impl Display for Value {
     }
 }
 
-fn add_keys<T>(map: &OrderedMap<String, T>, res: &mut Vec<String>) {
-    res.append(&mut map.keys().map(|k| k.to_string()).collect());
+fn add_keys<T>(map: &OrderedMap<AnyStr, T>, res: &mut Vec<AnyStr>) {
+    res.append(&mut map.keys().cloned().collect());
 }
 
 impl From<&str> for Value {
@@ -297,7 +297,7 @@ impl From<&TrackedString> for Value {
 
 impl From<TrackedString> for Value {
     fn from(s: TrackedString) -> Value {
-        Value::String(ArcStr::from(s.string))
+        Value::from(s.string)
     }
 }
 
@@ -309,13 +309,13 @@ impl From<String> for Value {
 
 impl From<AnyStr> for Value {
     fn from(s: AnyStr) -> Value {
-        Value::String(ArcStr::from(s.as_str()))
+        Value::String(s.to_arc_str())
     }
 }
 
 impl From<&AnyStr> for Value {
     fn from(s: &AnyStr) -> Value {
-        Value::String(ArcStr::from(s.as_str()))
+        Value::String(s.to_arc_str())
     }
 }
 
@@ -472,12 +472,10 @@ impl Value {
         })
     }
 
-    pub fn fields(&self) -> Vec<String> {
+    pub fn fields(&self) -> Vec<AnyStr> {
         let mut res = Vec::new();
         match self {
-            Value::Struct(s) => {
-                res.append(&mut s.keys().into_iter().map(|k| k.to_string()).collect())
-            }
+            Value::Struct(s) => res.append(&mut s.keys()),
             Value::Scope(scope) => {
                 // `dump()`, not `dump_local()`: this must enumerate exactly the names
                 // `Value::field()` above can actually resolve for this same scope, which
@@ -487,14 +485,7 @@ impl Value {
                 // has that link; a scope created via `create_namespace` (e.g. `fs`) has
                 // `parent_scope: None`, so `dump()` is identical to `dump_local()` there
                 // -- this only changes behavior where there's actually a parent to see.
-                res.append(
-                    &mut scope
-                        .dump()
-                        .unwrap()
-                        .iter()
-                        .map(|(k, _)| k.to_string())
-                        .collect(),
-                );
+                res.append(&mut scope.dump().unwrap().iter().map(|(k, _)| k.clone()).collect());
                 add_keys(self.value_type().fields(), &mut res);
             }
             Value::Type(t) => add_keys(t.fields(), &mut res),

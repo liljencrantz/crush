@@ -1,3 +1,4 @@
+use crate::lang::any_str::AnyStr;
 use crate::builtins::types::column_types;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
@@ -11,10 +12,10 @@ use ordered_map::OrderedMap;
 use signature::signature;
 use std::sync::OnceLock;
 
-pub fn methods() -> &'static OrderedMap<String, Command> {
-    static CELL: OnceLock<OrderedMap<String, Command>> = OnceLock::new();
+pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
+    static CELL: OnceLock<OrderedMap<AnyStr, Command>> = OnceLock::new();
     CELL.get_or_init(|| {
-        let mut res: OrderedMap<String, Command> = OrderedMap::new();
+        let mut res: OrderedMap<AnyStr, Command> = OrderedMap::new();
 
         Call::declare_method(&mut res);
         Write::declare_method(&mut res);

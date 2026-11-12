@@ -1,3 +1,4 @@
+use arcstr::ArcStr;
 use crate::lang::any_str::AnyStr;
 use crate::lang::data::table::{ColumnFormat, ColumnType};
 use crate::lang::data::table::Row;
@@ -212,7 +213,7 @@ impl Struct {
         match data.lookup.get(name).cloned() {
             None => {
                 let idx = data.lookup.len();
-                data.lookup.insert(AnyStr::Owned(Arc::from(name)), idx);
+                data.lookup.insert(AnyStr::Owned(ArcStr::from(name)), idx);
                 data.cells.push(value);
                 None
             }

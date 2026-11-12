@@ -1,3 +1,5 @@
+use arcstr::ArcStr;
+use crate::lang::any_str::AnyStr;
 use crate::lang::data::dict::Dict;
 use crate::lang::data::list::List;
 use crate::lang::data::r#struct::Struct;
@@ -105,6 +107,45 @@ pub trait Serializable<T> {
         elements: &mut Vec<Element>,
         state: &mut SerializationState,
     ) -> CrushResult<usize>;
+}
+
+impl Serializable<AnyStr> for AnyStr {
+    fn deserialize(
+        id: usize,
+        elements: &[Element],
+        state: &mut DeserializationState,
+    ) -> CrushResult<AnyStr> {
+        Ok(AnyStr::Owned(ArcStr::deserialize(id, elements, state)?))
+    }
+
+    fn serialize(
+        &self,
+        elements: &mut Vec<Element>,
+        state: &mut SerializationState,
+    ) -> CrushResult<usize> {
+        ArcStr::from(self.as_str()).serialize(elements, state)
+    }
+}
+
+impl Serializable<ArcStr> for ArcStr {
+    fn deserialize(
+        id: usize,
+        elements: &[Element],
+        state: &mut DeserializationState,
+    ) -> CrushResult<ArcStr> {
+        match Value::deserialize(id, elements, state)? {
+            Value::String(s) => Ok(s),
+            _ => data_error("Expected string"),
+        }
+    }
+
+    fn serialize(
+        &self,
+        elements: &mut Vec<Element>,
+        state: &mut SerializationState,
+    ) -> CrushResult<usize> {
+        Value::String(self.clone()).serialize(elements, state)
+    }
 }
 
 impl Serializable<Arc<str>> for Arc<str> {

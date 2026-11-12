@@ -352,7 +352,7 @@ impl From<crate::lang::ast::lexer::LexicalError> for CrushError {
     }
 }
 
-impl From<lalrpop_util::ParseError<usize, token::Token<'_>, crate::lang::ast::lexer::LexicalError>>
+impl From<lalrpop_util::ParseError<usize, token::Token, crate::lang::ast::lexer::LexicalError>>
     for CrushError
 {
     fn from(
@@ -365,10 +365,12 @@ impl From<lalrpop_util::ParseError<usize, token::Token<'_>, crate::lang::ast::le
             lalrpop_util::ParseError::UnrecognizedEof { location, .. } => {
                 Some(Location::new(location, location))
             }
-            lalrpop_util::ParseError::UnrecognizedToken { token, .. } => {
+            lalrpop_util::ParseError::UnrecognizedToken { ref token, .. } => {
                 Some(Location::new(token.0, token.2))
             }
-            lalrpop_util::ParseError::ExtraToken { token } => Some(Location::new(token.0, token.2)),
+            lalrpop_util::ParseError::ExtraToken { ref token } => {
+                Some(Location::new(token.0, token.2))
+            }
             lalrpop_util::ParseError::User { .. } => None,
         };
         CrushError {

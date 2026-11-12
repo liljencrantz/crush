@@ -51,7 +51,7 @@ pub fn highlight_colors(scope: &Scope) -> HashMap<String, String> {
 fn classify_argument_value(tok: Token, scope: &Option<Scope>) -> ArgumentValue {
     match tok {
         Token::String(s, _) => ArgumentValue::Value(Value::from(s)),
-        Token::QuotedString(s, _) => match unescape(s) {
+        Token::QuotedString(s, _) => match unescape(&s) {
             Ok(v) => ArgumentValue::Value(Value::from(v)),
             Err(_) => ArgumentValue::Unknown,
         },
@@ -280,11 +280,11 @@ struct BracketFrame {
 fn classify_tokens<'a>(
     code: &'a str,
     scope: &Option<Scope>,
-) -> (Vec<(Token<'a>, Option<&'static str>)>, bool) {
+) -> (Vec<(Token, Option<&'static str>)>, bool) {
     let mut new_command = true;
     let mut prev = None;
 
-    let mut tokens: Vec<Token<'a>> = Vec::new();
+    let mut tokens: Vec<Token> = Vec::new();
     let mut had_lexer_error = false;
     for item in Lexer::new(code, LanguageMode::Command, TokenizerMode::IncludeComments) {
         match item {
@@ -332,13 +332,13 @@ fn classify_tokens<'a>(
     let mut bracket_stack: Vec<BracketFrame> = Vec::new();
     let argument_source = Source::new(SourceType::Input, Arc::from(code));
 
-    let mut result: Vec<(Token<'a>, Option<&'static str>)> = Vec::with_capacity(tokens.len());
+    let mut result: Vec<(Token, Option<&'static str>)> = Vec::with_capacity(tokens.len());
 
     for idx in 0..tokens.len() {
-        let tok = tokens[idx];
+        let tok = tokens[idx].clone();
         let ntok = tokens.get(idx + 1);
 
-        new_command = match (new_command, prev, tok, ntok) {
+        new_command = match (new_command, prev.clone(), tok.clone(), ntok) {
             // A `;`/newline or a pipe always opens a fresh job. Also resets
             // `command_context` back to the root scope: a `:` earlier in the previous
             // command (e.g. `$host.procs`) narrows it into that namespace so a chained
@@ -441,7 +441,7 @@ fn classify_tokens<'a>(
             (true, _, Token::File(_, _) | Token::QuotedFile(_, _), _) => true,
             (true, Some(Token::String(s, _)), Token::MemberOperator(_), _) => {
                 match &command_context {
-                    CommandContext::Known(v) => match v.field(s) {
+                    CommandContext::Known(v) => match v.field(&s) {
                         Ok(Some(v)) => command_context = CommandContext::Known(v),
                         _ => command_context = CommandContext::Unknown,
                     },
@@ -543,7 +543,7 @@ fn classify_tokens<'a>(
             }
         }
 
-        match (new_command, tok, ntok) {
+        match (new_command, &tok, ntok) {
             (true, Token::String(name, _), _) => {
                 let resolved = match &command_context {
                     CommandContext::Unknown => None,
@@ -582,7 +582,7 @@ fn classify_tokens<'a>(
                 )
             )
         {
-            literal_job_output = match tok {
+            literal_job_output = match &tok {
                 Token::Integer(s, _) => s
                     .replace('_', "")
                     .parse::<i128>()
@@ -616,11 +616,11 @@ fn classify_tokens<'a>(
                     current_args.push(ValidationArgument {
                         argument_type: Some(name.clone()),
                         switch_style: SwitchStyle::None,
-                        value: classify_argument_value(tok, scope),
+                        value: classify_argument_value(tok.clone(), scope),
                         source: argument_source.clone(),
                     });
                 }
-            } else if let Token::Flag(name, _) = tok {
+            } else if let Token::Flag(name, _) = &tok {
                 // A flag can be `--long` or `-x` (see the lexer's `-`-prefixed arm), and
                 // while the user is still mid-keystroke in an interactive session it can
                 // even be a lone `-` with nothing after it -- strip however many leading
@@ -635,11 +635,11 @@ fn classify_tokens<'a>(
                     value: ArgumentValue::Value(Value::Bool(true)),
                     source: argument_source.clone(),
                 });
-            } else if !is_named_name_slot && is_argument_value_token(tok) {
+            } else if !is_named_name_slot && is_argument_value_token(tok.clone()) {
                 current_args.push(ValidationArgument {
                     argument_type: None,
                     switch_style: SwitchStyle::None,
-                    value: classify_argument_value(tok, scope),
+                    value: classify_argument_value(tok.clone(), scope),
                     source: argument_source.clone(),
                 });
             }
@@ -658,7 +658,7 @@ fn classify_tokens<'a>(
 
         let inside_closure = bracket_stack.iter().any(|f| f.kind == BracketKind::Block);
         let category = get_category(
-            tok,
+            tok.clone(),
             ntok,
             new_command,
             scope,
@@ -667,7 +667,7 @@ fn classify_tokens<'a>(
             &expected_argument_type,
             inside_closure,
         );
-        result.push((tok, category));
+        result.push((tok.clone(), category));
 
         prev = Some(tok);
     }
@@ -747,7 +747,7 @@ pub fn syntax_highlight_html(code: &str) -> CrushResult<String> {
     let mut i = 0;
 
     while i < classified.len() {
-        let (tok, category) = classified[i];
+        let (ref tok, category) = classified[i];
         res.push_str(&html_escape(
             &code[pos..min(tok.location().start, code.len())],
         ));
@@ -823,7 +823,8 @@ fn get_category(
 ) -> Option<&'static str> {
     use crate::lang::ast::token::Token::*;
 
-    if let (Some(expected), Some(actual)) = (expected_argument_type, token_type(token, scope)) {
+    if let (Some(expected), Some(actual)) = (expected_argument_type, token_type(token.clone(), scope))
+    {
         if *expected != ValueType::Any && *expected != actual {
             return Some("error");
         }
@@ -839,7 +840,7 @@ fn get_category(
                         Some(MemberOperator(_)) => Some("command"),
                         _ => match scope {
                             None => Some("command"),
-                            Some(_) => match resolve_external_command(name) {
+                            Some(_) => match resolve_external_command(&name) {
                                 Ok(Some(path)) if is_runnable_as_command(&path) => Some("command"),
                                 _ => Some("error"),
                             },
@@ -849,7 +850,7 @@ fn get_category(
             } else {
                 match (current_command, next_token_type) {
                     (Some(cmd), Some(Token::Equals(_))) => {
-                        if allowed_named_argument(cmd.completion_data(), name) {
+                        if allowed_named_argument(cmd.completion_data(), &name) {
                             Some("named_argument")
                         } else {
                             Some("error")
@@ -874,7 +875,7 @@ fn get_category(
         Regex(_, _) => Some("regex_literal"),
         Glob(_, _) => Some("glob_literal"),
         Comment(_, _) => Some("comment"),
-        File(name, _) | QuotedFile(name, _) => {
+        File(ref name, _) | QuotedFile(ref name, _) => {
             // As an argument (the ordinary case), a file literal's validity doesn't
             // matter for highlighting -- `cat ./nonexistent` should highlight the same
             // whether or not the file exists. Only in command position does it need the
@@ -1604,7 +1605,7 @@ mod tests {
     // --- {}/$() boundary-crossing ---
 
     fn find_command_token<'a>(
-        classified: &'a [(Token<'a>, Option<&'static str>)],
+        classified: &'a [(Token, Option<&'static str>)],
         name: &str,
     ) -> (usize, Option<&'static str>) {
         classified
@@ -1785,7 +1786,7 @@ mod tests {
     }
 
     fn find_identifier_token<'a>(
-        classified: &'a [(Token<'a>, Option<&'static str>)],
+        classified: &'a [(Token, Option<&'static str>)],
         name: &str,
     ) -> Option<&'static str> {
         classified

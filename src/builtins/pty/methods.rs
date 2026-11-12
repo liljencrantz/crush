@@ -1,3 +1,4 @@
+use crate::lang::any_str::AnyStr;
 use crate::builtins::pty::session::PtySession;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
@@ -14,10 +15,10 @@ use signature::signature;
 use std::io::Read;
 use std::sync::OnceLock;
 
-pub fn methods() -> &'static OrderedMap<String, Command> {
-    static CELL: OnceLock<OrderedMap<String, Command>> = OnceLock::new();
+pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
+    static CELL: OnceLock<OrderedMap<AnyStr, Command>> = OnceLock::new();
     CELL.get_or_init(|| {
-        let mut res: OrderedMap<String, Command> = OrderedMap::new();
+        let mut res: OrderedMap<AnyStr, Command> = OrderedMap::new();
         Write::declare_method(&mut res);
         WaitFor::declare_method(&mut res);
         Contents::declare_method(&mut res);

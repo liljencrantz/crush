@@ -5,6 +5,7 @@ use crate::lang::errors::{CrushResult, error};
 use crate::lang::serialization::model::source::Replacement;
 use crate::lang::serialization::model::{Element, element, source};
 use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, model};
+use arcstr::ArcStr;
 use std::fmt::{Debug, Display, Formatter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,9 +27,9 @@ pub enum SourceType {
 #[derive(Clone, Debug)]
 pub struct Source {
     source_type: SourceType,
-    string: Arc<str>,
+    string: ArcStr,
     location: Location,
-    replacement: Option<Arc<str>>,
+    replacement: Option<ArcStr>,
 }
 
 impl Display for SourceType {
@@ -44,7 +45,8 @@ impl Display for SourceType {
 }
 
 impl Source {
-    pub fn new(source_type: SourceType, string: Arc<str>) -> Source {
+    pub fn new(source_type: SourceType, string: impl Into<ArcStr>) -> Source {
+        let string = string.into();
         Source {
             source_type,
             location: Location::new(0, string.len()),
@@ -72,7 +74,7 @@ impl Source {
                 source_type: self.source_type.clone(),
                 string: self.string.clone(),
                 location: ts.location,
-                replacement: Some(Arc::from(ts.string.as_str())),
+                replacement: Some(ArcStr::from(ts.string.as_str())),
             }
         } else {
             Source {
@@ -109,13 +111,13 @@ impl Source {
     pub fn text(&self) -> AnyStr {
         match &self.replacement {
             Some(s) => AnyStr::Owned(s.clone()),
-            None => AnyStr::Slice(self.string.clone(), self.location),
+            None => AnyStr::slice_of(self.string.clone(), self.location),
         }
     }
 
-    pub fn trace(&self, name: &Option<String>) -> String {
+    pub fn trace(&self, name: &Option<AnyStr>) -> String {
         if let Ok((line_number, _previous_line, current_line)) = self.show_internal() {
-            let name = name.as_ref().map(|s| s.as_str()).unwrap_or(&"<anonymous>");
+            let name = name.as_ref().map(|s| s.as_str()).unwrap_or("<anonymous>");
             let mut res = match &self.source_type {
                 SourceType::Input => format!("<input> ({}):", name),
                 SourceType::File(file) => {
@@ -215,9 +217,11 @@ impl Serializable<Source> for Source {
                 let replacement = match s.replacement.as_ref() {
                     None => None,
                     Some(Replacement::HasReplacement(_)) => None,
-                    Some(Replacement::ReplacementValue(idx)) => Some(Arc::from(
-                        String::deserialize(*idx as usize, elements, state)?.as_str(),
-                    )),
+                    Some(Replacement::ReplacementValue(idx)) => Some(ArcStr::deserialize(
+                        *idx as usize,
+                        elements,
+                        state,
+                    )?),
                 };
                 let source_type = match s.source_type.as_ref() {
                     None => SourceType::Input,
@@ -227,7 +231,7 @@ impl Serializable<Source> for Source {
                     )),
                 };
                 Ok(Source {
-                    string: Arc::deserialize(s.string as usize, elements, state)?,
+                    string: ArcStr::deserialize(s.string as usize, elements, state)?,
                     location: Location::deserialize(s.location as usize, elements, state)?,
                     replacement,
                     source_type,

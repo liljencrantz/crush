@@ -1,3 +1,4 @@
+use arcstr::ArcStr;
 use crate::data::r#struct::Struct;
 use crate::data::table::{ColumnType, Row};
 use crate::lang::any_str::AnyStr;
@@ -205,7 +206,7 @@ pub enum ScopeType {
     Loop,
     Command {
         source: Source,
-        name: Option<String>,
+        name: Option<AnyStr>,
     },
     Conditional,
     Namespace,
@@ -876,7 +877,7 @@ impl Scope {
         if data.is_readonly {
             return error("Scope is read only");
         }
-        data.mapping.insert(AnyStr::Owned(Arc::from(name)), value);
+        data.mapping.insert(AnyStr::Owned(ArcStr::from(name)), value);
         Ok(())
     }
 
@@ -908,7 +909,7 @@ impl Scope {
                 name,
                 name).as_str())
         } else {
-            data.mapping.insert(AnyStr::Owned(Arc::from(name)), value);
+            data.mapping.insert(AnyStr::Owned(ArcStr::from(name)), value);
             Ok(())
         }
     }

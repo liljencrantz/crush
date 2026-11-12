@@ -1,13 +1,14 @@
 use super::lexer::Spanned;
 use super::location::Location;
 use super::tracked_string::TrackedString;
+use crate::lang::any_str::AnyStr;
 use std::fmt::{Display, Formatter};
 
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub enum Token<'input> {
-    LogicalOperator(&'input str, Location),
-    UnaryOperator(&'input str, Location),
-    ComparisonOperator(&'input str, Location),
+#[derive(Clone, Debug, PartialEq)]
+pub enum Token {
+    LogicalOperator(AnyStr, Location),
+    UnaryOperator(AnyStr, Location),
+    ComparisonOperator(AnyStr, Location),
     Bang(Location),
     Plus(Location),
     Minus(Location),
@@ -15,18 +16,18 @@ pub enum Token<'input> {
     Slash(Location),
     Mod(Location),
     Rem(Location),
-    QuotedString(&'input str, Location),
-    Comment(&'input str, Location),
-    Identifier(&'input str, Location),
-    Flag(&'input str, Location),
-    QuotedFile(&'input str, Location),
-    Glob(&'input str, Location),
-    File(&'input str, Location),
-    String(&'input str, Location),
-    Regex(&'input str, Location),
-    Integer(&'input str, Location),
-    Float(&'input str, Location),
-    Duration(&'input str, Location),
+    QuotedString(AnyStr, Location),
+    Comment(AnyStr, Location),
+    Identifier(AnyStr, Location),
+    Flag(AnyStr, Location),
+    QuotedFile(AnyStr, Location),
+    Glob(AnyStr, Location),
+    File(AnyStr, Location),
+    String(AnyStr, Location),
+    Regex(AnyStr, Location),
+    Integer(AnyStr, Location),
+    Float(AnyStr, Location),
+    Duration(AnyStr, Location),
     MemberOperator(Location),
     /// `:` used for a closure parameter's type annotation (`|x: integer|`) -- kept as
     /// its own token, distinct from `MemberOperator`, so `.` can be the sole member-
@@ -34,7 +35,7 @@ pub enum Token<'input> {
     TypeAnnotationColon(Location),
     Equals(Location),
     Declare(Location),
-    Separator(&'input str, Location),
+    Separator(AnyStr, Location),
     SubStart(Location),
     SubEnd(Location),
     BlockStart(Location),
@@ -60,7 +61,7 @@ pub enum Token<'input> {
     Background(Location),
 }
 
-impl Token<'_> {
+impl Token {
     pub fn location(&self) -> Location {
         match self {
             Token::LogicalOperator(_, l)
@@ -133,7 +134,7 @@ impl Token<'_> {
             | Token::Integer(s, _)
             | Token::Separator(s, _)
             | Token::Duration(s, _)
-            | Token::Float(s, _) => s,
+            | Token::Float(s, _) => s.as_str(),
             Token::MemberOperator(_) => ".",
             Token::TypeAnnotationColon(_) => ":",
             Token::Equals(_) => "=",
@@ -172,14 +173,14 @@ impl Token<'_> {
     }
 }
 
-impl Display for Token<'_> {
+impl Display for Token {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         f.write_str(&TrackedString::from(self.clone()).string)
     }
 }
-impl From<Token<'_>> for String {
+impl From<Token> for String {
     fn from(token: Token) -> String {
-        TrackedString::from(token).string
+        TrackedString::from(token).string.to_string()
     }
 }
 #[cfg(test)]
@@ -206,8 +207,8 @@ mod tests {
         // Expression mode, while Glob/File/Flag/Background/Comment only exist in
         // Command mode -- so the mode chosen here isn't arbitrary.
         let cases: Vec<(&str, LanguageMode, Token)> = vec![
-            ("and", Expression, Token::LogicalOperator("", loc)),
-            ("<", Expression, Token::ComparisonOperator("", loc)),
+            ("and", Expression, Token::LogicalOperator(AnyStr::Borrowed(""), loc)),
+            ("<", Expression, Token::ComparisonOperator(AnyStr::Borrowed(""), loc)),
             ("!", Expression, Token::Bang(loc)),
             ("+", Expression, Token::Plus(loc)),
             ("-", Expression, Token::Minus(loc)),
@@ -215,18 +216,18 @@ mod tests {
             ("/", Expression, Token::Slash(loc)),
             ("mod", Expression, Token::Mod(loc)),
             ("rem", Expression, Token::Rem(loc)),
-            ("\"hi\"", Command, Token::QuotedString("", loc)),
-            ("# hi", Command, Token::Comment("", loc)),
-            ("$foo", Command, Token::Identifier("", loc)),
-            ("-foo", Command, Token::Flag("", loc)),
-            ("'hi'", Command, Token::QuotedFile("", loc)),
-            ("*.txt", Command, Token::Glob("", loc)),
-            ("foo.txt", Command, Token::File("", loc)),
-            ("foo", Command, Token::String("", loc)),
-            ("^(foo)", Command, Token::Regex("", loc)),
-            ("5", Command, Token::Integer("", loc)),
-            ("5.0", Command, Token::Float("", loc)),
-            ("5s", Command, Token::Duration("", loc)),
+            ("\"hi\"", Command, Token::QuotedString(AnyStr::Borrowed(""), loc)),
+            ("# hi", Command, Token::Comment(AnyStr::Borrowed(""), loc)),
+            ("$foo", Command, Token::Identifier(AnyStr::Borrowed(""), loc)),
+            ("-foo", Command, Token::Flag(AnyStr::Borrowed(""), loc)),
+            ("'hi'", Command, Token::QuotedFile(AnyStr::Borrowed(""), loc)),
+            ("*.txt", Command, Token::Glob(AnyStr::Borrowed(""), loc)),
+            ("foo.txt", Command, Token::File(AnyStr::Borrowed(""), loc)),
+            ("foo", Command, Token::String(AnyStr::Borrowed(""), loc)),
+            ("^(foo)", Command, Token::Regex(AnyStr::Borrowed(""), loc)),
+            ("5", Command, Token::Integer(AnyStr::Borrowed(""), loc)),
+            ("5.0", Command, Token::Float(AnyStr::Borrowed(""), loc)),
+            ("5s", Command, Token::Duration(AnyStr::Borrowed(""), loc)),
             // `.` is only a `MemberOperator` in Command mode when adjacent to
             // something a member can be accessed on (`$x.y`, not a bare `.` on its
             // own, which is an ordinary file-literal character) -- Expression mode
@@ -235,7 +236,7 @@ mod tests {
             (":", Command, Token::TypeAnnotationColon(loc)),
             ("=", Command, Token::Equals(loc)),
             (":=", Command, Token::Declare(loc)),
-            (";", Command, Token::Separator("", loc)),
+            (";", Command, Token::Separator(AnyStr::Borrowed(""), loc)),
             ("$(", Command, Token::SubStart(loc)),
             ("$()", Command, Token::SubEnd(loc)),
             ("{", Command, Token::BlockStart(loc)),
@@ -277,7 +278,7 @@ mod tests {
         // actually constructs one anywhere in either next_command or next_expr. It's
         // dead code today. Constructed directly here (not lexed) purely so the
         // exhaustive match below still has to account for it.
-        let unreachable_unary_operator = Token::UnaryOperator("", loc);
+        let unreachable_unary_operator = Token::UnaryOperator(AnyStr::Borrowed(""), loc);
 
         // Exhaustive match with no wildcard arm: fails to *compile* the moment a new
         // Token variant is added, until a case -- and, ideally, a lexing recipe in
@@ -356,7 +357,7 @@ mod tests {
         let flags: Vec<_> = tokens
             .iter()
             .filter_map(|(start, t, end)| match t {
-                Token::Flag(text, _) => Some((*text, *start, *end)),
+                Token::Flag(text, _) => Some((text.clone(), *start, *end)),
                 _ => None,
             })
             .collect();
@@ -367,7 +368,7 @@ mod tests {
             source,
             flags
         );
-        let (text, start, end) = flags[0];
+        let (text, start, end) = flags[0].clone();
         assert_eq!(text, expected_text, "wrong Flag token text for {:?}", source);
         assert_eq!(
             end - start,
@@ -395,60 +396,9 @@ mod tests {
     }
 }
 
-impl<'a> Into<Spanned<'a>> for Token<'a> {
-    fn into(self) -> Spanned<'a> {
-        let loc = match &self {
-            Token::LogicalOperator(_, l)
-            | Token::UnaryOperator(_, l)
-            | Token::QuotedString(_, l)
-            | Token::String(_, l)
-            | Token::Comment(_, l)
-            | Token::File(_, l)
-            | Token::Glob(_, l)
-            | Token::Identifier(_, l)
-            | Token::Flag(_, l)
-            | Token::QuotedFile(_, l)
-            | Token::Regex(_, l)
-            | Token::Integer(_, l)
-            | Token::ComparisonOperator(_, l)
-            | Token::Float(_, l)
-            | Token::Duration(_, l)
-            | Token::MemberOperator(l)
-            | Token::TypeAnnotationColon(l)
-            | Token::Equals(l)
-            | Token::Declare(l)
-            | Token::Separator(_, l)
-            | Token::SubStart(l)
-            | Token::SubEnd(l)
-            | Token::BlockStart(l)
-            | Token::BlockEnd(l)
-            | Token::GetItemStart(l)
-            | Token::GetItemEnd(l)
-            | Token::Pipe(l)
-            | Token::Unnamed(l)
-            | Token::Named(l)
-            | Token::Bang(l)
-            | Token::Plus(l)
-            | Token::Minus(l)
-            | Token::Star(l)
-            | Token::Slash(l)
-            | Token::Mod(l)
-            | Token::Rem(l)
-            | Token::For(l)
-            | Token::While(l)
-            | Token::Loop(l)
-            | Token::If(l)
-            | Token::Else(l)
-            | Token::Match(l)
-            | Token::Default(l)
-            | Token::Try(l)
-            | Token::Catch(l)
-            | Token::Return(l)
-            | Token::Break(l)
-            | Token::Continue(l)
-            | Token::ExprModeStart(l)
-            | Token::Background(l) => l,
-        };
+impl Into<Spanned> for Token {
+    fn into(self) -> Spanned {
+        let loc = self.location();
         Ok((loc.start, self, loc.end))
     }
 }

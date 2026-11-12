@@ -713,8 +713,8 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                     _env.declare(#command_name, crate::lang::value::Value::Command(#struct_name::create_command()))
                 }
 
-                pub fn declare_method(_env: &mut ordered_map::OrderedMap<std::string::String, crate::lang::command::Command>) {
-                    _env.insert(#command_name.to_string(), #struct_name::create_command());
+                pub fn declare_method(_env: &mut ordered_map::OrderedMap<crate::lang::any_str::AnyStr, crate::lang::command::Command>) {
+                    _env.insert(crate::lang::any_str::AnyStr::Borrowed(#command_name), #struct_name::create_command());
                 }
 
                 pub fn create_command() -> crate::lang::command::Command {

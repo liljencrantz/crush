@@ -5,3 +5,4 @@ authors = ["Axel Liljencrantz <liljencrantz@gmail.com>"]
 edition = "2024"
 
 [dependencies]
+arcstr = { version = "1.2.0", features = ["std"] }

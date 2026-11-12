@@ -1,3 +1,4 @@
+use crate::lang::any_str::AnyStr;
 use crate::builtins::types;
 /// All the different types a value can have.
 ///
@@ -24,8 +25,8 @@ use std::sync::{Arc, OnceLock};
 // instead of the external `types` crate this type now actually lives in.
 pub use ::types::ValueType;
 
-pub fn empty_methods() -> &'static OrderedMap<String, Command> {
-    static CELL: OnceLock<OrderedMap<String, Command>> = OnceLock::new();
+pub fn empty_methods() -> &'static OrderedMap<AnyStr, Command> {
+    static CELL: OnceLock<OrderedMap<AnyStr, Command>> = OnceLock::new();
     CELL.get_or_init(|| OrderedMap::new())
 }
 
@@ -46,14 +47,14 @@ impl From<Arc<ValueType>> for Value {
 /// the type itself -- see that crate's docs. Call sites use these exactly like inherent
 /// methods (`some_value_type.fields()`); this trait only needs to be in scope.
 pub trait ValueTypeExt {
-    fn fields(&self) -> &OrderedMap<String, Command>;
+    fn fields(&self) -> &OrderedMap<AnyStr, Command>;
     fn is(&self, value: &Value) -> bool;
     fn materialize(&self) -> CrushResult<ValueType>;
     fn parse(&self, s: &str) -> CrushResult<Value>;
 }
 
 impl ValueTypeExt for ValueType {
-    fn fields(&self) -> &OrderedMap<String, Command> {
+    fn fields(&self) -> &OrderedMap<AnyStr, Command> {
         match self {
             ValueType::List(_) => &types::list::methods(),
             ValueType::Dict(_, _) => &types::dict::methods(),
@@ -428,7 +429,7 @@ accepts any one of several types:
     }
 }
 
-fn long_help_methods(fields: &Vec<(&String, &Command)>, lines: &mut Vec<String>) {
+fn long_help_methods(fields: &Vec<(&AnyStr, &Command)>, lines: &mut Vec<String>) {
     for (k, v) in fields {
         lines.push(format!(" * `{}` {}", k, v.short_help()));
     }

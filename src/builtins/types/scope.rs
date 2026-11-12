@@ -13,10 +13,10 @@ use crate::lang::state::this::This;
 use crate::lang::value::Value;
 use crate::lang::value::ValueType;
 
-pub fn methods() -> &'static OrderedMap<String, Command> {
-    static CELL: OnceLock<OrderedMap<String, Command>> = OnceLock::new();
+pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
+    static CELL: OnceLock<OrderedMap<AnyStr, Command>> = OnceLock::new();
     CELL.get_or_init(|| {
-        let mut res: OrderedMap<String, Command> = OrderedMap::new();
+        let mut res: OrderedMap<AnyStr, Command> = OrderedMap::new();
 
         Resolve::declare_method(&mut res);
         GetItem::declare_method(&mut res);
