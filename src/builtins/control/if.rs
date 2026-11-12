@@ -23,6 +23,7 @@ pub struct If {
     #[description("the command to invoke if the condition is true.")]
     true_clause: Command,
     #[default("else")]
+    #[values("else")]
     r#else: String,
     #[description("the (optional) command to invoke if the condition is false.")]
     false_clause: Option<Command>,
