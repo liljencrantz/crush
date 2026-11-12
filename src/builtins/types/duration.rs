@@ -14,8 +14,20 @@ use ordered_map::OrderedMap;
 use signature::signature;
 use std::sync::OnceLock;
 
-fn full(name: &'static str) -> Vec<&'static str> {
-    vec!["global", "types", "duration", name]
+/// Builds this command's full dotted path as a zero-allocation `AnySequence<AnyStr>`:
+/// a `static` array of `AnyStr::Borrowed` (no `ArcStr`/`Vec` allocation, ever), borrowed
+/// for `'static`. A `macro_rules!`, not a function, because each invocation needs its own
+/// `static` item sized for its own literal -- a function parameter can't do that.
+macro_rules! full {
+    ($name:expr) => {{
+        static PATH: [AnyStr; 4] = [
+            AnyStr::Borrowed("global"),
+            AnyStr::Borrowed("types"),
+            AnyStr::Borrowed("duration"),
+            AnyStr::Borrowed($name),
+        ];
+        AnySequence::Borrowed(&PATH)
+    }};
 }
 
 pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
@@ -24,45 +36,45 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
         let mut res: OrderedMap<AnyStr, Command> = OrderedMap::new();
 
         res.declare(
-            full("__add__"),
+            full!("__add__"),
             add,
             false,
             "duration + ($delta.duration | $time.time)",
             "Add the specified delta or time to this duration.",
-            None,
+            None::<&str>,
             Unknown,
             AnySequence::Borrowed(&[]),
             None,
         );
         res.declare(
-            full("__sub__"),
+            full!("__sub__"),
             sub,
             false,
             "duration - $delta.duration",
             "Remove the specified delta from this duration.",
-            None,
+            None::<&str>,
             Known(ValueType::Duration),
             AnySequence::Borrowed(&[]),
             None,
         );
         res.declare(
-            full("__mul__"),
+            full!("__mul__"),
             mul,
             false,
             "duration * $factor.integer",
             "Multiply this duration by the specified factor.",
-            None,
+            None::<&str>,
             Known(ValueType::Duration),
             AnySequence::Borrowed(&[]),
             None,
         );
         res.declare(
-            full("__div__"),
+            full!("__div__"),
             div,
             false,
             "duration / $divisor.integer",
             "Divide this duration by the specified divisor.",
-            None,
+            None::<&str>,
             Known(ValueType::Duration),
             AnySequence::Borrowed(&[]),
             None,

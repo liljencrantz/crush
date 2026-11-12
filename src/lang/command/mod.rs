@@ -158,12 +158,12 @@ pub trait CrushCommand: Help + Display {
 pub trait TypeMap {
     fn declare(
         &mut self,
-        path: Vec<&'static str>,
+        path: impl Into<AnySequence<AnyStr>>,
         call: fn(context: CommandContext) -> CrushResult<()>,
         can_block: bool,
-        signature: &'static str,
-        short_help: &'static str,
-        long_help: Option<&'static str>,
+        signature: impl Into<AnyStr>,
+        short_help: impl Into<AnyStr>,
+        long_help: Option<impl Into<AnyStr>>,
         output: OutputType,
         completion_data: impl Into<AnySequence<Parameter>>,
         dynamic_output: Option<DynamicOutputFn>,
@@ -173,23 +173,24 @@ pub trait TypeMap {
 impl TypeMap for OrderedMap<AnyStr, Command> {
     fn declare(
         &mut self,
-        path: Vec<&'static str>,
+        path: impl Into<AnySequence<AnyStr>>,
         call: fn(CommandContext) -> CrushResult<()>,
         can_block: bool,
-        signature: &'static str,
-        short_help: &'static str,
-        long_help: Option<&'static str>,
+        signature: impl Into<AnyStr>,
+        short_help: impl Into<AnyStr>,
+        long_help: Option<impl Into<AnyStr>>,
         output: OutputType,
         completion_data: impl Into<AnySequence<Parameter>>,
         dynamic_output: Option<DynamicOutputFn>,
     ) {
-        let name = AnyStr::Borrowed(path[path.len() - 1]);
+        let path = path.into();
+        let name = path[path.len() - 1].clone();
         self.insert(
             name,
             <dyn CrushCommand>::command(
                 call,
                 can_block,
-                AnySequence::Owned(path.into_iter().map(AnyStr::Borrowed).collect()),
+                path,
                 signature,
                 short_help,
                 long_help,

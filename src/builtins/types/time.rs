@@ -15,8 +15,20 @@ use ordered_map::OrderedMap;
 use signature::signature;
 use std::sync::OnceLock;
 
-fn full(name: &'static str) -> Vec<&'static str> {
-    vec!["global", "types", "time", name]
+/// Builds this command's full dotted path as a zero-allocation `AnySequence<AnyStr>`:
+/// a `static` array of `AnyStr::Borrowed` (no `ArcStr`/`Vec` allocation, ever), borrowed
+/// for `'static`. A `macro_rules!`, not a function, because each invocation needs its own
+/// `static` item sized for its own literal -- a function parameter can't do that.
+macro_rules! full {
+    ($name:expr) => {{
+        static PATH: [AnyStr; 4] = [
+            AnyStr::Borrowed("global"),
+            AnyStr::Borrowed("types"),
+            AnyStr::Borrowed("time"),
+            AnyStr::Borrowed($name),
+        ];
+        AnySequence::Borrowed(&PATH)
+    }};
 }
 
 pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
@@ -26,12 +38,12 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
 
         Add::declare_method(&mut res);
         res.declare(
-            full("__sub__"),
+            full!("__sub__"),
             __sub__,
             false,
             "time - duration | time",
             "Remove the specified duration from this time to produce an earlier time, or calculate the difference between two points in time.",
-            None,
+            None::<&str>,
             Unknown,
             AnySequence::Borrowed(&[]),
             None,
