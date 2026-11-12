@@ -100,8 +100,8 @@ impl Source {
     }
 
     /// The literal text this `Source` refers to, as an `AnyStr` -- zero-copy (just an
-    /// `Arc` clone and a `Location`) in the common case where this source's span is
-    /// exactly what's at that location in the original text; a cheap `Arc<str>` clone
+    /// `ArcStr` clone and a `Location`) in the common case where this source's span is
+    /// exactly what's at that location in the original text; a cheap `ArcStr` clone
     /// (not a fresh allocation) in the rarer case where `replacement` is set, i.e. the
     /// tracked string it came from (see `subtrackedstring`) had already diverged from
     /// the literal source text (e.g. after escape-sequence processing). Replaces the

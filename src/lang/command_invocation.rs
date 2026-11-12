@@ -117,7 +117,7 @@ impl CommandInvocation {
         // plus every argument, exactly as written) is still available: by the time
         // dispatch reaches `eval_command` below, only the already-*resolved* `Command`
         // value is left, which has no way back to the original invocation at all. A
-        // cheap `Source` clone (an `Arc<str>` refcount bump in the common case, see
+        // cheap `Source` clone (an `ArcStr` refcount bump in the common case, see
         // `Source`'s own fields), not `self.to_string()` -- rendering `self`'s `Display`
         // (command plus every argument) would allocate a fresh `String` on *every*
         // command dispatch, just for `JobHandle::set_command_info` (see `commands`, the

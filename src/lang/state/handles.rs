@@ -35,7 +35,7 @@ impl JobHandle {
 
     /// Takes the job's own `Source` (its invocation, as literally written) directly,
     /// rather than a `String` rendered from it -- `Source::clone()` is a cheap
-    /// `Arc<str>` refcount bump in the common case (see `Source`'s own fields), so this
+    /// `ArcStr` refcount bump in the common case (see `Source`'s own fields), so this
     /// costs nothing until something actually displays the name (`jobs`/
     /// `crush.threads`), unlike the old `self.to_string()` this replaced, which
     /// re-rendered the job's whole command pipeline through `Display` -- a
@@ -286,7 +286,7 @@ pub struct JobInfo {
 pub struct JobControlData {
     /// The job's definition, i.e. the invocation that started it, as source text.
     /// `Source`, not a rendered `String` -- cloning it is cheap in the common case (an
-    /// `Arc<str>` refcount bump, see `Source`'s own fields), so `set_name` can store
+    /// `ArcStr` refcount bump, see `Source`'s own fields), so `set_name` can store
     /// this on every job evaluation without the allocation that rendering a `String`
     /// from it up front would cost; the real text is only built, via `.string()`, when
     /// something actually displays it (`jobs`/`crush.threads`).
