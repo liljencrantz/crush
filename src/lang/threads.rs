@@ -109,13 +109,12 @@ fn pool() -> &'static ThreadPool {
     POOL.get_or_init(|| {
         let (task_sender, task_receiver) =
             crossbeam::channel::unbounded::<Box<dyn FnOnce() + Send>>();
-        let workers = thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(8)
-            .max(4);
-        for _ in 0..workers {
-            spawn_worker(task_receiver.clone());
-        }
+        // Just one worker upfront, not available_parallelism() of them: OS thread
+        // creation is fast enough that there's no need to pay for a batch of workers
+        // that might never all be needed (e.g. a script that only ever dispatches one
+        // thing at a time). `grow_if_no_idle_worker` already spawns more on demand, the
+        // same path that lets the pool grow past any fixed count in the first place.
+        spawn_worker(task_receiver.clone());
         ThreadPool {
             task_sender,
             task_receiver,
