@@ -61,15 +61,42 @@ impl ValueSender {
     }
 }
 
+/// `Channel` is a real, possibly-cross-thread `bounded(1)` receiver -- needed whenever
+/// the value might come from another thread. `Immediate` is a value already known at
+/// construction time (there is nothing to wait for, ever): `empty_channel()`'s whole
+/// purpose is exactly this case, and building it used to mean allocating a real
+/// channel just to hold one `Value::Empty` that most callers (anything going through
+/// `ValueReceiver::recv_or`) never even read, since they check `is_pipeline()` first
+/// and never call `recv` at all.
+#[derive(Clone)]
+enum ReceiverKind {
+    Channel(Receiver<Value>),
+    Immediate(Value),
+}
+
+impl std::fmt::Debug for ReceiverKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            // Value doesn't implement Debug, same reason crossbeam's own Receiver
+            // Debug impl (which this otherwise mirrors) doesn't print its contents.
+            ReceiverKind::Channel(_) => f.write_str("Channel { .. }"),
+            ReceiverKind::Immediate(_) => f.write_str("Immediate { .. }"),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ValueReceiver {
-    receiver: Receiver<Value>,
+    receiver: ReceiverKind,
     is_pipeline: bool,
 }
 
 impl ValueReceiver {
     pub fn recv(&self) -> CrushResult<Value> {
-        Ok(self.receiver.recv()?)
+        match &self.receiver {
+            ReceiverKind::Channel(r) => Ok(r.recv()?),
+            ReceiverKind::Immediate(v) => Ok(v.clone()),
+        }
     }
 
     /// Like `recv`, but also races against `control` for a `Pause` message -- used by
@@ -87,9 +114,15 @@ impl ValueReceiver {
         &self,
         control: &Receiver<StreamControlMessage>,
     ) -> CrushResult<Option<Value>> {
+        let receiver = match &self.receiver {
+            ReceiverKind::Channel(r) => r,
+            // Nothing to race: the value has been known since construction, so there
+            // was never anything for a `Pause` arriving on `control` to interrupt.
+            ReceiverKind::Immediate(v) => return Ok(Some(v.clone())),
+        };
         loop {
             select! {
-                recv(self.receiver) -> v => return Ok(Some(v?)),
+                recv(receiver) -> v => return Ok(Some(v?)),
                 recv(control) -> msg => match msg? {
                     StreamControlMessage::Pause => return Ok(None),
                     StreamControlMessage::Resume
@@ -101,7 +134,10 @@ impl ValueReceiver {
     }
 
     pub fn recv_timeout(&self, timeout: std::time::Duration) -> CrushResult<Value> {
-        Ok(self.receiver.recv_timeout(timeout)?)
+        match &self.receiver {
+            ReceiverKind::Channel(r) => Ok(r.recv_timeout(timeout)?),
+            ReceiverKind::Immediate(v) => Ok(v.clone()),
+        }
     }
 
     pub fn is_pipeline(&self) -> bool {
@@ -140,10 +176,10 @@ pub fn black_hole() -> ValueSender {
 A receiver that when read will return a single instance of Value::Empty
  */
 pub fn empty_channel() -> ValueReceiver {
-    let (o, mut i) = pipe();
-    let _ = o.send(Value::Empty);
-    i.is_pipeline = false;
-    i
+    ValueReceiver {
+        receiver: ReceiverKind::Immediate(Value::Empty),
+        is_pipeline: false,
+    }
 }
 
 #[derive(Clone)]
@@ -415,7 +451,7 @@ pub fn pipe() -> (ValueSender, ValueReceiver) {
             sender_type: Pipeline(send),
         },
         ValueReceiver {
-            receiver: recv,
+            receiver: ReceiverKind::Channel(recv),
             is_pipeline: true,
         },
     )
@@ -428,7 +464,7 @@ pub fn last_element() -> (ValueSender, ValueReceiver) {
             sender_type: LastElement(send),
         },
         ValueReceiver {
-            receiver: recv,
+            receiver: ReceiverKind::Channel(recv),
             is_pipeline: false,
         },
     )
@@ -517,7 +553,7 @@ pub fn printer_pipe() -> (ValueSender, ValueReceiver) {
             sender_type: Printer(send),
         },
         ValueReceiver {
-            receiver: recv,
+            receiver: ReceiverKind::Channel(recv),
             is_pipeline: false,
         },
     )

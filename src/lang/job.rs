@@ -84,7 +84,7 @@ impl Job {
             // `JobData::backgrounded`).
             context.global_state.set_backgrounded(context.handle.id(), true);
         }
-        let mut handles: Vec<ThreadHandle> = Vec::new();
+        let mut handles: Vec<ThreadHandle> = Vec::with_capacity(self.commands.len());
         let mut input = context.input.clone();
         let last_command_idx = self.commands.len() - 1;
         for call_def in self.commands[..last_command_idx].iter() {
@@ -137,8 +137,10 @@ impl Job {
         } else {
             last_element()
         };
+        let mut last_stage_spawned = false;
         let res: CrushResult<()> = match last_call_def.eval(context.with_io_foreground(input, last_output)) {
             Ok(handle) => {
+                last_stage_spawned = handle.is_some();
                 handles.extend(handle);
                 Ok(())
             }
@@ -151,12 +153,21 @@ impl Job {
         // would leave the calling thread -- for a plain top-level statement, the
         // interactive session's own main thread -- blocked forever, unable to ever
         // return to the prompt so the user could type `fg`/`bg` in the first place.
-        let (control_sender, control_receiver) = unbounded();
-        context
-            .handle
-            .next_command_handle()
-            .register(Arc::from(ChannelBasedController::new(control_sender)));
-        match last_input.recv_or_pause(&control_receiver) {
+        // Only actually needed when the last stage really did spawn a thread above --
+        // nothing async is happening otherwise, so there's nothing a `Pause` message
+        // could even interrupt, and a plain `recv` is exactly as capable without an
+        // `unbounded()` channel or a controller registration.
+        let recv_result = if last_stage_spawned {
+            let (control_sender, control_receiver) = unbounded();
+            context
+                .handle
+                .next_command_handle()
+                .register(Arc::from(ChannelBasedController::new(control_sender)));
+            last_input.recv_or_pause(&control_receiver)
+        } else {
+            last_input.recv().map(Some)
+        };
+        match recv_result {
             Ok(Some(v)) => {
                 context.output.send(v)?;
             }
