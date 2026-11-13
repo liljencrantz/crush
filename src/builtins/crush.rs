@@ -29,6 +29,7 @@ mod env {
     __getitem__,
     output = Known(ValueType::String),
     short = "Gets the variable with the given name.",
+    can_block = false,
     )]
     pub(crate) struct GetItem {
         #[description("the name of the environment variable to get.")]
@@ -45,6 +46,7 @@ mod env {
     __setitem__,
     output = Known(ValueType::Empty),
     short = "Sets the variable with the given name.",
+    can_block = false,
     )]
     pub(crate) struct SetItem {
         #[description("the name of the environment variable to set.")]
@@ -65,6 +67,7 @@ mod env {
     output = Known(ValueType::Empty),
     short = "Removes the environment variables with the given names.",
     example = "$crush.env.unset \"FOO\" \"BAR\"",
+    can_block = false,
     )]
     pub(crate) struct Unset {
         #[description("the names of the environment variables to remove.")]
