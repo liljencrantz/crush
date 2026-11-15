@@ -66,7 +66,11 @@ fn do_format(format: &str, param: Vec<Argument>) -> CrushResult<String> {
                     Normal
                 }
                 '0'..='9' => Index(ch.to_digit(10).unwrap() as usize),
-                'a'..='z' | 'A'..='Z' => Name(ch.to_string()),
+                'a'..='z' | 'A'..='Z' => {
+                    let mut res = String::with_capacity(10);
+                    res.push(ch);
+                    Name(res)
+                },
                 _ => return command_error("Invalid format string."),
             },
 
@@ -79,12 +83,15 @@ fn do_format(format: &str, param: Vec<Argument>) -> CrushResult<String> {
                 _ => return command_error("Invalid format string"),
             },
 
-            Name(name) => match ch {
+            Name(mut name) => match ch {
                 '}' => {
                     format_argument(&mut res, argument_by_name(name.as_str(), &param))?;
                     Normal
                 }
-                _ => Name(name + ch.to_string().as_str()),
+                _ => {
+                    name.push(ch);
+                    Name(name)
+                },
             },
         }
     }
