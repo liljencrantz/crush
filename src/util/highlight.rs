@@ -1,3 +1,4 @@
+use crate::lang::any_sequence::AnySequence;
 use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{ArgumentDefinition, ArgumentValue, SwitchStyle, ValidationArgument};
 use crate::lang::ast::expand_user;
@@ -26,11 +27,12 @@ enum CommandContext {
 }
 
 pub fn highlight_colors(scope: &Scope) -> HashMap<String, String> {
-    if let Ok(Value::Dict(highlight)) = scope.get_absolute_path(vec![
-        "global".to_string(),
-        "crush".to_string(),
-        "highlight".to_string(),
-    ]) {
+    static PATH: [AnyStr; 3] = [
+        AnyStr::Borrowed("global"),
+        AnyStr::Borrowed("crush"),
+        AnyStr::Borrowed("highlight"),
+    ];
+    if let Ok(Value::Dict(highlight)) = scope.get_absolute_path(AnySequence::Borrowed(&PATH)) {
         highlight
             .elements()
             .into_iter()

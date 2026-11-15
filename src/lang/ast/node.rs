@@ -3,6 +3,8 @@ use super::node::TextLiteralStyle::{Quoted, Unquoted};
 use super::parameter_node::ParameterNode;
 use super::tracked_string::TrackedString;
 use super::{CommandNode, JobListNode, JobNode, NodeContext, expand_user, propose_name};
+use crate::lang::any_sequence::AnySequence;
+use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{ArgumentDefinition, SwitchStyle};
 use crate::lang::command::{Command, ParameterDefinition};
 use crate::lang::command_invocation::CommandInvocation;
@@ -414,7 +416,14 @@ impl Node {
         match op.deref() {
             "=" => match target.as_ref() {
                 Node::Identifier(t) => Node::function_invocation(
-                    ctx.env.global_static_cmd(vec!["global", "var", "set"])?,
+                    ctx.env.global_static_cmd({
+                        static PATH: [AnyStr; 3] = [
+                            AnyStr::Borrowed("global"),
+                            AnyStr::Borrowed("var"),
+                            AnyStr::Borrowed("set"),
+                        ];
+                        AnySequence::Borrowed(&PATH)
+                    })?,
                     t.location,
                     vec![ArgumentDefinition::named(
                         &ctx.source.subtrackedstring(t),
@@ -450,7 +459,18 @@ impl Node {
                 ),
 
                 Node::Destructure(targets, location) => Node::compile_destructuring_assignment(
-                    targets, "set_destructure", value, ctx, *location,
+                    targets,
+                    {
+                        static PATH: [AnyStr; 3] = [
+                            AnyStr::Borrowed("global"),
+                            AnyStr::Borrowed("var"),
+                            AnyStr::Borrowed("set_destructure"),
+                        ];
+                        AnySequence::Borrowed(&PATH)
+                    },
+                    value,
+                    ctx,
+                    *location,
                 ),
 
                 n => compile_error(
@@ -463,7 +483,14 @@ impl Node {
             },
             ":=" => match target.as_ref() {
                 Node::Identifier(t) => Node::function_invocation(
-                    ctx.env.global_static_cmd(vec!["global", "var", "let"])?,
+                    ctx.env.global_static_cmd({
+                        static PATH: [AnyStr; 3] = [
+                            AnyStr::Borrowed("global"),
+                            AnyStr::Borrowed("var"),
+                            AnyStr::Borrowed("let"),
+                        ];
+                        AnySequence::Borrowed(&PATH)
+                    })?,
                     t.location,
                     vec![ArgumentDefinition::named(
                         &ctx.source.subtrackedstring(t),
@@ -473,7 +500,18 @@ impl Node {
                 ),
 
                 Node::Destructure(targets, location) => Node::compile_destructuring_assignment(
-                    targets, "let_destructure", value, ctx, *location,
+                    targets,
+                    {
+                        static PATH: [AnyStr; 3] = [
+                            AnyStr::Borrowed("global"),
+                            AnyStr::Borrowed("var"),
+                            AnyStr::Borrowed("let_destructure"),
+                        ];
+                        AnySequence::Borrowed(&PATH)
+                    },
+                    value,
+                    ctx,
+                    *location,
                 ),
 
                 n => compile_error(
@@ -496,10 +534,12 @@ impl Node {
     /// string argument, and the compiled right-hand side becomes the `value` named
     /// argument. The builtin itself is what actually splits `value` (a list, struct, or
     /// dict) into one value per name at runtime -- the number of elements can't be
-    /// known until then.
+    /// known until then. `path` is the full, already-built `$global.var.*` path to that
+    /// builtin -- each call site builds its own zero-allocation `static` array (see
+    /// those call sites), since which one is needed is fully known there, not here.
     fn compile_destructuring_assignment(
         targets: &Vec<Node>,
-        builtin: &str,
+        path: AnySequence<AnyStr>,
         value: &Node,
         ctx: &NodeContext,
         location: Location,
@@ -536,7 +576,7 @@ impl Node {
         ));
 
         Node::function_invocation(
-            ctx.env.global_static_cmd(vec!["global", "var", builtin])?,
+            ctx.env.global_static_cmd(path)?,
             location,
             arguments,
             ctx,

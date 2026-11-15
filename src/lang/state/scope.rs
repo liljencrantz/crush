@@ -1,5 +1,6 @@
 use crate::data::r#struct::Struct;
 use crate::data::table::{ColumnType, Row};
+use crate::lang::any_sequence::AnySequence;
 use crate::lang::any_str::AnyStr;
 use crate::lang::ast::source::Source;
 use crate::lang::command::Command;
@@ -743,18 +744,19 @@ impl Scope {
     Returns the "root" object, which is the object that classes inherit from.
      */
     pub fn root_object(&self) -> Struct {
-        match self.get_absolute_path(vec![
-            "global".to_string(),
-            "types".to_string(),
-            "root".to_string(),
-        ]) {
+        static PATH: [AnyStr; 3] = [
+            AnyStr::Borrowed("global"),
+            AnyStr::Borrowed("types"),
+            AnyStr::Borrowed("root"),
+        ];
+        match self.get_absolute_path(AnySequence::Borrowed(&PATH)) {
             Ok(Value::Struct(s)) => s,
             _ => panic!("Root missing!"),
         }
     }
 
-    pub fn global_static_cmd(&self, full_path: Vec<&str>) -> CrushResult<Command> {
-        match self.get_absolute_path(full_path.iter().map(|p| p.to_string()).collect()) {
+    pub fn global_static_cmd(&self, full_path: impl Into<AnySequence<AnyStr>>) -> CrushResult<Command> {
+        match self.get_absolute_path(full_path) {
             Ok(Value::Command(cmd)) => Ok(cmd),
             Err(e) => Err(e),
             _ => error("Expected a command"),
@@ -764,7 +766,8 @@ impl Scope {
     /**
     Resolve the given path from the root of the namespace
      */
-    pub fn get_absolute_path(&self, absolute_path: Vec<String>) -> CrushResult<Value> {
+    pub fn get_absolute_path(&self, absolute_path: impl Into<AnySequence<AnyStr>>) -> CrushResult<Value> {
+        let absolute_path = absolute_path.into();
         let data = self.lock()?;
         match data.calling_scope.clone() {
             Some(parent) => {
@@ -778,7 +781,7 @@ impl Scope {
         }
     }
 
-    fn get_recursive(&self, path: &[String]) -> CrushResult<Value> {
+    fn get_recursive(&self, path: &[AnyStr]) -> CrushResult<Value> {
         if path.is_empty() {
             error("Invalid path")
         } else {
@@ -787,7 +790,7 @@ impl Scope {
                 error("Anonymous scope!")
             } else {
                 let name = data.name.clone().unwrap();
-                if name.as_ref() != path[0].as_str() {
+                if name != path[0] {
                     error(format!(
                         "Invalid scope during lookup, expected scope named {}, found one named {}",
                         path[0], name).as_str())

@@ -12,6 +12,8 @@ Everything is loaded one level at a time, the first time it is used, which is wh
 completion work without walking the whole bus up front: listing the services on a bus takes two
 calls, `ListNames` and `ListActivatableNames`, and each object level is a single `Introspect` call.
  */
+use crate::lang::any_sequence::AnySequence;
+use crate::lang::any_str::AnyStr;
 use crate::lang::command::OutputType::{Known, Unknown};
 use crate::lang::command::{CrushCommand, Parameter};
 use crate::lang::data::binary::FileReader;
@@ -276,6 +278,26 @@ impl Bus {
         match self {
             Bus::System => "system",
             Bus::Session => "session",
+        }
+    }
+
+    /// This bus's own `$global.dbus.*` namespace path, as a zero-allocation
+    /// `AnySequence<AnyStr>` -- a `static` array per variant, since the full path is
+    /// fully known for each one.
+    fn path(&self) -> AnySequence<AnyStr> {
+        static SYSTEM_PATH: [AnyStr; 3] = [
+            AnyStr::Borrowed("global"),
+            AnyStr::Borrowed("dbus"),
+            AnyStr::Borrowed("system"),
+        ];
+        static SESSION_PATH: [AnyStr; 3] = [
+            AnyStr::Borrowed("global"),
+            AnyStr::Borrowed("dbus"),
+            AnyStr::Borrowed("session"),
+        ];
+        match self {
+            Bus::System => AnySequence::Borrowed(&SYSTEM_PATH),
+            Bus::Session => AnySequence::Borrowed(&SESSION_PATH),
         }
     }
 
@@ -1541,11 +1563,7 @@ struct Refresh {}
 fn refresh(mut context: CommandContext) -> CrushResult<()> {
     Refresh::parse(context.remove_arguments(), &context.global_state.printer())?;
     for bus in [Bus::System, Bus::Session] {
-        if let Value::Scope(scope) = context.scope.get_absolute_path(vec![
-            "global".to_string(),
-            "dbus".to_string(),
-            bus.name().to_string(),
-        ])? {
+        if let Value::Scope(scope) = context.scope.get_absolute_path(bus.path())? {
             scope.reload()?;
         }
     }

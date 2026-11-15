@@ -302,11 +302,10 @@ impl dyn CrushCommand {
     ) -> CrushResult<Command> {
         match elements[id].element.as_ref().unwrap() {
             element::Element::Command(strings_idx) => {
-                let strings = Vec::deserialize(*strings_idx as usize, elements, state)?;
+                let strings: Vec<String> = Vec::deserialize(*strings_idx as usize, elements, state)?;
+                let path: Vec<AnyStr> = strings.into_iter().map(AnyStr::from).collect();
 
-                let val = state
-                    .env
-                    .get_absolute_path(strings.iter().map(|e| e.clone()).collect())?;
+                let val = state.env.get_absolute_path(path)?;
                 match val {
                     Value::Command(c) => Ok(c),
                     _ => error("Expected a command"),

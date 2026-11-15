@@ -1,5 +1,7 @@
 use crate::data::r#struct::Struct;
 use std::sync::Arc;
+use crate::lang::any_sequence::AnySequence;
+use crate::lang::any_str::AnyStr;
 use crate::lang::ast::source::Source;
 use crate::lang::command::Command;
 /// A single command from a larger Job.
@@ -584,9 +586,14 @@ fn external_command(
     let call = CommandInvocation::new(
         ValueDefinition::Value(
             Value::Command(
-                context
-                    .scope
-                    .global_static_cmd(vec!["global", "control", "cmd"])?,
+                context.scope.global_static_cmd({
+                    static PATH: [AnyStr; 3] = [
+                        AnyStr::Borrowed("global"),
+                        AnyStr::Borrowed("control"),
+                        AnyStr::Borrowed("cmd"),
+                    ];
+                    AnySequence::Borrowed(&PATH)
+                })?,
             ),
             source.clone(),
         ),
@@ -610,9 +617,14 @@ fn change_directory(
     let call = CommandInvocation::new(
         ValueDefinition::Value(
             Value::Command(
-                context
-                    .scope
-                    .global_static_cmd(vec!["global", "fs", "cd"])?,
+                context.scope.global_static_cmd({
+                    static PATH: [AnyStr; 3] = [
+                        AnyStr::Borrowed("global"),
+                        AnyStr::Borrowed("fs"),
+                        AnyStr::Borrowed("cd"),
+                    ];
+                    AnySequence::Borrowed(&PATH)
+                })?,
             ),
             source.clone(),
         ),

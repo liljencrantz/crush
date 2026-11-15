@@ -503,7 +503,7 @@ impl Value {
         res
     }
 
-    pub fn get_recursive(&self, path: &[String]) -> CrushResult<Value> {
+    pub fn get_recursive(&self, path: &[AnyStr]) -> CrushResult<Value> {
         match path.len() {
             0 => error("Invalid path"),
             1 => Ok(self.clone()),

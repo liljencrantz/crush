@@ -96,8 +96,9 @@ impl Serializable<Scope> for Scope {
                     Ok(res)
                 }
                 element::Element::InternalScope(s) => {
-                    let strings = Vec::deserialize(*s as usize, elements, state)?;
-                    match state.env.get_absolute_path(strings) {
+                    let strings: Vec<String> = Vec::deserialize(*s as usize, elements, state)?;
+                    let path: Vec<AnyStr> = strings.into_iter().map(AnyStr::from).collect();
+                    match state.env.get_absolute_path(path) {
                         Ok(Value::Scope(s)) => Ok(s),
                         Ok(_) => error("Value is not a scope"),
                         Err(_) => error("Invalid path for scope lookup"),
