@@ -290,8 +290,15 @@ impl From<&String> for Value {
 }
 
 impl From<&TrackedString> for Value {
+    // `AnyStr::to_arc_str()`, not `ArcStr::from(s.string.as_str())`: the latter always
+    // allocates a fresh `ArcStr` regardless of what `s.string` already is, where
+    // `to_arc_str()` is a free refcount bump for the common `AnyStr::Owned` case (and
+    // costs exactly the same as today for every other variant, so this is never worse).
+    // Hit on every `.member`/`[index]` compile via `Node::GetAttr`'s attribute name --
+    // a very hot path, see `tests/getattr_substitution_parent.crush`'s own history this
+    // session for just how hot `.member` access can get.
     fn from(s: &TrackedString) -> Value {
-        Value::String(ArcStr::from(s.string.as_str()))
+        Value::String(s.string.to_arc_str())
     }
 }
 
