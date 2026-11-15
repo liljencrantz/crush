@@ -434,16 +434,25 @@ $sections := $($top_level | fold {"{}{}".format $acc $(render_ns $value 0)} init
 # there's nothing to link to, happens here.
 #
 # $re.replace_all only does literal/backreference substitution, not
-# per-match conditional logic, so this needs three passes:
+# per-match conditional logic -- it can't tell a data-ref that names a
+# documented path from one that doesn't, so this needs three passes:
 #   1. for every path actually documented on this page, mark the data-ref
-#      that names it with the anchor it should link to. (These are real
-#      regexes, not literal strings, but every character a path can
-#      contain is a non-metacharacter, so no escaping is needed.)
+#      that names it with the anchor it should link to.
 #   2. two fixed regexes turn a marked element into a real <a>.
 #   3. anything left over -- a data-ref that named something that isn't
 #      actually a documented path, e.g. a value type mentioned in an
 #      example, or prose backtick text that was never a command to begin
 #      with -- has the now-meaningless attribute stripped.
+#
+# Step 1 used to be one regex compile plus one full-document replace_all
+# scan *per documented path* (one for every entry below, individually) --
+# hundreds of full passes over the entire rendered page just to place a few
+# hundred links. `replace_all_with` (added for exactly this) turns that into
+# a single regex matching any "data-ref" attribute, with the per-match
+# "is this actually documented, and if so what's its slug" decision made by
+# one dict lookup instead of one regex per path: one full-document pass
+# total, however many paths there are to resolve.
+$ref_links := $($(dict $string $string).new)
 for entry=$ns_prose {
     if ($entry.key != "global") {
         # A data-ref never carries the "global." prefix, and -- unlike
@@ -451,32 +460,21 @@ for entry=$ns_prose {
         # (nobody writes $global.dns.query in an example or a `backtick`
         # reference): match against the same stripped form $slugify itself
         # derives its anchor from, not the raw dict key.
-        $dp := $(strip_global $entry.key)
-        $slug := $(slugify $entry.key)
-        $ref_re := $($re.new $("data-ref=\"{}\"".format $dp))
-        $sections = $($ref_re.replace_all $sections $("data-ref=\"{}\" data-link=\"{}\"".format $dp $slug))
+        $ref_links[$(strip_global $entry.key)] = $(slugify $entry.key)
     }
 }
 for entry=$cmd_doc {
-    $dp := $(strip_global $entry.key)
-    $slug := $(slugify $entry.key)
-    $ref_re := $($re.new $("data-ref=\"{}\"".format $dp))
-    $sections = $($ref_re.replace_all $sections $("data-ref=\"{}\" data-link=\"{}\"".format $dp $slug))
+    $ref_links[$(strip_global $entry.key)] = $(slugify $entry.key)
 }
 for entry=$type_doc {
-    $dp := $(strip_global $entry.key)
-    $slug := $(slugify $entry.key)
-    $ref_re := $($re.new $("data-ref=\"{}\"".format $dp))
-    $sections = $($ref_re.replace_all $sections $("data-ref=\"{}\" data-link=\"{}\"".format $dp $slug))
+    $ref_links[$(strip_global $entry.key)] = $(slugify $entry.key)
 }
 # Same idea, for the bare aliases collected during the crawl (e.g. "help"
 # on its own, not just "$control.help") -- a bare data-ref never collides
 # with a qualified one, since the qualified pattern always has more text
 # between the quotes.
 for entry=$bare_aliases {
-    $slug := $(slugify $entry.value)
-    $ref_re := $($re.new $("data-ref=\"{}\"".format $entry.key))
-    $sections = $($ref_re.replace_all $sections $("data-ref=\"{}\" data-link=\"{}\"".format $entry.key $slug))
+    $ref_links[$entry.key] = $(slugify $entry.value)
 }
 # A bare-reachable namespace also makes everything under it reachable via
 # a partial path -- $json.to works without the "io:" prefix precisely
@@ -490,20 +488,26 @@ for alias=$bare_aliases {
     for entry=$cmd_doc {
         if ($entry.key.starts_with($prefix)) {
             $compound := $("{}.{}".format $alias.key $($entry.key.substr from=$prefix_len))
-            $slug := $(slugify $entry.key)
-            $ref_re := $($re.new $("data-ref=\"{}\"".format $compound))
-            $sections = $($ref_re.replace_all $sections $("data-ref=\"{}\" data-link=\"{}\"".format $compound $slug))
+            $ref_links[$compound] = $(slugify $entry.key)
         }
     }
     for entry=$ns_prose {
         if (($entry.key != "global") and ($entry.key.starts_with($prefix))) {
             $compound := $("{}.{}".format $alias.key $($entry.key.substr from=$prefix_len))
-            $slug := $(slugify $entry.key)
-            $ref_re := $($re.new $("data-ref=\"{}\"".format $compound))
-            $sections = $($ref_re.replace_all $sections $("data-ref=\"{}\" data-link=\"{}\"".format $compound $slug))
+            $ref_links[$compound] = $(slugify $entry.key)
         }
     }
 }
+
+$data_ref_re := $($re.new "data-ref=\"([^\"]*)\"")
+$sections = $($data_ref_re.replace_all_with $sections {
+    |$whole $path|
+    if ($ref_links.contains($path)) {
+        $("data-ref=\"{}\" data-link=\"{}\"".format $path $($ref_links[$path]))
+    } else {
+        $whole
+    }
+})
 
 $code_link_re := $($re.new "<code data-ref=\"[^\"]*\" data-link=\"([^\"]*)\">([^<]*)</code>")
 $sections = $($code_link_re.replace_all $sections "<a href=\"#$1\"><code>$2</code></a>")

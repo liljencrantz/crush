@@ -1950,6 +1950,12 @@ footer {
     "kind": "command"
   },
   {
+    "path": "$types.re.replace_all_with",
+    "anchor": "types-re-replace_all_with",
+    "short": "Replace all matches of the regex in text, computing each match's replacement with a closure.",
+    "kind": "command"
+  },
+  {
     "path": "$types.scope",
     "anchor": "types-scope",
     "short": "A scope in the Crush namespace.",
@@ -2519,7 +2525,7 @@ document.addEventListener('DOMContentLoaded', function () {
 <input id="search-input" type="text" placeholder="Search commands and namespaces... (press /)" autocomplete="off">
 <ul id="search-results"></ul>
 </div>
-<div class="count">292 commands &middot; 44 namespaces</div>
+<div class="count">293 commands &middot; 44 namespaces</div>
 </header>
 <div class="layout">
 <nav class="sidebar"><ul><li><a href="#comp"><code>$comp</code></a></li><li><a href="#cond"><code>$cond</code></a></li><li><a href="#constants"><code>$constants</code></a></li><li><a href="#control"><code>$control</code></a></li><li><a href="#crush"><code>$crush</code></a></li><li><a href="#dns"><code>$dns</code></a></li><li><a href="#fs"><code>$fs</code></a></li><li><a href="#groups"><code>$groups</code></a></li><li><a href="#grpc"><code>$grpc</code></a></li><li><a href="#host"><code>$host</code></a></li><li><a href="#io"><code>$io</code></a></li><li><a href="#math"><code>$math</code></a></li><li><a href="#pty"><code>$pty</code></a></li><li><a href="#random"><code>$random</code></a></li><li><a href="#remote"><code>$remote</code></a></li><li><a href="#sockets"><code>$sockets</code></a></li><li><a href="#stream"><code>$stream</code></a></li><li><a href="#term"><code>$term</code></a></li><li><a href="#types"><code>$types</code></a></li><li><a href="#users"><code>$users</code></a></li><li><a href="#var"><code>$var</code></a></li></ul></nav>
@@ -7079,7 +7085,7 @@ literal syntax, e.g. <code>files ^(^...$)</code>.</p>
 <p>Regular expressions are immutable. The most similar type is <a href="#types-glob"><code>glob</code></a>, which supports only
 simple wildcard patterns but with much simpler syntax.</p>
 </div>
-<nav class="ns-index"><ul><li class="idx-cmd"><a href="#types-re-__is__"><code>$types.re.__is__</code></a></li><li class="idx-cmd"><a href="#types-re-__is_not__"><code>$types.re.__is_not__</code></a></li><li class="idx-cmd"><a href="#types-re-filter"><code>$types.re.filter</code></a></li><li class="idx-cmd"><a href="#types-re-new"><code>$types.re.new</code></a></li><li class="idx-cmd"><a href="#types-re-replace"><code>$types.re.replace</code></a></li><li class="idx-cmd"><a href="#types-re-replace_all"><code>$types.re.replace_all</code></a></li></ul></nav>
+<nav class="ns-index"><ul><li class="idx-cmd"><a href="#types-re-__is__"><code>$types.re.__is__</code></a></li><li class="idx-cmd"><a href="#types-re-__is_not__"><code>$types.re.__is_not__</code></a></li><li class="idx-cmd"><a href="#types-re-filter"><code>$types.re.filter</code></a></li><li class="idx-cmd"><a href="#types-re-new"><code>$types.re.new</code></a></li><li class="idx-cmd"><a href="#types-re-replace"><code>$types.re.replace</code></a></li><li class="idx-cmd"><a href="#types-re-replace_all"><code>$types.re.replace_all</code></a></li><li class="idx-cmd"><a href="#types-re-replace_all_with"><code>$types.re.replace_all_with</code></a></li></ul></nav>
 <article class="cmd" id="types-re-__is__">
 <h4 class="cmd-title"><code>$types.re.__is__</code></h4>
 <div class="cmd-doc"><pre><code><span class="tok-command">$types.r</span><span class="tok-comment">#type.__is__ needle=any</span></code></pre>
@@ -7188,6 +7194,35 @@ group number or name.</p>
 <span class="tok-regex_literal">^([0-9]+)</span><span class="tok-operator">.</span><span class="tok-string_literal">replace_all</span> <span class="tok-string_literal">&quot;a123b456c789&quot;</span> <span class="tok-string_literal">&quot;X&quot;</span>
 <span class="tok-comment"># Swap key and value in every space-separated pair</span>
 <span class="tok-regex_literal">^(([a-z]+)=([0-9]+))</span><span class="tok-operator">.</span><span class="tok-string_literal">replace_all</span> <span class="tok-string_literal">&quot;a=1 b=2 c=3&quot;</span> <span class="tok-string_literal">&quot;$2=$1&quot;</span></code></pre>
+<h2>Output signature</h2>
+<pre><code><a href="#types-string"><span class="tok-command">string</span></a></code></pre>
+</div>
+</article>
+<article class="cmd" id="types-re-replace_all_with">
+<h4 class="cmd-title"><code>$types.re.replace_all_with</code></h4>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.re.replace_all_with</span> <span class="tok-string_literal">text</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span> <span class="tok-string_literal">body</span><span class="tok-operator">=</span><span class="tok-string_literal">command</span></code></pre>
+<p>Replace all matches of the regex in text, computing each match&#39;s replacement with a closure.</p>
+<p><code>body</code> is called once per match, with the whole match and each of its capture
+groups (in order) as positional arguments; a capture group that didn&#39;t participate in
+a particular match (an optional group matched via a different alternative) is passed
+as <a href="#types-empty"><code>empty</code></a>. Its return value -- which must be a string -- becomes that match&#39;s
+replacement; returning the first argument (the whole match) unchanged leaves that
+particular match untouched.
+Unlike <code>replace_all</code>, whose replacement is a single fixed template (literal
+text plus backreferences) applied identically to every match, <code>body</code> can decide
+per match -- e.g. replacing only matches found in a lookup table and leaving every
+other match exactly as it was, which <code>replace_all</code> has no way to express.</p>
+<h2>Input signature</h2>
+<p>This command accepts the following arguments:</p>
+<ul>
+<li><p><code>text</code> (string) the text to perform replacement on.</p>
+</li>
+<li><p><code>body</code> (command) called once per match with the whole match and its capture groups as positional arguments; its return value is that match&#39;s replacement.</p>
+</li>
+</ul>
+<h1>Examples</h1>
+<pre><code><span class="tok-comment"># Upper-case every run of letters</span>
+<span class="tok-regex_literal">^([a-z]+)</span><span class="tok-operator">.</span><span class="tok-string_literal">replace_all_with</span> <span class="tok-string_literal">&quot;ab12cd34&quot;</span> <span class="tok-operator">{</span><span class="tok-operator">|</span><span class="tok-identifier">$whole</span><span class="tok-operator">|</span> <span class="tok-command">$whole.upper</span><span class="tok-operator">}</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-string"><span class="tok-command">string</span></a></code></pre>
 </div>

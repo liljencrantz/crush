@@ -1,0 +1,54 @@
+# `re.replace_all`/`re.replace` only support a single static replacement template
+# (literal text plus backreferences) applied identically to every match -- there's no
+# way to decide, per match, whether or how to replace it. `replace_all_with` fills that
+# gap: `body` is called once per match with the whole match and its capture groups as
+# positional arguments, and its return value becomes that match's replacement.
+# Returning the whole-match argument unchanged leaves that particular match untouched,
+# which is what lets a caller implement "replace only if this match is in some lookup
+# table, otherwise leave it alone" -- something no fixed template could ever express.
+
+# Every match gets transformed the same way: upper-casing. Equivalent to what
+# replace_all could already do, just exercised through the closure path.
+assert ($(^([a-z]+).replace_all_with "ab12cd34" {|$whole| $whole.upper}) == "AB12CD34") \
+    "a closure applied uniformly to every match should behave like a simple transform"
+
+# The exact shape this was built for: conditional replacement via a lookup table, where
+# some matches get replaced and others are left completely untouched -- impossible with
+# a single static template.
+$known := $($(dict $string $string).new)
+$known["foo"] = "1"
+$known["bar"] = "2"
+$result := $(^(([a-z]+)).replace_all_with "foo-baz-bar-qux" {
+    |$whole $group1|
+    if ($known.contains($group1)) {
+        $("{}#{}".format $group1 $($known[$group1]))
+    } else {
+        $whole
+    }
+})
+assert ($result == "foo#1-baz-bar#2-qux") \
+    "matches found in the lookup table should be replaced; matches not found should be left exactly as they matched"
+
+# Capture groups that didn't participate in a particular match (an optional group matched
+# via a different alternative) must come through as something the closure can check for,
+# not a crash.
+$result2 := $(^((foo)|(bar)).replace_all_with "foo bar" {
+    |$whole $g1 $g2|
+    if ($(typeof $g1) != $empty) {
+        "FOO"
+    } else {
+        "BAR"
+    }
+})
+assert ($result2 == "FOO BAR") "an unmatched optional capture group must be an Empty value, not an error"
+
+# A body that errors must propagate that error out of replace_all_with, not be silently
+# swallowed or panic.
+$threw := $false
+try {
+    $(^([a-z]+).replace_all_with "abc" {|$whole| throw "Test" "deliberate"})
+} catch {
+    |$e|
+    $threw = $true
+}
+assert $threw "an error raised inside the body closure must propagate out of replace_all_with"

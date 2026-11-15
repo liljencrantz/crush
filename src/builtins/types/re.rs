@@ -1,9 +1,11 @@
 use crate::lang::any_str::AnyStr;
+use crate::lang::argument::Argument;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
 use crate::lang::command::OutputType::Passthrough;
 use crate::lang::data::table::find_string_columns;
 use crate::lang::errors::{CrushResult, command_error};
+use crate::lang::pipe::pipe;
 use crate::lang::signature::text::Text;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::this::This;
@@ -20,6 +22,7 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
         let mut res: OrderedMap<AnyStr, Command> = OrderedMap::new();
         ReplaceSignature::declare_method(&mut res);
         ReplaceAllSignature::declare_method(&mut res);
+        ReplaceAllWithSignature::declare_method(&mut res);
         Filter::declare_method(&mut res);
         New::declare_method(&mut res);
         Is::declare_method(&mut res);
@@ -148,6 +151,92 @@ fn replace_all(mut context: CommandContext) -> CrushResult<()> {
         re.replace_all(&args.text, args.replacement.as_str())
             .as_ref(),
     ))
+}
+
+#[signature(
+    types.re.replace_all_with,
+    can_block = true,
+    output = Known(ValueType::String),
+    short = "Replace all matches of the regex in text, computing each match's replacement with a closure.",
+    long = "`body` is called once per match, with the whole match and each of its capture \
+    groups (in order) as positional arguments; a capture group that didn't participate in \
+    a particular match (an optional group matched via a different alternative) is passed \
+    as `empty`. Its return value -- which must be a string -- becomes that match's \
+    replacement; returning the first argument (the whole match) unchanged leaves that \
+    particular match untouched.",
+    long = "Unlike `replace_all`, whose replacement is a single fixed template (literal \
+    text plus backreferences) applied identically to every match, `body` can decide \
+    per match -- e.g. replacing only matches found in a lookup table and leaving every \
+    other match exactly as it was, which `replace_all` has no way to express.",
+    example = "# Upper-case every run of letters",
+    example = "^([a-z]+).replace_all_with \"ab12cd34\" {|$whole| $whole.upper}",
+)]
+struct ReplaceAllWithSignature {
+    #[description("the text to perform replacement on.")]
+    text: String,
+    #[description(
+        "called once per match with the whole match and its capture groups as positional arguments; its return value is that match's replacement."
+    )]
+    body: Command,
+}
+
+fn invoke_replace_all_with_body(
+    body: &Command,
+    source: &crate::lang::ast::source::Source,
+    caps: &regex::Captures,
+    base_context: &CommandContext,
+) -> CrushResult<String> {
+    let arguments: Vec<Argument> = (0..caps.len())
+        .map(|i| {
+            let v = match caps.get(i) {
+                Some(m) => Value::from(m.as_str()),
+                None => Value::Empty,
+            };
+            Argument::unnamed(v, source)
+        })
+        .collect();
+
+    let (sender, receiver) = pipe();
+    body.clone().eval(
+        base_context
+            .clone()
+            .with_args(arguments, None)
+            .with_output(sender),
+    )?;
+    match receiver.recv()? {
+        Value::String(s) => Ok(s.to_string()),
+        v => command_error(format!(
+            "Expected replace_all_with's body to return a `string`, but got `{}`.",
+            v.value_type()
+        )),
+    }
+}
+
+fn replace_all_with(mut context: CommandContext) -> CrushResult<()> {
+    let re = context.this.re()?.1;
+    let source = context.arguments[0].source.clone();
+    let args: ReplaceAllWithSignature =
+        ReplaceAllWithSignature::parse(context.remove_arguments(), &context.global_state.printer())?;
+    let base_context = context.empty();
+
+    let mut error: Option<crate::lang::errors::CrushError> = None;
+    let replaced = re.replace_all(&args.text, |caps: &regex::Captures| -> String {
+        if error.is_some() {
+            return String::new();
+        }
+        match invoke_replace_all_with_body(&args.body, &source, caps, &base_context) {
+            Ok(s) => s,
+            Err(e) => {
+                error = Some(e);
+                String::new()
+            }
+        }
+    });
+
+    if let Some(e) = error {
+        return Err(e);
+    }
+    context.output.send(Value::from(replaced.as_ref()))
 }
 
 #[signature(
