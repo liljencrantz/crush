@@ -1,0 +1,42 @@
+# `Job::eval`'s last stage used to always relay its result through a dedicated pipe
+# (or `last_element()`) and set up a pause-race control channel, even when the last
+# command is guaranteed not to spawn a thread (`can_block=false`, now that
+# `CommandInvocation::can_block` can answer that accurately without ever running
+# anything speculatively -- see tests/getattr_substitution_parent.crush). In that
+# case there is nothing async to ever pause mid-flight, so `Job::eval` now sends the
+# last stage's output straight to its real destination instead, skipping both the
+# pipe and the control channel. This pins down correctness of that fast path across
+# the shapes it applies to: captured results, multi-stage pipelines, and a
+# non-blocking last stage following earlier pipeline stages.
+
+# Single-command job, non-blocking last (and only) stage, result captured via a
+# substitution used as a plain value.
+$l := ($list.of(1, 2, 3))
+assert (($l.len()) == 3) "a non-blocking single-command job should produce the correct captured value"
+
+# A multi-stage pipeline whose *last* stage is non-blocking (`list.collect`), fed by
+# an earlier, genuinely streaming stage (`seq`).
+$c := $(seq 10 | $list.collect)
+assert (($c.len()) == 10) "a non-blocking last stage fed by an earlier streaming stage should produce the correct value"
+
+# The exact same pipeline, but its result flows straight to the top-level output
+# (not captured) -- exercises the non-pipeline (`last_element`) destination branch
+# instead of the pipeline (`pipe`) one.
+$count := 0
+while {($count < 5)} {
+    $x := $(seq 3 | $list.collect)
+    assert (($x.len()) == 3) "repeated non-blocking last-stage dispatch should stay correct across iterations"
+    $count = ($count + 1)
+}
+
+# A chained `.member` access on a substitution whose own sole command is itself
+# non-blocking -- the shape that originally motivated this fast path.
+$l2 := ($list.of("hello"))
+assert (($($l2.pop).len()) == 5) "a non-blocking last stage inside a chained substitution should still produce the correct value"
+assert (($l2.len()) == 0) "and must have actually run exactly once, removing exactly one element"
+
+# A genuinely blocking last stage (a closure call) must still go through the slow
+# path and produce the correct value -- the fast path must not misfire for it.
+$f := {|| ($list.of(1, 2, 3, 4))}
+$blocked := $($f)
+assert (($blocked.len()) == 4) "a genuinely blocking (closure) last stage must still be dispatched correctly"

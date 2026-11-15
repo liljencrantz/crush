@@ -15,6 +15,8 @@ use crate::lang::command::Command;
 use crate::lang::errors::{argument_error, command_error, error, CrushResult};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::contexts::{EvalContext, JobContext};
+use crate::lang::state::handles::CommandHandle;
+use crate::lang::state::scope::Scope;
 use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::value::{ValueDefinition, ValueType};
 use crate::lang::{argument::ArgumentDefinition, argument::ArgumentEvaluator, value::Value};
@@ -32,15 +34,74 @@ pub struct CommandInvocation {
     source: Source,
     command: ValueDefinition,
     arguments: Vec<ArgumentDefinition>,
+    /// Whether invoking this command might block the thread -- decided once, here, at
+    /// construction time (from the `Scope` the invocation was written against), never
+    /// re-checked at eval time. See `compute_can_block` for exactly what's resolved and
+    /// why.
+    can_block: bool,
 }
 
-fn arg_can_block(local_arguments: &Vec<ArgumentDefinition>, context: &mut EvalContext) -> bool {
-    for arg in local_arguments {
-        if arg.value.can_block(context) {
-            return true;
-        }
+fn arg_can_block(local_arguments: &[ArgumentDefinition]) -> bool {
+    local_arguments.iter().any(|arg| arg.value.can_block())
+}
+
+/// Resolves `def` to a concrete, already-known `Value`, but only through paths that
+/// are provably stable once and for all: a value that's already fully known (e.g. a
+/// command literal), or a chain of `.member` accesses through *read-only* namespaces
+/// (`$fs.create_directories`, `$http.get`, ...) all the way down. Namespaces are
+/// declared once and never reassigned (`Scope::is_read_only()` only ever becomes true
+/// once a namespace has finished loading -- see `Scope::lock_for`), so resolving
+/// through one here, at construction time, gives the exact same answer eval time
+/// would have.
+///
+/// Deliberately does **not** resolve a bare identifier that names an ordinary
+/// variable (a local, a parameter, or even a plain global function/command like
+/// `ls`) -- only a `GetAttr` whose parent resolves to a read-only namespace ever
+/// succeeds. Those live in an *ordinary*, writable scope (the same one `:=`
+/// declarations land in), so nothing stops them changing between this call and
+/// whenever the invocation actually runs -- most importantly, a closure's body is
+/// compiled exactly once, before any call ever binds its parameters/locals, so this
+/// function is never even called again to notice such a change. Treating any of them
+/// as resolved here would be unsound, not just imprecise. See `CommandInvocation::new`.
+fn resolve_through_namespace(def: &ValueDefinition, env: &Scope) -> Option<Value> {
+    match def {
+        ValueDefinition::Value(v, _) => Some(v.clone()),
+        ValueDefinition::GetAttr(parent, entry) => match resolve_through_namespace(parent, env)? {
+            Value::Scope(s) => {
+                let result = s.get(&entry.text()).ok().flatten();
+                if s.is_read_only() { result } else { None }
+            }
+            _ => None,
+        },
+        ValueDefinition::Identifier(name, _) => match env.get(&name.text()).ok().flatten()? {
+            // Only a namespace is trusted here -- and only as something to keep
+            // navigating via a further `GetAttr` above, not as a resolved command in
+            // its own right (a bare identifier resolving straight to a `Command`,
+            // e.g. plain `ls`, is exactly the non-namespace case this must not bake
+            // in).
+            v @ Value::Scope(_) => Some(v),
+            _ => None,
+        },
+        _ => None,
     }
-    false
+}
+
+/// Decides, once, whether invoking `command` with `arguments` might block the thread.
+/// First checks whether `command`'s own AST shape already forces it (a substitution,
+/// a `.member` access on one, ...); if not, tries to resolve `command` itself to a
+/// concrete `Command` (see `resolve_through_namespace`) and asks its real
+/// `might_block()` -- falling back to the conservative `true` whenever that
+/// resolution doesn't succeed, since nothing then rules out it blocking.
+fn compute_can_block(command: &ValueDefinition, arguments: &[ArgumentDefinition], env: &Scope) -> bool {
+    if command.can_block() {
+        return true;
+    }
+    match resolve_through_namespace(command, env) {
+        Some(Value::Command(resolved)) => {
+            resolved.might_block(arguments) || arg_can_block(arguments)
+        }
+        _ => true,
+    }
 }
 
 impl CommandInvocation {
@@ -48,11 +109,14 @@ impl CommandInvocation {
         command: ValueDefinition,
         source: Source,
         arguments: Vec<ArgumentDefinition>,
+        env: &Scope,
     ) -> CommandInvocation {
+        let can_block = compute_can_block(&command, &arguments, env);
         CommandInvocation {
             source,
             command,
             arguments,
+            can_block,
         }
     }
 
@@ -89,6 +153,7 @@ impl CommandInvocation {
         local_arguments: Vec<ArgumentDefinition>,
         mut this: Option<Value>,
         job_context: JobContext,
+        handle: CommandHandle,
     ) -> CrushResult<CommandContext> {
         let (arguments, arg_this) = local_arguments.eval(&mut EvalContext::from(&job_context))?;
 
@@ -96,20 +161,11 @@ impl CommandInvocation {
             this = arg_this;
         }
 
-        job_context.command_context(source, arguments, this)
+        job_context.command_context_with_handle(source, arguments, this, handle)
     }
 
-    pub fn can_block(&self, context: &mut EvalContext) -> bool {
-        if self.command.can_block(context) {
-            return true;
-        }
-        match self.command.eval(context) {
-            Ok((_, Value::Command(command))) => {
-                command.might_block(&self.arguments, context)
-                    || arg_can_block(&self.arguments, context)
-            }
-            _ => true,
-        }
+    pub fn can_block(&self) -> bool {
+        self.can_block
     }
 
     pub fn eval(&self, context: JobContext) -> CrushResult<Option<ThreadHandle>> {
@@ -124,22 +180,46 @@ impl CommandInvocation {
         // builtin this exists for) to maybe never have it read. Threaded down as plain
         // data instead, to record once the command's own `CommandId` is minted.
         let definition = self.source.clone();
-        if !self.command.can_block(&mut EvalContext::from(&context)) {
-            eval_command_definition(&self.command, &self.arguments, context, &self.source, definition)
+        // Minted exactly once, here, and threaded down through every dispatch layer
+        // below (eval_command_definition -> eval_command -> CommandInvocation::command_context)
+        // instead of each layer minting its own via `next_command_handle()` -- so the
+        // outer wrapper thread spawned just below and whatever thread ultimately does
+        // the real, possibly-blocking dispatch always register their job-control
+        // controllers under the exact same id. Previously this used a separate,
+        // merely-*predictive* `current_command_handle()` peek here that only matched
+        // the real mint inside `JobContext::command_context` because nothing else
+        // happened to call `next_command_handle()` on this job in between -- a race
+        // that broke the moment a change (see git history) made that "nothing else"
+        // untrue.
+        let handle = context.handle.next_command_handle();
+        // Deliberately the cheap, purely structural check (`self.command`'s own AST
+        // shape), not the fuller, namespace-resolved `self.can_block` -- this decides
+        // only whether *resolving* `self.command` itself needs its own thread (e.g.
+        // because it's a substitution); `eval_command` below makes its own, separate
+        // decision once the real command is known, using that command's own real
+        // `might_block()`. Using `self.can_block` here instead would double up the
+        // thread spawn for every ordinary command whose identity *does* resolve
+        // statically (e.g. `$fs.watch`, `can_block=true`): one thread from this check,
+        // then a second, nested one from `eval_command`'s own check on the very same
+        // resolved command.
+        if !self.command.can_block() {
+            eval_command_definition(&self.command, &self.arguments, context, &self.source, definition, handle)
         } else {
             let local_command = self.command.clone();
             let local_arguments = self.arguments.clone();
             let local_context = context.clone();
             let local_source = self.source.clone();
+            let local_handle = handle.clone();
             Ok(Some(context.global_state.threads().spawn(
                 &local_command.to_string(),
-                &context.handle.current_command_handle(),
+                &handle,
                 move || match eval_command_definition(
                     &local_command,
                     &local_arguments,
                     local_context.clone(),
                     &local_source,
                     definition,
+                    local_handle,
                 ) {
                     Ok(Some(handle)) => local_context.global_state.threads().join_one(handle.id()),
                     Ok(None) => Ok(()),
@@ -156,16 +236,17 @@ pub fn eval_command_definition(
     context: JobContext,
     source: &Source,
     definition: Source,
+    handle: CommandHandle,
 ) -> CrushResult<Option<ThreadHandle>> {
     match command.eval(&mut EvalContext::from(&context)) {
         Ok((this, value)) => {
             let local_arguments = arguments.clone();
             match value {
                 Value::Command(command) => {
-                    eval_command(command, this, local_arguments, context, source, definition)
+                    eval_command(command, this, local_arguments, context, source, definition, handle)
                 }
-                Value::Type(t) => eval_type(t, local_arguments, context, source, definition),
-                Value::Struct(s) => eval_struct(s, local_arguments, context, source, definition),
+                Value::Type(t) => eval_type(t, local_arguments, context, source, definition, handle),
+                Value::Struct(s) => eval_struct(s, local_arguments, context, source, definition, handle),
                 // Only treat a File value as something to cd into or execute when it was
                 // *written* as a bareword/path in command position (Identifier or a literal
                 // Value token) -- this is what makes `./foo` at the head of a job run `foo`.
@@ -223,6 +304,7 @@ fn eval_type(
     context: JobContext,
     source: &Source,
     definition: Source,
+    handle: CommandHandle,
 ) -> CrushResult<Option<ThreadHandle>> {
     match value_type.fields().get("__call__") {
         None => {
@@ -243,6 +325,7 @@ fn eval_type(
             context,
             source,
             definition,
+            handle,
         ),
     }
 }
@@ -253,6 +336,7 @@ fn eval_struct(
     context: JobContext,
     source: &Source,
     definition: Source,
+    handle: CommandHandle,
 ) -> CrushResult<Option<ThreadHandle>> {
     match struct_value.get("__call__") {
         Some(Value::Command(call)) => eval_command(
@@ -262,6 +346,7 @@ fn eval_struct(
             context,
             source,
             definition,
+            handle,
         ),
 
         Some(v) => error(
@@ -298,12 +383,16 @@ fn eval_command(
     context: JobContext,
     source: &Source,
     definition: Source,
+    handle: CommandHandle,
 ) -> CrushResult<Option<ThreadHandle>> {
-    if !command.might_block(&local_arguments, &mut EvalContext::from(&context))
-        && !arg_can_block(&local_arguments, &mut EvalContext::from(&context))
-    {
-        let new_context =
-            CommandInvocation::command_context(source, local_arguments, this, context.clone())?;
+    if !command.might_block(&local_arguments) && !arg_can_block(&local_arguments) {
+        let new_context = CommandInvocation::command_context(
+            source,
+            local_arguments,
+            this,
+            context.clone(),
+            handle,
+        )?;
         // Recorded even for a command that never gets its own thread: `commands`
         // joins this against `ThreadStore::current_threads()` (see that builtin's own
         // doc comment), so a short-lived, non-blocking command simply never shows up
@@ -324,6 +413,7 @@ fn eval_command(
             local_arguments,
             this,
             local_context,
+            handle,
         )?;
         command_context.command_handle().job_handle.set_command_info(
             command_context.command_handle().id,
@@ -491,8 +581,8 @@ fn external_command(
         0,
         ArgumentDefinition::unnamed(ValueDefinition::Value(Value::from(path), source.clone())),
     );
-    let call = CommandInvocation {
-        command: ValueDefinition::Value(
+    let call = CommandInvocation::new(
+        ValueDefinition::Value(
             Value::Command(
                 context
                     .scope
@@ -500,9 +590,10 @@ fn external_command(
             ),
             source.clone(),
         ),
+        source.clone(),
         arguments,
-        source: source.clone(),
-    };
+        &context.scope,
+    );
     call.eval(context)
 }
 
@@ -516,8 +607,8 @@ fn change_directory(
         0,
         ArgumentDefinition::unnamed(ValueDefinition::Value(Value::from(path), source.clone())),
     );
-    let call = CommandInvocation {
-        command: ValueDefinition::Value(
+    let call = CommandInvocation::new(
+        ValueDefinition::Value(
             Value::Command(
                 context
                     .scope
@@ -525,9 +616,10 @@ fn change_directory(
             ),
             source.clone(),
         ),
+        source.clone(),
         arguments,
-        source: source.clone(),
-    };
+        &context.scope,
+    );
     call.eval(context)
 }
 

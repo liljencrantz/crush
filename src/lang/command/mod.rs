@@ -13,7 +13,7 @@ use crate::lang::job::Job;
 use crate::lang::serialization::model;
 use crate::lang::serialization::model::{Element, element};
 use crate::lang::serialization::{DeserializationState, Serializable, SerializationState};
-use crate::lang::state::contexts::{CommandContext, EvalContext};
+use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueDefinition, ValueType};
@@ -112,8 +112,12 @@ fn format_output_type(t: &ValueType) -> String {
 pub trait CrushCommand: Help + Display {
     /// Execute this command with the specified context
     fn eval(&self, context: CommandContext) -> CrushResult<()>;
-    /// True if there is a chance that invoking this command will block the thread
-    fn might_block(&self, arguments: &[ArgumentDefinition], context: &mut EvalContext) -> bool;
+    /// True if there is a chance that invoking this command will block the thread.
+    /// Takes only `arguments` (their own AST shape, e.g. whether one is itself a
+    /// substitution), never a `Scope` -- resolving *which* command this even is
+    /// already happened once, at `CommandInvocation` construction time (see that
+    /// type's `can_block` field), not here.
+    fn might_block(&self, arguments: &[ArgumentDefinition]) -> bool;
     /// The name of this command
     fn name(&self) -> AnyStr;
     /// Write this completion into pup format
@@ -350,7 +354,7 @@ impl CrushCommand for SimpleCommand {
             .with_source_fallback(&source)
     }
 
-    fn might_block(&self, _arg: &[ArgumentDefinition], _context: &mut EvalContext) -> bool {
+    fn might_block(&self, _arg: &[ArgumentDefinition]) -> bool {
         self.can_block
     }
 
@@ -460,8 +464,8 @@ impl CrushCommand for ConditionCommand {
         AnyStr::Borrowed("conditional command")
     }
 
-    fn might_block(&self, arguments: &[ArgumentDefinition], context: &mut EvalContext) -> bool {
-        arguments.iter().any(|arg| arg.value.can_block(context))
+    fn might_block(&self, arguments: &[ArgumentDefinition]) -> bool {
+        arguments.iter().any(|arg| arg.value.can_block())
     }
 
     fn serialize(
@@ -650,8 +654,8 @@ impl CrushCommand for BoundCommand {
             .with_source_fallback(&source)
     }
 
-    fn might_block(&self, arguments: &[ArgumentDefinition], context: &mut EvalContext) -> bool {
-        self.command.might_block(arguments, context)
+    fn might_block(&self, arguments: &[ArgumentDefinition]) -> bool {
+        self.command.might_block(arguments)
     }
 
     fn name(&self) -> AnyStr {

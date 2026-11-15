@@ -216,6 +216,7 @@ impl CommandNode {
                 cmd.unnamed_value()?,
                 cmd.source,
                 arguments,
+                &ctx.env,
             ))
         }
     }

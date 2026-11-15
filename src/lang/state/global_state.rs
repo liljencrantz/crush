@@ -163,18 +163,35 @@ impl GlobalState {
     }
 
     pub fn create_job_handle(&self, job_type: JobType) -> JobHandle {
-        self.create_job_handle_with_parent(job_type, None)
+        self.create_job_handle_with_parent(job_type, None, false)
     }
 
     /// Like `create_job_handle`, but records `parent` as the job this new job is nested
     /// inside (e.g. a closure/block body being evaluated as part of `parent`). Used so
     /// job-related checks can recognize an ancestor job as not being a genuinely separate,
     /// unrelated one.
-    pub fn create_nested_job_handle(&self, job_type: JobType, parent: JobId) -> JobHandle {
-        self.create_job_handle_with_parent(job_type, Some(parent))
+    ///
+    /// `parent_backgrounded` must be `parent`'s own *current* `backgrounded` value, read
+    /// by the caller while it still held a live handle to `parent` (see
+    /// `EvalContext::parent`'s own doc comment) -- NOT re-derived here from a lookup
+    /// into the global job table keyed by the bare id, which can already find nothing
+    /// if `parent` finished and got pruned in the moment between the caller reading it
+    /// and this call actually running.
+    pub fn create_nested_job_handle(
+        &self,
+        job_type: JobType,
+        parent: JobId,
+        parent_backgrounded: bool,
+    ) -> JobHandle {
+        self.create_job_handle_with_parent(job_type, Some(parent), parent_backgrounded)
     }
 
-    fn create_job_handle_with_parent(&self, job_type: JobType, parent: Option<JobId>) -> JobHandle {
+    fn create_job_handle_with_parent(
+        &self,
+        job_type: JobType,
+        parent: Option<JobId>,
+        backgrounded: bool,
+    ) -> JobHandle {
         // A finished thread's `ThreadData` entry (see `ThreadStore::spawn`) embeds a
         // `CommandHandle`, and so a `JobHandle` clone, that's only ever dropped by an
         // explicit `reap()`/`join_one()` call -- never automatically just because the
@@ -193,12 +210,6 @@ impl GlobalState {
         remove_finished_jobs(&mut data);
         let id = next_id(&data);
         let job = JobHandle::new(id);
-        // Inherited from the parent's own value, if it has one, at creation time --
-        // see `JobData::backgrounded`'s doc comment for why this must happen now rather
-        // than being discovered later by walking `parent`.
-        let backgrounded = parent
-            .and_then(|p| data.jobs.iter().find(|jd| jd.id == p))
-            .is_some_and(|jd| jd.backgrounded);
         let jd = JobData {
             id,
             job_type,

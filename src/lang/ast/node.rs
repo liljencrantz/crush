@@ -593,6 +593,7 @@ impl Node {
             ValueDefinition::Value(Value::from(function), ctx.source.substring(location)),
             ctx.source.substring(location),
             arguments,
+            &ctx.env,
         )))
     }
 
@@ -610,6 +611,7 @@ impl Node {
             ),
             ctx.source.clone(),
             arguments,
+            &ctx.env,
         )))
     }
 

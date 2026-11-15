@@ -375,7 +375,7 @@ impl CrushCommand for Closure {
         res
     }
 
-    fn might_block(&self, _arg: &[ArgumentDefinition], _context: &mut EvalContext) -> bool {
+    fn might_block(&self, _arg: &[ArgumentDefinition]) -> bool {
         true
     }
 
@@ -722,6 +722,11 @@ impl Closure {
                     empty_channel()
                 };
                 let (sender, receiver) = pipe();
+                // Read now, while `enclosing_job_handle` (a live clone, held for this
+                // whole loop) guarantees `parent_job_id`'s entry can't have been pruned
+                // yet -- see `EvalContext::parent`'s own doc comment for the race this
+                // avoids.
+                let parent_backgrounded = context.global_state.is_backgrounded(parent_job_id);
                 let job_context = JobContext::new_nested(
                     input,
                     sender,
@@ -729,6 +734,7 @@ impl Closure {
                     context.global_state.clone(),
                     context.job_type,
                     parent_job_id,
+                    parent_backgrounded,
                 );
                 let job = job_context.handle.clone();
                 let handles = job_definition.eval(job_context)?;
@@ -1338,14 +1344,20 @@ impl<'a> ClosureDeserializer<'a> {
 
     fn command(&mut self, s: &model::CommandInvocation) -> CrushResult<CommandInvocation> {
         if let Some(command) = &s.command {
-            Ok(CommandInvocation::new(
-                self.value_definition(command)?,
-                Source::deserialize(s.source as usize, self.elements, self.state)?,
-                s.arguments
-                    .iter()
-                    .map(|a| self.argument(a))
-                    .collect::<CrushResult<Vec<_>>>()?,
-            ))
+            let command_def = self.value_definition(command)?;
+            let source = Source::deserialize(s.source as usize, self.elements, self.state)?;
+            let arguments = s
+                .arguments
+                .iter()
+                .map(|a| self.argument(a))
+                .collect::<CrushResult<Vec<_>>>()?;
+            // `can_block` is recomputed fresh here rather than carried over the wire:
+            // it only ever resolves through read-only namespaces (see
+            // `CommandInvocation::new`), which are intrinsic to the binary, not data --
+            // the same answer `self.state.env` gives here as whatever scope the
+            // *sending* process originally compiled this command against.
+            let env = self.state.env.clone();
+            Ok(CommandInvocation::new(command_def, source, arguments, &env))
         } else {
             error("Invalid job")
         }

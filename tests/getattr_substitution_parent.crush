@@ -1,0 +1,70 @@
+# `$x.attr`'s command-position `can_block()` used to unconditionally report `true`
+# regardless of what `x` actually is (see ValueDefinition::can_block in
+# src/lang/value/value_definition.rs), forcing every `.member`/`[index]` access to
+# spawn a thread even when `x` is a plain, already-resolved identifier. Fixing that to
+# recurse into the parent expression (`x.can_block()`) means a `.member` access whose
+# parent is itself a substitution (`$(...)`, a JobDefinition) now recurses into that
+# substitution's own `can_block()` -- which, elsewhere in this codebase, has been shown
+# to have real side effects when called speculatively/more than once per evaluation
+# (see tests/seq.crush's $values closure, which broke exactly this way during an
+# earlier, abandoned optimization attempt). This test pins down that specific shape --
+# a substitution used as the parent of a `.member`/`[index]` access, evaluated
+# repeatedly inside a closure -- to guard against a repeat of that regression.
+
+$make := {
+    |$v|
+    $struct.of value=$v tag=$("item-{}".format $v)
+}
+
+# `.member` directly on a substitution result, used as a plain value.
+assert (($($make 5).value) == 5) "attribute access on a substitution result should work"
+assert (($($make 5).tag) == "item-5") "a second attribute on the same substitution result should work"
+
+# Chained `.member.member` where the innermost parent is a substitution.
+$wrap := {
+    |$v|
+    $struct.of inner=$($make $v)
+}
+assert (($($wrap 7).inner.value) == 7) "chained attribute access through a substitution should work"
+
+# The exact shape that broke before: a closure invoked repeatedly, each call combining
+# a substitution with attribute access, checked via collection equality (not printed
+# output) the same way tests/seq.crush's $values does.
+$extract_value := {
+    |$v|
+    $($make $v).value
+}
+assert ($($list.of $($extract_value 1) $($extract_value 2) $($extract_value 3)) == $($list.of 1 2 3)) \
+    "repeated substitution + attribute access inside a closure should be evaluated exactly once each time"
+
+# `.member` used as the whole command position, where the parent is a substitution
+# returning a struct whose field is itself a command (bound method call through a
+# substitution parent).
+assert (($($struct.of get=({|$base| $base + 1})).get(41)) == 42) \
+    "a substitution's field used directly as a command position should still work"
+
+# Run the whole repeated-evaluation path several times in a loop to make any
+# double-evaluation (extra side effect, wrong count) show up reliably rather than by luck.
+$i := 0
+while {($i < 20)} {
+    assert (($($make $i).value) == $i) "attribute access on a substitution inside a loop should stay correct across iterations"
+    $i = ($i + 1)
+}
+
+# Every case above used a closure ($make/$wrap/$extract_value) as the substitution's
+# sole command, which is why they all passed even before the fix below: a closure's
+# `might_block()` is unconditionally `true`, so `CommandInvocation::can_block()` always
+# short-circuits on the structural check and never reaches its side-effecting fallback
+# (`self.command.eval(context)`) for it. A substitution wrapping a plain *builtin*
+# (`can_block=false`, not a closure) takes a different path: the structural check
+# recurses down to that builtin's own invocation, finds `can_block()` false, and falls
+# into the same fallback -- which, to answer "might this block", actually evaluates the
+# command position for real, dispatching the wrapped job a second time. This was a
+# live bug, confirmed to reproduce on a clean build with no test instrumentation: `list.pop`
+# is `can_block=false`, not a closure, and removes an element as a side effect, so the
+# speculative extra dispatch silently drains the list before the real, intended pop ever
+# runs -- `receiving on an empty and disconnected channel` when the now-genuinely-empty
+# list's second (real) pop finds nothing to send.
+$l := ($list.of("hello"))
+assert (($($l.pop).len()) == 5) "a substitution wrapping a plain non-blocking builtin, used as a .member access's parent, must be dispatched exactly once"
+assert (($l.len()) == 0) "the single pop() above must have removed exactly one element, not more"

@@ -63,6 +63,7 @@ fn execute_command(
                 ),
                 Source::new(SourceType::Input, Arc::from("")),
                 vec![],
+                env,
             );
             let (snd, recv) = pipe();
             let job = Job::new(vec![cmd], Source::new(SourceType::Input, Arc::from("")), false);

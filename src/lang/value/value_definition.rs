@@ -63,10 +63,48 @@ impl ValueDefinition {
         }
     }
 
-    pub fn can_block(&self, context: &mut EvalContext) -> bool {
+    /// Whether evaluating this `ValueDefinition` itself necessarily dispatches a real
+    /// job (and so needs a thread) -- purely a property of its own AST shape, computed
+    /// once when the enclosing `CommandInvocation`/`Job` is constructed (see
+    /// `CommandInvocation::can_block`), never re-checked at eval time. Every nested
+    /// `Job` this recurses into has already had its own `can_block` computed the same
+    /// way, bottom-up, during that same construction pass, so no `Scope`/`EvalContext`
+    /// is needed here at all.
+    pub fn can_block(&self) -> bool {
         match self {
-            ValueDefinition::JobDefinition(j) => j.can_block(context),
-            ValueDefinition::GetAttr(_inner1, _inner2) => true,
+            ValueDefinition::JobDefinition(j) => j.can_block(),
+            // A `$(stmt1; stmt2; ...)` substitution with more than one statement --
+            // every one of its jobs actually gets dispatched (the non-last ones into
+            // `black_hole()`, see `eval` below), so any of them blocking makes
+            // evaluating this substitution block too. This arm was missing entirely
+            // until the `GetAttr` fix below made it actually matter: recursing into a
+            // `JobListDefinition` through the silent `_ => false` catch-all made
+            // `CommandInvocation::can_block()` believe a substitution like
+            // `$(jobs | where {...} | select status)` never blocks, which made it fall
+            // through to that function's `self.command.eval(context)` fallback --
+            // *speculatively* dispatching the entire pipeline a second time, for real,
+            // purely to answer a "might this block" question. Confirmed directly: that
+            // extra dispatch raced the real one and silently consumed `jobs_for_listing`'s
+            // one-time terminated-job snapshot (see `GlobalState::jobs_for_listing`)
+            // before the statement's own, real evaluation ever got to see it.
+            ValueDefinition::JobListDefinition(jl, _) => jl.iter().any(|j| j.can_block()),
+            // The attribute name itself is a static string, never blocking -- whether
+            // *evaluating* a `.member`/`[index]` access can block is entirely a
+            // property of its parent expression (plain field lookup is a synchronous,
+            // in-memory `Value::field()` call; see `eval` below), so this recurses into
+            // it instead of the unconditional `true` this used to be. That blanket
+            // `true` dates back to a 2020 refactor that folded the then-separate
+            // `GetItem` variant into `GetAttr` as operator sugar for `x[y]` and dropped
+            // `GetItem`'s own correctly-recursive check along the way (see git history
+            // on this function) -- six years of every `.member` access unconditionally
+            // spawning a thread and a job-control channel for it, even for something as
+            // trivial as `$host.name`. Safe now that `CommandInvocation::eval` mints its
+            // `CommandHandle` once and threads it down explicitly (see that function's
+            // own comment) instead of a separate thread peeking a *predicted* id here
+            // and a separate mint elsewhere coincidentally agreeing with it -- that
+            // peek/mint race is what made an earlier, structurally-identical version of
+            // this exact change break real job-control signal delivery.
+            ValueDefinition::GetAttr(inner1, _inner2) => inner1.can_block(),
             _ => false,
         }
     }

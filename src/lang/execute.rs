@@ -60,6 +60,7 @@ pub fn pup(env: Scope, buf: &Vec<u8>, global_state: &GlobalState) -> CrushResult
                     ),
                     Source::new(Input, Arc::from("")),
                     vec![],
+                    &env,
                 )],
                 Source::new(Input, Arc::from("")),
                 false,

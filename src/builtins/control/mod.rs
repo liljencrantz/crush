@@ -223,6 +223,10 @@ fn timeout(mut context: CommandContext) -> CrushResult<()> {
     // the child its own job side-steps the collision entirely, for both a closure body
     // (which already creates its own nested job or jobs regardless, via eval_inner) and
     // a bare command alike.
+    // Read now, while `context` (which owns a live clone of this exact job's handle)
+    // guarantees `job_id`'s entry can't have been pruned yet -- see
+    // `EvalContext::parent`'s own doc comment for the race this avoids.
+    let job_backgrounded = context.global_state.is_backgrounded(job_id);
     let child_job = JobContext::new_nested(
         empty_channel(),
         child_output,
@@ -230,6 +234,7 @@ fn timeout(mut context: CommandContext) -> CrushResult<()> {
         context.global_state.clone(),
         context.job_type,
         job_id,
+        job_backgrounded,
     );
     let child_context = child_job.command_context(&context.source, vec![], None)?;
     // command_context() clones its own output sender into child_context rather than

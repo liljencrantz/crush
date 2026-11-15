@@ -19,18 +19,32 @@ The data needed to be passed around while calling eval on a ValueDefinition.
 pub struct EvalContext {
     pub env: Scope,
     pub global_state: GlobalState,
-    /// The job this expression is being evaluated as part of, if any -- e.g. a command
+    /// The job this expression is being evaluated as part of, if any, and *that job's
+    /// own* `backgrounded` status (see `JobData::backgrounded`) -- e.g. a command
     /// substitution (`$(...)`) evaluated while resolving an argument gets the enclosing
     /// job as its parent, so a `exit`/`jobs` check run from *inside* the
     /// substitution can recognize it as nested rather than a genuinely separate,
     /// unrelated job. `None` for contexts with no enclosing job (e.g. compiling a
     /// closure's parameter-list default values, which happens outside of running any
     /// particular job).
-    parent: Option<JobId>,
+    ///
+    /// The `backgrounded` bool travels alongside the id, read once while the parent's
+    /// own `JobHandle` this was built from is still guaranteed live (see
+    /// `From<&JobContext>`/`From<&CommandContext>` below), rather than left for
+    /// `GlobalState::create_nested_job_handle` to re-derive later via a lookup into the
+    /// global job table keyed by that bare id -- a lookup that can already find nothing
+    /// if the parent job has since finished and nothing else was holding it alive,
+    /// since `remove_finished_jobs` prunes a dead job's entry the moment its last
+    /// `JobHandle` clone drops, immediately before any new job (including this one) is
+    /// created. Confirmed directly: a child job created just after its parent's own
+    /// dispatch already returned could silently lose `backgrounded` this way, which
+    /// then silently skips the one-time `terminated_snapshot` a signal-killed
+    /// backgrounded `cmd` relies on `jobs` ever reporting it as `Terminated` at all.
+    parent: Option<(JobId, bool)>,
 }
 
 impl EvalContext {
-    pub fn new(env: Scope, global_state: GlobalState, parent: Option<JobId>) -> EvalContext {
+    pub fn new(env: Scope, global_state: GlobalState, parent: Option<(JobId, bool)>) -> EvalContext {
         EvalContext {
             env,
             global_state,
@@ -40,13 +54,14 @@ impl EvalContext {
 
     pub fn job_context(&self, input: ValueReceiver, output: ValueSender) -> JobContext {
         match self.parent {
-            Some(parent) => JobContext::new_nested(
+            Some((parent, backgrounded)) => JobContext::new_nested(
                 input,
                 output,
                 self.env.clone(),
                 self.global_state.clone(),
                 Background,
                 parent,
+                backgrounded,
             ),
             None => JobContext::new(
                 input,
@@ -69,16 +84,25 @@ impl EvalContext {
 
 impl From<&JobContext> for EvalContext {
     fn from(c: &JobContext) -> Self {
-        EvalContext::new(c.scope.clone(), c.global_state.clone(), Some(c.handle.id()))
+        // Read now, while `c.handle` -- a live clone -- guarantees this job's own
+        // `data.jobs` entry can't have been pruned yet (see `EvalContext::parent`'s own
+        // doc comment for the race this avoids).
+        let backgrounded = c.global_state.is_backgrounded(c.handle.id());
+        EvalContext::new(
+            c.scope.clone(),
+            c.global_state.clone(),
+            Some((c.handle.id(), backgrounded)),
+        )
     }
 }
 
 impl From<&CommandContext> for EvalContext {
     fn from(c: &CommandContext) -> Self {
+        let backgrounded = c.global_state.is_backgrounded(c.handle.job_handle.id());
         EvalContext::new(
             c.scope.clone(),
             c.global_state.clone(),
-            Some(c.handle.job_handle.id()),
+            Some((c.handle.job_handle.id(), backgrounded)),
         )
     }
 }
@@ -138,12 +162,13 @@ impl JobContext {
         global_state: GlobalState,
         job_type: JobType,
         parent: JobId,
+        parent_backgrounded: bool,
     ) -> JobContext {
         JobContext {
             input,
             output,
             scope: env,
-            handle: global_state.create_nested_job_handle(job_type, parent),
+            handle: global_state.create_nested_job_handle(job_type, parent, parent_backgrounded),
             global_state,
             job_type,
             foreground: false,
@@ -181,13 +206,29 @@ impl JobContext {
         arguments: Vec<Argument>,
         this: Option<Value>,
     ) -> CrushResult<CommandContext> {
+        self.command_context_with_handle(source, arguments, this, self.handle.next_command_handle())
+    }
+
+    /// Like `command_context`, but for a `CommandInvocation` that already minted its
+    /// own `CommandHandle` up front (see `CommandInvocation::eval`) instead of letting
+    /// this method mint a fresh one -- so that whichever thread ends up actually
+    /// dispatching the command (the calling thread, or a worker `CommandInvocation::eval`
+    /// itself spawned) registers its job-control controller under that exact same id,
+    /// not a second, merely-coincidentally-equal one minted here moments later.
+    pub fn command_context_with_handle(
+        &self,
+        source: &Source,
+        arguments: Vec<Argument>,
+        this: Option<Value>,
+        handle: CommandHandle,
+    ) -> CrushResult<CommandContext> {
         Ok(CommandContext {
             arguments,
             this,
             input: self.input.clone(),
             output: self.output.clone(),
             scope: self.scope.clone(),
-            handle: self.handle.next_command_handle(),
+            handle,
             global_state: self.global_state.clone(),
             source: source.clone(),
             job_type: self.job_type,

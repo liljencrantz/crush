@@ -10,7 +10,7 @@ use crate::lang::errors::CrushResult;
 use crate::lang::help::Help;
 use crate::lang::serialization::SerializationState;
 use crate::lang::serialization::model::Element;
-use crate::lang::state::contexts::{CommandContext as CrushCommandContext, EvalContext};
+use crate::lang::state::contexts::CommandContext as CrushCommandContext;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
 use crate::util::escape::{unescape, unescape_file, unescape_file_raw};
@@ -189,7 +189,7 @@ impl CrushCommand for PredictedOutputCommand {
         unreachable!("PredictedOutputCommand is only ever queried for its output type")
     }
 
-    fn might_block(&self, _arguments: &[ArgumentDefinition], _context: &mut EvalContext) -> bool {
+    fn might_block(&self, _arguments: &[ArgumentDefinition]) -> bool {
         false
     }
 

@@ -5,7 +5,7 @@ use crate::lang::command_invocation::CommandInvocation;
 use crate::lang::errors::CrushResult;
 use crate::lang::job_control::ChannelBasedController;
 use crate::lang::pipe::{last_element, pipe};
-use crate::lang::state::contexts::{EvalContext, JobContext};
+use crate::lang::state::contexts::JobContext;
 use crate::lang::threads::ThreadHandle;
 use crate::lang::value::Value;
 use crossbeam::channel::unbounded;
@@ -48,9 +48,15 @@ impl Job {
         }
     }
 
-    pub fn can_block(&self, context: &mut EvalContext) -> bool {
+    /// Whether this job, as a whole, necessarily spawns a thread -- a single-command
+    /// job just reads that command's own precomputed `can_block` (see
+    /// `CommandInvocation::can_block`, filled in once at construction time, never
+    /// recomputed here); a multi-stage pipeline always does, since every stage but the
+    /// last needs its own thread to run concurrently regardless of whether any one of
+    /// them individually blocks.
+    pub fn can_block(&self) -> bool {
         if self.commands.len() == 1 {
-            self.commands[0].can_block(context)
+            self.commands[0].can_block()
         } else {
             true
         }
@@ -130,6 +136,39 @@ impl Job {
             context.global_state.add_background_job(job_id, last_input);
             context.output.send(Value::from(job_id))?;
             return Ok(Vec::new());
+        }
+
+        // `can_block()` returning `false` here is a guarantee, not just a safe
+        // conservative answer (see `CommandInvocation::can_block`'s own comment, and
+        // `eval_command`'s matching real dispatch decision that it mirrors): the last
+        // stage is certain to run synchronously, in this thread, with no thread ever
+        // spawned for it. With nothing async happening, there is nothing a `Pause`
+        // message could interrupt and nothing to race -- the whole point of the
+        // dedicated `last_output`/`last_input` pipe below is to let `Job::eval` race
+        // the job's real result against a pause and decide, after the fact, whether to
+        // forward it to `context.output` or stash it for `fg`/`bg` instead. None of
+        // that applies here, so skip allocating that pipe entirely and have the last
+        // stage send straight to the job's real destination -- exactly like every
+        // non-last stage in the loop above already does for its own downstream pipe.
+        if !last_call_def.can_block() {
+            let res: CrushResult<()> =
+                match last_call_def.eval(context.with_io_foreground(input, context.output.clone())) {
+                    Ok(handle) => {
+                        handles.extend(handle);
+                        Ok(())
+                    }
+                    // Same as the per-stage loop above: `context.output` can already be
+                    // disconnected (e.g. a `head`/`take` downstream that stopped reading
+                    // early), and that's benign here too, not a real failure.
+                    Err(e) if e.is_send_disconnected() => return Ok(Vec::new()),
+                    Err(e) => Err(e),
+                };
+
+            if !context.output.is_pipeline() || res.is_err() {
+                context.global_state.threads().join_job(context.handle.id())?;
+                return res.map(|_| Vec::new());
+            }
+            return res.map(|_| handles);
         }
 
         let (last_output, last_input) = if context.output.is_pipeline() {
