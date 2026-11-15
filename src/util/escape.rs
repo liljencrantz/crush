@@ -30,9 +30,10 @@ pub fn escape_without_quotes(s: &str) -> String {
 }
 
 pub fn escape(s: &str) -> String {
-    let mut res = "\"".to_string();
+    let mut res = String::with_capacity(s.len()+2);
+    res.push('\"');
     res += &escape_without_quotes(s);
-    res += "\"";
+    res.push('\"');
     res
 }
 
@@ -60,7 +61,7 @@ pub fn unescape(s: &str) -> CrushResult<String> {
 pub fn unescape_raw(s: &str) -> CrushResult<String> {
     use State::*;
 
-    let mut res = "".to_string();
+    let mut res = String::with_capacity(s.len());
     let mut state = Normal;
     for c in s.chars() {
         match state {
@@ -149,7 +150,7 @@ pub fn unescape_file(s: &str) -> CrushResult<PathBuf> {
 /// either), so `\x`/`\u`/`\U` write raw bytes instead of going through `char`.
 pub fn unescape_file_raw(s: &str) -> CrushResult<PathBuf> {
     use State::*;
-    let mut res = Vec::new();
+    let mut res = Vec::with_capacity(s.len());
     let mut state = Normal;
 
     for c in s.chars() {
