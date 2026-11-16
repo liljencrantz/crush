@@ -208,7 +208,15 @@ struct LPad {
 fn lpad(mut context: CommandContext) -> CrushResult<()> {
     let cfg: LPad = LPad::parse(context.remove_arguments(), &context.global_state.printer())?;
     let s = context.this.string()?;
-    let len = cfg.length as usize;
+    // Not `cfg.length as usize`: for a negative `length`, that silently wraps to a
+    // huge positive value instead of erroring, and `padding.repeat(len - char_count)`
+    // below then tries to allocate a string of roughly that size -- panicking with
+    // "capacity overflow" (confirmed: `"hi".lpad (0 - 5)` kills a pool worker thread
+    // this way) rather than rejecting the obviously-invalid negative length cleanly.
+    let len = match usize::try_from(cfg.length) {
+        Ok(len) => len,
+        Err(_) => return command_error("The length can't be negative."),
+    };
     if cfg.padding.chars().count() != 1 {
         command_error("Padding string must be exactly one character long.")
     } else {
@@ -246,7 +254,11 @@ struct RPad {
 fn rpad(mut context: CommandContext) -> CrushResult<()> {
     let cfg: RPad = RPad::parse(context.remove_arguments(), &context.global_state.printer())?;
     let s = context.this.string()?;
-    let len = cfg.length as usize;
+    // See lpad's identical check above for why this can't be a plain `as usize` cast.
+    let len = match usize::try_from(cfg.length) {
+        Ok(len) => len,
+        Err(_) => return command_error("The length can't be negative."),
+    };
     if cfg.padding.chars().count() != 1 {
         command_error("Padding string must be exactly one character long.")
     } else {
@@ -409,6 +421,13 @@ struct IsDigit {
 fn is_digit(mut context: CommandContext) -> CrushResult<()> {
     let s = context.this.string()?;
     let cfg: IsDigit = IsDigit::parse(context.remove_arguments(), &context.global_state.printer())?;
+    // `char::is_digit` panics (kills the thread) if its radix argument isn't in
+    // 1..=36, regardless of overflow -- `cfg.radix` is an ordinary, in-range usize
+    // here (e.g. radix=100), not a wraparound, so this has to be a real range
+    // check, not a checked-arithmetic fix.
+    if !(1..=36).contains(&cfg.radix) {
+        return command_error("Radix must be between 1 and 36.");
+    }
     context.output.send(Value::Bool(
         s.chars().all(|ch| ch.is_digit(cfg.radix as u32)),
     ))

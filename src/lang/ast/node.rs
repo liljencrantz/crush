@@ -976,23 +976,35 @@ impl Node {
     /// are guaranteed equal, not just numerically close. Checked longest-suffix-first
     /// (`ms`/`ns` before `m`/`s`) so e.g. `5ms` isn't misparsed as `5m` plus a stray `s`.
     pub fn parse_duration_literal(text: &str) -> CrushResult<ChronoDuration> {
-        let (digits, constructor): (&str, fn(i64) -> ChronoDuration) =
+        // `try_*`, not the plain `ChronoDuration::hours`/`minutes`/`seconds`/
+        // `milliseconds` constructors: those panic (not just saturate/wrap) if the
+        // requested count doesn't fit in the underlying representation once
+        // converted to nanoseconds -- confirmed directly, `1000000000000000000s`
+        // alone (no arithmetic needed) panicked before this fix, simply by being
+        // parsed. `nanoseconds` has no `try_` variant because it can't overflow in
+        // the first place -- it already *is* the underlying representation, see
+        // that constructor's own body in chrono's time_delta.rs.
+        let (digits, constructor): (&str, fn(i64) -> Option<ChronoDuration>) =
             if let Some(d) = text.strip_suffix("ns") {
-                (d, ChronoDuration::nanoseconds)
+                (d, |n| Some(ChronoDuration::nanoseconds(n)))
             } else if let Some(d) = text.strip_suffix("ms") {
-                (d, ChronoDuration::milliseconds)
+                (d, ChronoDuration::try_milliseconds)
             } else if let Some(d) = text.strip_suffix('h') {
-                (d, ChronoDuration::hours)
+                (d, ChronoDuration::try_hours)
             } else if let Some(d) = text.strip_suffix('m') {
-                (d, ChronoDuration::minutes)
+                (d, ChronoDuration::try_minutes)
             } else if let Some(d) = text.strip_suffix('s') {
-                (d, ChronoDuration::seconds)
+                (d, ChronoDuration::try_seconds)
             } else {
                 // Unreachable in practice: the lexer never emits Duration token text
                 // without one of the five suffixes handled above.
                 return error(format!("Invalid duration literal `{}`.", text));
             };
-        Ok(constructor(digits.replace("_", "").parse::<i64>()?))
+        let value = digits.replace("_", "").parse::<i64>()?;
+        match constructor(value) {
+            Some(d) => Ok(d),
+            None => error(format!("Duration literal `{}` is out of range.", text)),
+        }
     }
 
     pub fn regex(is: impl Into<TrackedString>) -> Box<Node> {

@@ -79,7 +79,18 @@ fn do_format(format: &str, param: Vec<Argument>) -> CrushResult<String> {
                     format_argument(&mut res, param.get(idx))?;
                     Normal
                 }
-                '0'..='9' => Index(idx * 10 + ch.to_digit(10).unwrap() as usize),
+                // Checked, not plain `idx * 10 + digit`: an absurdly long run of
+                // digits (e.g. a pasted/generated format string, not necessarily
+                // hostile) overflows a bare `usize` multiply/add, which panics and
+                // kills the calling thread instead of just rejecting the format
+                // string -- the same failure mode as the two below.
+                '0'..='9' => {
+                    let digit = ch.to_digit(10).unwrap() as usize;
+                    match idx.checked_mul(10).and_then(|v| v.checked_add(digit)) {
+                        Some(next) => Index(next),
+                        None => return command_error("Format string argument index too large."),
+                    }
+                }
                 _ => return command_error("Invalid format string"),
             },
 

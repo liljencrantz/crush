@@ -3,7 +3,7 @@ use crate::lang::any_sequence::AnySequence;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::{Known, Unknown};
 use crate::lang::command::TypeMap;
-use crate::lang::errors::CrushResult;
+use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::state::argument_vector::ArgumentVector;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::this::This;
@@ -92,19 +92,104 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
     })
 }
 
-binary_op!(
-    add,
-    duration,
-    Duration,
-    Duration,
-    |a, b| a + b,
-    Time,
-    Time,
-    |a, b| b + a
-);
-binary_op!(sub, duration, Duration, Duration, |a, b| a - b);
-binary_op!(mul, duration, Integer, Duration, |a, b| a * (b as i32));
-binary_op!(div, duration, Integer, Duration, |a, b| a / (b as i32));
+// Not implemented via binary_op! like the other builtins that still use it below:
+// chrono::Duration's (TimeDelta's) own Add/Sub/Mul/Div -- and DateTime's Add --
+// each panic internally on overflow. They're thin wrappers around their own
+// checked_add/checked_sub/checked_mul/checked_div, immediately followed by an
+// unconditional `.expect(...)` (see chrono's own time_delta.rs/datetime/mod.rs) --
+// and binary_op!'s $operation is a plain closure with no room to return an error
+// instead of a value. Checked explicitly here so overflow (and, for div, a zero
+// divisor) become a normal, catchable error instead of a panic that kills the
+// calling thread -- confirmed directly: `(1h / 0)` and a sufficiently large
+// duration literal multiplied by a large factor both panicked before this fix,
+// the first in the main thread, the second in a thread pool worker.
+fn add(mut context: CommandContext) -> CrushResult<()> {
+    context.arguments.check_len(1)?;
+    let this = context.this.duration()?;
+    match context.arguments.value(0)? {
+        Value::Duration(v) => match this.checked_add(&v) {
+            Some(res) => context.output.send(Value::Duration(res)),
+            None => command_error("Duration overflow"),
+        },
+        Value::Time(v) => match v.checked_add_signed(this) {
+            Some(res) => context.output.send(Value::Time(res)),
+            None => command_error("Duration overflow"),
+        },
+        other => command_error(format!(
+            "Incompatible argument type `{}` for arithmetic operation.",
+            other.value_type()
+        )),
+    }
+}
+
+// See add above for why this isn't binary_op!.
+fn sub(mut context: CommandContext) -> CrushResult<()> {
+    context.arguments.check_len(1)?;
+    let this = context.this.duration()?;
+    match context.arguments.value(0)? {
+        Value::Duration(v) => match this.checked_sub(&v) {
+            Some(res) => context.output.send(Value::Duration(res)),
+            None => command_error("Duration overflow"),
+        },
+        other => command_error(format!(
+            "Incompatible argument type `{}` for arithmetic operation.",
+            other.value_type()
+        )),
+    }
+}
+
+// See add above for why this isn't binary_op!. Also guards the factor itself: the
+// old `b as i32` cast silently wrapped an out-of-i32-range `Value::Integer` (an
+// i128) into some unrelated i32 instead of rejecting it, multiplying by the wrong
+// number rather than erroring.
+fn mul(mut context: CommandContext) -> CrushResult<()> {
+    context.arguments.check_len(1)?;
+    let this = context.this.duration()?;
+    match context.arguments.value(0)? {
+        Value::Integer(v) => {
+            let factor = match i32::try_from(v) {
+                Ok(factor) => factor,
+                Err(_) => return command_error("Factor is too large."),
+            };
+            match this.checked_mul(factor) {
+                Some(res) => context.output.send(Value::Duration(res)),
+                None => command_error("Duration overflow"),
+            }
+        }
+        other => command_error(format!(
+            "Incompatible argument type `{}` for arithmetic operation.",
+            other.value_type()
+        )),
+    }
+}
+
+// See add above for why this isn't binary_op!. Same out-of-range-factor guard as
+// mul above, plus the division-by-zero check `checked_div` alone can't distinguish
+// from a genuine overflow -- an explicit check gives a clearer error for the far
+// more likely cause.
+fn div(mut context: CommandContext) -> CrushResult<()> {
+    context.arguments.check_len(1)?;
+    let this = context.this.duration()?;
+    match context.arguments.value(0)? {
+        Value::Integer(v) => {
+            let divisor = match i32::try_from(v) {
+                Ok(divisor) => divisor,
+                Err(_) => return command_error("Divisor is too large."),
+            };
+            if divisor == 0 {
+                return command_error("Division by zero");
+            }
+            match this.checked_div(divisor) {
+                Some(res) => context.output.send(Value::Duration(res)),
+                None => command_error("Duration overflow"),
+            }
+        }
+        other => command_error(format!(
+            "Incompatible argument type `{}` for arithmetic operation.",
+            other.value_type()
+        )),
+    }
+}
 
 #[signature(
     types.duration.of,
@@ -140,16 +225,36 @@ struct Of {
     days: i64,
 }
 
+// `try_milliseconds`/`try_seconds`/`try_minutes`/`try_hours`/`try_days`, not the
+// plain constructors (which panic on overflow -- see parse_duration_literal's own
+// comment on exactly this, above), and `checked_add` to combine them, not a plain
+// `+` chain (TimeDelta's own Add panics on overflow too). A sufficiently large
+// single field, or a combination of fields that individually fit but whose sum
+// doesn't, both used to panic (killing the calling thread) instead of erroring.
 fn of(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Of = Of::parse(context.remove_arguments(), &context.global_state.printer())?;
 
-    let res = Duration::nanoseconds(cfg.nanoseconds)
-        + Duration::microseconds(cfg.microseconds)
-        + Duration::milliseconds(cfg.milliseconds)
-        + Duration::seconds(cfg.seconds)
-        + Duration::minutes(cfg.minutes)
-        + Duration::hours(cfg.hours)
-        + Duration::days(cfg.days);
+    fn require(d: Option<Duration>) -> CrushResult<Duration> {
+        match d {
+            Some(d) => Ok(d),
+            None => command_error("Duration overflow"),
+        }
+    }
+
+    let nanoseconds = Duration::nanoseconds(cfg.nanoseconds); // never overflows
+    let microseconds = Duration::microseconds(cfg.microseconds); // never overflows
+    let milliseconds = require(Duration::try_milliseconds(cfg.milliseconds))?;
+    let seconds = require(Duration::try_seconds(cfg.seconds))?;
+    let minutes = require(Duration::try_minutes(cfg.minutes))?;
+    let hours = require(Duration::try_hours(cfg.hours))?;
+    let days = require(Duration::try_days(cfg.days))?;
+
+    let res = require(nanoseconds.checked_add(&microseconds))?;
+    let res = require(res.checked_add(&milliseconds))?;
+    let res = require(res.checked_add(&seconds))?;
+    let res = require(res.checked_add(&minutes))?;
+    let res = require(res.checked_add(&hours))?;
+    let res = require(res.checked_add(&days))?;
     context.output.send(Value::Duration(res))
 }
 

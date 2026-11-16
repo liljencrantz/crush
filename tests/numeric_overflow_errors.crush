@@ -1,0 +1,110 @@
+# Regression tests for a class of bug found across several builtins: user-supplied
+# numeric input flowing into arithmetic, a numeric cast, or a stdlib call with its own
+# panic condition (e.g. a bad radix, a huge allocation size, integer overflow) without
+# being checked first -- so a plausible, non-malicious input (a huge format-string
+# index, a negative length, a too-large radix, a duration that doesn't fit) killed the
+# thread that hit it instead of producing a normal, catchable error. Each case here
+# used to panic before being fixed; now it must come back as a caught error instead,
+# and ordinary, in-range usage of the same command must still work correctly.
+
+# `string.format`'s `{<index>}` placeholder parser used to accumulate the index via
+# plain `idx * 10 + digit`, which overflows a 64-bit `usize` for a long enough run of
+# digits (the format string need not be hostile, just long -- e.g. generated, or
+# pasted). Now checked, erroring instead of panicking.
+$msg := ""
+try {
+    "{99999999999999999999}".format 1
+} catch {|$e|
+    $msg = $e.message
+}
+assert ($(like $msg $($glob.new "*index*")) or $(like $msg $($glob.new "*large*"))) \
+    "an absurdly long format-string index should be a catchable error, not a panic"
+assert (("{0} and {1}".format("a", "b")) == "a and b") "ordinary format indices should still work"
+
+# `string.is_digit`'s radix is a plain usize (so a negative one is already rejected by
+# argument parsing), but nothing checked it was actually in char::is_digit's own valid
+# range (1..=36) before calling it -- any other value panicked.
+$msg = ""
+try {
+    "5".is_digit radix=100
+} catch {|$e|
+    $msg = $e.message
+}
+assert ($(like $msg $($glob.new "*Radix*"))) "an out-of-range is_digit radix should be a catchable error, not a panic"
+assert ("ff".is_digit(radix=16)) "ordinary is_digit usage should still work"
+assert (!("5".is_digit(radix=2))) "ordinary is_digit usage should still work for a non-matching radix"
+
+# string.lpad/rpad's length used to be cast straight from i128 to usize, so a negative
+# length silently wrapped into a huge one, and padding.repeat(that) tried to allocate
+# accordingly -- panicking with "capacity overflow" in whichever thread ran it.
+$msg = ""
+try {
+    "hi".lpad (0 - 5)
+} catch {|$e|
+    $msg = $e.message
+}
+assert ($(like $msg $($glob.new "*negative*"))) "a negative lpad length should be a catchable error, not a panic"
+$msg = ""
+try {
+    "hi".rpad (0 - 5)
+} catch {|$e|
+    $msg = $e.message
+}
+assert ($(like $msg $($glob.new "*negative*"))) "a negative rpad length should be a catchable error, not a panic"
+assert (("hi".lpad(5)) == "   hi") "ordinary lpad usage should still work"
+assert (("hi".rpad(5)) == "hi   ") "ordinary rpad usage should still work"
+
+# stream.tail's rows was cast the same unchecked way -- a negative value wrapped to a
+# huge one, so the "drop the oldest row once we have enough" check never tripped, and
+# tail silently buffered the *entire* input instead of erroring on the nonsensical
+# negative count.
+$msg = ""
+try {
+    $(seq 5 | tail (0 - 1) | count)
+} catch {|$e|
+    $msg = $e.message
+}
+assert ($(like $msg $($glob.new "*negative*"))) "a negative tail row count should be a catchable error, not a panic"
+assert (($(seq 5 | tail 2 | count)) == 2) "ordinary tail usage should still work"
+
+# duration division by zero, and multiplying/dividing by a factor too large to fit in
+# the i32 chrono's own Duration arithmetic takes, both used to panic -- the division
+# directly (chrono's own Div impl unconditionally `.expect()`s its internal
+# checked_div), the factor via a silent `as i32` wraparound that could multiply by the
+# wrong number entirely instead of erroring.
+$msg = ""
+try {
+    $msg = ((1h) / 0)
+} catch {|$e|
+    $msg = $e.message
+}
+assert ($(like $msg $($glob.new "*zero*")) or $(like $msg $($glob.new "*Division*"))) "duration division by zero should be a catchable error, not a panic"
+$msg = ""
+try {
+    $msg = ((1h) * 100000000000000000)
+} catch {|$e|
+    $msg = $e.message
+}
+assert ($(like $msg $($glob.new "*large*"))) "a too-large duration multiplication factor should be a catchable error, not a panic"
+assert ((1h) / 2 == 30m) "ordinary duration division should still work"
+assert ((1h) * 2 == 2h) "ordinary duration multiplication should still work"
+
+# A duration literal (or $duration.of field) large enough to not fit in chrono's own
+# representation, even with no arithmetic involved at all, used to panic purely from
+# being parsed/constructed -- chrono's plain seconds()/hours()/etc. constructors panic
+# on overflow themselves, unlike their try_* counterparts.
+$msg = ""
+try {
+    eval "1000000000000000000s"
+} catch {|$e|
+    $msg = $e.message
+}
+assert ($(like $msg $($glob.new "*range*"))) "an out-of-range duration literal should be a catchable error, not a panic"
+$msg = ""
+try {
+    $duration.of seconds=100000000000000000
+} catch {|$e|
+    $msg = $e.message
+}
+assert ($(like $msg $($glob.new "*overflow*"))) "an out-of-range $duration.of field should be a catchable error, not a panic"
+assert ((5s) == $($duration.of seconds=5)) "ordinary duration literals and $duration.of should still agree"
