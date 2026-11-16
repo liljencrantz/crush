@@ -30,7 +30,7 @@ $pty_child_pid := {|$t $name_pattern|
     # `count`) drains it, leaving nothing for a second read -- so it's materialized
     # into a reusable `$list.collect`ed list of pids before being read twice below.
     #
-    # Retries (up to 1s total, same budget as `pty_assert_job_status`/
+    # Retries (up to 5s total, same budget as `pty_assert_job_status`/
     # `pty_assert_no_thread` below) rather than checking once: the real external
     # process a backgrounded `cmd ... &` starts isn't necessarily visible in a fresh
     # `$host.procs` scan yet at the exact instant this is called -- `cmd`'s own
@@ -40,11 +40,15 @@ $pty_child_pid := {|$t $name_pattern|
     # dispatched, not that the OS has actually forked/exec'd it yet). A single check
     # would wrongly fail during that window instead of waiting it out -- the same
     # reasoning as the two retry-based helpers below, just for OS process-table
-    # visibility instead of crush's own job-status/thread bookkeeping.
+    # visibility instead of crush's own job-status/thread bookkeeping. The budget is
+    # generous (not just "a moment") because this loop can't tell a genuinely slow
+    # host (contention from this suite's own parallelism, or from unrelated load
+    # elsewhere on the machine) apart from a real failure -- exiting as soon as the
+    # process actually shows up, so a fast host pays nothing extra here.
     $pids := $($list.of 0)
     $match_count := 0
     $tries := 0
-    while {(($tries < 20) and ($match_count != 1))} {
+    while {(($tries < 100) and ($match_count != 1))} {
         $pids = $($host.procs | where {(($ppid == ($t.pid())) and ($name =~ $name_pattern))} | select pid | $list.collect pid)
         $match_count = $($pids | count)
         if (($match_count) != 1) {
@@ -72,14 +76,16 @@ $pty_assert_job_status := {|$t $job_id $expected|
     # later "Terminated" for the same job id), and `:=` errors if the variable it
     # declares already exists in that session's scope from an earlier call.
     #
-    # Retries (re-querying `jobs` each time, up to 1s total) rather than checking
+    # Retries (re-querying `jobs` each time, up to 15s total) rather than checking
     # once: the status this helper is asked to wait for (e.g. "Terminated" right
     # after calling `terminate`) isn't always true at the exact instant this helper
     # is called -- a single check would wrongly fail on a real, if brief, status
-    # transition instead of waiting it out.
+    # transition instead of waiting it out. The budget is generous because this loop
+    # can't tell a genuinely slow host apart from a real failure -- exiting as soon
+    # as the status actually matches, so a fast host pays nothing extra here.
     $matched := $false
     $tries := 0
-    while {(($tries < 20) and (!$matched))} {
+    while {(($tries < 60) and (!$matched))} {
         $t.write $("echo $(\"__PTY_JOB_STATUS__{{}}\".format ($(jobs | where {{($id == {})}} | select status))[0].status)\n".format $job_id)
         try {
             $t.wait_for $("__PTY_JOB_STATUS__{}".format $expected) timeout=250ms
@@ -93,13 +99,14 @@ $pty_assert_job_status := {|$t $job_id $expected|
 
 # Asserts that no thread remains tracked (`$crush.threads`) under job $job_id in
 # the nested session $t -- replaces the identical write+wait_for pair that was
-# duplicated across four separate tests. Same retry rationale as
-# `pty_assert_job_status`: right after `terminate`, thread-tracking cleanup may
-# not have happened yet at the exact instant this is checked.
+# duplicated across four separate tests. Same retry rationale (and same generous,
+# 15s budget, for the same reason) as `pty_assert_job_status`: right after
+# `terminate`, thread-tracking cleanup may not have happened yet at the exact
+# instant this is checked.
 $pty_assert_no_thread := {|$t $job_id|
     $matched := $false
     $tries := 0
-    while {(($tries < 20) and (!$matched))} {
+    while {(($tries < 60) and (!$matched))} {
         $t.write $("echo $(\"__PTY_THREAD_COUNT__{{}}\".format ($($crush.threads | where {{($job_id == {})}} | count)))\n".format $job_id)
         try {
             $t.wait_for "__PTY_THREAD_COUNT__0" timeout=250ms
@@ -151,7 +158,7 @@ $pty_send_control := {|$t $n $control_char|
     $matched := $false
     $tries := 0
     $next := ($n + 1)
-    while {(($tries < 5) and (!$matched))} {
+    while {(($tries < 15) and (!$matched))} {
         $t.write $control_char
         try {
             $t.wait_for $("PROMPT {}#".format $next) timeout=500ms

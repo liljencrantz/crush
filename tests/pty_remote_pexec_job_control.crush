@@ -43,11 +43,16 @@ $n = $(pty_run $t $n "$pass := \"crushtest-password\"")
 $n = $(pty_run $t $n "$remote.pexec {sleep 100s} $addr $addr username=$user password=$pass host_file=$host_file parallel=2 | count &")
 pty_assert_job_status $t 0 "Running"
 
-# A generous budget (40x100ms, not the usual 20x50ms): under `cargo test`'s full
-# default parallelism, with many other real-subprocess tests contending for the same
-# CPU, two concurrent SSH handshakes can genuinely take longer than 1s.
+# A much more generous budget (200x100ms, not the usual 20x50ms): this test and its
+# sibling share a single, non-scalable ssh-service fixture across the whole test
+# binary (see tests/system.rs's start_test_servers), and a fixed, short budget here
+# was observed to flake under both this suite's own default parallelism *and* genuine
+# unrelated system load on the host running it -- neither of which this loop can tell
+# apart from a real failure. 20s is generous enough to absorb realistic slowness
+# (two concurrent SSH handshakes) while still failing within a tolerable time if the
+# fixture is genuinely broken.
 $tries := 0
-while {(($tries < 40) and (($($orphan_count)) != ($before + 2)))} {
+while {(($tries < 200) and (($($orphan_count)) != ($before + 2)))} {
     sleep 100ms
     $tries = ($tries + 1)
 }
@@ -57,7 +62,7 @@ $n = $(pty_run $t $n "terminate 0")
 pty_assert_job_status $t 0 "Terminated"
 
 $tries = 0
-while {(($tries < 20) and (($($orphan_count)) > $before))} {
+while {(($tries < 100) and (($($orphan_count)) > $before))} {
     sleep 100ms
     $tries = ($tries + 1)
 }

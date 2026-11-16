@@ -18,7 +18,20 @@ use nix::unistd::Pid;
 /// deleted and its script (see tests/join_large_stream_deadlock.crush) become a normal,
 /// auto-discovered golden test like every other one -- the regular mechanism adapted to
 /// cover this case, rather than another special case added alongside it.
-const TEST_TIMEOUT: Duration = Duration::from_secs(30);
+///
+/// Raised from the original 30s: the pty_remote_*/ssh-related tests' own internal
+/// retry budgets (tests/pty_test_helpers.crush, tests/pty_remote_*.crush) were bumped
+/// to tolerate real contention over the single, non-scalable ssh-service fixture they
+/// all share (confirmed: that contention, not a timeout being merely "too tight", is
+/// what made them flake under this suite's own default parallelism -- see the git
+/// history on this change). A single one of those scripts can now legitimately use up
+/// to ~30s of its own internal waiting before even reaching its final assertion; this
+/// outer ceiling has to clear that with real margin left over for everything else the
+/// script does, or it starts firing *before* the inner retry budget ever gets to,
+/// turning a would-be clean assertion failure into this constant's own "likely a hang"
+/// panic instead -- a strictly worse failure mode this change is specifically meant to
+/// stop reintroducing, not just move the goalposts on.
+const TEST_TIMEOUT: Duration = Duration::from_secs(90);
 
 fn drain_to_string(mut pipe: impl std::io::Read) -> String {
     let mut buf = String::new();
