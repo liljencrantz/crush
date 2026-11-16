@@ -1,3 +1,4 @@
+use std::fmt::Display;
 use crate::builtins::types::OrderedStringMap;
 use crate::builtins::types::string::format::FormatState::*;
 use crate::lang::command::OutputType::Known;
@@ -16,8 +17,8 @@ enum FormatState {
     Name(String),
 }
 
-fn format_argument(res: &mut String, arg: Option<&Argument>) -> CrushResult<()> {
-    res.push_str(arg.ok_or("Missing argument")?.value.to_string().as_str());
+fn format_argument(res: &mut String, key: impl Display, arg: Option<&Argument>) -> CrushResult<()> {
+    res.push_str(arg.ok_or_else({|| format!("Missing argument `{}`", key.to_string())})?.value.to_string().as_str());
     Ok(())
 }
 
@@ -61,7 +62,7 @@ fn do_format(format: &str, param: Vec<Argument>) -> CrushResult<String> {
                     Normal
                 }
                 '}' => {
-                    format_argument(&mut res, param.get(implicit_idx))?;
+                    format_argument(&mut res, &implicit_idx, param.get(implicit_idx))?;
                     implicit_idx += 1;
                     Normal
                 }
@@ -76,14 +77,9 @@ fn do_format(format: &str, param: Vec<Argument>) -> CrushResult<String> {
 
             Index(idx) => match ch {
                 '}' => {
-                    format_argument(&mut res, param.get(idx))?;
+                    format_argument(&mut res, &idx, param.get(idx))?;
                     Normal
                 }
-                // Checked, not plain `idx * 10 + digit`: an absurdly long run of
-                // digits (e.g. a pasted/generated format string, not necessarily
-                // hostile) overflows a bare `usize` multiply/add, which panics and
-                // kills the calling thread instead of just rejecting the format
-                // string -- the same failure mode as the two below.
                 '0'..='9' => {
                     let digit = ch.to_digit(10).unwrap() as usize;
                     match idx.checked_mul(10).and_then(|v| v.checked_add(digit)) {
@@ -91,12 +87,12 @@ fn do_format(format: &str, param: Vec<Argument>) -> CrushResult<String> {
                         None => return command_error("Format string argument index too large."),
                     }
                 }
-                _ => return command_error("Invalid format string"),
+                ch => return command_error(format!("Invalid format string `{}{}`", idx, ch)),
             },
 
             Name(mut name) => match ch {
                 '}' => {
-                    format_argument(&mut res, argument_by_name(name.as_str(), &param))?;
+                    format_argument(&mut res, name.as_str(), argument_by_name(name.as_str(), &param))?;
                     Normal
                 }
                 _ => {
@@ -106,7 +102,12 @@ fn do_format(format: &str, param: Vec<Argument>) -> CrushResult<String> {
             },
         }
     }
-    Ok(res)
+    match state {
+        Normal => Ok(res),
+        CloseBrace => command_error("Unmatched closing brace."),
+        OpenBrace => command_error("Unmatched open brace."),
+        Index(_) | Name(_)=> command_error("Missing closing brace"),
+    }
 }
 
 #[signature(
