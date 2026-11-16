@@ -282,13 +282,14 @@ struct BracketFrame {
 fn classify_tokens<'a>(
     code: &'a str,
     scope: &Option<Scope>,
+    initial_mode: LanguageMode,
 ) -> (Vec<(Token, Option<&'static str>)>, bool) {
     let mut new_command = true;
     let mut prev = None;
 
     let mut tokens: Vec<Token> = Vec::new();
     let mut had_lexer_error = false;
-    for item in Lexer::new(code, LanguageMode::Command, TokenizerMode::IncludeComments) {
+    for item in Lexer::new(code, initial_mode, TokenizerMode::IncludeComments) {
         match item {
             Ok((_, tok, _)) => tokens.push(tok),
             Err(_) => {
@@ -689,8 +690,9 @@ pub fn syntax_highlight(
     code: &str,
     colors: &HashMap<String, String>,
     scope: &Option<Scope>,
+    initial_mode: LanguageMode,
 ) -> CrushResult<String> {
-    let (classified, had_lexer_error) = classify_tokens(code, scope);
+    let (classified, had_lexer_error) = classify_tokens(code, scope, initial_mode);
     let mut res = String::new();
     let mut pos = 0;
 
@@ -743,7 +745,7 @@ pub fn syntax_highlight(
 /// paths (see `generate_docs.crush`) can turn genuine matches into links,
 /// leaving anything that merely looks like a command alone.
 pub fn syntax_highlight_html(code: &str) -> CrushResult<String> {
-    let (classified, had_lexer_error) = classify_tokens(code, &None);
+    let (classified, had_lexer_error) = classify_tokens(code, &None, LanguageMode::Command);
     let mut res = String::new();
     let mut pos = 0;
     let mut i = 0;
@@ -1130,7 +1132,7 @@ mod tests {
     #[test]
     fn bare_namespace_used_as_command_is_not_an_error() {
         let scope = Some(scope_with_fs_namespace());
-        let classified = classify_tokens("fs", &scope).0;
+        let classified = classify_tokens("fs", &scope, LanguageMode::Command).0;
         assert_eq!(classified.len(), 1);
         assert_ne!(
             classified[0].1,
@@ -1144,7 +1146,7 @@ mod tests {
     #[test]
     fn namespace_member_access_is_still_a_command() {
         let scope = Some(scope_with_fs_namespace());
-        let classified = classify_tokens("$fs.my_cmd", &scope).0;
+        let classified = classify_tokens("$fs.my_cmd", &scope, LanguageMode::Command).0;
         assert_eq!(classified[0].1, Some("command"));
         assert_eq!(classified[2].1, Some("command"));
     }
@@ -1164,7 +1166,7 @@ mod tests {
             .unwrap();
         let scope = Some(root);
 
-        let classified = classify_tokens("$fs.my_cmd|count", &scope).0;
+        let classified = classify_tokens("$fs.my_cmd|count", &scope, LanguageMode::Command).0;
         assert_eq!(classified[0].1, Some("command"), "fs");
         assert_eq!(classified[2].1, Some("command"), "my_cmd");
         assert_eq!(
@@ -1179,7 +1181,7 @@ mod tests {
     #[test]
     fn unresolvable_bare_word_is_still_an_error() {
         let scope = Some(scope_with_fs_namespace());
-        let classified = classify_tokens("not_a_real_command_or_namespace", &scope).0;
+        let classified = classify_tokens("not_a_real_command_or_namespace", &scope, LanguageMode::Command).0;
         assert_eq!(classified[0].1, Some("error"));
     }
 
@@ -1200,7 +1202,7 @@ mod tests {
         let _guard = PathGuard::set(&dir);
 
         let scope = Some(Scope::create_root());
-        let classified = classify_tokens("just_a_data_file", &scope).0;
+        let classified = classify_tokens("just_a_data_file", &scope, LanguageMode::Command).0;
         assert_eq!(
             classified[0].1,
             Some("error"),
@@ -1222,7 +1224,7 @@ mod tests {
         let _guard = PathGuard::set(&dir);
 
         let scope = Some(Scope::create_root());
-        let classified = classify_tokens("a_real_program", &scope).0;
+        let classified = classify_tokens("a_real_program", &scope, LanguageMode::Command).0;
         assert_eq!(classified[0].1, Some("command"));
     }
 
@@ -1238,7 +1240,7 @@ mod tests {
         let _guard = PathGuard::set(&dir);
 
         let scope = Some(Scope::create_root());
-        let classified = classify_tokens("a_directory", &scope).0;
+        let classified = classify_tokens("a_directory", &scope, LanguageMode::Command).0;
         assert_ne!(
             classified[0].1,
             Some("error"),
@@ -1262,7 +1264,7 @@ mod tests {
 
         let scope = Some(Scope::create_root());
         let code = format!("{}", file.display());
-        let classified = classify_tokens(&code, &scope).0;
+        let classified = classify_tokens(&code, &scope, LanguageMode::Command).0;
         assert_eq!(
             classified[0].1,
             Some("error"),
@@ -1280,7 +1282,7 @@ mod tests {
 
         let scope = Some(Scope::create_root());
         let code = format!("{}", sub_dir.display());
-        let classified = classify_tokens(&code, &scope).0;
+        let classified = classify_tokens(&code, &scope, LanguageMode::Command).0;
         assert_ne!(classified[0].1, Some("error"));
     }
 
@@ -1298,7 +1300,7 @@ mod tests {
 
         let scope = Some(Scope::create_root());
         let code = format!("{}", file.display());
-        let classified = classify_tokens(&code, &scope).0;
+        let classified = classify_tokens(&code, &scope, LanguageMode::Command).0;
         assert_eq!(classified[0].1, Some("file_literal"));
     }
 
@@ -1311,7 +1313,7 @@ mod tests {
         root.declare("my_cmd", Value::Command(MyCmdSignature::create_command()))
             .unwrap();
 
-        let classified = classify_tokens("my_cmd ./this_file_does_not_exist_anywhere", &Some(root)).0;
+        let classified = classify_tokens("my_cmd ./this_file_does_not_exist_anywhere", &Some(root), LanguageMode::Command).0;
         assert_eq!(classified[0].1, Some("command"));
         assert_eq!(classified[1].1, Some("file_literal"));
     }
@@ -1527,7 +1529,7 @@ mod tests {
     #[test]
     fn literal_pipe_input_rejected_by_dynamic_output_is_an_error() {
         let scope = Some(scope_with_dynamic_output_commands());
-        let classified = classify_tokens("3|sort_like", &scope).0;
+        let classified = classify_tokens("3|sort_like", &scope, LanguageMode::Command).0;
         let sort_like_idx = classified
             .iter()
             .position(|(tok, _)| matches!(tok, Token::String(s, _) if *s == "sort_like"))
@@ -1540,7 +1542,7 @@ mod tests {
     #[test]
     fn dynamic_output_with_no_pipe_input_is_not_an_error() {
         let scope = Some(scope_with_dynamic_output_commands());
-        let classified = classify_tokens("sort_like", &scope).0;
+        let classified = classify_tokens("sort_like", &scope, LanguageMode::Command).0;
         assert_eq!(classified[0].1, Some("command"));
     }
 
@@ -1550,7 +1552,7 @@ mod tests {
     #[test]
     fn error_in_one_stage_does_not_cascade_to_the_next() {
         let scope = Some(scope_with_dynamic_output_commands());
-        let classified = classify_tokens("3|sort_like|sort_like", &scope).0;
+        let classified = classify_tokens("3|sort_like|sort_like", &scope, LanguageMode::Command).0;
         let sort_like_positions: Vec<usize> = classified
             .iter()
             .enumerate()
@@ -1567,7 +1569,7 @@ mod tests {
     #[test]
     fn literal_argument_rejected_by_dynamic_output_is_an_error() {
         let scope = Some(scope_with_dynamic_output_commands());
-        let classified = classify_tokens("takes_args bad", &scope).0;
+        let classified = classify_tokens("takes_args bad", &scope, LanguageMode::Command).0;
         assert_eq!(classified[0].1, Some("error"));
     }
 
@@ -1575,7 +1577,7 @@ mod tests {
     #[test]
     fn literal_argument_accepted_by_dynamic_output_is_not_an_error() {
         let scope = Some(scope_with_dynamic_output_commands());
-        let classified = classify_tokens("takes_args good", &scope).0;
+        let classified = classify_tokens("takes_args good", &scope, LanguageMode::Command).0;
         assert_eq!(classified[0].1, Some("command"));
     }
 
@@ -1588,7 +1590,7 @@ mod tests {
         let root = Scope::create_root();
         root.declare("my_cmd", Value::Command(MyCmdSignature::create_command()))
             .unwrap();
-        let classified = classify_tokens("my_cmd -c", &Some(root)).0;
+        let classified = classify_tokens("my_cmd -c", &Some(root), LanguageMode::Command).0;
         assert_eq!(classified.len(), 2);
     }
 
@@ -1600,7 +1602,7 @@ mod tests {
         let root = Scope::create_root();
         root.declare("my_cmd", Value::Command(MyCmdSignature::create_command()))
             .unwrap();
-        let classified = classify_tokens("my_cmd -", &Some(root)).0;
+        let classified = classify_tokens("my_cmd -", &Some(root), LanguageMode::Command).0;
         assert_eq!(classified.len(), 2);
     }
 
@@ -1623,7 +1625,7 @@ mod tests {
     #[test]
     fn substitution_argument_type_crosses_the_boundary() {
         let scope = Some(scope_with_dynamic_output_commands());
-        let classified = classify_tokens("checks_arg_type x=$(produces_integer)", &scope).0;
+        let classified = classify_tokens("checks_arg_type x=$(produces_integer)", &scope, LanguageMode::Command).0;
         let (_, cat) = find_command_token(&classified, "checks_arg_type");
         assert_ne!(cat, Some("error"), "an integer substitution should be accepted");
     }
@@ -1633,7 +1635,7 @@ mod tests {
     #[test]
     fn substitution_argument_of_the_wrong_type_is_rejected() {
         let scope = Some(scope_with_dynamic_output_commands());
-        let classified = classify_tokens("checks_arg_type x=$(produces_string)", &scope).0;
+        let classified = classify_tokens("checks_arg_type x=$(produces_string)", &scope, LanguageMode::Command).0;
         let (_, cat) = find_command_token(&classified, "checks_arg_type");
         assert_eq!(cat, Some("error"), "a string substitution should be rejected");
     }
@@ -1645,7 +1647,7 @@ mod tests {
     #[test]
     fn substitution_as_job_head_feeds_the_next_pipe_stage() {
         let scope = Some(scope_with_dynamic_output_commands());
-        let classified = classify_tokens("$(produces_integer)|sort_like", &scope).0;
+        let classified = classify_tokens("$(produces_integer)|sort_like", &scope, LanguageMode::Command).0;
         let (_, cat) = find_command_token(&classified, "sort_like");
         assert_eq!(
             cat,
@@ -1660,7 +1662,7 @@ mod tests {
     #[test]
     fn closure_argument_predicted_type_crosses_the_boundary() {
         let scope = Some(scope_with_dynamic_output_commands());
-        let classified = classify_tokens("closure_arg_like x={produces_integer}", &scope).0;
+        let classified = classify_tokens("closure_arg_like x={produces_integer}", &scope, LanguageMode::Command).0;
         let (_, cat) = find_command_token(&classified, "closure_arg_like");
         assert_ne!(
             cat,
@@ -1673,7 +1675,7 @@ mod tests {
     #[test]
     fn closure_argument_of_the_wrong_predicted_type_is_rejected() {
         let scope = Some(scope_with_dynamic_output_commands());
-        let classified = classify_tokens("closure_arg_like x={produces_string}", &scope).0;
+        let classified = classify_tokens("closure_arg_like x={produces_string}", &scope, LanguageMode::Command).0;
         let (_, cat) = find_command_token(&classified, "closure_arg_like");
         assert_eq!(
             cat,
@@ -1688,7 +1690,7 @@ mod tests {
     #[test]
     fn error_inside_a_bracket_still_marks_the_inner_command() {
         let scope = Some(scope_with_dynamic_output_commands());
-        let classified = classify_tokens("checks_arg_type x=$(3|sort_like)", &scope).0;
+        let classified = classify_tokens("checks_arg_type x=$(3|sort_like)", &scope, LanguageMode::Command).0;
         let (_, cat) = find_command_token(&classified, "sort_like");
         assert_eq!(cat, Some("error"), "sort_like given Known(Integer) should still be flagged, even nested inside a substitution");
     }
@@ -1700,7 +1702,7 @@ mod tests {
     fn argument_after_a_bracket_is_still_collected() {
         let scope = Some(scope_with_dynamic_output_commands());
         let classified =
-            classify_tokens("two_args_like x=$(produces_integer) y=5", &scope).0;
+            classify_tokens("two_args_like x=$(produces_integer) y=5", &scope, LanguageMode::Command).0;
         let (_, cat) = find_command_token(&classified, "two_args_like");
         assert_ne!(cat, Some("error"), "both x and y were given, just with x's value nested in a substitution");
     }
@@ -1711,7 +1713,7 @@ mod tests {
     #[test]
     fn missing_argument_after_a_bracket_is_still_rejected() {
         let scope = Some(scope_with_dynamic_output_commands());
-        let classified = classify_tokens("two_args_like x=$(produces_integer)", &scope).0;
+        let classified = classify_tokens("two_args_like x=$(produces_integer)", &scope, LanguageMode::Command).0;
         let (_, cat) = find_command_token(&classified, "two_args_like");
         assert_eq!(cat, Some("error"), "y was never given");
     }
@@ -1724,7 +1726,7 @@ mod tests {
         // sort_like only rejects a *Known(Integer)* input; a bare closure statement's
         // own type (Command) should pass through untouched -- same as any other
         // non-Integer input.
-        let classified = classify_tokens("{produces_integer}|sort_like", &scope).0;
+        let classified = classify_tokens("{produces_integer}|sort_like", &scope, LanguageMode::Command).0;
         let (_, cat) = find_command_token(&classified, "sort_like");
         assert_ne!(
             cat,
@@ -1761,7 +1763,7 @@ mod tests {
         ] {
             // Only a panic is a failure here -- a lexical Err is a fine, expected
             // outcome for several of these.
-            let _ = classify_tokens(code, &scope);
+            let _ = classify_tokens(code, &scope, LanguageMode::Command);
         }
     }
 
@@ -1775,6 +1777,7 @@ mod tests {
         let classified = classify_tokens(
             "checks_arg_type x=$(closure_arg_like x={$(produces_integer)})",
             &scope,
+            LanguageMode::Command,
         )
         .0;
         let (_, cat) = find_command_token(&classified, "checks_arg_type");
@@ -1807,7 +1810,7 @@ mod tests {
     fn unresolved_identifier_inside_a_closure_argument_is_not_an_error() {
         let scope = Some(scope_with_dynamic_output_commands());
         let classified =
-            classify_tokens("closure_arg_like x={$size}", &scope).0;
+            classify_tokens("closure_arg_like x={$size}", &scope, LanguageMode::Command).0;
         let cat = find_identifier_token(&classified, "$size");
         assert_ne!(cat, Some("error"));
     }
@@ -1818,7 +1821,7 @@ mod tests {
     #[test]
     fn unresolved_identifier_at_top_level_is_still_an_error() {
         let scope = Some(scope_with_dynamic_output_commands());
-        let classified = classify_tokens("$size", &scope).0;
+        let classified = classify_tokens("$size", &scope, LanguageMode::Command).0;
         let cat = find_identifier_token(&classified, "$size");
         assert_eq!(cat, Some("error"));
     }
@@ -1828,7 +1831,7 @@ mod tests {
     #[test]
     fn unresolved_identifier_inside_a_substitution_is_still_an_error() {
         let scope = Some(scope_with_dynamic_output_commands());
-        let classified = classify_tokens("checks_arg_type x=$($size)", &scope).0;
+        let classified = classify_tokens("checks_arg_type x=$($size)", &scope, LanguageMode::Command).0;
         let cat = find_identifier_token(&classified, "$size");
         assert_eq!(cat, Some("error"));
     }
@@ -1842,7 +1845,7 @@ mod tests {
     #[test]
     fn classify_tokens_reports_lexer_failure_without_discarding_the_prefix() {
         let scope = Some(scope_with_dynamic_output_commands());
-        let (classified, had_lexer_error) = classify_tokens("sort_like <", &scope);
+        let (classified, had_lexer_error) = classify_tokens("sort_like <", &scope, LanguageMode::Command);
         assert!(had_lexer_error);
         let (_, cat) = find_command_token(&classified, "sort_like");
         assert_ne!(
@@ -1856,8 +1859,39 @@ mod tests {
     #[test]
     fn classify_tokens_reports_no_lexer_failure_for_valid_input() {
         let scope = Some(scope_with_dynamic_output_commands());
-        let (_, had_lexer_error) = classify_tokens("sort_like file", &scope);
+        let (_, had_lexer_error) = classify_tokens("sort_like file", &scope, LanguageMode::Command);
         assert!(!had_lexer_error);
+    }
+
+    /// The interactive REPL lets a line that's *just* a bare `(` switch the whole
+    /// session into expression mode for every following line, until a line that's
+    /// just `)` switches it back (see `interactive::run`'s own handling of those two
+    /// exact inputs, and `RustylineHelper::highlight_internal`, which reads
+    /// `GlobalState::language_mode()` for exactly this reason) -- so highlighting a
+    /// continuation line must lex it as an expression, not assume every line starts
+    /// a fresh command the way `LanguageMode::Command` would. `.foo` is a clean,
+    /// minimal case where the two disagree: in command mode a leading `.` with
+    /// nothing before it to access a member *of* falls through to plain
+    /// bareword/file-literal handling (see `next_command`'s own comment on that
+    /// guard) -- a single token, not `error`/`command`-classified -- while in
+    /// expression mode `.` is unconditionally a `MemberOperator`, splitting it into
+    /// two tokens instead. Asserting on token *count* (not a specific category)
+    /// keeps this test about which lexer rules ran, the exact bug class here,
+    /// without coupling it to classify_tokens's own, unrelated coloring choices.
+    #[test]
+    fn classify_tokens_in_expression_mode_lexes_a_leading_dot_as_member_access() {
+        let (command_mode, _) = classify_tokens(".foo", &None, LanguageMode::Command);
+        let (expression_mode, _) = classify_tokens(".foo", &None, LanguageMode::Expression);
+        assert_eq!(
+            command_mode.len(),
+            1,
+            "command mode should lex a leading `.foo` as one bareword/file token"
+        );
+        assert_eq!(
+            expression_mode.len(),
+            2,
+            "expression mode should lex a leading `.foo` as `.` (MemberOperator) + `foo`"
+        );
     }
 
     /// The motivating example: `ls <` must color the unlexable remainder (`<`) as an
@@ -1872,7 +1906,7 @@ mod tests {
         colors.insert("error".to_string(), "<<ERR>>".to_string());
         colors.insert("command".to_string(), "<<CMD>>".to_string());
 
-        let rendered = syntax_highlight("sort_like <", &colors, &scope).unwrap();
+        let rendered = syntax_highlight("sort_like <", &colors, &scope, LanguageMode::Command).unwrap();
 
         assert!(rendered.contains("<<CMD>>sort_like"), "got: {}", rendered);
         // The error region starts right after the valid prefix and still contains the
@@ -1894,7 +1928,7 @@ mod tests {
         let scope = Some(scope_with_dynamic_output_commands());
         let colors = HashMap::new();
 
-        let rendered = syntax_highlight("files --", &colors, &scope).unwrap();
+        let rendered = syntax_highlight("files --", &colors, &scope, LanguageMode::Command).unwrap();
         let visible: String = rendered.chars().filter(|c| *c != '\x1b').collect();
         assert!(
             rendered.contains("--"),
@@ -1913,7 +1947,7 @@ mod tests {
         let mut colors = HashMap::new();
         colors.insert("error".to_string(), "<<ERR>>".to_string());
 
-        let rendered = syntax_highlight("<", &colors, &scope).unwrap();
+        let rendered = syntax_highlight("<", &colors, &scope, LanguageMode::Command).unwrap();
         assert_eq!(rendered, "<<ERR>><\x1b[0m");
     }
 

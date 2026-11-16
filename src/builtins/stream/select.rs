@@ -408,6 +408,7 @@ mod tests {
             "select foo={$size}",
             &colors,
             &Some(root),
+            crate::lang::ast::lexer::LanguageMode::Command,
         )
         .unwrap();
 

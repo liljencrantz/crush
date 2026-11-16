@@ -1,3 +1,4 @@
+use crate::lang::ast::lexer::LanguageMode;
 use crate::lang::errors::CrushResult;
 use crate::util::highlight::{syntax_highlight, syntax_highlight_html};
 use crate::util::html_escape;
@@ -211,7 +212,7 @@ fn recurse(node: Node, state: &mut State) -> CrushResult<()> {
 }
 
 fn syntax_highlight_code(code: &String, state: &mut State) -> CrushResult<()> {
-    match syntax_highlight(code, &state.colors, &None) {
+    match syntax_highlight(code, &state.colors, &None, LanguageMode::Command) {
         Ok(res) => {
             state.out.push_str(&res);
         }

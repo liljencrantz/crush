@@ -62,7 +62,20 @@ impl RustylineHelper {
 
     fn highlight_internal(&self, line: &str, _cursor: usize) -> CrushResult<String> {
         let map = highlight_colors(&self.scope);
-        crate::util::highlight::syntax_highlight(line, &map, &Some(self.scope.clone()))
+        // Not `self.mode` (stale, set once at construction and never updated -- see
+        // that field's own doc comment): the real, currently-in-effect mode is
+        // tracked on `GlobalState` instead, toggled by the interactive loop itself
+        // (see `interactive::run`) whenever a line is *just* a bare `(`/`)` by
+        // itself. Reading it here is what makes a continuation line -- typed after
+        // such a `(`, now in `Expression` mode for as long as the session stays
+        // there -- get lexed (and so highlighted) with expression-mode rules
+        // instead of being assumed to start a fresh command every time.
+        crate::util::highlight::syntax_highlight(
+            line,
+            &map,
+            &Some(self.scope.clone()),
+            self.state.language_mode(),
+        )
     }
 }
 
