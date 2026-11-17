@@ -22,7 +22,17 @@ assert ($restored == 15) "the branch's own file should contain a full, correct c
 
 # A failing branch is reported to $crush.warn.list rather than aborting tee or the
 # other branches.
-$sum3 := $(seq 1 6 | tee {this_command_does_not_exist} | fold {($acc + $value)} initial=0)
+#
+# Written as `cmd this_command_does_not_exist` rather than a bare
+# `this_command_does_not_exist` so the static validation pass (crate::lang::validate)
+# never has to resolve this bareword as a command position at all -- `cmd`'s own first
+# argument is just an ordinary, unnamed value (looked up against `$PATH` only once
+# this actually runs), not a command position subject to the pass's own command-name
+# resolution. A bare, genuinely-nonexistent command name would instead have this
+# rejected before the script even starts -- correctly, since the name truly doesn't
+# resolve to anything -- which would prevent this test from ever reaching the branch
+# failure it's actually here to exercise.
+$sum3 := $(seq 1 6 | tee {cmd this_command_does_not_exist} | fold {($acc + $value)} initial=0)
 assert ($sum3 == 15) "a failing branch should not affect tee's own passthrough output"
 assert ($($crush.warn.list | count) > 0) "a failing branch should be reported via $crush.warn.list"
 

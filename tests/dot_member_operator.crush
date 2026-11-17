@@ -21,9 +21,20 @@ assert (($s.inner.value) == 42) "chained .member.member should work"
 # a space before `.` breaks the chain -- `$x .len` is two separate bareword arguments
 # (matching ordinary shell whitespace-separates-arguments semantics, not member
 # access), so `val`, which takes exactly one argument, rejects it as a stray extra one.
+#
+# Called through `$v` (a variable already holding `val`), not bare `val`, so the
+# static validation pass (crate::lang::validate) can't see this is "too many
+# positional arguments" ahead of time -- it deliberately never resolves a *tracked*
+# local variable's own command identity statically (see
+# `checks::resolve_command_value`'s own doc comment), the same way it can't know what
+# any other local variable's real runtime value will be. Calling `val` itself here
+# would instead have this rejected before the script even starts, which would prevent
+# this try/catch from ever running at all -- this test needs the mismatch to surface
+# where it's actually testing for it, inside the `catch`.
+$v := $val
 $errored := $false
 try {
-    val $x .len
+    $v $x .len
 } catch {|$e|
     $errored = $true
 }

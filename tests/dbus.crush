@@ -53,9 +53,19 @@ assert ($($copy) == $id)
 
 # Signals. Subscribing to NameOwnerChanged, then connecting to the bus from another process, makes
 # one arrive. Skipped when busctl isn't available to connect with.
+#
+# Written as `cmd busctl ...` rather than a bare `busctl ...` so the static validation
+# pass (crate::lang::validate) never has to resolve "busctl" as a command-position
+# bareword at all: `cmd`'s own first argument is just an ordinary, unnamed value (a
+# `PathBuf`/string, looked up against `$PATH` only once this actually runs), not a
+# command position subject to the pass's own command-name resolution. A bare `busctl`
+# would instead be checked -- and rejected -- *before* this whole script even starts
+# running, on any machine (this validating one included) that genuinely doesn't have
+# busctl installed, defeating the very purpose of this try/catch, which exists
+# precisely to tolerate that.
 $has_busctl := $($(list $bool).new)
 try {
-    busctl --version
+    cmd busctl --version
     $has_busctl.push $true
 } catch {|$e|
 }
@@ -63,7 +73,7 @@ if ($($has_busctl.len) > 0) {
     $job := $($bus.NameOwnerChanged | head 1 &)
     for i=$(seq 0 20) {
         sleep 100ms
-        busctl --system call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetId
+        cmd busctl --system call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetId
     }
     assert ($(fg $job | count) == 1)
 }

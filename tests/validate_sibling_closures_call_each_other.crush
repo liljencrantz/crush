@@ -1,0 +1,3 @@
+$greet := {|$name| $farewell $name}
+$farewell := {|$x| "hello, {}!".format $x}
+echo ($greet("world"))

@@ -1,0 +1,7 @@
+$x := 2
+$result := $(match $x {
+    case 1 {"one"}
+    case 2 {"two"}
+    default {"other"}
+})
+echo $result

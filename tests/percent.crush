@@ -24,7 +24,7 @@ assert ($($percent.from $($percent.to "héllo")) == "héllo")
 # so this test can't silently pass without actually exercising the error path.
 try {
     $percent.from "%FF%FE"
-    assert false "$percent.from should have errored on invalid UTF-8 but didn't"
+    assert $false "$percent.from should have errored on invalid UTF-8 but didn't"
 } catch {
     |$e| assert ($e.message.starts_with("invalid utf-8")) $("unexpected error: {}".format $e.message)
 }

@@ -13,6 +13,15 @@ are deliberately not shared code (see the design spec's own "Non-goals" section:
 drives off a live token stream for a half-typed line, the other off a fully compiled
 `Job` tree), but both ultimately lean on the same `Command::completion_data()`/
 `dynamic_output()`/`output_type()` machinery.
+
+As of Task 6, this module only ever checks *one* `CommandInvocation` at a time
+(`check_arguments_flat`/`compute_pipe_inputs`) -- finding every `CommandInvocation` worth
+checking in the first place, including every one nested inside a closure body or a
+`$(...)`/`(...)` substitution, is `super`'s own recursive job-list walker's job
+(`validate::walk_jobs`), which calls back into `check_arguments_flat` for each one it
+resolves. `compute_pipe_inputs` additionally hands that walker the `PipeInputType`
+flowing into each stage of a job, needed for the `where` carve-out (seeding its
+condition closure's column bindings only when that type is statically known).
 */
 
 use super::ValidationError;
@@ -216,14 +225,18 @@ fn check_argument_type(
     }
 }
 
-/// The flat, single-invocation half of `check_arguments` -- most of what the design
+/// The flat, single-invocation half of argument validation -- most of what the design
 /// spec's "Argument validation" section describes, checked against `cmd.completion_data()`
 /// exactly as `src/util/highlight.rs` already checks named arguments against (see
 /// `allowed_named_argument`/`named_argument_type` there): an unknown named argument, a
 /// knowable argument type mismatched against `Parameter.value_type`, and too many
 /// positional arguments. Does *not* recurse into any argument's own nested
-/// substitution -- that's `check_nested_jobs`'s job, called once per argument by
-/// `check_arguments` below.
+/// closure/substitution -- as of Task 6, that's `super`'s own recursive job-list walker's
+/// job (`validate::walk_jobs`), which calls back into this function for every nested
+/// `CommandInvocation` it resolves, exactly the way it calls it for a top-level one.
+/// (Up through Task 5, this recursion lived here, in a since-removed `check_nested_jobs`/
+/// `check_arguments` pair -- folded into the general walk rather than kept as a second,
+/// narrower path, per Task 6's own required refactor.)
 ///
 /// **Deliberately does not check for a missing *required* parameter, despite the
 /// design spec's own "Argument validation" section describing one** (confirmed, by a
@@ -264,7 +277,7 @@ fn check_argument_type(
 /// so none of that is knowable statically; the named-argument-name/type checks above
 /// that point are unaffected, since they only ever look at this call's *other*,
 /// ordinary arguments.
-fn check_arguments_flat(
+pub(super) fn check_arguments_flat(
     cmd: &Command,
     args: &[ArgumentDefinition],
     type_env: &TypeEnv,
@@ -383,74 +396,6 @@ fn check_arguments_flat(
     }
 }
 
-/// Recurses into every `Job` reachable from `value_def` through a substitution --
-/// `ValueDefinition::JobDefinition`/`JobListDefinition`, the shape a parenthesized
-/// expression-mode argument (`echo (3 + 4s)`) or a `$(...)` substitution compiles to.
-/// This matters even for an *operator* like `3 + 4s`: operators desugar to exactly this
-/// same shape at compile time (`crate::lang::ast::operator_method` wraps the method call
-/// in a `Node::Substitution`), so without this, `echo (3 + 4s)`'s own `__add__` call --
-/// one level down inside `echo`'s own argument -- would never be reached at all.
-///
-/// Deliberately narrow: this only ever calls `check_arguments` on whatever nested
-/// `CommandInvocation`s it finds (so a nested call's own arguments get exactly the same
-/// treatment a top-level one does, including further recursion into *its* arguments).
-/// It does **not** attempt command-*name* resolution-error reporting for an invocation
-/// that doesn't resolve (reduced coverage there, not a false positive -- full recursive
-/// resolution is Task 6's job), and it does **not** check pipe-type compatibility for a
-/// nested job's own pipeline (`check_pipe` is only ever called on a real top-level `Job`
-/// by `validate()`, in `super`). It also never recurses into a `ClosureDefinition`'s own
-/// body -- a substitution introduces no new scope of its own (see the design spec's
-/// "What it walks" section), so it's walked in this very same `type_env` frame with no
-/// new bindings; a closure gets its own fresh frame and its own recursion, which is
-/// Task 6's job, not this one.
-fn check_nested_jobs(
-    value_def: &ValueDefinition,
-    type_env: &TypeEnv,
-    env: &Scope,
-    errors: &mut Vec<ValidationError>,
-) {
-    let jobs: &[Job] = match value_def {
-        ValueDefinition::JobDefinition(job) => std::slice::from_ref(job.as_ref()),
-        ValueDefinition::JobListDefinition(jobs, _) => jobs,
-        _ => return,
-    };
-    for job in jobs {
-        for invocation in job.commands() {
-            match resolve_command_value(invocation.command(), type_env, env) {
-                Some(cmd) => {
-                    errors.extend(check_arguments(&cmd, invocation.arguments(), type_env, env));
-                }
-                None => {
-                    for arg in invocation.arguments() {
-                        check_nested_jobs(&arg.value, type_env, env, errors);
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Checks `args` -- the real arguments a `CommandInvocation` resolved to `cmd` was
-/// actually given -- against `cmd`'s own declared parameters (see
-/// `check_arguments_flat`), then recurses into every argument's own value in turn to
-/// find and check any further, substitution-nested `CommandInvocation` the same way
-/// (see `check_nested_jobs`) -- so a mismatch buried inside a parenthesized sub-
-/// expression or a `$(...)` substitution is caught exactly like one written directly as
-/// a top-level argument.
-pub(super) fn check_arguments(
-    cmd: &Command,
-    args: &[ArgumentDefinition],
-    type_env: &TypeEnv,
-    env: &Scope,
-) -> Vec<ValidationError> {
-    let mut errors = Vec::new();
-    check_arguments_flat(cmd, args, type_env, env, &mut errors);
-    for arg in args {
-        check_nested_jobs(&arg.value, type_env, env, &mut errors);
-    }
-    errors
-}
-
 /// Resolves `output`/`input` into whatever flows into the *next* pipeline stage --
 /// `OutputType::calculate`'s own job, but that method is private to
 /// `crate::lang::command`, so this is a local re-implementation, exactly mirroring
@@ -505,11 +450,25 @@ fn is_extra_streamable(t: &ValueType) -> bool {
 /// unresolved (a local variable, a substitution, an external process) simply can't be
 /// ruled out further downstream, so pipe checking continues with `PipeInputType::Unknown`
 /// from that point on -- reduced coverage, never a false positive.
-pub(super) fn check_pipe(job: &Job, type_env: &TypeEnv, env: &Scope) -> Vec<ValidationError> {
-    let mut errors = Vec::new();
+///
+/// Also returns the `PipeInputType` that flows *into* each of `job`'s own stages
+/// (aligned with `job.commands()`, one entry per invocation, pushed *before* that
+/// invocation's own output is folded in) -- needed by `super`'s recursive job-list
+/// walker to know, at the moment it reaches a `where` invocation, what its condition
+/// closure's own column bindings should be seeded with (see that carve-out's own doc
+/// comment). `check_pipe` itself only needs the errors, not the per-stage types, so
+/// it's a thin wrapper over this function that discards them.
+pub(super) fn compute_pipe_inputs(
+    job: &Job,
+    type_env: &TypeEnv,
+    env: &Scope,
+    errors: &mut Vec<ValidationError>,
+) -> Vec<PipeInputType> {
+    let mut result = Vec::with_capacity(job.commands().len());
     let mut pipe_input = PipeInputType::None;
 
     for invocation in job.commands() {
+        result.push(pipe_input.clone());
         let resolved = resolve_command_value(invocation.command(), type_env, env);
         pipe_input = match &resolved {
             Some(cmd) => match cmd.dynamic_output() {
@@ -570,5 +529,5 @@ pub(super) fn check_pipe(job: &Job, type_env: &TypeEnv, env: &Scope) -> Vec<Vali
         };
     }
 
-    errors
+    result
 }

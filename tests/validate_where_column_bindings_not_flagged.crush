@@ -1,0 +1,2 @@
+$result := $(files | where {($size > 0)} | count)
+echo $result

@@ -1,0 +1,2 @@
+$f := {|| (3 + 4s)}
+echo "the closure above is never called, but should still be rejected at validation time"

@@ -1,0 +1,15 @@
+# The task-6-brief's own version of this test referenced `$not_yet_declared` as a plain
+# *argument* to `echo` -- but this pass has never validated whether a bareword argument
+# *value* resolves (only its type, when resolvable; see `check_argument_type`), only
+# whether a *command position* resolves (`resolve_command`). An argument reference is
+# therefore never flagged regardless of strict vs. collected `TypeEnv` frame visibility,
+# so that shape can't actually distinguish the two. Referencing the name directly, as its
+# own bare statement, puts it in command position instead, which is checked -- this is
+# the smallest change that keeps the original intent (prove an inline `if` body uses
+# *strict*, text-order-only visibility, not the order-independent visibility a
+# `var.let`/`var.set`-assigned closure gets) provably testable.
+echo "this line must never print, once this task is done"
+if (1 == 1) {
+    $not_yet_declared
+}
+$not_yet_declared := 5
