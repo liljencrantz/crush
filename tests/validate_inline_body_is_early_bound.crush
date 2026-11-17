@@ -1,0 +1,9 @@
+# The body of a closure run inline by `if`/`while`/`loop`/`try`/... receives no
+# caller-supplied named arguments, so it gets the same permanent early-binding as any
+# other code -- even though it is a signature-less `{...}` block. Here `$f` is compiled
+# (and validated) as its own unit by `eval`; a later, separately compiled shadow of
+# `files` must not change what its `if` body calls.
+eval "$f := {|| if $true {files} else {files}}"
+$files := {|| "shadowed"}
+$r := $($f)
+assert ($($r | count) > 0)

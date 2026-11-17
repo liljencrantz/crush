@@ -1,0 +1,9 @@
+# A signature-less closure (`{...}`, no `|...|`) binds every named argument its caller
+# passes as a local variable. A closure whose caller this pass doesn't know may
+# therefore reference names nothing else declares -- or names that shadow a global of
+# a different type -- and neither may be rejected.
+$f := {$cb "hi"}
+$f cb=$echo
+# `type` is also a global builtin (a `command`); here it's the caller's string.
+$g := {echo $($type.upper)}
+$g type="shout"

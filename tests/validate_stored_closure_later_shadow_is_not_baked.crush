@@ -1,0 +1,79 @@
+# A closure this pass can't see the call time of -- stored via `:=`, put into a
+# `dict.of`/`struct.of` member, or attached to a class with the `$Point.show = {...}`
+# idiom -- may run long after something *later* in the same job list shadows a global
+# it references. Permanent early-binding must never bake such a reference: each
+# closure below is defined *before* the shadowing statement and called *after* it, and
+# must see the shadow (`files` is a real, read-only global, `$fs.files`).
+#
+# Each shadow lives in its own closure scope (`$case := {|| ...}`) so the cases can't
+# interfere with each other.
+
+# Shadowed later via eval.
+$case_eval := {||
+    $f := {|| files}
+    eval "$files := {|| \"shadowed\"}"
+    assert ($($f) == "shadowed")
+}
+$case_eval
+
+# Shadowed later via source.
+$case_source := {||
+    $f := {|| files}
+    source "tests/fixtures/validate_shadow_files.crush"
+    assert ($($f) == "shadowed by source")
+}
+$case_source
+
+# Shadowed later via a declaration inside a substitution.
+$case_substitution := {||
+    $f := {|| files}
+    $ignored := $($files := {|| "shadowed"})
+    assert ($($f) == "shadowed")
+}
+$case_substitution
+
+# Shadowed later via a spread declaration.
+$case_spread := {||
+    $f := {|| files}
+    $d := $($dict.of files={|| "shadowed"})
+    $var.let @@ $d
+    assert ($($f) == "shadowed")
+}
+$case_spread
+
+# A closure stored in a dict member, shadowed later by an ordinary declaration.
+$case_dict := {||
+    $d := $($dict.of show={|| files})
+    $files := {|| "shadowed"}
+    $show := $d["show"]
+    assert ($($show) == "shadowed")
+}
+$case_dict
+
+# A closure stored in a struct member.
+$case_struct := {||
+    $s := $($struct.of show={|| files})
+    $files := {|| "shadowed"}
+    assert ($($s.show) == "shadowed")
+}
+$case_struct
+
+# The documented class-method idiom.
+$case_class := {||
+    $Point := $(class)
+    $Point.show = {|| files}
+    $files := {|| "shadowed"}
+    $p := $($Point.new)
+    assert ($($p.show) == "shadowed")
+}
+$case_class
+
+# The same, shadowed via eval.
+$case_class_eval := {||
+    $Point := $(class)
+    $Point.show = {|| files}
+    eval "$files := {|| \"shadowed\"}"
+    $p := $($Point.new)
+    assert ($($p.show) == "shadowed")
+}
+$case_class_eval

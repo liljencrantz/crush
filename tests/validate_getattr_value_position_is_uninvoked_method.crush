@@ -1,0 +1,12 @@
+# In value/argument position, `$s.len` evaluates to the method itself, uninvoked (a
+# `command`), not to what calling it would return (an `integer`). So reassigning `$m`
+# from one method to another keeps the same type, and must not be rejected as a
+# type-changing reassignment.
+$s := "abc"
+$m := $s.len
+$m = $s.upper
+echo $($m)
+# In command position the chain's own *parent* is invoked before the member access
+# (`$s.upper.len` takes the length of "ABC"), which must keep being typed by the
+# method's output type.
+echo $($s.upper.len)

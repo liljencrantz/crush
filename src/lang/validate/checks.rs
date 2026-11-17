@@ -62,7 +62,7 @@ pub(super) fn resolve_command_value(
         ValueDefinition::Identifier(name, _) => {
             let name_text = name.text();
             let name_str: &str = name_text.as_ref();
-            if type_env.lookup(name_str).is_some() {
+            if type_env.lookup(name_str).is_some() || type_env.globals_untrusted() {
                 return None;
             }
             match env.get(name_str) {
@@ -71,11 +71,18 @@ pub(super) fn resolve_command_value(
             }
         }
         ValueDefinition::GetAttr(parent, entry) => {
-            if let Some(Value::Command(cmd)) = resolve_through_namespace(command, env) {
-                return Some(cmd);
+            // `resolve_through_namespace` only ever consults the real `env`, so it can't
+            // tell that the chain's root bareword is shadowed -- by a local declaration
+            // this pass already tracks, or by anything a dynamic scope mutation might
+            // have declared (`TypeEnv::globals_untrusted`). Either way the namespace it
+            // finds says nothing about what will actually run.
+            if !type_env.globals_untrusted() && !super::chain_root_is_local(command, type_env) {
+                if let Some(Value::Command(cmd)) = resolve_through_namespace(command, env) {
+                    return Some(cmd);
+                }
             }
             let method_name = entry.text();
-            if let Some(Value::Type(wrapped)) = super::resolve_known_value(parent, env) {
+            if let Some(Value::Type(wrapped)) = super::resolve_known_value(parent, type_env, env) {
                 // `$list.of`-style constructor access -- see `super::resolve_command`'s
                 // own doc comment for why this needs the wrapped type, not just
                 // `parent`'s own (always-`ValueType::Type`) static type.
@@ -85,7 +92,7 @@ pub(super) fn resolve_command_value(
                     .or_else(|| wrapped.fields().get(method_name.as_ref() as &str))
                     .cloned();
             }
-            let parent_ty = super::static_type_of(parent, type_env, env)?;
+            let parent_ty = super::member_parent_type(parent, type_env, env)?;
             parent_ty.fields().get(method_name.as_ref() as &str).cloned()
         }
         _ => None,

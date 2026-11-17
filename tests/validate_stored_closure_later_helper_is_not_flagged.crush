@@ -1,0 +1,40 @@
+# The false-positive direction of the same problem as
+# validate_stored_closure_later_shadow_is_not_baked.crush: a closure whose call time
+# this pass can't see may reference a helper that only gets declared *later* in the
+# same job list (or only becomes visible after a later eval/source/spread) -- that
+# reference resolves fine at runtime and must not be rejected as unknown.
+
+# The documented class-method idiom, helper declared after the method.
+$Point := $(class)
+$Point.show = {|| helper}
+$helper := {|| "helped"}
+$p := $($Point.new)
+assert ($($p.show) == "helped")
+
+# A dict member.
+$d := $($dict.of show={|| dict_helper})
+$dict_helper := {|| "dict helped"}
+$show := $d["show"]
+assert ($($show) == "dict helped")
+
+# A struct member.
+$s := $($struct.of show={|| struct_helper})
+$struct_helper := {|| "struct helped"}
+assert ($($s.show) == "struct helped")
+
+# Helpers only declared by a later eval, source, substitution and spread.
+$Point.via_eval = {|| eval_helper}
+eval "$eval_helper := {|| \"eval helped\"}"
+assert ($($p.via_eval) == "eval helped")
+
+$Point.via_source = {|| files}
+source "tests/fixtures/validate_shadow_files.crush"
+assert ($($p.via_source) == "shadowed by source")
+
+$Point.via_substitution = {|| substitution_helper}
+$ignored := $($substitution_helper := {|| "substitution helped"})
+assert ($($p.via_substitution) == "substitution helped")
+
+$Point.via_spread = {|| spread_helper}
+$var.let @@ $($dict.of spread_helper={|| "spread helped"})
+assert ($($p.via_spread) == "spread helped")

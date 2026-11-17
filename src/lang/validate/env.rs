@@ -28,6 +28,14 @@ use std::collections::HashMap;
 /// scoping: an inner declaration shadows an outer one with the same name.
 pub struct TypeEnv {
     frames: Vec<HashMap<AnyStr, Option<ValueType>>>,
+    /// Set by the validator's walker (`crate::lang::validate::walk_jobs`) whenever the
+    /// code it's currently looking at may run after a dynamic scope mutation
+    /// (`source`/`eval`/`var.use`/a spread declaration -- see `walk_jobs`'s own doc
+    /// comment on `past_dynamic_scope_mutation`). From that point on, a name this
+    /// tracker has no binding for may resolve to something this pass can't see, so the
+    /// real `Scope`'s *current* answer for it says nothing about its static type --
+    /// see `globals_untrusted`.
+    globals_untrusted: bool,
 }
 
 impl TypeEnv {
@@ -35,7 +43,21 @@ impl TypeEnv {
     pub fn new() -> TypeEnv {
         TypeEnv {
             frames: vec![HashMap::new()],
+            globals_untrusted: false,
         }
+    }
+
+    /// See `globals_untrusted`.
+    pub fn set_globals_untrusted(&mut self, untrusted: bool) {
+        self.globals_untrusted = untrusted;
+    }
+
+    /// Whether a name with no binding in this tracker must be treated as having an
+    /// unknown static type (and an unknown value), rather than whatever the real `Scope`
+    /// resolves it to right now -- true once the code being validated may run after a
+    /// dynamic scope mutation that could shadow any name.
+    pub fn globals_untrusted(&self) -> bool {
+        self.globals_untrusted
     }
 
     /// Records `name` in the current (innermost) frame. `ty: None` means "known to be
