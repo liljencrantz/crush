@@ -379,24 +379,29 @@ fn is_return_ref(value_def: &ValueDefinition) -> bool {
     }
 }
 
-/// Recursively collects the statically-known type of every explicit `return <value>`'s
-/// own argument found anywhere in `jobs`, appending each to `types`. Descends into a
+/// Recursively collects the statically-known type of every explicit `return`'s own
+/// contribution, found anywhere in `jobs`, appending each to `types`. Descends into a
 /// nested *block* (a `ClosureDefinition` with no `signature`, e.g. an `if`/`while`/
 /// `for`/`match`/`try` body) and into a `$(...)`/`(...)` substitution's own job(s),
 /// since neither introduces a new `return` target of its own -- but never into a
 /// nested *command* closure (`signature: Some(...)`), whose own `return` belongs to it,
-/// not to the closure this walk started from. A bare `return` with no argument at all
-/// is skipped: `Scope::do_return(None)` leaves the calling statement's own job result
-/// as the return value (see `Closure::eval_inner`'s own `take_return_value` handling),
-/// which this walk doesn't attempt to resolve -- reduced coverage, never a false claim.
+/// not to the closure this walk started from. A bare `return` with no argument
+/// contributes `Empty`: `Scope::do_return(None)` leaves the calling statement's own job
+/// result as the return value (see `Closure::eval_inner`'s own `take_return_value`
+/// handling), and that statement is just the `return` invocation itself -- whose own
+/// command body (`fn r#return`) always calls `context.output.empty()` regardless of
+/// what value, if any, was passed to it.
 fn collect_return_value_types(jobs: &[Job], env: &Scope, types: &mut Vec<ValueType>) {
     for job in jobs {
         for invocation in job.commands() {
             if is_return_ref(invocation.command()) {
-                if let Some(arg) = invocation.arguments().first() {
-                    if let Some(t) = crate::lang::validate::static_type_of_in_scope(&arg.value, env) {
-                        types.push(t);
+                match invocation.arguments().first() {
+                    Some(arg) => {
+                        if let Some(t) = crate::lang::validate::static_type_of_in_scope(&arg.value, env) {
+                            types.push(t);
+                        }
                     }
+                    None => types.push(ValueType::Empty),
                 }
                 continue;
             }
@@ -1724,13 +1729,23 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_return_with_no_value_contributes_nothing() {
+    fn a_bare_return_with_no_value_contributes_empty() {
         let env = Scope::create_root();
         let jobs = vec![
             job(vec![invocation(return_ref(), vec![], &env)]),
             job(vec![invocation(int_literal(5), vec![], &env)]),
         ];
-        assert_eq!(return_type_of(&jobs, &env, false), Some(ValueType::Integer));
+        // `fn r#return`'s own body always sends `Value::Empty`, regardless of
+        // whether a value was passed to `return` -- so a bare `return` unions in
+        // `Empty`, same as an explicit `return $()` would.
+        match return_type_of(&jobs, &env, false) {
+            Some(ValueType::OneOf(types)) => {
+                assert!(types.iter().any(|t| *t == ValueType::Empty));
+                assert!(types.iter().any(|t| *t == ValueType::Integer));
+                assert_eq!(types.len(), 2);
+            }
+            other => panic!("expected a two-way OneOf, got {:?}", other),
+        }
     }
 
     #[test]
