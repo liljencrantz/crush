@@ -1,6 +1,7 @@
 # A module (a `*.crush` file lazily loaded as a namespace, see src/lang/modules.rs) that
-# fails static validation must surface as an ordinary, catchable load error -- not
-# crash the whole crush process. And the documented class-method idiom
+# fails to load -- static validation rejects it, or it errors while running -- must
+# not crash the whole crush process: its error is reported once, as a warning, and the
+# module is left empty. And the documented class-method idiom
 # (`$Point.describe = {...}`, which compiles to a `__setattr__` call, not `var.set`)
 # counts as a declaration at a module's root. Run in a nested crush process, since
 # module discovery only happens at startup (see tests/module_autoload.crush).

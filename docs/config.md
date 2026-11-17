@@ -56,9 +56,10 @@ $Point.describe = {|| "a point"}
 Anything else at the top level -- an `echo`, an `if` wrapping a declaration -- is
 rejected, since nothing run there is ever seen by whoever uses the module. To compute a
 value conditionally, put the condition inside the declaration's value instead:
-`$x := $(if $cond {5} else {10})`. A module that breaks this rule, or fails to load
-for any other reason, doesn't load: the first use of it reports an ordinary error,
-and the rest of the session carries on.
+`$x := $(if $cond {5} else {10})`. A module that breaks this rule, or fails while its
+file runs, is left empty: the error is printed once, as a warning (also kept in
+`$crush.warn.list`), the first time the module is touched, and from then on the
+module simply has no members -- nothing it declared before failing is kept.
 
 If the same module name exists in both directories, the user's own takes precedence,
 the same as with the two config files above. If a module's name collides with an

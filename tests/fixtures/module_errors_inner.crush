@@ -1,13 +1,22 @@
 # Run by tests/module_validation_error_is_a_normal_error.crush with $XDG_CONFIG_HOME
 # pointed at tests/fixtures/xdg_config_module_errors.
-try {
-    $global.strayecho.x
-} catch { |$e|
-    echo $e.message
+#
+# A module whose file fails to load -- rejected by validation (strayecho) or failing
+# while it runs (runtimefail, after already declaring `$x`) -- reports the failure once,
+# as a warning, and is then simply empty: touching one of its members is an ordinary
+# "missing field" error, however many times it happens.
+$count_warnings := {|$module|
+    $prefix := $("Module `{}`".format $module)
+    $crush.warn.list | where {$message.starts_with $prefix} | count
 }
-echo "still running"
-# Printing the failed namespace itself must not crash either.
-echo $global.strayecho
+for attempt=$(seq 2) {
+    try {$global.strayecho.x} catch {|$e| echo $e.message}
+}
+echo $("strayecho: {} warning(s)".format $($count_warnings "strayecho"))
+for attempt=$(seq 2) {
+    try {$global.runtimefail.x} catch {|$e| echo $e.message}
+}
+echo $("runtimefail: {} warning(s)".format $($count_warnings "runtimefail"))
 # The class-method idiom at a module's root is a declaration, not a stray command.
 $p := $($global.classmod.Point.new)
 echo $($p.describe)

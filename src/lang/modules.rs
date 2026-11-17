@@ -60,6 +60,7 @@ pub fn declare(root: &Scope, global_state: &GlobalState) -> CrushResult<()> {
     for (name, path) in modules {
         let my_global_state = global_state.clone();
         let my_path = path.clone();
+        let my_name = name.clone();
         let result = root.create_namespace(
             name.clone(),
             format!("The {} module.", name),
@@ -74,7 +75,28 @@ pub fn declare(root: &Scope, global_state: &GlobalState) -> CrushResult<()> {
                 // what actually makes the module's declarations land in the right
                 // place.
                 let tmp = loader.create_temporary_namespace();
-                execute::file(&tmp, &my_path, &black_hole(), &my_global_state, true)?;
+                // A module file that fails -- rejected by the static validation pass
+                // (e.g. a stray command at its top level), or erroring while it runs --
+                // is reported once and then simply has no members: the loader still
+                // succeeds, so the namespace counts as loaded (and read-only) from here
+                // on, and touching it again never re-runs the file or repeats the
+                // error. Nothing it may have declared before failing is kept, so a
+                // half-run module never exports a half-built set of names.
+                if let Err(err) = execute::file(&tmp, &my_path, &black_hole(), &my_global_state, true) {
+                    let mut report = error::<()>(format!(
+                        "Module `{}` ({}) failed to load and has no members: {}",
+                        my_name,
+                        my_path.display(),
+                        err.message()
+                    ))
+                    .err()
+                    .unwrap();
+                    if let Some(source) = err.source() {
+                        report = report.with_source(source);
+                    }
+                    my_global_state.warn_always(&report);
+                    return Ok(());
+                }
                 for (k, v) in tmp.export()?.mapping {
                     loader.declare(k, v)?;
                 }

@@ -440,6 +440,22 @@ impl GlobalState {
         }
     }
 
+    /// Like `warn` -- records `err` in the bounded warning log `$crush.warn.list` reads --
+    /// but always prints it too, exactly once, whatever the run mode or `warn_print`
+    /// setting: for a problem the user has to be told about even when running a script,
+    /// such as a module that failed to load (see `crate::lang::modules`).
+    pub fn warn_always(&self, err: &CrushError) {
+        let warning = Warning::from_error(err);
+        {
+            let mut data = self.data.lock().unwrap();
+            data.warnings.push_back(warning.clone());
+            while data.warnings.len() > data.warning_limit {
+                data.warnings.pop_front();
+            }
+        }
+        self.printer.warning(warning);
+    }
+
     /// The current contents of the bounded warning log, oldest first.
     pub fn warnings(&self) -> Vec<Warning> {
         let data = self.data.lock().unwrap();
