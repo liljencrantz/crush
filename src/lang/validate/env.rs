@@ -95,7 +95,24 @@ impl TypeEnv {
     }
 
     /// Pops the current (innermost) frame.
+    ///
+    /// # Panics
+    ///
+    /// Panics if this would pop the root frame `new()` seeded -- i.e. if called without a
+    /// matching `enter_strict_child`/`enter_strict_child_with`/`enter_collected_child`.
+    /// `Vec::pop` on its own silently no-ops past empty, which would otherwise leave
+    /// `TypeEnv` in a corrupted zero-frame state with no signal at the call site -- the
+    /// failure would only surface later, at a distance, as a panic inside `declare`'s
+    /// `.expect(...)` on some unrelated subsequent call. Panicking here instead, right at
+    /// the unbalanced call, is deliberate: every later task in the static validation pass
+    /// drives this type through a recursive AST walk where `enter_*`/`exit_child` calls
+    /// must stay balanced, and catching a push/pop imbalance at its source is far cheaper
+    /// to debug than catching it downstream.
     pub fn exit_child(&mut self) {
+        assert!(
+            self.frames.len() > 1,
+            "exit_child called without a matching enter_strict_child/enter_strict_child_with/enter_collected_child -- TypeEnv must always keep at least its root frame"
+        );
         self.frames.pop();
     }
 }
@@ -189,5 +206,15 @@ mod tests {
         env.exit_child();
         assert_eq!(env.lookup("outer"), Some(Some(&ValueType::String)));
         assert_eq!(env.lookup("inner"), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "exit_child called without a matching enter_strict_child")]
+    fn exit_child_panics_loudly_on_an_unbalanced_call_past_the_root_frame() {
+        let mut env = TypeEnv::new();
+        env.enter_strict_child();
+        env.exit_child(); // balanced -- back down to just the root frame
+        env.exit_child(); // unbalanced -- one more exit_child than enter_* -- must panic,
+        // not silently leave TypeEnv with zero frames.
     }
 }
