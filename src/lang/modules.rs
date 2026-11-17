@@ -74,7 +74,7 @@ pub fn declare(root: &Scope, global_state: &GlobalState) -> CrushResult<()> {
                 // what actually makes the module's declarations land in the right
                 // place.
                 let tmp = loader.create_temporary_namespace();
-                execute::file(&tmp, &my_path, &black_hole(), &my_global_state)?;
+                execute::file(&tmp, &my_path, &black_hole(), &my_global_state, true)?;
                 for (k, v) in tmp.export()?.mapping {
                     loader.declare(k, v)?;
                 }

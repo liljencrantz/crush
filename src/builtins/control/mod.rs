@@ -707,6 +707,7 @@ fn run_units(units: &[EvalUnit], context: &CommandContext) -> CrushResult<()> {
                     &path,
                     &unit_output,
                     &context.global_state,
+                    false,
                 )?;
             }
             EvalUnit::String(string) => {
@@ -717,6 +718,7 @@ fn run_units(units: &[EvalUnit], context: &CommandContext) -> CrushResult<()> {
                     &unit_output,
                     &context.global_state,
                     Background,
+                    false,
                 )?;
             }
         }

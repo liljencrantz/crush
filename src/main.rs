@@ -124,7 +124,7 @@ fn run() -> CrushResult<i32> {
         }
 
         Mode::File(f) => {
-            let result = execute::file(&local_scope, f.as_path(), &black_hole(), &global_state);
+            let result = execute::file(&local_scope, f.as_path(), &black_hole(), &global_state, false);
             // An error that escapes all the way to the top of the script should make
             // the process exit non-zero, so a caller can detect failure via $?. Don't
             // override an exit status the script already set explicitly (e.g. via

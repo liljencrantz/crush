@@ -1,0 +1,8 @@
+$msg := ""
+try {
+    eval "totally_bogus_command_name_one\ntotally_bogus_command_name_two"
+} catch { |$e|
+    $msg = $e.message
+}
+assert ($(like $msg $($glob.new "*totally_bogus_command_name_one*")))
+assert ($(like $msg $($glob.new "*totally_bogus_command_name_two*")))

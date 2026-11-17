@@ -24,6 +24,7 @@ pub fn file(
     filename: &Path,
     output: &ValueSender,
     global_state: &GlobalState,
+    is_module_root: bool,
 ) -> CrushResult<()> {
     let cmd = fs::read_to_string(filename)?;
     source(
@@ -33,6 +34,7 @@ pub fn file(
         output,
         global_state,
         Background,
+        is_module_root,
     )
 }
 
@@ -92,6 +94,7 @@ pub fn string(
     output: &ValueSender,
     global_state: &GlobalState,
     job_type: JobType,
+    is_module_root: bool,
 ) -> CrushResult<()> {
     source(
         global_env,
@@ -100,6 +103,7 @@ pub fn string(
         output,
         global_state,
         job_type,
+        is_module_root,
     )
 }
 
@@ -110,10 +114,12 @@ fn source(
     output: &ValueSender,
     global_state: &GlobalState,
     job_type: JobType,
+    is_module_root: bool,
 ) -> CrushResult<()> {
     let jobs = global_state
         .parser()
         .parse(command, &global_env, initial_mode)?;
+    let jobs = crate::lang::validate::validate(jobs, global_env, is_module_root)?;
     let last_idx = jobs.len().saturating_sub(1);
     for (idx, job_definition) in jobs.iter().enumerate() {
         // Only the final statement's value (or an earlier `return` -- see

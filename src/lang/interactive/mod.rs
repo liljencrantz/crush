@@ -95,12 +95,12 @@ pub fn load_init(env: &Scope, global_state: &GlobalState) -> CrushResult<()> {
     let sys_file = sys_conf_dir().join("config.crush");
 
     if sys_file.exists() {
-        execute::file(env, &sys_file, &black_hole(), global_state)?;
+        execute::file(env, &sys_file, &black_hole(), global_state, false)?;
     }
 
     let user_file = config_dir()?.join("config.crush");
     if user_file.exists() {
-        execute::file(env, &user_file, &black_hole(), global_state)
+        execute::file(env, &user_file, &black_hole(), global_state, false)
     } else {
         Ok(())
     }
@@ -173,6 +173,7 @@ fn set_default_prompt(
         &send,
         global_state,
         Background,
+        false,
     ));
 
     match recv.recv() {
@@ -282,6 +283,7 @@ pub fn run(
                         pretty_printer,
                         global_state,
                         Interactive,
+                        false,
                     ));
                     global_state.threads().reap(global_state.printer());
                     if global_state.exit_status().is_some() {
@@ -313,6 +315,7 @@ pub fn run(
                     pretty_printer,
                     global_state,
                     Interactive,
+                    false,
                 );
                 global_state.threads().reap(global_state.printer());
                 if global_state.exit_status().is_some() {

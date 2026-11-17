@@ -1,0 +1,5 @@
+$x := 5
+try {
+    eval "totally_bogus_command_name_nobody_has"
+}
+echo $x
