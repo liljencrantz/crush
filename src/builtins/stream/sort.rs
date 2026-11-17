@@ -68,16 +68,25 @@ fn sort_dynamic_output(
             continue;
         }
         if let ArgumentValue::Value(Value::String(name)) = &arg.value {
-            if columns.find(name).is_err() {
-                return arg.error(format!(
-                    "Unknown column `{}`, available columns are {}",
-                    name,
-                    columns
-                        .iter()
-                        .map(|c| c.name().to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
+            match columns.find(name) {
+                Err(_) => {
+                    return arg.error(format!(
+                        "Unknown column `{}`, available columns are {}",
+                        name,
+                        columns
+                            .iter()
+                            .map(|c| c.name().to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                Ok(idx) if !columns[idx].cell_type.is_comparable() => {
+                    return arg.error(format!(
+                        "Bad comparison key. `{}` is not comparable.",
+                        columns[idx].name()
+                    ));
+                }
+                Ok(_) => {}
             }
         }
     }
@@ -191,6 +200,16 @@ mod tests {
         ]
     }
 
+    fn columns_with_uncomparable() -> Vec<ColumnType> {
+        let mut c = columns();
+        c.push(ColumnType::new_from_string(
+            "handler".to_string(),
+            ValueType::Command,
+            "".to_string(),
+        ));
+        c
+    }
+
     fn unnamed_arg(value: ArgumentValue) -> ValidationArgument {
         ValidationArgument {
             argument_type: None,
@@ -237,6 +256,18 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn errors_on_sort_key_of_an_uncomparable_type() {
+        let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("handler")))];
+        let err = sort_dynamic_output(
+            None,
+            PipeInputType::Known(ValueType::TableInputStream(columns_with_uncomparable())),
+            &args,
+        )
+        .unwrap_err();
+        assert!(err.message().contains("not comparable"));
     }
 
     #[test]
