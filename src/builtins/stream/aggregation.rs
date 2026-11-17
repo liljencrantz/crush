@@ -702,30 +702,30 @@ mod tests {
 
     #[test]
     fn sum_of_integer_column_is_integer() {
-        let out = sum_dynamic_output(known(one_column(ValueType::Integer)), &[]).unwrap();
+        let out = sum_dynamic_output(None, known(one_column(ValueType::Integer)), &[]).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Integer)));
     }
 
     #[test]
     fn sum_of_any_column_is_unknown() {
-        let out = sum_dynamic_output(known(one_column(ValueType::Any)), &[]).unwrap();
+        let out = sum_dynamic_output(None, known(one_column(ValueType::Any)), &[]).unwrap();
         assert!(matches!(out, OutputType::Unknown));
     }
 
     #[test]
     fn sum_of_unsupported_column_is_an_error() {
-        assert!(sum_dynamic_output(known(one_column(ValueType::String)), &[]).is_err());
+        assert!(sum_dynamic_output(None, known(one_column(ValueType::String)), &[]).is_err());
     }
 
     #[test]
     fn sum_without_field_on_multiple_columns_is_an_error() {
-        assert!(sum_dynamic_output(known(two_columns()), &[]).is_err());
+        assert!(sum_dynamic_output(None, known(two_columns()), &[]).is_err());
     }
 
     #[test]
     fn sum_with_field_picks_the_named_column() {
         let args = [named_arg("field", ArgumentValue::Value(crate::value_literal!("cpu")))];
-        let out = sum_dynamic_output(known(two_columns()), &args).unwrap();
+        let out = sum_dynamic_output(None, known(two_columns()), &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Float)));
     }
 
@@ -735,51 +735,51 @@ mod tests {
             "field",
             ArgumentValue::Value(crate::value_literal!("nonexistent")),
         )];
-        assert!(sum_dynamic_output(known(two_columns()), &args).is_err());
+        assert!(sum_dynamic_output(None, known(two_columns()), &args).is_err());
     }
 
     #[test]
     fn avg_of_duration_column_is_duration() {
-        let out = avg_dynamic_output(known(one_column(ValueType::Duration)), &[]).unwrap();
+        let out = avg_dynamic_output(None, known(one_column(ValueType::Duration)), &[]).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Duration)));
     }
 
     #[test]
     fn median_of_float_column_is_float() {
-        let out = median_dynamic_output(known(one_column(ValueType::Float)), &[]).unwrap();
+        let out = median_dynamic_output(None, known(one_column(ValueType::Float)), &[]).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Float)));
     }
 
     #[test]
     fn median_of_unsupported_column_is_an_error() {
-        assert!(median_dynamic_output(known(one_column(ValueType::String)), &[]).is_err());
+        assert!(median_dynamic_output(None, known(one_column(ValueType::String)), &[]).is_err());
     }
 
     #[test]
     fn min_max_of_string_column_is_string() {
-        let out = min_max_dynamic_output(known(one_column(ValueType::String)), &[]).unwrap();
+        let out = min_max_dynamic_output(None, known(one_column(ValueType::String)), &[]).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::String)));
     }
 
     #[test]
     fn min_max_of_unsupported_column_is_an_error() {
-        assert!(min_max_dynamic_output(known(one_column(ValueType::Any)), &[]).is_err());
+        assert!(min_max_dynamic_output(None, known(one_column(ValueType::Any)), &[]).is_err());
     }
 
     #[test]
     fn prod_of_integer_column_is_integer() {
-        let out = prod_dynamic_output(known(one_column(ValueType::Integer)), &[]).unwrap();
+        let out = prod_dynamic_output(None, known(one_column(ValueType::Integer)), &[]).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Integer)));
     }
 
     #[test]
     fn prod_of_duration_column_is_an_error() {
-        assert!(prod_dynamic_output(known(one_column(ValueType::Duration)), &[]).is_err());
+        assert!(prod_dynamic_output(None, known(one_column(ValueType::Duration)), &[]).is_err());
     }
 
     #[test]
     fn concat_is_always_string() {
-        let out = concat_dynamic_output(known(one_column(ValueType::Integer)), &[]).unwrap();
+        let out = concat_dynamic_output(None, known(one_column(ValueType::Integer)), &[]).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::String)));
     }
 
@@ -791,20 +791,20 @@ mod tests {
             unnamed_arg(ArgumentValue::Value(crate::value_literal!("name"))),
             unnamed_arg(ArgumentValue::Value(crate::value_literal!(":"))),
         ];
-        let out = concat_dynamic_output(known(two_columns()), &args).unwrap();
+        let out = concat_dynamic_output(None, known(two_columns()), &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::String)));
     }
 
     #[test]
     fn unresolved_field_falls_back_to_unknown() {
         let args = [named_arg("field", ArgumentValue::Unknown)];
-        let out = sum_dynamic_output(known(two_columns()), &args).unwrap();
+        let out = sum_dynamic_output(None, known(two_columns()), &args).unwrap();
         assert!(matches!(out, OutputType::Unknown));
     }
 
     #[test]
     fn unknown_input_type_is_unknown() {
-        let out = sum_dynamic_output(PipeInputType::Unknown, &[]).unwrap();
+        let out = sum_dynamic_output(None, PipeInputType::Unknown, &[]).unwrap();
         assert!(matches!(out, OutputType::Unknown));
     }
 }

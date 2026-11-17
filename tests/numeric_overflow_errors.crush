@@ -10,10 +10,17 @@
 # `string.format`'s `{<index>}` placeholder parser used to accumulate the index via
 # plain `idx * 10 + digit`, which overflows a 64-bit `usize` for a long enough run of
 # digits (the format string need not be hostile, just long -- e.g. generated, or
-# pasted). Now checked, erroring instead of panicking.
+# pasted). Now checked, erroring instead of panicking. `string.format` also now has a
+# `dynamic_output` that re-runs this same check at validation time when the format
+# string is a literal -- so a *literal* absurd index is now rejected before anything
+# runs at all (see tests/validate_format_string_checked.crush), which this file's own
+# whole-script-exits-0 shape can't exercise directly. Routed through `eval` here
+# specifically to keep testing the runtime-only path (a format string that isn't a
+# static literal, e.g. one built at runtime from generated/pasted input) still produces
+# a catchable error rather than a panic.
 $msg := ""
 try {
-    "{99999999999999999999}".format 1
+    eval "\"{99999999999999999999}\".format 1"
 } catch {|$e|
     $msg = $e.message
 }

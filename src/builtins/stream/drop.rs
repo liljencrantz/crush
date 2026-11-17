@@ -129,7 +129,7 @@ mod tests {
             unnamed_arg(ArgumentValue::Value(crate::value_literal!("vms"))),
             unnamed_arg(ArgumentValue::Value(crate::value_literal!("rss"))),
         ];
-        match drop_dynamic_output(known(), &args).unwrap() {
+        match drop_dynamic_output(None, known(), &args).unwrap() {
             OutputType::Known(ValueType::TableInputStream(c)) => {
                 assert_eq!(c.len(), 1);
                 assert_eq!(c[0].name(), "name");
@@ -140,7 +140,7 @@ mod tests {
 
     #[test]
     fn no_arguments_keeps_every_column() {
-        match drop_dynamic_output(known(), &[]).unwrap() {
+        match drop_dynamic_output(None, known(), &[]).unwrap() {
             OutputType::Known(ValueType::TableInputStream(c)) => assert_eq!(c.len(), 3),
             other => panic!("expected Known(TableInputStream), got {:?}", other),
         }
@@ -149,13 +149,13 @@ mod tests {
     #[test]
     fn unknown_column_is_an_error() {
         let args = [unnamed_arg(ArgumentValue::Value(crate::value_literal!("nonexistent")))];
-        assert!(drop_dynamic_output(known(), &args).is_err());
+        assert!(drop_dynamic_output(None, known(), &args).is_err());
     }
 
     #[test]
     fn unresolved_column_falls_back_to_unknown() {
         let args = [unnamed_arg(ArgumentValue::Unknown)];
-        match drop_dynamic_output(known(), &args).unwrap() {
+        match drop_dynamic_output(None, known(), &args).unwrap() {
             OutputType::Unknown => {}
             other => panic!("expected Unknown, got {:?}", other),
         }
@@ -163,7 +163,7 @@ mod tests {
 
     #[test]
     fn unknown_input_type_is_unknown() {
-        match drop_dynamic_output(PipeInputType::Unknown, &[]).unwrap() {
+        match drop_dynamic_output(None, PipeInputType::Unknown, &[]).unwrap() {
             OutputType::Unknown => {}
             other => panic!("expected Unknown, got {:?}", other),
         }

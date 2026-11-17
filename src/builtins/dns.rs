@@ -667,7 +667,7 @@ mod tests {
     }
 
     fn column_names(args: &[ValidationArgument]) -> Vec<String> {
-        match query_dynamic_output(PipeInputType::None, args).unwrap() {
+        match query_dynamic_output(None, PipeInputType::None, args).unwrap() {
             OutputType::Known(ValueType::TableInputStream(columns)) => {
                 columns.iter().map(|c| c.name().to_string()).collect()
             }
@@ -717,7 +717,7 @@ mod tests {
     #[test]
     fn unresolved_record_type_falls_back_to_unknown() {
         let args = vec![named_arg("record_type", ArgumentValue::Type(ValueType::String))];
-        match query_dynamic_output(PipeInputType::None, &args).unwrap() {
+        match query_dynamic_output(None, PipeInputType::None, &args).unwrap() {
             OutputType::Unknown => {}
             other => panic!("expected Unknown, got {:?}", other),
         }
@@ -726,7 +726,7 @@ mod tests {
     #[test]
     fn non_string_record_type_is_an_error() {
         let args = vec![named_arg("record_type", ArgumentValue::Value(Value::Integer(1)))];
-        assert!(query_dynamic_output(PipeInputType::None, &args).is_err());
+        assert!(query_dynamic_output(None, PipeInputType::None, &args).is_err());
     }
 
     #[test]
@@ -735,7 +735,7 @@ mod tests {
             "record_type",
             ArgumentValue::Value(crate::value_literal!("NOT_A_REAL_TYPE")),
         )];
-        assert!(query_dynamic_output(PipeInputType::None, &args).is_err());
+        assert!(query_dynamic_output(None, PipeInputType::None, &args).is_err());
     }
 
     #[test]

@@ -530,7 +530,7 @@ mod tests {
     }
 
     fn column_names(args: &[ValidationArgument]) -> Vec<String> {
-        match files_dynamic_output(PipeInputType::None, args).unwrap() {
+        match files_dynamic_output(None, PipeInputType::None, args).unwrap() {
             OutputType::Known(ValueType::TableInputStream(columns)) => {
                 columns.iter().map(|c| c.name().to_string()).collect()
             }
@@ -571,13 +571,13 @@ mod tests {
     #[test]
     fn non_boolean_column_value_is_an_error() {
         let args = [bool_arg("size", ArgumentValue::Value(crate::value_literal!("oops")))];
-        assert!(files_dynamic_output(PipeInputType::None, &args).is_err());
+        assert!(files_dynamic_output(None, PipeInputType::None, &args).is_err());
     }
 
     #[test]
     fn unresolved_column_value_falls_back_to_unknown() {
         let args = [bool_arg("size", ArgumentValue::Type(ValueType::Bool))];
-        match files_dynamic_output(PipeInputType::None, &args).unwrap() {
+        match files_dynamic_output(None, PipeInputType::None, &args).unwrap() {
             OutputType::Unknown => {}
             other => panic!("expected Unknown, got {:?}", other),
         }

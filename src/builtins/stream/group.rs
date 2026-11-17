@@ -363,7 +363,7 @@ mod tests {
     #[test]
     fn group_by_column_keeps_its_type() {
         let args = [unnamed_arg(ArgumentValue::Value(crate::value_literal!("links")))];
-        match group_dynamic_output(known(), &args).unwrap() {
+        match group_dynamic_output(None, known(), &args).unwrap() {
             OutputType::Known(ValueType::TableInputStream(c)) => {
                 assert_eq!(c.len(), 1);
                 assert_eq!(c[0].name(), "links");
@@ -379,7 +379,7 @@ mod tests {
             unnamed_arg(ArgumentValue::Value(crate::value_literal!("links"))),
             named_arg("count", ArgumentValue::Unknown),
         ];
-        match group_dynamic_output(known(), &args).unwrap() {
+        match group_dynamic_output(None, known(), &args).unwrap() {
             OutputType::Known(ValueType::TableInputStream(c)) => {
                 assert_eq!(c.len(), 2);
                 assert_eq!(c[1].name(), "count");
@@ -392,19 +392,19 @@ mod tests {
     #[test]
     fn no_group_by_column_is_an_error() {
         let args = [named_arg("count", ArgumentValue::Unknown)];
-        assert!(group_dynamic_output(known(), &args).is_err());
+        assert!(group_dynamic_output(None, known(), &args).is_err());
     }
 
     #[test]
     fn unknown_group_by_column_is_an_error() {
         let args = [unnamed_arg(ArgumentValue::Value(crate::value_literal!("nonexistent")))];
-        assert!(group_dynamic_output(known(), &args).is_err());
+        assert!(group_dynamic_output(None, known(), &args).is_err());
     }
 
     #[test]
     fn unknown_input_type_is_unknown() {
         let args = [unnamed_arg(ArgumentValue::Value(crate::value_literal!("links")))];
-        match group_dynamic_output(PipeInputType::Unknown, &args).unwrap() {
+        match group_dynamic_output(None, PipeInputType::Unknown, &args).unwrap() {
             OutputType::Unknown => {}
             other => panic!("expected Unknown, got {:?}", other),
         }

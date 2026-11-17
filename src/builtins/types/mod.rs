@@ -601,7 +601,7 @@ mod tests {
             unnamed_arg(ArgumentValue::Value(ValueType::Integer.into())),
             unnamed_arg(ArgumentValue::Value(crate::value_literal!("1.8"))),
         ];
-        let out = convert_dynamic_output(PipeInputType::None, &args).unwrap();
+        let out = convert_dynamic_output(None, PipeInputType::None, &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Integer)));
     }
 
@@ -611,25 +611,25 @@ mod tests {
             "target_type",
             ArgumentValue::Value(ValueType::String.into()),
         )];
-        let out = convert_dynamic_output(PipeInputType::None, &args).unwrap();
+        let out = convert_dynamic_output(None, PipeInputType::None, &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::String)));
     }
 
     #[test]
     fn convert_with_non_type_target_is_an_error() {
         let args = [unnamed_arg(ArgumentValue::Value(crate::value_literal!("oops")))];
-        assert!(convert_dynamic_output(PipeInputType::None, &args).is_err());
+        assert!(convert_dynamic_output(None, PipeInputType::None, &args).is_err());
     }
 
     #[test]
     fn convert_with_no_target_type_is_unknown() {
-        let out = convert_dynamic_output(PipeInputType::None, &[]).unwrap();
+        let out = convert_dynamic_output(None, PipeInputType::None, &[]).unwrap();
         assert!(matches!(out, OutputType::Unknown));
     }
 
     #[test]
     fn materialize_resolves_table_input_stream_to_table() {
-        let out = materialize_dynamic_output(
+        let out = materialize_dynamic_output(None, 
             PipeInputType::Known(ValueType::TableInputStream(vec![])),
             &[],
         )
@@ -639,7 +639,7 @@ mod tests {
 
     #[test]
     fn materialize_of_unknown_input_is_unknown() {
-        let out = materialize_dynamic_output(PipeInputType::Unknown, &[]).unwrap();
+        let out = materialize_dynamic_output(None, PipeInputType::Unknown, &[]).unwrap();
         assert!(matches!(out, OutputType::Unknown));
     }
 }

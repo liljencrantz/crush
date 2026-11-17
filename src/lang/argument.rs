@@ -365,6 +365,7 @@ mod tests {
     }
 
     fn dynamic_output_probe(
+        _receiver: Option<ArgumentValue>,
         input: crate::lang::command::PipeInputType,
         arguments: &[ValidationArgument],
     ) -> CrushResult<crate::lang::command::OutputType> {
@@ -408,13 +409,14 @@ mod tests {
             value: ArgumentValue::Value(crate::value_literal!("table")),
             source: Source::new(SourceType::Input, Arc::from("")),
         }];
-        match f(crate::lang::command::PipeInputType::None, &args).unwrap() {
+        match f(None, crate::lang::command::PipeInputType::None, &args).unwrap() {
             crate::lang::command::OutputType::Known(ValueType::Table(_)) => {}
             other => panic!("expected Known(Table), got {:?}", other),
         }
 
         let no_args: Vec<ValidationArgument> = vec![];
         match f(
+            None,
             crate::lang::command::PipeInputType::Known(ValueType::Integer),
             &no_args,
         )

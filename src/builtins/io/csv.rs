@@ -182,7 +182,7 @@ mod tests {
             column_arg("name", ArgumentValue::Value(Value::Type(ValueType::String.into()))),
             column_arg("age", ArgumentValue::Value(Value::Type(ValueType::Integer.into()))),
         ];
-        match from_dynamic_output(PipeInputType::None, &args).unwrap() {
+        match from_dynamic_output(None, PipeInputType::None, &args).unwrap() {
             OutputType::Known(ValueType::TableInputStream(columns)) => {
                 assert_eq!(columns.len(), 2);
                 assert_eq!(columns[0].name(), "name");
@@ -200,7 +200,7 @@ mod tests {
             "separator",
             ArgumentValue::Value(Value::from(',')),
         )];
-        match from_dynamic_output(PipeInputType::None, &args).unwrap() {
+        match from_dynamic_output(None, PipeInputType::None, &args).unwrap() {
             OutputType::Unknown => {}
             other => panic!("expected Unknown, got {:?}", other),
         }
@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn unresolved_column_type_falls_back_to_unknown() {
         let args = vec![column_arg("name", ArgumentValue::Type(ValueType::String))];
-        match from_dynamic_output(PipeInputType::None, &args).unwrap() {
+        match from_dynamic_output(None, PipeInputType::None, &args).unwrap() {
             OutputType::Unknown => {}
             other => panic!("expected Unknown, got {:?}", other),
         }
@@ -218,7 +218,7 @@ mod tests {
     #[test]
     fn non_type_column_value_is_an_error() {
         let args = vec![column_arg("name", ArgumentValue::Value(crate::value_literal!("oops")))];
-        assert!(from_dynamic_output(PipeInputType::None, &args).is_err());
+        assert!(from_dynamic_output(None, PipeInputType::None, &args).is_err());
     }
 }
 

@@ -1,0 +1,8 @@
+# `string.format` has a `dynamic_output` that re-runs its own placeholder-parsing logic
+# at validation time whenever the format string is a static literal -- confirming a
+# literal format string with a problem (a missing argument, an absurdly large index, a
+# malformed placeholder) is now rejected before anything runs at all, not just at
+# runtime (see tests/numeric_overflow_errors.crush for the runtime-only counterpart,
+# which routes through `eval` to keep its format string non-literal).
+echo "before"
+echo ("{99999999999999999999}".format(1))

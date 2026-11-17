@@ -401,34 +401,34 @@ mod tests {
     #[test]
     fn abs_of_integer_literal_is_integer() {
         let args = [unnamed_arg(ArgumentValue::Value(Value::Integer(-5)))];
-        let out = abs_sign_dynamic_output(PipeInputType::None, &args).unwrap();
+        let out = abs_sign_dynamic_output(None, PipeInputType::None, &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Integer)));
     }
 
     #[test]
     fn abs_of_float_literal_is_float() {
         let args = [unnamed_arg(ArgumentValue::Value(Value::Float(-5.5)))];
-        let out = abs_sign_dynamic_output(PipeInputType::None, &args).unwrap();
+        let out = abs_sign_dynamic_output(None, PipeInputType::None, &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Float)));
     }
 
     #[test]
     fn abs_with_named_argument_is_respected() {
         let args = [named_arg("number", ArgumentValue::Value(Value::Integer(5)))];
-        let out = abs_sign_dynamic_output(PipeInputType::None, &args).unwrap();
+        let out = abs_sign_dynamic_output(None, PipeInputType::None, &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Integer)));
     }
 
     #[test]
     fn abs_of_non_number_literal_is_an_error() {
         let args = [unnamed_arg(ArgumentValue::Value(crate::value_literal!("oops")))];
-        assert!(abs_sign_dynamic_output(PipeInputType::None, &args).is_err());
+        assert!(abs_sign_dynamic_output(None, PipeInputType::None, &args).is_err());
     }
 
     #[test]
     fn abs_of_unresolved_argument_is_unknown() {
         let args = [unnamed_arg(ArgumentValue::Unknown)];
-        let out = abs_sign_dynamic_output(PipeInputType::None, &args).unwrap();
+        let out = abs_sign_dynamic_output(None, PipeInputType::None, &args).unwrap();
         assert!(matches!(out, OutputType::Unknown));
     }
 
@@ -439,7 +439,7 @@ mod tests {
             named_arg("min", ArgumentValue::Value(Value::Integer(0))),
             named_arg("max", ArgumentValue::Value(Value::Integer(10))),
         ];
-        let out = clamp_dynamic_output(PipeInputType::None, &args).unwrap();
+        let out = clamp_dynamic_output(None, PipeInputType::None, &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Integer)));
     }
 
@@ -450,7 +450,7 @@ mod tests {
             named_arg("min", ArgumentValue::Value(Value::Integer(0))),
             named_arg("max", ArgumentValue::Value(Value::Integer(10))),
         ];
-        let out = clamp_dynamic_output(PipeInputType::None, &args).unwrap();
+        let out = clamp_dynamic_output(None, PipeInputType::None, &args).unwrap();
         assert!(matches!(out, OutputType::Unknown));
     }
 
@@ -461,7 +461,7 @@ mod tests {
             unnamed_arg(ArgumentValue::Value(Value::Integer(0))),
             unnamed_arg(ArgumentValue::Value(Value::Integer(10))),
         ];
-        let out = clamp_dynamic_output(PipeInputType::None, &args).unwrap();
+        let out = clamp_dynamic_output(None, PipeInputType::None, &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Integer)));
     }
 }

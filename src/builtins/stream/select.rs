@@ -312,14 +312,14 @@ mod tests {
         let args = vec![unnamed_arg(ArgumentValue::Value(Value::Glob(
             Glob::new("*").into(),
         )))];
-        let output = select_dynamic_output(known_input(), &args).unwrap();
+        let output = select_dynamic_output(None, known_input(), &args).unwrap();
         assert_eq!(column_names(output), vec!["file", "size"]);
     }
 
     #[test]
     fn selecting_an_existing_column_by_name_keeps_its_type() {
         let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("file")))];
-        match select_dynamic_output(known_input(), &args).unwrap() {
+        match select_dynamic_output(None, known_input(), &args).unwrap() {
             OutputType::Known(ValueType::TableInputStream(columns)) => {
                 assert_eq!(columns.len(), 1);
                 assert_eq!(columns[0].name(), "file");
@@ -332,7 +332,7 @@ mod tests {
     #[test]
     fn selecting_an_unknown_column_by_name_is_an_error() {
         let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("nonexistent")))];
-        assert!(select_dynamic_output(known_input(), &args).is_err());
+        assert!(select_dynamic_output(None, known_input(), &args).is_err());
     }
 
     #[test]
@@ -342,7 +342,7 @@ mod tests {
             "age",
             ArgumentValue::Value(Value::Command(cmd)),
         )];
-        match select_dynamic_output(known_input(), &args).unwrap() {
+        match select_dynamic_output(None, known_input(), &args).unwrap() {
             OutputType::Known(ValueType::TableInputStream(columns)) => {
                 assert_eq!(columns.len(), 1);
                 assert_eq!(columns[0].name(), "age");
@@ -359,7 +359,7 @@ mod tests {
             unnamed_arg(ArgumentValue::Value(Value::Glob(Glob::new("*").into()))),
             named_arg("size", ArgumentValue::Value(Value::Command(cmd))),
         ];
-        match select_dynamic_output(known_input(), &args).unwrap() {
+        match select_dynamic_output(None, known_input(), &args).unwrap() {
             OutputType::Known(ValueType::TableInputStream(columns)) => {
                 assert_eq!(columns.len(), 2);
                 assert_eq!(columns[0].name(), "file");
@@ -373,7 +373,7 @@ mod tests {
     #[test]
     fn unresolved_closure_falls_back_to_any() {
         let args = vec![named_arg("age", ArgumentValue::Unknown)];
-        match select_dynamic_output(known_input(), &args).unwrap() {
+        match select_dynamic_output(None, known_input(), &args).unwrap() {
             OutputType::Known(ValueType::TableInputStream(columns)) => {
                 assert_eq!(columns[0].cell_type, ValueType::Any);
             }
@@ -386,7 +386,7 @@ mod tests {
         let args = vec![unnamed_arg(ArgumentValue::Value(Value::Glob(
             Glob::new("*").into(),
         )))];
-        match select_dynamic_output(PipeInputType::Unknown, &args).unwrap() {
+        match select_dynamic_output(None, PipeInputType::Unknown, &args).unwrap() {
             OutputType::Unknown => {}
             other => panic!("expected Unknown, got {:?}", other),
         }

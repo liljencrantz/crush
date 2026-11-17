@@ -193,28 +193,28 @@ mod tests {
 
     #[test]
     fn no_file_argument_is_binary_input_stream() {
-        let out = writer_dynamic_output(PipeInputType::None, &[]).unwrap();
+        let out = writer_dynamic_output(None, PipeInputType::None, &[]).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::BinaryInputStream)));
     }
 
     #[test]
     fn an_unnamed_file_argument_is_empty() {
         let args = [unnamed_arg(ArgumentValue::Value(crate::value_literal!("out.bin")))];
-        let out = writer_dynamic_output(PipeInputType::None, &args).unwrap();
+        let out = writer_dynamic_output(None, PipeInputType::None, &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Empty)));
     }
 
     #[test]
     fn a_named_file_argument_is_empty() {
         let args = [named_arg("file", ArgumentValue::Value(crate::value_literal!("out.bin")))];
-        let out = writer_dynamic_output(PipeInputType::None, &args).unwrap();
+        let out = writer_dynamic_output(None, PipeInputType::None, &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Empty)));
     }
 
     #[test]
     fn an_unresolved_file_argument_is_still_empty() {
         let args = [unnamed_arg(ArgumentValue::Unknown)];
-        let out = writer_dynamic_output(PipeInputType::None, &args).unwrap();
+        let out = writer_dynamic_output(None, PipeInputType::None, &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Empty)));
     }
 
@@ -227,7 +227,7 @@ mod tests {
             unnamed_arg(ArgumentValue::Value(crate::value_literal!("out.bin"))),
             unnamed_arg(ArgumentValue::Value(Value::Bool(true))),
         ];
-        let out = writer_dynamic_output(PipeInputType::None, &args).unwrap();
+        let out = writer_dynamic_output(None, PipeInputType::None, &args).unwrap();
         assert!(matches!(out, OutputType::Known(ValueType::Empty)));
     }
 }
