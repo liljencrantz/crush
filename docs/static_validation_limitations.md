@@ -21,11 +21,15 @@ knowing about, or an open problem. Remove an entry once it's fixed.
   lost for it.
 - **Validation cost is quadratic in the number of declarations.** `as_declaration`
   re-resolves all five `var.*` command paths on every call, and every closure whose
-  caller is unknown re-collects the declarations of every job list in its scope chain
+  caller is unknown -- since the closure-invocation-timing fix, that means every closure
+  argument to any command not on the inline allow-list, not only `:=`-stored ones --
+  re-collects the declarations of every job list in its scope chain
   (`collect_top_level_declarations`) and re-scans its own body for dynamic scope
-  mutations. Measured: a script with 1500 declarations takes 6.17s to validate versus
-  0.03s with validation disabled. Fix: resolve the declaration commands once per
-  `validate()` call and collect each job list's declarations once, not once per closure.
+  mutations. Measured: 1500 `:=` declarations take ~6s to validate versus ~0.03s
+  before validation existed; 1500 closures passed to a non-allow-listed command take
+  ~16s versus ~0.14s before that fix widened the scope. Fix: resolve the declaration
+  commands once per `validate()` call and collect each job list's declarations once,
+  not once per closure.
 - **An unresolved bareword as an operator's left operand** (`($bogus > 0)`) is never
   flagged, in any context: the operator compiles to a `GetAttr` (`__gt__`) whose parent's
   type is unknown, which is left unchecked.
@@ -36,7 +40,7 @@ knowing about, or an open problem. Remove an entry once it's fixed.
   and a later reference to one of them may still be early-bound to a builtin of the
   same name.
 - **The closure-invocation allow-list is hardcoded.** Only `if`/`while`/`loop`/`try`/
-  `timeit`/`timer`/`for`/`match` and the row-binding commands
+  `timeit`/`timer`/`and`/`or`/`for`/`match` and the row-binding commands
   (`where`/`each`/`select`/`fold`/`any_match`/`all_match`) are known to run a closure
   argument right away with no caller-supplied named arguments (`CarveOutCommands` in
   `src/lang/validate/mod.rs`). A closure passed to anything else is assumed to be
@@ -62,7 +66,17 @@ knowing about, or an open problem. Remove an entry once it's fixed.
   once per `while`/`loop` iteration) takes a lock and scans the job table; a possible
   future optimization, not a correctness problem.
 
+- **Unverified:** `GlobalState::warn_always` (used to report a module that fails to
+  load) prints unconditionally, so interactive tab completion or syntax highlighting
+  that happens to touch a failing module's namespace could in principle print the
+  warning in the middle of editing a line. Not reproduced; worth checking.
+
 ## Deliberate behavior changes
+
+- **Validating a script can load a module, so a failing module's warning can print
+  before the script's own output.** Resolving `$global.some_module.member` at
+  validation time triggers the module's lazy load; if the module fails, its one-time
+  warning is printed then, before any of the script has run.
 
 - **Statically detectable mistakes inside `try` are no longer caught by `try`.** The
   whole unit is rejected before it runs; only genuinely runtime-only failures reach a
