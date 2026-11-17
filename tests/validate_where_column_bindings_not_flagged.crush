@@ -1,2 +1,10 @@
-$result := $(files | where {($size > 0)} | count)
+# `where`'s column bindings are referenced *with* a `$` sigil, like any other variable,
+# not bareword like `for`'s loop variable; confirmed against this repo's own existing
+# `where` usages, e.g. `tests/fg_resumes_paused_job.crush`'s `where {($id == $job_id)}`.
+#
+# Points `files` at a small, fixed fixture directory (not the repo root, whose own
+# top-level entry count is environment-dependent -- it varies with untracked local
+# state like `.idea`/`target`/stray build artifacts, and would flake on a fresh clone
+# or under a different checkout) so the expected count below is deterministic.
+$result := $(files tests/fixtures/where_column_bindings | where {($size > 0)} | count)
 echo $result

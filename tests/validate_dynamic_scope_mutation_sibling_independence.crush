@@ -1,0 +1,18 @@
+# A `source`/`eval` call's suppression of an otherwise-unresolved bareword (see
+# src/lang/validate/mod.rs's own `past_dynamic_scope_mutation` doc comment) must not
+# leak from inside one closure body into a completely separate, later *sibling*
+# closure -- each gets its own, independent suppression state, seeded only from
+# whatever the shared *enclosing* job list had already seen by the time each one is
+# reached, never from what a previously-processed sibling did internally.
+# `$sibling_ref` below is never actually declared anywhere a real `Scope` would see at
+# runtime (the `eval` that declares a similarly-shaped variable runs inside a
+# completely different, never-taken `if` body), so this whole script must still be
+# rejected up front, exactly like any other genuinely-unresolvable reference -- the
+# leading `echo` must never print.
+echo "this line must never print, once this task is done"
+if ($false) {
+    eval "$unrelated_var := 1"
+}
+if ($true) {
+    $sibling_ref
+}

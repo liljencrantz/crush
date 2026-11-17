@@ -34,6 +34,7 @@ use crate::lang::ast::source::Source;
 use crate::lang::command::{Command, OutputType, ParameterDefinition, PipeInputType};
 use crate::lang::command_invocation::{
     CommandInvocation, is_runnable_as_command, resolve_external_command, resolve_through_namespace,
+    suggest_similar_commands,
 };
 use crate::lang::data::table::ColumnType;
 use crate::lang::errors::CrushErrorType::GenericError;
@@ -44,6 +45,7 @@ use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::value::{Value, ValueDefinition, ValueType};
 use declare::{DeclarationKind, as_declaration};
 use env::TypeEnv;
+use std::cell::Cell;
 use std::sync::Arc;
 
 /// The most errors `validate()` ever reports in full -- see `format_errors`.
@@ -166,26 +168,54 @@ fn resolve_bareword_command(command: &ValueDefinition, env: &Scope) -> Option<Va
     }
 }
 
-/// Resolves the real builtins that can declare a name into the real `Scope` (or make an
-/// external command newly resolvable) in a way this pass has no way to see ahead of
-/// time -- `global.control.source`, `global.control.eval`, `global.crush.env.__setitem__`
-/// (`$crush.env["PATH"] = ...`, used to extend the external-command search path at
-/// runtime -- confirmed as a real regression, `tests/pwd_sigil_command_resolution.crush`,
-/// which dynamically adds a directory to `$PATH` and then calls a bareword command only
-/// found there), and `global.crush.env.unset` (the same risk in reverse: it could make an
-/// *external* command that resolved via `$PATH` at validation time stop being resolvable,
-/// though this pass only ever uses `past_dynamic_scope_mutation` to stop *flagging*
-/// things, never to retroactively un-approve an earlier resolution, so this is really
-/// just "unset is the same *kind* of unpredictable scope mutation as the other three,
-/// treat it the same way" rather than a specific regression of its own). Resolved once
-/// per `validate()` call, for `is_dynamic_scope_mutation` to compare invocations against.
-/// Any of the four may be missing from the result if somehow not declared (never true
-/// for a real root scope) -- `is_dynamic_scope_mutation` then simply never matches that
-/// one.
+/// Resolves the real `source` and `eval` builtins (`global.control.source`,
+/// `global.control.eval`) once per `validate()` call, for `is_dynamic_scope_mutation`
+/// to compare invocations against. Either (or both) may be missing from the result if
+/// somehow not declared (never true for a real root scope) -- `is_dynamic_scope_mutation`
+/// then simply never matches that one.
+///
+/// Deliberately does *not* include `global.crush.env.__setitem__`/`.unset` (a `$crush.env`
+/// mutation, e.g. `$crush.env["PATH"] = ...`) even though that's a real, confirmed risk
+/// of the exact same *shape* -- a runtime action that can make a bareword resolvable in
+/// a way this pass has no way to see ahead of time (confirmed by a real regression,
+/// `tests/pwd_sigil_command_resolution.crush`). It's handled by a *separate* mechanism
+/// instead (`ValidationContext::env_mutated`, a validate()-call-wide sticky `Cell`, set
+/// once and never reset or scoped to a job list) because it genuinely needs different
+/// semantics: `source`/`eval` only ever affect the real `Scope` they execute directly
+/// against, so their suppression is correctly *scoped* to one job list and its own
+/// descendants (see `past_dynamic_scope_mutation`'s own doc comment on `walk_jobs`); but
+/// `$PATH` is process-global state, visible from *anywhere* in the process regardless of
+/// which `Scope`/closure happens to be running when it changes -- confirmed by a second
+/// real regression once the *first* fix (giving `$crush.env` the same per-job-list
+/// treatment as `source`/`eval`) was tried and found insufficient: a `$crush.env`
+/// mutation made *inside* one closure still needs to suppress a reference made *after*
+/// that closure returns, or inside a *different*, later-called closure entirely -- a
+/// per-job-list flag, even one seeded from its caller's current value, can't do that
+/// (it only flows into a *later-processed* scope from its own enclosing one, never into
+/// a scope that was already being set up, or a sibling, by the time the mutation
+/// happens).
 fn dynamic_scope_mutating_commands(env: &Scope) -> Vec<Command> {
+    [vec!["global", "control", "source"], vec!["global", "control", "eval"]]
+        .into_iter()
+        .filter_map(|path| {
+            env.global_static_cmd(AnySequence::Owned(
+                path.into_iter().map(AnyStr::Borrowed).collect(),
+            ))
+            .ok()
+        })
+        .collect()
+}
+
+/// Resolves the real `global.crush.env.__setitem__`/`global.crush.env.unset` builtins
+/// (`$crush.env["X"] = ...`/`$crush.env.unset "X"`) once per `validate()` call, for
+/// `is_dynamic_scope_mutation` to compare invocations against -- see
+/// `dynamic_scope_mutating_commands`'s own doc comment for why this is a *separate* list
+/// (and a separate, validate()-call-wide `Cell<bool>` in `ValidationContext`, not a
+/// per-job-list `&mut bool`) from `source`/`eval`'s. `unset` is included for symmetry
+/// with `__setitem__` (the same kind of unpredictable, process-wide mutation in
+/// principle), not from an observed regression of its own.
+fn env_mutating_commands(env: &Scope) -> Vec<Command> {
     [
-        vec!["global", "control", "source"],
-        vec!["global", "control", "eval"],
         vec!["global", "crush", "env", "__setitem__"],
         vec!["global", "crush", "env", "unset"],
     ]
@@ -200,8 +230,8 @@ fn dynamic_scope_mutating_commands(env: &Scope) -> Vec<Command> {
 }
 
 /// Whether `command` -- a non-declaration invocation's own command position, already
-/// known to have resolved successfully -- is actually a call to one of the real
-/// dynamic-scope-mutating builtins (`source`/`eval`/`$crush.env`'s `__setitem__`/`unset`),
+/// known to have resolved successfully -- is actually a call to one of `mutating_cmds`
+/// (either `dynamic_scope_mutating_commands`'s or `env_mutating_commands`'s own list),
 /// however it was written (see `resolve_bareword_command`). See `validate`'s own
 /// `past_dynamic_scope_mutation` for why this matters.
 fn is_dynamic_scope_mutation(command: &ValueDefinition, mutating_cmds: &[Command], env: &Scope) -> bool {
@@ -214,62 +244,86 @@ fn is_dynamic_scope_mutation(command: &ValueDefinition, mutating_cmds: &[Command
     )
 }
 
-/// The real `match`/`for`/`where` builtins (`global.control.match`, `global.control.for`,
-/// `global.stream.where`), resolved once per `validate()` call for `classify_invocation`
-/// to compare invocations against -- exactly mirroring `dynamic_scope_mutating_commands`
-/// above, just for this pass's three control-flow carve-outs instead of its
-/// `source`/`eval` suppression. Any of the three may be `None` if somehow not declared
-/// (never true for a real root scope) -- `classify_invocation` then simply never matches
-/// that one.
-struct ControlFlowCommands {
+/// The real builtins this pass's carve-outs identify a `CommandInvocation` against,
+/// resolved once per `validate()` call for `classify_invocation` to compare invocations
+/// against -- exactly mirroring `dynamic_scope_mutating_commands` above, just for this
+/// pass's carve-outs instead of its `source`/`eval` suppression. `r#match`/`r#for` each
+/// get their own distinct treatment (see `CarveOutKind`); `r#where`/`each`/`select`/
+/// `fold`/`any_match`/`all_match` all get the *same* row-column-binding treatment
+/// (`handle_row_binding_body`) -- each one injects the upstream row's own columns into
+/// whatever closure(s) it's given, by name, exactly like `where` does (confirmed by
+/// reading `src/builtins/stream/each.rs`/`select.rs`/`fold.rs`/`predicate.rs`, each
+/// building `Argument::named(column_name, cell, ...)` from the input row the same way
+/// `where.rs`'s own `evaluate` does; `fold` additionally injects `acc`). Any of these may
+/// be `None` if somehow not declared (never true for a real root scope) --
+/// `classify_invocation` then simply never matches that one.
+struct CarveOutCommands {
     r#match: Option<Command>,
     r#for: Option<Command>,
     r#where: Option<Command>,
+    each: Option<Command>,
+    select: Option<Command>,
+    fold: Option<Command>,
+    any_match: Option<Command>,
+    all_match: Option<Command>,
 }
 
-fn control_flow_commands(env: &Scope) -> ControlFlowCommands {
+fn carve_out_commands(env: &Scope) -> CarveOutCommands {
     let resolve = |parts: [&'static str; 3]| {
         env.global_static_cmd(AnySequence::Owned(
             parts.iter().map(|s| AnyStr::Borrowed(*s)).collect(),
         ))
         .ok()
     };
-    ControlFlowCommands {
+    CarveOutCommands {
         r#match: resolve(["global", "control", "match"]),
         r#for: resolve(["global", "control", "for"]),
         r#where: resolve(["global", "stream", "where"]),
+        each: resolve(["global", "stream", "each"]),
+        select: resolve(["global", "stream", "select"]),
+        fold: resolve(["global", "stream", "fold"]),
+        any_match: resolve(["global", "stream", "any_match"]),
+        all_match: resolve(["global", "stream", "all_match"]),
     }
 }
 
-/// Which of this pass's three control-flow carve-outs (if any) `command` -- an
-/// already-successfully-resolved, non-declaration invocation's own command position --
-/// actually is, however it was written (see `resolve_bareword_command`). `walk_jobs`
-/// uses this to decide how to recurse into the invocation's own arguments: `Match`'s
-/// body gets the arm-keyword exemption, `For`'s body gets its loop variable seeded,
-/// `Where`'s condition closure gets its column bindings seeded (or, if the pipe input
-/// isn't statically known, gets left unchecked) -- every other invocation (`Other`)
-/// just gets the plain, Step-3 recursion.
-enum ControlFlowKind {
+/// Which of this pass's carve-outs (if any) `command` -- an already-successfully-
+/// resolved, non-declaration invocation's own command position -- actually is, however
+/// it was written (see `resolve_bareword_command`). `walk_jobs` uses this to decide how
+/// to recurse into the invocation's own arguments: `Match`'s body gets the arm-keyword
+/// exemption, `For`'s body gets its loop variable seeded, a `RowBinding` invocation's
+/// closure argument(s) get their columns seeded (or, if the pipe input isn't statically
+/// known, get left unchecked) via `extra_seeds` plus whatever the pipe input's own
+/// columns resolve to -- every other invocation (`Other`) just gets the plain, Step-3
+/// recursion.
+enum CarveOutKind {
     Match,
     For,
-    Where,
+    /// `where`/`each`/`select`/`any_match`/`all_match`/`fold` -- see `CarveOutCommands`'s
+    /// own doc comment. `extra_seeds` is additional `(name, None)` bindings beyond the
+    /// row's own columns -- just `("acc", None)` for `fold` (its accumulator's type
+    /// isn't staticaly derivable from `initial` without real value-flow analysis), empty
+    /// for the rest.
+    RowBinding { extra_seeds: &'static [&'static str] },
     Other,
 }
 
-fn classify_invocation(command: &ValueDefinition, cmds: &ControlFlowCommands, env: &Scope) -> ControlFlowKind {
-    match resolve_bareword_command(command, env) {
-        Some(Value::Command(resolved)) => {
-            if cmds.r#match.as_ref().is_some_and(|c| Arc::ptr_eq(&resolved, c)) {
-                ControlFlowKind::Match
-            } else if cmds.r#for.as_ref().is_some_and(|c| Arc::ptr_eq(&resolved, c)) {
-                ControlFlowKind::For
-            } else if cmds.r#where.as_ref().is_some_and(|c| Arc::ptr_eq(&resolved, c)) {
-                ControlFlowKind::Where
-            } else {
-                ControlFlowKind::Other
-            }
-        }
-        _ => ControlFlowKind::Other,
+fn classify_invocation(command: &ValueDefinition, cmds: &CarveOutCommands, env: &Scope) -> CarveOutKind {
+    let resolved = match resolve_bareword_command(command, env) {
+        Some(Value::Command(resolved)) => resolved,
+        _ => return CarveOutKind::Other,
+    };
+    let is = |c: &Option<Command>| c.as_ref().is_some_and(|c| Arc::ptr_eq(&resolved, c));
+    if is(&cmds.r#match) {
+        CarveOutKind::Match
+    } else if is(&cmds.r#for) {
+        CarveOutKind::For
+    } else if is(&cmds.fold) {
+        CarveOutKind::RowBinding { extra_seeds: &["acc"] }
+    } else if is(&cmds.r#where) || is(&cmds.each) || is(&cmds.select) || is(&cmds.any_match) || is(&cmds.all_match) {
+        CarveOutKind::RowBinding { extra_seeds: &[] }
+    } else {
+        CarveOutKind::Other
     }
 }
 
@@ -354,10 +408,29 @@ fn resolve_command(
                 return;
             }
             if !explicit_sigil {
-                errors.push(ValidationError::new(
-                    format!("Unknown command name `{}`", name),
-                    command.source(),
-                ));
+                // Suggest similarly-spelled commands, the same way the real runtime
+                // "unknown command" path does (`command_invocation.rs`'s own
+                // `try_external_command`, which calls this exact function) -- this
+                // pass's own rejection now runs *before* that runtime path ever gets a
+                // chance to for any statically-unresolvable name, so without this, a
+                // typo'd command would regress from a helpful "did you mean `jobs`?" to
+                // a bare "Unknown command name" (confirmed by a real regression,
+                // `tests/unknown_command_suggestions.crush`).
+                let suggestions = suggest_similar_commands(name_str, env);
+                let message = if suggestions.is_empty() {
+                    format!("Unknown command name `{}`", name)
+                } else {
+                    format!(
+                        "Unknown command name `{}`. Did you mean {}?",
+                        name,
+                        suggestions
+                            .iter()
+                            .map(|s| format!("`{}`", s))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
+                errors.push(ValidationError::new(message, command.source()));
             } else {
                 errors.push(ValidationError::new(
                     format!("Unknown variable `{}`", name),
@@ -412,10 +485,25 @@ fn resolve_command(
 /// every recursive call -- bundled into one struct (rather than passed as several
 /// separate parameters) purely to keep every recursive `walk_jobs` call site's own
 /// argument list from growing every time a later task adds one more piece of global,
-/// resolved-once context.
+/// resolved-once context. Passed by `&ValidationContext` everywhere (never cloned or
+/// rebuilt mid-call), which is exactly why `env_mutated` below needs to be a `Cell`:
+/// it's the one piece of state in here that *must* actually mutate as the walk
+/// progresses, from inside a `&ValidationContext`, not a `&mut`.
 struct ValidationContext {
     dynamic_scope_mutating_cmds: Vec<Command>,
-    control_flow_cmds: ControlFlowCommands,
+    /// `global.crush.env.__setitem__`/`global.crush.env.unset` -- see
+    /// `env_mutating_commands`'s own doc comment for why these need separate handling
+    /// from `dynamic_scope_mutating_cmds` above.
+    env_mutating_cmds: Vec<Command>,
+    /// Sticky for the *entire* `validate()` call once set, never reset and never scoped
+    /// to any one job list or closure -- unlike `past_dynamic_scope_mutation`, which is
+    /// deliberately *not* global for exactly the reason this needs to be (see
+    /// `env_mutating_commands`'s own doc comment). Read by `walk_jobs` (OR'd into the
+    /// `past_dynamic_scope_mutation` value passed to `resolve_command`) and written by
+    /// `walk_jobs` wherever `is_dynamic_scope_mutation` matches against
+    /// `env_mutating_cmds`.
+    env_mutated: Cell<bool>,
+    carve_out_cmds: CarveOutCommands,
 }
 
 /// Pushes a fresh child frame seeded with `seeds` -- `TypeEnv::enter_strict_child_with`
@@ -488,25 +576,82 @@ fn closure_param_seeds(
         .collect()
 }
 
+/// The two per-job-list flags `walk_jobs` otherwise would have taken as two bare,
+/// easy-to-transpose-by-accident `bool` parameters -- bundled into one small `Copy`
+/// struct instead so that (a) every call site names which flag it's setting, and (b)
+/// later tasks needing to pass down one more such "how should this particular
+/// recursion behave" flag (Task 7/8 are both expected to) have one obvious place to add
+/// a field, rather than `walk_jobs`'s own positional parameter list growing by one
+/// `bool` again. See `walk_jobs`'s own doc comment for what each flag means.
+#[derive(Clone, Copy, Default)]
+struct WalkMode {
+    skip_first_command_resolution: bool,
+    suppress_resolution: bool,
+}
+
+impl WalkMode {
+    /// Ordinary recursion -- every call site except `handle_match_body`'s own body
+    /// argument and `handle_row_binding_body`'s unknown-pipe-schema case.
+    const NORMAL: WalkMode = WalkMode {
+        skip_first_command_resolution: false,
+        suppress_resolution: false,
+    };
+
+    /// `jobs` is a `match` body: each arm's own first command position is its keyword
+    /// (`case`/`any`/`is`/`default`), not a real command or variable.
+    const MATCH_ARMS: WalkMode = WalkMode {
+        skip_first_command_resolution: true,
+        suppress_resolution: false,
+    };
+
+    /// `jobs` is a row-binding closure's body (`where`/`each`/`select`/`fold`/
+    /// `any_match`/`all_match`) whose pipe input's columns aren't statically known --
+    /// every bareword inside is left unchecked (see `walk_jobs`'s own doc comment on
+    /// `suppress_resolution`).
+    const SUPPRESSED: WalkMode = WalkMode {
+        skip_first_command_resolution: false,
+        suppress_resolution: true,
+    };
+
+    /// Preserves `skip_first_command_resolution`/`suppress_resolution` as `false`,
+    /// `false` while still carrying forward *this* job list's own `suppress_resolution`
+    /// value into a substitution recursed into from it (`recurse_into_argument_value`'s
+    /// `JobDefinition`/`JobListDefinition` arms) -- a substitution shares its enclosing
+    /// job list's scope, so it must share that same suppression too (confirmed by a
+    /// real regression: `$t | where {($definition.starts_with("x"))} | count`, the
+    /// parenthesized/substitution form of a `where` condition, was still wrongly
+    /// rejected even once the plain, non-parenthesized form was correctly suppressed).
+    fn inherit_suppression(suppress_resolution: bool) -> WalkMode {
+        WalkMode {
+            skip_first_command_resolution: false,
+            suppress_resolution,
+        }
+    }
+}
+
 /// Recurses into `value_def` if (and only if) it's a closure or a substitution --
 /// `ValueDefinition::ClosureDefinition`/`JobDefinition`/`JobListDefinition` -- the
 /// *default*, Step-3 handling used for every ordinary argument (anything not covered by
 /// one of the narrower carve-outs below: the two-tier-visibility case for a `var.let`/
-/// `var.set`-assigned closure, or the `match`/`for`/`where` bodies). A `ClosureDefinition`
-/// gets its own fresh `TypeEnv` frame (`enter_strict_child_with`, seeded from its own
-/// signature via `closure_param_seeds`) -- its own declarations, and anything it binds
-/// as a parameter, must not leak into the enclosing frame once its body is done, and it
-/// must not see a sibling declared later in the same enclosing job list either (that
-/// order-independent visibility is `enter_collected_child`'s own, narrower job, used
-/// only for the two-tier-visibility carve-out); it also gets its own, independent
-/// `past_dynamic_scope_mutation` of its own, *seeded from* (but never written back to)
+/// `var.set`-assigned closure, or the `match`/row-binding carve-outs' own bodies). A
+/// `ClosureDefinition` gets its own fresh `TypeEnv` frame (`enter_strict_child_with`,
+/// seeded from its own signature via `closure_param_seeds`) -- its own declarations, and
+/// anything it binds as a parameter, must not leak into the enclosing frame once its
+/// body is done, and it must not see a sibling declared later in the same enclosing job
+/// list either (that order-independent visibility is `enter_collected_child`'s own,
+/// narrower job, used only for the two-tier-visibility carve-out); it also gets its own,
+/// independent `past_dynamic_scope_mutation`, *seeded from* (but never written back to)
 /// the caller's own current value (see `walk_jobs`'s own doc comment on that parameter
 /// for why this is a one-way copy, not a shared flag) -- a real new scope, but one that,
 /// like a real runtime child `Scope`, still starts out seeing whatever the enclosing
 /// scope had *already* mutated by the time this closure is reached, even though nothing
 /// that happens *inside* this closure's own body can mutate that enclosing scope's own
-/// state in turn. A
-/// `JobDefinition`/`JobListDefinition` (a `$(...)`/`(...)` substitution), by contrast,
+/// state in turn. It always walks with `WalkMode::NORMAL` -- a closure body is always
+/// its own, fresh decision; `suppress_resolution` never carries into one (only into a
+/// substitution, immediately below), matching how `match`'s/row-binding's own carve-outs
+/// already decide a closure body's mode independently, not by inheriting their caller's.
+///
+/// A `JobDefinition`/`JobListDefinition` (a `$(...)`/`(...)` substitution), by contrast,
 /// walks in the *same* frame, with no push/pop at all -- a substitution introduces no
 /// new scope of its own -- and for exactly that reason also shares the *same*
 /// `past_dynamic_scope_mutation` as whatever's recursing into it here, via
@@ -518,13 +663,17 @@ fn closure_param_seeds(
 /// substitution keeps suppressing them in the rest of the enclosing list afterward
 /// (confirmed by a real regression: `tests/closure_arguments.crush`'s own
 /// `eval $src` followed by `$($restored_complex ...)`, a substitution, not a closure).
-/// Every other `ValueDefinition` shape (a literal, a bareword, a `GetAttr`) has nothing
-/// to recurse into and is left alone.
+/// `suppress_resolution` (this function's own parameter, the *caller's* current value)
+/// is carried into the substitution's own `WalkMode` the same way, via
+/// `WalkMode::inherit_suppression` -- see that constructor's own doc comment for the
+/// real regression this specifically fixes. Every other `ValueDefinition` shape (a
+/// literal, a bareword, a `GetAttr`) has nothing to recurse into and is left alone.
 fn recurse_into_argument_value(
     value_def: &ValueDefinition,
     type_env: &mut TypeEnv,
     env: &Scope,
     ctx: &ValidationContext,
+    suppress_resolution: bool,
     past_dynamic_scope_mutation: &mut bool,
     errors: &mut Vec<ValidationError>,
 ) {
@@ -532,7 +681,15 @@ fn recurse_into_argument_value(
         ValueDefinition::ClosureDefinition { jobs, signature, .. } => {
             enter_strict_child_seeded(type_env, closure_param_seeds(signature, env));
             let mut own_past_dynamic_scope_mutation = *past_dynamic_scope_mutation;
-            walk_jobs(jobs, type_env, env, ctx, false, false, &mut own_past_dynamic_scope_mutation, errors);
+            walk_jobs(
+                jobs,
+                type_env,
+                env,
+                ctx,
+                WalkMode::NORMAL,
+                &mut own_past_dynamic_scope_mutation,
+                errors,
+            );
             type_env.exit_child();
         }
         ValueDefinition::JobDefinition(job) => {
@@ -541,14 +698,21 @@ fn recurse_into_argument_value(
                 type_env,
                 env,
                 ctx,
-                false,
-                false,
+                WalkMode::inherit_suppression(suppress_resolution),
                 past_dynamic_scope_mutation,
                 errors,
             );
         }
         ValueDefinition::JobListDefinition(jobs, _) => {
-            walk_jobs(jobs, type_env, env, ctx, false, false, past_dynamic_scope_mutation, errors);
+            walk_jobs(
+                jobs,
+                type_env,
+                env,
+                ctx,
+                WalkMode::inherit_suppression(suppress_resolution),
+                past_dynamic_scope_mutation,
+                errors,
+            );
         }
         _ => {}
     }
@@ -612,6 +776,7 @@ fn recurse_declared_value(
     type_env: &mut TypeEnv,
     env: &Scope,
     ctx: &ValidationContext,
+    suppress_resolution: bool,
     past_dynamic_scope_mutation: &mut bool,
     errors: &mut Vec<ValidationError>,
 ) {
@@ -630,13 +795,22 @@ fn recurse_declared_value(
         type_env.enter_collected_child(collected);
         // A real new scope, same as any other closure -- its own independent
         // `past_dynamic_scope_mutation`, seeded from (never written back to) the
-        // caller's own current value (see `recurse_into_argument_value`'s own doc
-        // comment on why a closure and a substitution differ here).
+        // caller's own current value, and always `WalkMode::NORMAL` (see
+        // `recurse_into_argument_value`'s own doc comment on why a closure and a
+        // substitution differ here).
         let mut own_past_dynamic_scope_mutation = *past_dynamic_scope_mutation;
-        walk_jobs(jobs, type_env, env, ctx, false, false, &mut own_past_dynamic_scope_mutation, errors);
+        walk_jobs(jobs, type_env, env, ctx, WalkMode::NORMAL, &mut own_past_dynamic_scope_mutation, errors);
         type_env.exit_child();
     } else {
-        recurse_into_argument_value(value_def, type_env, env, ctx, past_dynamic_scope_mutation, errors);
+        recurse_into_argument_value(
+            value_def,
+            type_env,
+            env,
+            ctx,
+            suppress_resolution,
+            past_dynamic_scope_mutation,
+            errors,
+        );
     }
 }
 
@@ -647,9 +821,9 @@ fn recurse_declared_value(
 /// `src/builtins/control/match.rs`) whose *command* position is the arm's bare keyword
 /// (`case`/`any`/`is`/`default`), read directly off the raw AST there rather than
 /// resolved as a real command or variable the same way this pass otherwise would --
-/// so, walking that body, `walk_jobs` must be told (`skip_first_command_resolution`) to
-/// leave every arm's own first command position alone, while every other part of each
-/// arm (its value/stream/type argument, and its own body closure) still gets walked
+/// so, walking that body, `walk_jobs` must be told (`WalkMode::MATCH_ARMS`) to leave
+/// every arm's own first command position alone, while every other part of each arm
+/// (its value/stream/type argument, and its own body closure) still gets walked
 /// completely normally -- an arm's own body closure, for instance, recurses right back
 /// into `recurse_into_argument_value`'s plain handling, same as any other closure
 /// argument. `match`'s one other argument (`subject`) is never itself a closure, so it
@@ -659,6 +833,7 @@ fn handle_match_body(
     type_env: &mut TypeEnv,
     env: &Scope,
     ctx: &ValidationContext,
+    suppress_resolution: bool,
     past_dynamic_scope_mutation: &mut bool,
     errors: &mut Vec<ValidationError>,
 ) {
@@ -666,10 +841,26 @@ fn handle_match_body(
         if let ValueDefinition::ClosureDefinition { jobs, signature, .. } = &arg.value {
             enter_strict_child_seeded(type_env, closure_param_seeds(signature, env));
             let mut own_past_dynamic_scope_mutation = *past_dynamic_scope_mutation;
-            walk_jobs(jobs, type_env, env, ctx, true, false, &mut own_past_dynamic_scope_mutation, errors);
+            walk_jobs(
+                jobs,
+                type_env,
+                env,
+                ctx,
+                WalkMode::MATCH_ARMS,
+                &mut own_past_dynamic_scope_mutation,
+                errors,
+            );
             type_env.exit_child();
         } else {
-            recurse_into_argument_value(&arg.value, type_env, env, ctx, past_dynamic_scope_mutation, errors);
+            recurse_into_argument_value(
+                &arg.value,
+                type_env,
+                env,
+                ctx,
+                suppress_resolution,
+                past_dynamic_scope_mutation,
+                errors,
+            );
         }
     }
 }
@@ -693,6 +884,7 @@ fn handle_for_body(
     type_env: &mut TypeEnv,
     env: &Scope,
     ctx: &ValidationContext,
+    suppress_resolution: bool,
     past_dynamic_scope_mutation: &mut bool,
     errors: &mut Vec<ValidationError>,
 ) {
@@ -709,19 +901,35 @@ fn handle_for_body(
                 }
                 enter_strict_child_seeded(type_env, seeds);
                 let mut own_past_dynamic_scope_mutation = *past_dynamic_scope_mutation;
-                walk_jobs(jobs, type_env, env, ctx, false, false, &mut own_past_dynamic_scope_mutation, errors);
+                walk_jobs(
+                    jobs,
+                    type_env,
+                    env,
+                    ctx,
+                    WalkMode::NORMAL,
+                    &mut own_past_dynamic_scope_mutation,
+                    errors,
+                );
                 type_env.exit_child();
                 continue;
             }
         }
-        recurse_into_argument_value(&arg.value, type_env, env, ctx, past_dynamic_scope_mutation, errors);
+        recurse_into_argument_value(
+            &arg.value,
+            type_env,
+            env,
+            ctx,
+            suppress_resolution,
+            past_dynamic_scope_mutation,
+            errors,
+        );
     }
 }
 
 /// Whether `pipe_input`'s own column types are statically known -- `Known` of a
 /// `Table`/`TableInputStream`/`TableOutputStream`, the three table-shaped
 /// `ValueType`s, each carrying the same `Vec<ColumnType>` (see
-/// `handle_where_body`'s own doc comment for what this feeds into).
+/// `handle_row_binding_body`'s own doc comment for what this feeds into).
 fn known_columns(pipe_input: &PipeInputType) -> Option<&Vec<ColumnType>> {
     match pipe_input {
         PipeInputType::Known(ValueType::Table(cols))
@@ -731,46 +939,64 @@ fn known_columns(pipe_input: &PipeInputType) -> Option<&Vec<ColumnType>> {
     }
 }
 
-/// The `where` carve-out (Step 6): recurses into every argument of a `CommandInvocation`
-/// already identified as a real call to `global.stream.where`, given `pipe_input` --
-/// the `PipeInputType` flowing into *this* invocation specifically, from
-/// `checks::compute_pipe_inputs` (see that function's own doc comment for why it has to
-/// be computed by the caller, not here). `where`'s one argument is its condition
-/// `ClosureDefinition`; its own column bindings (`$size`, `$type`, ...) are referenced
-/// *with* a `$` sigil like any other variable, not bareword like `for`'s loop variable
-/// (see `src/builtins/stream/where.rs`'s own `evaluate`, which binds each column by its
-/// real name as a plain named argument). If `pipe_input`'s columns are statically known
-/// (`known_columns`), each is seeded into the body's fresh frame as `(name,
+/// The row-binding carve-out (Step 6, generalized beyond `where` in the task-6 fix
+/// round): recurses into every argument of a `CommandInvocation` already identified
+/// (`classify_invocation`) as a real call to `global.stream.where`/`each`/`select`/
+/// `fold`/`any_match`/`all_match`, given `pipe_input` -- the `PipeInputType` flowing
+/// into *this* invocation specifically, from `checks::compute_pipe_inputs` (see that
+/// function's own doc comment for why it has to be computed by the caller, not here).
+/// Each of these six commands injects the upstream row's own columns into whatever
+/// closure argument(s) it's given, as plain named arguments by column name -- confirmed
+/// by reading `where.rs`'s own `evaluate`, and the equivalent `run`/`accumulate`/
+/// `evaluate` helpers in `each.rs`/`fold.rs`/`predicate.rs`, each building
+/// `Argument::named(column_name, cell, ...)` from the input row the same way; `select`
+/// (`select.rs`) does the same per computed-column closure, just without its own
+/// single, dedicated helper function. Each binding is referenced *with* a `$` sigil
+/// like any other variable, not bareword like `for`'s loop variable.
+///
+/// For every `ClosureDefinition`-valued argument found (there can be more than one --
+/// `select foo={...} bar={...}` has two): if `pipe_input`'s columns are statically known
+/// (`known_columns`), each is seeded into that closure's own fresh frame as `(name,
 /// Some(cell_type))`, so a genuinely unlisted column reference still gets correctly
 /// flagged -- this carve-out only ever adds knowledge, it never suppresses it when
-/// there's real knowledge to seed. If they aren't statically known, there is nothing
-/// safe to seed, and no story to tell any bareword inside the body apart from a real
-/// column reference versus a genuine typo -- so this falls back to this pass's general
-/// "unknown type -> reduced coverage, not a false positive" rule by seeding nothing at
-/// all *and* passing `suppress_resolution = true` to `walk_jobs` for the body (see that
-/// parameter's own doc comment).
+/// there's real knowledge to seed. `extra_seeds` (just `["acc"]` for `fold`, empty for
+/// the rest -- see `CarveOutKind::RowBinding`'s own doc comment) is seeded alongside the
+/// columns, with an unknown (`None`) type, regardless of whether the columns themselves
+/// are known. If the columns aren't statically known, there is nothing safe to seed for
+/// them, and no story to tell any bareword inside the body apart from a real column
+/// reference versus a genuine typo -- so this falls back to this pass's general "unknown
+/// type -> reduced coverage, not a false positive" rule by seeding nothing but
+/// `extra_seeds` *and* walking with `WalkMode::SUPPRESSED` for the body.
 ///
 /// Reusing `past_dynamic_scope_mutation`'s own suppression here (an earlier
 /// implementation's approach) is *not* enough on its own: that flag only ever
 /// suppresses `resolve_command`'s final "nothing resolved" fallback for a plain
 /// `Identifier`, never the separate `GetAttr` branch there, which has no such
 /// suppression at all and keeps trying every other resolution path regardless --
-/// including a name this where body's own column binding shadows at runtime but that
-/// still, right now, resolves to some unrelated, real global of the same name (e.g.
-/// `jobs`'s own `definition` column versus the real, global `definition` builtin,
+/// including a name this body's own column binding shadows at runtime but that still,
+/// right now, resolves to some unrelated, real global of the same name (e.g. `jobs`'s
+/// own `definition` column versus the real, global `definition` builtin,
 /// `src/builtins/types/mod.rs` -- confirmed by a real regression,
 /// `tests/command_substitution_has_parent_job.crush`'s `$definition.starts_with ...`,
 /// wrongly resolving `$definition`'s type to `command`, not `string`, and flagging
-/// `starts_with` as a missing field). `suppress_resolution` instead skips
+/// `starts_with` as a missing field). `WalkMode::SUPPRESSED` instead skips
 /// `resolve_command`/argument-checking entirely for this job list's own invocations --
 /// not just that one fallback -- which is the only way to correctly leave every
-/// bareword in an unknown-schema `where` body alone, `GetAttr` included.
-fn handle_where_body(
+/// bareword in an unknown-schema body alone, `GetAttr` included.
+///
+/// Every non-`ClosureDefinition` argument (`select`'s own copy-field names, `fold`'s
+/// `initial`, ...) falls through to `recurse_into_argument_value`'s plain handling,
+/// carrying forward `suppress_resolution` -- the *caller's* own current value -- for a
+/// substitution-valued one of those (see that function's own doc comment on why this
+/// has to flow through).
+fn handle_row_binding_body(
     invocation: &CommandInvocation,
     pipe_input: &PipeInputType,
+    extra_seeds: &[&'static str],
     type_env: &mut TypeEnv,
     env: &Scope,
     ctx: &ValidationContext,
+    suppress_resolution: bool,
     past_dynamic_scope_mutation: &mut bool,
     errors: &mut Vec<ValidationError>,
 ) {
@@ -778,30 +1004,30 @@ fn handle_where_body(
     for arg in invocation.arguments() {
         if let ValueDefinition::ClosureDefinition { jobs, signature, .. } = &arg.value {
             let mut seeds = closure_param_seeds(signature, env);
-            let suppress_resolution = match columns {
+            seeds.extend(extra_seeds.iter().map(|name| (AnyStr::from(*name), None)));
+            let mode = match columns {
                 Some(cols) => {
                     for col in cols {
                         seeds.push((col.name_any().clone(), Some(col.cell_type.clone())));
                     }
-                    false
+                    WalkMode::NORMAL
                 }
-                None => true,
+                None => WalkMode::SUPPRESSED,
             };
             enter_strict_child_seeded(type_env, seeds);
             let mut own_past_dynamic_scope_mutation = *past_dynamic_scope_mutation;
-            walk_jobs(
-                jobs,
+            walk_jobs(jobs, type_env, env, ctx, mode, &mut own_past_dynamic_scope_mutation, errors);
+            type_env.exit_child();
+        } else {
+            recurse_into_argument_value(
+                &arg.value,
                 type_env,
                 env,
                 ctx,
-                false,
                 suppress_resolution,
-                &mut own_past_dynamic_scope_mutation,
+                past_dynamic_scope_mutation,
                 errors,
             );
-            type_env.exit_child();
-        } else {
-            recurse_into_argument_value(&arg.value, type_env, env, ctx, past_dynamic_scope_mutation, errors);
         }
     }
 }
@@ -809,85 +1035,81 @@ fn handle_where_body(
 /// This pass's single recursive job-list walker -- every entry point funnels through
 /// here: `validate`'s own top-level call, and every recursive call this function makes
 /// into itself for a closure body, a `$(...)`/`(...)` substitution body, and the
-/// `match`/`for`/`where` carve-outs' own bodies (`handle_match_body`/`handle_for_body`/
-/// `handle_where_body`, each called from the `None` arm below once `classify_invocation`
-/// identifies the invocation). Mutates `type_env`/`errors` in place; never pushes/pops a
-/// `TypeEnv` frame itself for `jobs` as a whole -- that's always done by whichever
-/// *caller* decided this particular recursion needed a fresh frame (and which kind), so
-/// that this function only ever has to know about `jobs`'s own commands, never which
-/// kind of enclosing scope it happens to be running inside.
+/// `match`/row-binding carve-outs' own bodies (`handle_match_body`/`handle_for_body`/
+/// `handle_row_binding_body`, each called from the `None` arm below once
+/// `classify_invocation` identifies the invocation). Mutates `type_env`/`errors` in
+/// place; never pushes/pops a `TypeEnv` frame itself for `jobs` as a whole -- that's
+/// always done by whichever *caller* decided this particular recursion needed a fresh
+/// frame (and which kind), so that this function only ever has to know about `jobs`'s
+/// own commands, never which kind of enclosing scope it happens to be running inside.
 ///
-/// `skip_first_command_resolution`: true only when `jobs` is itself a `match` body,
-/// where each arm's first command position is a keyword, not a real command or variable
-/// (see `handle_match_body`) -- every other recursive call passes `false`.
+/// `mode` (see `WalkMode`'s own doc comment for why this is a struct, not two bare
+/// `bool` parameters): `mode.skip_first_command_resolution` is true only when `jobs` is
+/// itself a `match` body, where each arm's first command position is a keyword, not a
+/// real command or variable (see `handle_match_body`). `mode.suppress_resolution` is
+/// true only when `jobs` is a row-binding carve-out's closure body whose pipe input's
+/// columns are *not* statically known (see `handle_row_binding_body`) -- skips
+/// `resolve_command`/argument-checking entirely for every invocation in `jobs` (though
+/// recursion into nested closures/substitutions still happens normally, carrying this
+/// same value forward into any substitution it finds, via
+/// `recurse_into_argument_value`/`WalkMode::inherit_suppression`). Unlike
+/// `past_dynamic_scope_mutation` below, `suppress_resolution` isn't something that
+/// becomes true partway through a job list -- it's decided once, by the caller, before
+/// `jobs` is walked at all, because *every* bareword in an unknown-schema body is
+/// equally unverifiable from the very first invocation onward, not
+/// just-from-some-point-on the way a `source`/`eval` call's effect is. A plain
+/// `past_dynamic_scope_mutation` suppression wouldn't be enough here on its own: that
+/// only ever covers `resolve_command`'s final `Identifier` fallback, never the separate
+/// `GetAttr` branch, which would otherwise still happily resolve a column-shadowed
+/// bareword against some unrelated, real global of the same name (see
+/// `handle_row_binding_body`'s own doc comment for the real regression this caused).
 ///
-/// `suppress_resolution`: true only when `jobs` is a `where` condition closure's body
-/// whose pipe input's columns are *not* statically known (see `handle_where_body`) --
-/// skips `resolve_command`/argument-checking entirely for every invocation in `jobs`
-/// (though recursion into nested closures/substitutions still happens normally).
-/// Unlike `past_dynamic_scope_mutation` below, this isn't something that becomes true
-/// partway through a job list -- it's decided once, by the caller, before `jobs` is
-/// walked at all, because *every* bareword in an unknown-schema `where` body is equally
-/// unverifiable from the very first invocation onward, not just-from-some-point-on the
-/// way a `source`/`eval` call's effect is. A plain `past_dynamic_scope_mutation`
-/// suppression wouldn't be enough here on its own: that only ever covers
-/// `resolve_command`'s final `Identifier` fallback, never the separate `GetAttr`
-/// branch, which would otherwise still happily resolve a column-shadowed bareword
-/// against some unrelated, real global of the same name (see `handle_where_body`'s own
-/// doc comment for the real regression this caused). Every other recursive call passes
-/// `false`.
-///
-/// `past_dynamic_scope_mutation`: the live `source`/`eval`/`$crush.env`-mutation
-/// suppression flag for *this* job list (see `validate`'s own doc comment on why this
-/// exists at all), passed as a `&mut bool` rather than a plain seed so that a
-/// `$(...)`/`(...)` substitution -- which shares this very same job list's scope, per
-/// `recurse_into_argument_value`'s own doc comment -- can be handed the *same*
-/// `&mut bool` and have its own mutations (and the enclosing list's mutations before
-/// it) flow both ways, exactly as if it had been written inline. A closure body, by
-/// contrast, is a real new scope: every call site that recurses into one
-/// (`recurse_into_argument_value`/`recurse_declared_value`/`handle_match_body`/
-/// `handle_for_body`/`handle_where_body`, each at their own `ClosureDefinition` arm)
-/// declares its own fresh, local `bool`, seeded from (but never written back to) the
-/// caller's own current value -- a one-way copy, not a shared flag, mirroring how a
-/// real runtime child `Scope` sees whatever its parent had already mutated by the time
-/// the child is created, but can never itself mutate the parent back. This is still
-/// never a flag shared *across* nesting levels in the direction that matters for
-/// soundness: a `source`/`eval`/`$crush.env` call *inside* one closure body must not
-/// suppress unresolved-bareword errors in a sibling closure body processed afterward
-/// (that sibling only ever sees the *enclosing* list's own value as of the moment
-/// *it's* reached, never anything a previously-processed sibling did internally), or
-/// leak back out into the enclosing scope once the closure returns -- confirmed by two
-/// real regressions: `tests/pwd_sigil_command_resolution.crush` needs a top-level
-/// `$crush.env` mutation to still suppress a bareword referenced inside a *later*
-/// `try` body (fixed by the one-way seeding this describes); a synthetic sibling-`if`
-/// test (not meant to be rejected or accepted blindly, just checked by hand) confirms a
-/// mutation *inside* one `if` body's own closure does *not* leak into a separate,
-/// later sibling `if` body.
+/// `past_dynamic_scope_mutation`: the live `source`/`eval` suppression flag for *this*
+/// job list (see `validate`'s own doc comment on why this exists at all -- and on why a
+/// `$crush.env` mutation is handled by a *separate*, validate()-call-wide mechanism,
+/// `ctx.env_mutated`, ORed in below rather than folded into this same flag), passed as
+/// a `&mut bool` rather than a plain seed so that a `$(...)`/`(...)` substitution --
+/// which shares this very same job list's scope, per `recurse_into_argument_value`'s
+/// own doc comment -- can be handed the *same* `&mut bool` and have its own mutations
+/// (and the enclosing list's mutations before it) flow both ways, exactly as if it had
+/// been written inline. A closure body, by contrast, is a real new scope: every call
+/// site that recurses into one (`recurse_into_argument_value`/`recurse_declared_value`/
+/// `handle_match_body`/`handle_for_body`/`handle_row_binding_body`, each at their own
+/// `ClosureDefinition` arm) declares its own fresh, local `bool`, seeded from (but never
+/// written back to) the caller's own current value -- a one-way copy, not a shared
+/// flag, mirroring how a real runtime child `Scope` sees whatever its parent had
+/// already mutated by the time the child is created, but can never itself mutate the
+/// parent back. This is still never a flag shared *across* nesting levels in the
+/// direction that matters for soundness: a `source`/`eval` call *inside* one closure
+/// body must not suppress unresolved-bareword errors in a sibling closure body
+/// processed afterward (that sibling only ever sees the *enclosing* list's own value as
+/// of the moment *it's* reached, never anything a previously-processed sibling did
+/// internally), or leak back out into the enclosing scope once the closure returns.
 fn walk_jobs(
     jobs: &[Job],
     type_env: &mut TypeEnv,
     env: &Scope,
     ctx: &ValidationContext,
-    skip_first_command_resolution: bool,
-    suppress_resolution: bool,
+    mode: WalkMode,
     past_dynamic_scope_mutation: &mut bool,
     errors: &mut Vec<ValidationError>,
 ) {
     for job in jobs {
         // Pipe-type-compatibility validation (Task 5) and, as of Task 6, the per-stage
-        // `PipeInputType`s the `where` carve-out needs (see `handle_where_body`) are
-        // both computed together, up front, for this job -- safe to do before this
-        // job's own commands loop below despite mirroring Task 5's original "after"
-        // timing, since a job whose commands loop actually mutates `type_env` (i.e. one
-        // that's itself a `var.let`/etc. declaration, detected below) is always a
-        // single-command job with an already-fully-resolved `Value::Command` in command
-        // position (see `declare`'s own doc comment) -- `compute_pipe_inputs` already
-        // treats that case as fully unresolved either way, so computing it before or
-        // after this job's own single command makes no difference there.
+        // `PipeInputType`s the row-binding carve-out needs (see
+        // `handle_row_binding_body`) are both computed together, up front, for this job
+        // -- safe to do before this job's own commands loop below despite mirroring
+        // Task 5's original "after" timing, since a job whose commands loop actually
+        // mutates `type_env` (i.e. one that's itself a `var.let`/etc. declaration,
+        // detected below) is always a single-command job with an already-fully-resolved
+        // `Value::Command` in command position (see `declare`'s own doc comment) --
+        // `compute_pipe_inputs` already treats that case as fully unresolved either way,
+        // so computing it before or after this job's own single command makes no
+        // difference there.
         let pipe_inputs = checks::compute_pipe_inputs(job, type_env, env, errors);
 
         for (idx, invocation) in job.commands().iter().enumerate() {
-            let is_arm_keyword_position = skip_first_command_resolution && idx == 0;
+            let is_arm_keyword_position = mode.skip_first_command_resolution && idx == 0;
 
             match as_declaration(invocation, env) {
                 // Type-locking (`Let`/`Set` below) stays fully active even after
@@ -909,6 +1131,7 @@ fn walk_jobs(
                             type_env,
                             env,
                             ctx,
+                            mode.suppress_resolution,
                             past_dynamic_scope_mutation,
                             errors,
                         );
@@ -937,6 +1160,7 @@ fn walk_jobs(
                             type_env,
                             env,
                             ctx,
+                            mode.suppress_resolution,
                             past_dynamic_scope_mutation,
                             errors,
                         );
@@ -951,7 +1175,15 @@ fn walk_jobs(
                     for name in names {
                         type_env.declare(name, None);
                     }
-                    recurse_into_argument_value(&value, type_env, env, ctx, past_dynamic_scope_mutation, errors);
+                    recurse_into_argument_value(
+                        &value,
+                        type_env,
+                        env,
+                        ctx,
+                        mode.suppress_resolution,
+                        past_dynamic_scope_mutation,
+                        errors,
+                    );
                 }
                 Some(DeclarationKind::SetDestructure(_names, value)) => {
                     // Same reasoning as `LetDestructure` -- the shared value's type
@@ -963,16 +1195,29 @@ fn walk_jobs(
                     // `lookup`-returns-`None` case already relies on) -- treating
                     // that as an error would be a real false positive, not reduced
                     // coverage, so there is genuinely nothing safe to act on here.
-                    recurse_into_argument_value(&value, type_env, env, ctx, past_dynamic_scope_mutation, errors);
+                    recurse_into_argument_value(
+                        &value,
+                        type_env,
+                        env,
+                        ctx,
+                        mode.suppress_resolution,
+                        past_dynamic_scope_mutation,
+                        errors,
+                    );
                 }
                 Some(DeclarationKind::Use) => {}
                 None => {
-                    if !is_arm_keyword_position && !suppress_resolution {
+                    if !is_arm_keyword_position && !mode.suppress_resolution {
                         resolve_command(
                             invocation.command(),
                             type_env,
                             env,
-                            *past_dynamic_scope_mutation,
+                            // `ctx.env_mutated` is ORed in here, not folded into
+                            // `past_dynamic_scope_mutation` itself -- see
+                            // `env_mutating_commands`'s own doc comment for why a
+                            // `$crush.env` mutation needs this validate()-call-wide,
+                            // never-reset flag instead of the per-job-list one.
+                            *past_dynamic_scope_mutation || ctx.env_mutated.get(),
                             errors,
                         );
                         // Argument validation (Task 5): only ever runs for whatever this
@@ -991,6 +1236,9 @@ fn walk_jobs(
                         if is_dynamic_scope_mutation(invocation.command(), &ctx.dynamic_scope_mutating_cmds, env) {
                             *past_dynamic_scope_mutation = true;
                         }
+                        if is_dynamic_scope_mutation(invocation.command(), &ctx.env_mutating_cmds, env) {
+                            ctx.env_mutated.set(true);
+                        }
                     }
 
                     // Closure/substitution recursion (Step 3): the invocation's own
@@ -1002,49 +1250,65 @@ fn walk_jobs(
                     // list, so recursing into arguments alone would never reach it.
                     // Always safe to call even for an arm keyword invocation (`case
                     // 2 {...}`'s own command position is always a plain `Identifier`,
-                    // never one of these three) or a `match`/`for`/`where` invocation
-                    // itself (same reasoning -- its own command position is always a
-                    // bareword/`GetAttr`, resolved by `resolve_command` above, not a
+                    // never one of these three) or a carve-out invocation itself (same
+                    // reasoning -- its own command position is always a bareword/
+                    // `GetAttr`, resolved by `resolve_command` above, not a
                     // substitution).
                     recurse_into_argument_value(
                         invocation.command(),
                         type_env,
                         env,
                         ctx,
+                        mode.suppress_resolution,
                         past_dynamic_scope_mutation,
                         errors,
                     );
 
-                    // ... plus the `match`/`for`/`where` carve-outs (Steps 5/6) for
-                    // whichever of the three this invocation's command position
-                    // actually identifies as -- an arm keyword invocation
+                    // ... plus the `match`/`for`/row-binding carve-outs (Steps 5/6) for
+                    // whichever of these this invocation's command position actually
+                    // identifies as -- an arm keyword invocation
                     // (`case`/`any`/`is`/`default`) never identifies as any of these
                     // (it isn't a real command at all), so it always falls through to
                     // the plain, per-argument handling below, exactly like any other
                     // ordinary invocation.
-                    match classify_invocation(invocation.command(), &ctx.control_flow_cmds, env) {
-                        ControlFlowKind::Match => {
-                            handle_match_body(invocation, type_env, env, ctx, past_dynamic_scope_mutation, errors)
-                        }
-                        ControlFlowKind::For => {
-                            handle_for_body(invocation, type_env, env, ctx, past_dynamic_scope_mutation, errors)
-                        }
-                        ControlFlowKind::Where => handle_where_body(
+                    match classify_invocation(invocation.command(), &ctx.carve_out_cmds, env) {
+                        CarveOutKind::Match => handle_match_body(
                             invocation,
-                            &pipe_inputs[idx],
                             type_env,
                             env,
                             ctx,
+                            mode.suppress_resolution,
                             past_dynamic_scope_mutation,
                             errors,
                         ),
-                        ControlFlowKind::Other => {
+                        CarveOutKind::For => handle_for_body(
+                            invocation,
+                            type_env,
+                            env,
+                            ctx,
+                            mode.suppress_resolution,
+                            past_dynamic_scope_mutation,
+                            errors,
+                        ),
+                        CarveOutKind::RowBinding { extra_seeds } => handle_row_binding_body(
+                            invocation,
+                            &pipe_inputs[idx],
+                            extra_seeds,
+                            type_env,
+                            env,
+                            ctx,
+                            mode.suppress_resolution,
+                            past_dynamic_scope_mutation,
+                            errors,
+                        ),
+                        CarveOutKind::Other => {
                             for arg in invocation.arguments() {
                                 recurse_into_argument_value(
                                     &arg.value,
                                     type_env,
                                     env,
                                     ctx,
+                                    mode.suppress_resolution,
                                     past_dynamic_scope_mutation,
                                     errors,
                                 );
@@ -1073,34 +1337,28 @@ pub fn validate(jobs: Vec<Job>, env: &Scope, _is_module_root: bool) -> CrushResu
     let mut errors: Vec<ValidationError> = Vec::new();
     let ctx = ValidationContext {
         dynamic_scope_mutating_cmds: dynamic_scope_mutating_commands(env),
-        control_flow_cmds: control_flow_commands(env),
+        env_mutating_cmds: env_mutating_commands(env),
+        env_mutated: Cell::new(false),
+        carve_out_cmds: carve_out_commands(env),
     };
-    // Once a top-level `source <file>` call, `eval <string>` call, or `$crush.env`
-    // mutation (`$crush.env["X"] = ...`/`$crush.env.unset "X"`) is seen, an
+    // Once a top-level `source <file>` or `eval <string>` call is seen, an
     // *otherwise-unresolved* bareword/command name in every *later* invocation in this
     // same job list stops being flagged as an error (see `resolve_command`'s own doc
     // comment for exactly how narrow this is -- it only ever suppresses that one
-    // fallback, nothing else). `source`/`eval` run their own content -- a file's
-    // statements, or an arbitrary string -- directly against this same, real `Scope`
-    // (see `tests/source.crush`'s own doc comment: "source runs the sourced file in the
+    // fallback, nothing else). Both run their own content -- a file's statements, or an
+    // arbitrary string -- directly against this same, real `Scope` (see
+    // `tests/source.crush`'s own doc comment: "source runs the sourced file in the
     // calling scope"; `src/builtins/control/mod.rs`'s `run_units` passes
     // `&context.scope` to both `execute::file`/`execute::string` the same way), so
     // either can declare a name this pre-execution pass has no way to see yet -- the
     // sourced file/`eval`d string isn't even parsed here, let alone walked, and for
     // this whole-job-list-before-anything-runs pass, it hasn't actually run yet either.
-    // A `$crush.env` mutation is the same risk through a different door: extending
-    // `$PATH` at runtime (`$crush.env["PATH"] = ...`) can make a bareword resolvable as
-    // an external process in a way `resolve_external_command`'s own validation-time
-    // `$PATH` snapshot has no way to see ahead of time either (confirmed by a real
-    // regression. `tests/pwd_sigil_command_resolution.crush` extends `$PATH` at runtime
-    // to reach a fake executable it creates for exactly this purpose, then calls it
-    // bare -- see `dynamic_scope_mutating_commands`'s own doc comment). Suppressing the
-    // "unresolved" error for the rest of the job list once any of these is seen is the
-    // conservative, never-a-false-positive choice -- it costs this pass precision for
-    // the rest of that job list, not correctness: a genuinely bogus, unrelated name
-    // after that point is simply left unchecked by this pass (reduced coverage, not a
-    // false positive) and still correctly errors once actually reached at runtime --
-    // see
+    // Suppressing the "unresolved" error for the rest of the job list once either is
+    // seen is the conservative, never-a-false-positive choice -- it costs this pass
+    // precision for the rest of that job list, not correctness: a genuinely bogus,
+    // unrelated name after that point is simply left unchecked by this pass (reduced
+    // coverage, not a false positive) and still correctly errors once actually reached
+    // at runtime -- see
     // `tests/validate_dynamic_scope_mutation_does_not_hide_unrelated_runtime_errors.crush`.
     //
     // As of Task 6, this is tracked independently *per job list that is itself a real,
@@ -1114,14 +1372,20 @@ pub fn validate(jobs: Vec<Job>, env: &Scope, _is_module_root: bool) -> CrushResu
     // `Scope` that job list actually executes against, never any other one. This call,
     // for the top-level job list, declares its own fresh `false` the same way, since
     // there is no "enclosing" list above it to share one with.
+    //
+    // A `$crush.env` mutation (`$crush.env["PATH"] = ...`/`$crush.env.unset "X"`) is a
+    // *different*, separately-tracked risk of the same general shape (see
+    // `env_mutating_commands`'s own doc comment for exactly why it needs its own,
+    // validate()-call-wide `ctx.env_mutated` instead of folding into the per-job-list
+    // mechanism above) -- `walk_jobs` ORs `ctx.env_mutated.get()` into whatever it
+    // passes `resolve_command` as its own `past_dynamic_scope_mutation` argument.
     let mut past_dynamic_scope_mutation = false;
     walk_jobs(
         &jobs,
         &mut type_env,
         env,
         &ctx,
-        false,
-        false,
+        WalkMode::NORMAL,
         &mut past_dynamic_scope_mutation,
         &mut errors,
     );

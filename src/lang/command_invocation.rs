@@ -464,7 +464,7 @@ fn try_external_command(
     match resolve_external_command(&cmd.text())? {
         None => {
             let name = cmd.text();
-            let suggestions = suggest_similar_commands(&name, &context);
+            let suggestions = suggest_similar_commands(&name, &context.scope);
             let message = if suggestions.is_empty() {
                 format!("Unknown command name `{}`", name)
             } else {
@@ -551,9 +551,15 @@ fn external_command_names() -> Vec<String> {
 /// cutoff scales with `typed`'s own length: a one-letter name tolerates no typos at
 /// all (anything else is a coincidence, not a typo), while a long name can plausibly
 /// have 2-3 characters wrong and still clearly be "that one, misspelled".
-fn suggest_similar_commands(typed: &str, context: &JobContext) -> Vec<String> {
+///
+/// Takes `&Scope` directly rather than a whole `&JobContext` -- only `scope.dump()` is
+/// ever used -- so `crate::lang::validate`'s own "Unknown command name" error (which
+/// has a `&Scope` in hand but no `JobContext` at all, since nothing has run yet at
+/// validation time) can call this too, for the exact same suggestion behavior this
+/// function's own real runtime call site below already had.
+pub(crate) fn suggest_similar_commands(typed: &str, scope: &Scope) -> Vec<String> {
     let mut candidates: Vec<String> = Vec::new();
-    if let Ok(dump) = context.scope.dump() {
+    if let Ok(dump) = scope.dump() {
         for (name, value_type) in dump.iter() {
             if matches!(value_type, ValueType::Command) {
                 candidates.push(name.to_string());

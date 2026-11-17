@@ -1,0 +1,17 @@
+# A `source`/`eval` call's own dynamically-declared name must be visible inside a
+# *later* closure body too, not just later top-level statements -- a real runtime
+# child `Scope` (what an inline `if`/`while`/`try`/`match` body, or a stored closure,
+# actually runs in once called) sees whatever its parent scope had already had
+# declared into it by the time the child was created. Confirmed as a real regression
+# during the task-6 fix round: an earlier implementation gave every closure-body
+# recursion a hardcoded-`false`, always-independent `past_dynamic_scope_mutation`,
+# which correctly stopped a mutation *inside* one closure from leaking into a
+# *sibling* closure (see
+# tests/validate_dynamic_scope_mutation_sibling_independence.crush) but, in the other
+# direction, wrongly also stopped an *earlier*, enclosing mutation from ever reaching
+# a *later* closure at all.
+eval "$dyn_fn := {|| 42}"
+if ($true) {
+    assert (($($dyn_fn)) == 42) "a name declared by an earlier eval should be visible inside a later closure body"
+}
+echo ok
