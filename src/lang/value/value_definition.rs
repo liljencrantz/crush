@@ -38,6 +38,20 @@ pub enum ValueDefinition {
     // CommandInvocation), which must stay Send + Sync to be usable as a Command
     // (Arc<dyn CrushCommand + Send + Sync>). Still just a refcount bump on clone.
     GetAttr(Arc<ValueDefinition>, Source),
+    /// A reference (`Identifier`, or the root `Identifier` of a `GetAttr` chain) whose
+    /// lookup the static validation pass permanently baked in, because it resolved
+    /// through a *read-only* scope frame (see `crate::lang::validate::rewrite`).
+    /// Evaluates to `value` directly, with no scope lookup at all -- but everywhere the
+    /// node is *shown* or *sent* (`Display`/`Repr`, `source()`/`location()`, pup
+    /// serialization) it behaves exactly like `reference`, the original node it
+    /// replaced: rendering a value instead would not re-parse to the same reference
+    /// (a namespace prints as a bare name), and `Repr` can't render every value type at
+    /// all. A closure serialized across a process boundary therefore carries the
+    /// original, dynamically-resolved reference, exactly as before early binding.
+    Bound {
+        value: Value,
+        reference: Arc<ValueDefinition>,
+    },
 }
 
 impl ValueDefinition {
@@ -49,6 +63,7 @@ impl ValueDefinition {
             ValueDefinition::Identifier(l, _) => l.location(),
             ValueDefinition::GetAttr(p, a) => p.location().union(a.location()),
             ValueDefinition::JobListDefinition(_, source) => source.location(),
+            ValueDefinition::Bound { reference, .. } => reference.location(),
         }
     }
 
@@ -60,6 +75,7 @@ impl ValueDefinition {
             | ValueDefinition::ClosureDefinition { source, .. } => source,
             ValueDefinition::JobDefinition(j) => j.source(),
             ValueDefinition::JobListDefinition(_, source) => source,
+            ValueDefinition::Bound { reference, .. } => reference.source(),
         }
     }
 
@@ -117,6 +133,7 @@ impl ValueDefinition {
     pub fn eval(&self, context: &mut EvalContext) -> CrushResult<(Option<Value>, Value)> {
         Ok(match self {
             ValueDefinition::Value(v, _) => (None, v.clone()),
+            ValueDefinition::Bound { value, .. } => (None, value.clone()),
             ValueDefinition::JobDefinition(def) => {
                 let first_input = empty_channel();
                 let (last_output, last_input) = pipe();
@@ -210,6 +227,7 @@ impl Display for ValueDefinition {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match &self {
             ValueDefinition::Value(v, _location) => v.fmt(f),
+            ValueDefinition::Bound { reference, .. } => Display::fmt(reference.as_ref(), f),
             ValueDefinition::Identifier(v, _) => v.fmt(f),
             ValueDefinition::ClosureDefinition {
                 signature, jobs, ..
@@ -255,6 +273,7 @@ impl Repr for ValueDefinition {
     fn repr(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match &self {
             ValueDefinition::Value(v, _location) => v.repr(f),
+            ValueDefinition::Bound { reference, .. } => reference.repr(f),
             ValueDefinition::Identifier(v, _) => {
                 f.write_str("$")?;
                 f.write_str(&v.text())

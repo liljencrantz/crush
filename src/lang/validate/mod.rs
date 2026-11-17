@@ -21,11 +21,23 @@ itself calls back into for every closure body, `$(...)`/`(...)` substitution bod
 `match`/`for`/`where` carve-outs' own bodies it finds along the way (see `walk_jobs`'s own
 doc comment). There is deliberately only one such walker, for Tasks 7/8 to extend without
 having to keep a second copy in sync.
+
+As of Task 7 that walk is also a tree rewrite, not just a check: every bareword/`GetAttr`
+reference that no local declaration in this compiled unit shadows, and that resolves
+through a *read-only* scope frame right now (a builtin namespace, a locked module), is
+permanently baked into the returned tree (`ValueDefinition::Bound`) -- so nothing a
+separately compiled unit (a later interactive line, a later `eval`) declares can change
+what already-compiled code calls. `rewrite` holds the bake itself and the helpers that
+rebuild each enclosing `CommandInvocation`/`Job`/closure around it; every recursive
+`walk_jobs`-family function returns its (possibly) rewritten result, `None` meaning
+"unchanged", threaded all the way back up to what `validate()` returns. See `may_bake`
+for when a reference is deliberately *not* baked even though it resolves read-only.
 */
 
 pub mod checks;
 pub mod declare;
 pub mod env;
+pub mod rewrite;
 
 use crate::lang::any_sequence::AnySequence;
 use crate::lang::any_str::AnyStr;
@@ -119,7 +131,7 @@ fn bareword_type(name: &str, type_env: &TypeEnv, env: &Scope) -> Option<ValueTyp
 /// `resolve_command`'s own `GetAttr` branch below).
 fn static_type_of(value_def: &ValueDefinition, type_env: &TypeEnv, env: &Scope) -> Option<ValueType> {
     match value_def {
-        ValueDefinition::Value(v, _) => Some(v.value_type()),
+        ValueDefinition::Value(v, _) | ValueDefinition::Bound { value: v, .. } => Some(v.value_type()),
         ValueDefinition::Identifier(name, _) => bareword_type(name.text().as_ref(), type_env, env),
         ValueDefinition::GetAttr(parent, entry) => {
             let parent_ty = static_type_of(parent, type_env, env)?;
@@ -141,7 +153,7 @@ fn static_type_of(value_def: &ValueDefinition, type_env: &TypeEnv, env: &Scope) 
 /// like `of` (see `Value::field()`'s own identical two-step lookup, which this mirrors).
 fn resolve_known_value(value_def: &ValueDefinition, env: &Scope) -> Option<Value> {
     match value_def {
-        ValueDefinition::Value(v, _) => Some(v.clone()),
+        ValueDefinition::Value(v, _) | ValueDefinition::Bound { value: v, .. } => Some(v.clone()),
         ValueDefinition::Identifier(name, _) => env.get(name.text().as_ref()).ok().flatten(),
         _ => None,
     }
@@ -163,7 +175,7 @@ fn resolve_bareword_command(command: &ValueDefinition, env: &Scope) -> Option<Va
     match command {
         ValueDefinition::Identifier(name, _) => env.get(name.text().as_ref()).ok().flatten(),
         ValueDefinition::GetAttr(_, _) => resolve_through_namespace(command, env),
-        ValueDefinition::Value(v, _) => Some(v.clone()),
+        ValueDefinition::Value(v, _) | ValueDefinition::Bound { value: v, .. } => Some(v.clone()),
         _ => None,
     }
 }
@@ -587,6 +599,40 @@ fn closure_param_seeds(
 struct WalkMode {
     skip_first_command_resolution: bool,
     suppress_resolution: bool,
+    /// Task 7: no reference anywhere in `jobs` may be permanently baked in (see
+    /// `may_bake`). Set for the body of every *signature-less* closure (`{...}`, no
+    /// `|...|`) reached through `recurse_into_argument_value`/`recurse_declared_value`,
+    /// and inherited by everything nested inside it (closures included, via `Inherited`):
+    /// such a block binds every named argument its caller passes as a local variable
+    /// (`ClosureType::Block`'s `push_arguments_to_env`, `src/lang/command/closure.rs`),
+    /// so `$f := {echo $type}; $f type=3` must see the caller's `type`, not the global
+    /// one -- names this pass can't see, exactly like an unknown-schema row body's
+    /// columns. Only baking is suppressed, never resolution checks.
+    ///
+    /// Deliberately *not* set just because a carve-out body (`match`/`for`/row-binding)
+    /// is itself signature-less -- its caller is the one builtin `classify_invocation`
+    /// identified, whose own bindings this pass already models (`for`'s loop variable,
+    /// a row's columns, `fold`'s `acc`; `match` binds nothing), so there is no unseen
+    /// caller-supplied name to protect against there. A carve-out body still *inherits*
+    /// this flag from its enclosing job list, though: a `match` written inside a
+    /// signature-less block still sees that block's own caller-bound names.
+    suppress_bake: bool,
+}
+
+/// The suppression flags a recursion inherits from the job list it's found in -- see
+/// `WalkMode::suppress_resolution`/`WalkMode::suppress_bake`. Passed (instead of
+/// a whole `WalkMode`) to every helper that recurses on `walk_jobs`'s behalf, because
+/// `skip_first_command_resolution` must never be inherited.
+#[derive(Clone, Copy, Default)]
+struct Inherited {
+    suppress_resolution: bool,
+    suppress_bake: bool,
+    /// Set only for a `match` arm's own arguments (see `walk_jobs`): an arm's body
+    /// closure is invoked by `match` itself, with no arguments at all, so its being
+    /// signature-less is no reason to suppress baking -- the same reasoning as every
+    /// other carve-out body (see `WalkMode::suppress_bake`). Consumed by
+    /// `for_closure_body` and never inherited any further.
+    known_caller: bool,
 }
 
 impl WalkMode {
@@ -595,6 +641,7 @@ impl WalkMode {
     const NORMAL: WalkMode = WalkMode {
         skip_first_command_resolution: false,
         suppress_resolution: false,
+        suppress_bake: false,
     };
 
     /// `jobs` is a `match` body: each arm's own first command position is its keyword
@@ -602,6 +649,7 @@ impl WalkMode {
     const MATCH_ARMS: WalkMode = WalkMode {
         skip_first_command_resolution: true,
         suppress_resolution: false,
+        suppress_bake: false,
     };
 
     /// `jobs` is a row-binding closure's body (`where`/`each`/`select`/`fold`/
@@ -611,6 +659,7 @@ impl WalkMode {
     const SUPPRESSED: WalkMode = WalkMode {
         skip_first_command_resolution: false,
         suppress_resolution: true,
+        suppress_bake: false,
     };
 
     /// Always `skip_first_command_resolution: false`, but carries forward *this* job
@@ -628,10 +677,44 @@ impl WalkMode {
     /// $definition.starts_with "x" } else {$false} } | count` -- see
     /// `recurse_into_argument_value`'s own doc comment for why this is narrow, not a
     /// general "closures inherit their caller's suppression" rule).
-    fn inherit_suppression(suppress_resolution: bool) -> WalkMode {
+    fn inherit(inherited: Inherited) -> WalkMode {
         WalkMode {
             skip_first_command_resolution: false,
-            suppress_resolution,
+            suppress_resolution: inherited.suppress_resolution,
+            suppress_bake: inherited.suppress_bake,
+        }
+    }
+
+    /// This job list's own suppression flags, for passing on to whatever it recurses
+    /// into (see `Inherited`).
+    fn inherited(self) -> Inherited {
+        Inherited {
+            suppress_resolution: self.suppress_resolution,
+            suppress_bake: self.suppress_bake,
+            known_caller: false,
+        }
+    }
+
+    /// `self`, plus whatever bake suppression the enclosing job list already had -- for
+    /// a carve-out body (see `suppress_bake`'s own doc comment on why a carve-out never
+    /// *adds* it, only inherits it).
+    fn with_inherited_bake_suppression(self, inherited: Inherited) -> WalkMode {
+        WalkMode {
+            suppress_bake: self.suppress_bake || inherited.suppress_bake,
+            ..self
+        }
+    }
+}
+
+impl Inherited {
+    /// For the body of `closure`, found as an argument/declared value by
+    /// `recurse_into_argument_value`/`recurse_declared_value`: `self`, plus
+    /// `suppress_bake` if the closure has no signature (see `WalkMode::suppress_bake`).
+    fn for_closure_body(self, signature: &Option<Arc<[ParameterDefinition]>>) -> Inherited {
+        Inherited {
+            suppress_resolution: self.suppress_resolution,
+            suppress_bake: self.suppress_bake || (signature.is_none() && !self.known_caller),
+            known_caller: false,
         }
     }
 }
@@ -690,55 +773,78 @@ impl WalkMode {
 /// `suppress_resolution` (this function's own parameter, the *caller's* current value)
 /// is carried into the substitution's own `WalkMode` the same way, via
 /// `WalkMode::inherit_suppression` -- see that constructor's own doc comment for the
-/// real regression this specifically fixes. Every other `ValueDefinition` shape (a
-/// literal, a bareword, a `GetAttr`) has nothing to recurse into and is left alone.
+/// real regression this specifically fixes. A literal has nothing to recurse into and
+/// is left alone; a bareword or `GetAttr` has nothing to recurse into either, but is
+/// where Task 7's permanent early-binding happens (`rewrite::bake_reference`, gated by
+/// `may_bake`).
+///
+/// Returns the rewritten `value_def` (Task 7) -- a closure/substitution rebuilt around
+/// its rewritten body, or a baked-in reference -- or `None` if nothing changed.
+#[must_use]
 fn recurse_into_argument_value(
     value_def: &ValueDefinition,
     type_env: &mut TypeEnv,
     env: &Scope,
     ctx: &ValidationContext,
-    suppress_resolution: bool,
+    inherited: Inherited,
     past_dynamic_scope_mutation: &mut bool,
     errors: &mut Vec<ValidationError>,
-) {
+) -> Option<ValueDefinition> {
     match value_def {
         ValueDefinition::ClosureDefinition { jobs, signature, .. } => {
             enter_strict_child_seeded(type_env, closure_param_seeds(signature, env));
             let mut own_past_dynamic_scope_mutation = *past_dynamic_scope_mutation;
-            walk_jobs(
+            let new_jobs = walk_jobs(
                 jobs,
                 type_env,
                 env,
                 ctx,
-                WalkMode::inherit_suppression(suppress_resolution),
+                WalkMode::inherit(inherited.for_closure_body(signature)),
                 &mut own_past_dynamic_scope_mutation,
                 errors,
             );
             type_env.exit_child();
+            new_jobs.map(|new_jobs| rewrite::with_closure_jobs(value_def, new_jobs))
         }
-        ValueDefinition::JobDefinition(job) => {
-            walk_jobs(
-                std::slice::from_ref(job.as_ref()),
-                type_env,
-                env,
-                ctx,
-                WalkMode::inherit_suppression(suppress_resolution),
-                past_dynamic_scope_mutation,
-                errors,
-            );
+        ValueDefinition::JobDefinition(job) => walk_jobs(
+            std::slice::from_ref(job.as_ref()),
+            type_env,
+            env,
+            ctx,
+            WalkMode::inherit(inherited),
+            past_dynamic_scope_mutation,
+            errors,
+        )
+        .map(|new_jobs| {
+            // `walk_jobs` always returns exactly one rewritten job per input job --
+            // here, exactly one.
+            let new_job = new_jobs
+                .into_iter()
+                .next()
+                .expect("walk_jobs returned no job for a one-job input");
+            ValueDefinition::JobDefinition(Arc::new(new_job))
+        }),
+        ValueDefinition::JobListDefinition(jobs, source) => walk_jobs(
+            jobs,
+            type_env,
+            env,
+            ctx,
+            WalkMode::inherit(inherited),
+            past_dynamic_scope_mutation,
+            errors,
+        )
+        .map(|new_jobs| ValueDefinition::JobListDefinition(Arc::from(new_jobs), source.clone())),
+        ValueDefinition::Identifier(_, _) | ValueDefinition::GetAttr(_, _) => {
+            // Permanent early-binding (Task 7) -- see `may_bake` for exactly when this
+            // is allowed, and `rewrite::bake_reference` for what it does.
+            if may_bake(inherited, *past_dynamic_scope_mutation) {
+                rewrite::bake_reference(value_def, type_env, env)
+            } else {
+                None
+            }
         }
-        ValueDefinition::JobListDefinition(jobs, _) => {
-            walk_jobs(
-                jobs,
-                type_env,
-                env,
-                ctx,
-                WalkMode::inherit_suppression(suppress_resolution),
-                past_dynamic_scope_mutation,
-                errors,
-            );
-        }
-        _ => {}
+        // Already baked (only ever seen if an already-rewritten tree is walked again).
+        ValueDefinition::Value(_, _) | ValueDefinition::Bound { .. } => None,
     }
 }
 
@@ -794,16 +900,17 @@ fn collect_top_level_declarations(
 /// handling -- there is no closure body here to need order-independence, and a
 /// `var.let`/`var.set` can never be itself a `JobDefinition`/`JobListDefinition`'s own
 /// closure case in the first place (only a `ClosureDefinition` carries a body at all).
+#[must_use]
 fn recurse_declared_value(
     value_def: &ValueDefinition,
     enclosing_jobs: &[Job],
     type_env: &mut TypeEnv,
     env: &Scope,
     ctx: &ValidationContext,
-    suppress_resolution: bool,
+    inherited: Inherited,
     past_dynamic_scope_mutation: &mut bool,
     errors: &mut Vec<ValidationError>,
-) {
+) -> Option<ValueDefinition> {
     if let ValueDefinition::ClosureDefinition { jobs, signature, .. } = value_def {
         // The closure's *own* parameters (`closure_param_seeds`, exactly as the plain,
         // Step-3 case would seed) must land in this same frame too -- `enter_collected_child`
@@ -828,26 +935,27 @@ fn recurse_declared_value(
         // `tests/validate_declared_closure_suppression_reaches_nested_closure.crush`).
         // For every unsuppressed caller this is simply `WalkMode::NORMAL`.
         let mut own_past_dynamic_scope_mutation = *past_dynamic_scope_mutation;
-        walk_jobs(
+        let new_jobs = walk_jobs(
             jobs,
             type_env,
             env,
             ctx,
-            WalkMode::inherit_suppression(suppress_resolution),
+            WalkMode::inherit(inherited.for_closure_body(signature)),
             &mut own_past_dynamic_scope_mutation,
             errors,
         );
         type_env.exit_child();
+        new_jobs.map(|new_jobs| rewrite::with_closure_jobs(value_def, new_jobs))
     } else {
         recurse_into_argument_value(
             value_def,
             type_env,
             env,
             ctx,
-            suppress_resolution,
+            inherited,
             past_dynamic_scope_mutation,
             errors,
-        );
+        )
     }
 }
 
@@ -865,41 +973,45 @@ fn recurse_declared_value(
 /// into `recurse_into_argument_value`'s plain handling, same as any other closure
 /// argument. `match`'s one other argument (`subject`) is never itself a closure, so it
 /// always falls through to the plain, Step-3 handling too.
+#[must_use]
 fn handle_match_body(
     invocation: &CommandInvocation,
     type_env: &mut TypeEnv,
     env: &Scope,
     ctx: &ValidationContext,
-    suppress_resolution: bool,
+    inherited: Inherited,
     past_dynamic_scope_mutation: &mut bool,
     errors: &mut Vec<ValidationError>,
-) {
+) -> Vec<Option<ValueDefinition>> {
+    let mut new_arguments = Vec::with_capacity(invocation.arguments().len());
     for arg in invocation.arguments() {
         if let ValueDefinition::ClosureDefinition { jobs, signature, .. } = &arg.value {
             enter_strict_child_seeded(type_env, closure_param_seeds(signature, env));
             let mut own_past_dynamic_scope_mutation = *past_dynamic_scope_mutation;
-            walk_jobs(
+            let new_jobs = walk_jobs(
                 jobs,
                 type_env,
                 env,
                 ctx,
-                WalkMode::MATCH_ARMS,
+                WalkMode::MATCH_ARMS.with_inherited_bake_suppression(inherited),
                 &mut own_past_dynamic_scope_mutation,
                 errors,
             );
             type_env.exit_child();
+            new_arguments.push(new_jobs.map(|new_jobs| rewrite::with_closure_jobs(&arg.value, new_jobs)));
         } else {
-            recurse_into_argument_value(
+            new_arguments.push(recurse_into_argument_value(
                 &arg.value,
                 type_env,
                 env,
                 ctx,
-                suppress_resolution,
+                inherited,
                 past_dynamic_scope_mutation,
                 errors,
-            );
+            ));
         }
     }
+    new_arguments
 }
 
 /// The `for` carve-out (Step 6): recurses into every argument of a `CommandInvocation`
@@ -916,15 +1028,17 @@ fn handle_match_body(
 /// (named) argument value -- almost always a substitution like `$(seq 1 4)` -- gets the
 /// plain, Step-3 handling, same as any other argument that happens to not be `for`'s own
 /// body.
+#[must_use]
 fn handle_for_body(
     invocation: &CommandInvocation,
     type_env: &mut TypeEnv,
     env: &Scope,
     ctx: &ValidationContext,
-    suppress_resolution: bool,
+    inherited: Inherited,
     past_dynamic_scope_mutation: &mut bool,
     errors: &mut Vec<ValidationError>,
-) {
+) -> Vec<Option<ValueDefinition>> {
+    let mut new_arguments = Vec::with_capacity(invocation.arguments().len());
     let loop_var = invocation.arguments().iter().find_map(|arg| match &arg.argument_type {
         ArgumentType::Named(name) => Some(name.text()),
         _ => None,
@@ -938,29 +1052,31 @@ fn handle_for_body(
                 }
                 enter_strict_child_seeded(type_env, seeds);
                 let mut own_past_dynamic_scope_mutation = *past_dynamic_scope_mutation;
-                walk_jobs(
+                let new_jobs = walk_jobs(
                     jobs,
                     type_env,
                     env,
                     ctx,
-                    WalkMode::NORMAL,
+                    WalkMode::NORMAL.with_inherited_bake_suppression(inherited),
                     &mut own_past_dynamic_scope_mutation,
                     errors,
                 );
                 type_env.exit_child();
+                new_arguments.push(new_jobs.map(|new_jobs| rewrite::with_closure_jobs(&arg.value, new_jobs)));
                 continue;
             }
         }
-        recurse_into_argument_value(
+        new_arguments.push(recurse_into_argument_value(
             &arg.value,
             type_env,
             env,
             ctx,
-            suppress_resolution,
+            inherited,
             past_dynamic_scope_mutation,
             errors,
-        );
+        ));
     }
+    new_arguments
 }
 
 /// Whether `pipe_input`'s own column types are statically known -- `Known` of a
@@ -1026,6 +1142,7 @@ fn known_columns(pipe_input: &PipeInputType) -> Option<&Vec<ColumnType>> {
 /// carrying forward `suppress_resolution` -- the *caller's* own current value -- for a
 /// substitution-valued one of those (see that function's own doc comment on why this
 /// has to flow through).
+#[must_use]
 fn handle_row_binding_body(
     invocation: &CommandInvocation,
     pipe_input: &PipeInputType,
@@ -1033,10 +1150,11 @@ fn handle_row_binding_body(
     type_env: &mut TypeEnv,
     env: &Scope,
     ctx: &ValidationContext,
-    suppress_resolution: bool,
+    inherited: Inherited,
     past_dynamic_scope_mutation: &mut bool,
     errors: &mut Vec<ValidationError>,
-) {
+) -> Vec<Option<ValueDefinition>> {
+    let mut new_arguments = Vec::with_capacity(invocation.arguments().len());
     let columns = known_columns(pipe_input);
     for arg in invocation.arguments() {
         if let ValueDefinition::ClosureDefinition { jobs, signature, .. } = &arg.value {
@@ -1050,23 +1168,114 @@ fn handle_row_binding_body(
                     WalkMode::NORMAL
                 }
                 None => WalkMode::SUPPRESSED,
-            };
+            }
+            .with_inherited_bake_suppression(inherited);
             enter_strict_child_seeded(type_env, seeds);
             let mut own_past_dynamic_scope_mutation = *past_dynamic_scope_mutation;
-            walk_jobs(jobs, type_env, env, ctx, mode, &mut own_past_dynamic_scope_mutation, errors);
+            let new_jobs = walk_jobs(jobs, type_env, env, ctx, mode, &mut own_past_dynamic_scope_mutation, errors);
             type_env.exit_child();
+            new_arguments.push(new_jobs.map(|new_jobs| rewrite::with_closure_jobs(&arg.value, new_jobs)));
         } else {
-            recurse_into_argument_value(
+            new_arguments.push(recurse_into_argument_value(
                 &arg.value,
                 type_env,
                 env,
                 ctx,
-                suppress_resolution,
+                inherited,
                 past_dynamic_scope_mutation,
                 errors,
-            );
+            ));
         }
     }
+    new_arguments
+}
+
+/// Whether a bareword/`GetAttr` reference reached right now may be permanently baked
+/// in (Task 7, `rewrite::bake_reference`) at all -- before even asking whether it
+/// resolves through a read-only frame. Three things rule it out, each because the frame
+/// `Scope::get_with_read_only_origin` would report *now* is no longer guaranteed to be
+/// the frame that answers the same lookup at runtime:
+///
+/// - `suppress_resolution`: an unknown-schema row-binding body (see
+///   `handle_row_binding_body`). At runtime the row's own columns are bound as plain
+///   variables in that body's scope -- a frame *nearer* than any global one, and one this
+///   pass can't see the names of -- so a bareword that resolves to some read-only global
+///   right now may well be a column at runtime instead (the confirmed `$definition`
+///   column versus the global `definition` builtin, see
+///   `tests/validate_row_binding_column_shadowing_global_not_baked.crush`). Baking it would
+///   not merely lose precision, it would silently replace the column with the global.
+///   This is exactly the same "a bareword here can't be told apart from a column" reason
+///   `suppress_resolution` already skips resolution checks for, applied to the rewrite.
+/// - `past_dynamic_scope_mutation`: a `source`/`eval`/`var.use` call earlier in this same
+///   job list (or inherited from an enclosing one). `source`/`eval` declare into an
+///   ordinary *writable* frame, never into a read-only one -- but the frame they declare
+///   into is the *current* one, which `Scope::get` checks *before* walking up to the
+///   read-only root, so a name they declare (`eval "$files := ..."`) still shadows the
+///   read-only global that this pass would otherwise bake in. `var.use` likewise puts a
+///   new scope in the current frame's `uses` chain, also consulted before
+///   `parent_scope`. Left as an ordinary, dynamically-resolved reference instead, exactly
+///   as before Task 7 (see `tests/validate_eval_shadow_is_not_baked.crush`).
+///
+/// - `suppress_bake`: anywhere inside a signature-less closure's body -- see
+///   `WalkMode::suppress_bake`'s own doc comment (a block binds whatever named
+///   arguments its caller passes, invisibly to this pass; see
+///   `tests/validate_block_named_argument_is_not_baked.crush`).
+///
+/// `ctx.env_mutated` (a `$crush.env` mutation) is deliberately *not* a reason: it only
+/// changes what `$PATH` resolves an *unresolvable* bareword to, never what a `Scope`
+/// lookup returns -- and a reference is only ever baked when its `Scope` lookup
+/// succeeds, which at runtime also wins before `$PATH` is ever consulted
+/// (`command_invocation.rs`'s `eval_command_definition` only falls back to an external
+/// command once scope lookup has failed).
+fn may_bake(inherited: Inherited, past_dynamic_scope_mutation: bool) -> bool {
+    !inherited.suppress_resolution && !inherited.suppress_bake && !past_dynamic_scope_mutation
+}
+
+/// Bakes in (Task 7) a declaration invocation's own command position -- a
+/// directly-written `$var.let x=1`/`$var.use $fs`'s `$var.let`/`$var.use` `GetAttr` chain
+/// (the `:=`/`=` sugar's command position is already a pre-resolved
+/// `ValueDefinition::Value`, so `rewrite::bake_reference` leaves it alone). A
+/// declaration's command position is never a closure or substitution, so this only ever
+/// needs the bake itself, not `recurse_into_argument_value`'s recursion.
+#[must_use]
+fn bake_declaration_command(
+    invocation: &CommandInvocation,
+    type_env: &TypeEnv,
+    env: &Scope,
+    mode: WalkMode,
+    past_dynamic_scope_mutation: bool,
+) -> Option<ValueDefinition> {
+    if may_bake(mode.inherited(), past_dynamic_scope_mutation) {
+        rewrite::bake_reference(invocation.command(), type_env, env)
+    } else {
+        None
+    }
+}
+
+/// The index, in `invocation.arguments()`, of every *named* argument, in order --
+/// exactly the arguments (and the order) `declare::named_pairs` builds a
+/// `DeclarationKind::Let`/`Set`'s own `(name, value)` pairs from, so zipping the two
+/// maps each pair back onto the argument it was cloned from, for Task 7's rewrite.
+fn named_argument_indices(invocation: &CommandInvocation) -> Vec<usize> {
+    invocation
+        .arguments()
+        .iter()
+        .enumerate()
+        .filter(|(_, arg)| matches!(arg.argument_type, ArgumentType::Named(_)))
+        .map(|(idx, _)| idx)
+        .collect()
+}
+
+/// The index, in `invocation.arguments()`, of a `var.let_destructure`/
+/// `var.set_destructure` call's own `value` argument -- the last one named `value`,
+/// matching `declare::destructure_names_and_value`'s own (last-one-wins) choice of
+/// which argument a `DeclarationKind::LetDestructure`/`SetDestructure`'s value was
+/// cloned from.
+fn destructure_value_index(invocation: &CommandInvocation) -> Option<usize> {
+    invocation
+        .arguments()
+        .iter()
+        .rposition(|arg| matches!(&arg.argument_type, ArgumentType::Named(name) if name.text() == "value"))
 }
 
 /// This pass's single recursive job-list walker -- every entry point funnels through
@@ -1075,7 +1284,12 @@ fn handle_row_binding_body(
 /// `match`/row-binding carve-outs' own bodies (`handle_match_body`/`handle_for_body`/
 /// `handle_row_binding_body`, each called from the `None` arm below once
 /// `classify_invocation` identifies the invocation). Mutates `type_env`/`errors` in
-/// place; never pushes/pops a `TypeEnv` frame itself for `jobs` as a whole -- that's
+/// place, and returns `jobs` rewritten (Task 7) -- exactly one output job per input
+/// job, in order -- or `None` if nothing in `jobs`, at any depth, was rewritten. Every
+/// recursive call this function (directly or through its helpers) makes returns the
+/// same way and is threaded back into the rebuilt invocation/job here, never
+/// discarded; each such function is `#[must_use]` so a dropped result is a compiler
+/// warning; never pushes/pops a `TypeEnv` frame itself for `jobs` as a whole -- that's
 /// always done by whichever *caller* decided this particular recursion needed a fresh
 /// frame (and which kind), so that this function only ever has to know about `jobs`'s
 /// own commands, never which kind of enclosing scope it happens to be running inside.
@@ -1122,6 +1336,7 @@ fn handle_row_binding_body(
 /// processed afterward (that sibling only ever sees the *enclosing* list's own value as
 /// of the moment *it's* reached, never anything a previously-processed sibling did
 /// internally), or leak back out into the enclosing scope once the closure returns.
+#[must_use]
 fn walk_jobs(
     jobs: &[Job],
     type_env: &mut TypeEnv,
@@ -1130,7 +1345,8 @@ fn walk_jobs(
     mode: WalkMode,
     past_dynamic_scope_mutation: &mut bool,
     errors: &mut Vec<ValidationError>,
-) {
+) -> Option<Vec<Job>> {
+    let mut new_jobs: Vec<Option<Job>> = Vec::with_capacity(jobs.len());
     for job in jobs {
         // Pipe-type-compatibility validation (Task 5) and, as of Task 6, the per-stage
         // `PipeInputType`s the row-binding carve-out needs (see
@@ -1145,8 +1361,16 @@ fn walk_jobs(
         // difference there.
         let pipe_inputs = checks::compute_pipe_inputs(job, type_env, env, errors);
 
+        let mut new_commands: Vec<Option<CommandInvocation>> = Vec::with_capacity(job.commands().len());
         for (idx, invocation) in job.commands().iter().enumerate() {
             let is_arm_keyword_position = mode.skip_first_command_resolution && idx == 0;
+
+            // Task 7: every arm below fills in `new_command` (a rewritten command
+            // position, if any) and `new_arguments` (exactly one entry per
+            // `invocation.arguments()` entry, in order) -- rebuilt into a new
+            // `CommandInvocation` after the `match` only if anything changed.
+            let mut new_command: Option<ValueDefinition> = None;
+            let mut new_arguments: Vec<Option<ValueDefinition>> = vec![None; invocation.arguments().len()];
 
             match as_declaration(invocation, env) {
                 // Type-locking (`Let`/`Set` below) stays fully active even after
@@ -1157,24 +1381,26 @@ fn walk_jobs(
                 // pass), but that's a deliberately contrived case not worth the extra
                 // complexity of suppressing type-locking too; left as-is.
                 Some(DeclarationKind::Let(pairs)) => {
+                    new_command = bake_declaration_command(invocation, type_env, env, mode, *past_dynamic_scope_mutation);
                     for (name, value_def) in &pairs {
                         let ty = static_type_of(value_def, type_env, env);
                         type_env.declare(name.clone(), ty);
                     }
-                    for (_, value_def) in &pairs {
-                        recurse_declared_value(
+                    for ((_, value_def), arg_idx) in pairs.iter().zip(named_argument_indices(invocation)) {
+                        new_arguments[arg_idx] = recurse_declared_value(
                             value_def,
                             jobs,
                             type_env,
                             env,
                             ctx,
-                            mode.suppress_resolution,
+                            mode.inherited(),
                             past_dynamic_scope_mutation,
                             errors,
                         );
                     }
                 }
                 Some(DeclarationKind::Set(pairs)) => {
+                    new_command = bake_declaration_command(invocation, type_env, env, mode, *past_dynamic_scope_mutation);
                     for (name, value_def) in &pairs {
                         if let Some(Some(existing_ty)) = type_env.lookup(name.as_ref()) {
                             if let Some(new_ty) = static_type_of(value_def, type_env, env) {
@@ -1190,20 +1416,21 @@ fn walk_jobs(
                             }
                         }
                     }
-                    for (_, value_def) in &pairs {
-                        recurse_declared_value(
+                    for ((_, value_def), arg_idx) in pairs.iter().zip(named_argument_indices(invocation)) {
+                        new_arguments[arg_idx] = recurse_declared_value(
                             value_def,
                             jobs,
                             type_env,
                             env,
                             ctx,
-                            mode.suppress_resolution,
+                            mode.inherited(),
                             past_dynamic_scope_mutation,
                             errors,
                         );
                     }
                 }
                 Some(DeclarationKind::LetDestructure(names, value)) => {
+                    new_command = bake_declaration_command(invocation, type_env, env, mode, *past_dynamic_scope_mutation);
                     // The shared value's type can't be attributed to any one of these
                     // names without real value-flow analysis (out of scope here) -- so
                     // every name is declared with an unknown (`None`) type. This still
@@ -1212,17 +1439,21 @@ fn walk_jobs(
                     for name in names {
                         type_env.declare(name, None);
                     }
-                    recurse_into_argument_value(
+                    let new_value = recurse_into_argument_value(
                         &value,
                         type_env,
                         env,
                         ctx,
-                        mode.suppress_resolution,
+                        mode.inherited(),
                         past_dynamic_scope_mutation,
                         errors,
                     );
+                    if let Some(arg_idx) = destructure_value_index(invocation) {
+                        new_arguments[arg_idx] = new_value;
+                    }
                 }
                 Some(DeclarationKind::SetDestructure(_names, value)) => {
+                    new_command = bake_declaration_command(invocation, type_env, env, mode, *past_dynamic_scope_mutation);
                     // Same reasoning as `LetDestructure` -- the shared value's type
                     // can't be attributed to any one name, so no type-lock check is
                     // possible here. Unlike `Set`, there's deliberately no presence
@@ -1232,17 +1463,49 @@ fn walk_jobs(
                     // `lookup`-returns-`None` case already relies on) -- treating
                     // that as an error would be a real false positive, not reduced
                     // coverage, so there is genuinely nothing safe to act on here.
-                    recurse_into_argument_value(
+                    let new_value = recurse_into_argument_value(
                         &value,
                         type_env,
                         env,
                         ctx,
-                        mode.suppress_resolution,
+                        mode.inherited(),
                         past_dynamic_scope_mutation,
                         errors,
                     );
+                    if let Some(arg_idx) = destructure_value_index(invocation) {
+                        new_arguments[arg_idx] = new_value;
+                    }
                 }
-                Some(DeclarationKind::Use) => {}
+                Some(DeclarationKind::Use) => {
+                    new_command = bake_declaration_command(invocation, type_env, env, mode, *past_dynamic_scope_mutation);
+                    for (arg_idx, arg) in invocation.arguments().iter().enumerate() {
+                        new_arguments[arg_idx] = recurse_into_argument_value(
+                            &arg.value,
+                            type_env,
+                            env,
+                            ctx,
+                            mode.inherited(),
+                            past_dynamic_scope_mutation,
+                            errors,
+                        );
+                    }
+                    // `var.use` adds a scope to the *current* real scope's `uses` chain
+                    // at runtime -- and `Scope::get` (and so
+                    // `Scope::get_with_read_only_origin`) consults that chain *before*
+                    // `parent_scope`. So from this point on in this job list, a
+                    // bareword may resolve to a member of the `use`d scope -- which this
+                    // pass can't see (the scope isn't actually `use`d yet) -- instead of
+                    // whatever `env` resolves it to right now, exactly the same shape of
+                    // invisible, runtime scope mutation as `source`/`eval`, with the
+                    // same per-job-list extent. Treated identically: it both suppresses
+                    // the "unresolved name" fallback error (otherwise a false positive
+                    // -- `$var.use $math; abs -3` used to be rejected, see
+                    // `tests/validate_use_is_dynamic_scope_mutation.crush`) and, via
+                    // `may_bake`, stops any later reference in this job list from being
+                    // permanently baked in to what is no longer necessarily the right
+                    // frame.
+                    *past_dynamic_scope_mutation = true;
+                }
                 None => {
                     if !is_arm_keyword_position && !mode.suppress_resolution {
                         resolve_command(
@@ -1285,21 +1548,32 @@ fn walk_jobs(
                     // it at all, e.g. a closure body whose only statement is one of
                     // these) compiles to exactly this shape, with an *empty* argument
                     // list, so recursing into arguments alone would never reach it.
-                    // Always safe to call even for an arm keyword invocation (`case
-                    // 2 {...}`'s own command position is always a plain `Identifier`,
-                    // never one of these three) or a carve-out invocation itself (same
-                    // reasoning -- its own command position is always a bareword/
-                    // `GetAttr`, resolved by `resolve_command` above, not a
-                    // substitution).
-                    recurse_into_argument_value(
-                        invocation.command(),
-                        type_env,
-                        env,
-                        ctx,
-                        mode.suppress_resolution,
-                        past_dynamic_scope_mutation,
-                        errors,
-                    );
+                    // As of Task 7 this is also where a bareword/`GetAttr` command
+                    // position gets permanently baked in (see
+                    // `recurse_into_argument_value`'s own `Identifier`/`GetAttr` arm) --
+                    // except for a `match` arm's keyword (`case`/`any`/`is`/`default`),
+                    // which `match` itself reads directly off the raw AST as a bare
+                    // `Identifier` (`src/builtins/control/match.rs`) and which must
+                    // therefore never be rewritten: `any` in particular *is* a real,
+                    // read-only global builtin, so baking it would turn every `any` arm
+                    // into a `Value`, which `match` rejects outright. Skipping the call
+                    // entirely there loses nothing else: an arm keyword's command
+                    // position is always a plain `Identifier`, never a closure or
+                    // substitution with anything inside it to walk. A carve-out
+                    // invocation's own command position is likewise always a bareword/
+                    // `GetAttr`, resolved by `resolve_command` above, never a
+                    // substitution.
+                    if !is_arm_keyword_position {
+                        new_command = recurse_into_argument_value(
+                            invocation.command(),
+                            type_env,
+                            env,
+                            ctx,
+                            mode.inherited(),
+                            past_dynamic_scope_mutation,
+                            errors,
+                        );
+                    }
 
                     // ... plus the `match`/`for`/row-binding carve-outs (Steps 5/6) for
                     // whichever of these this invocation's command position actually
@@ -1308,13 +1582,13 @@ fn walk_jobs(
                     // (it isn't a real command at all), so it always falls through to
                     // the plain, per-argument handling below, exactly like any other
                     // ordinary invocation.
-                    match classify_invocation(invocation.command(), &ctx.carve_out_cmds, env) {
+                    new_arguments = match classify_invocation(invocation.command(), &ctx.carve_out_cmds, env) {
                         CarveOutKind::Match => handle_match_body(
                             invocation,
                             type_env,
                             env,
                             ctx,
-                            mode.suppress_resolution,
+                            mode.inherited(),
                             past_dynamic_scope_mutation,
                             errors,
                         ),
@@ -1323,7 +1597,7 @@ fn walk_jobs(
                             type_env,
                             env,
                             ctx,
-                            mode.suppress_resolution,
+                            mode.inherited(),
                             past_dynamic_scope_mutation,
                             errors,
                         ),
@@ -1334,37 +1608,50 @@ fn walk_jobs(
                             type_env,
                             env,
                             ctx,
-                            mode.suppress_resolution,
+                            mode.inherited(),
                             past_dynamic_scope_mutation,
                             errors,
                         ),
-                        CarveOutKind::Other => {
-                            for arg in invocation.arguments() {
+                        CarveOutKind::Other => invocation
+                            .arguments()
+                            .iter()
+                            .map(|arg| {
                                 recurse_into_argument_value(
                                     &arg.value,
                                     type_env,
                                     env,
                                     ctx,
-                                    mode.suppress_resolution,
+                                    // A `match` arm's own body closure is invoked by
+                                    // `match` itself -- see `Inherited::known_caller`.
+                                    Inherited {
+                                        known_caller: is_arm_keyword_position,
+                                        ..mode.inherited()
+                                    },
                                     past_dynamic_scope_mutation,
                                     errors,
-                                );
-                            }
-                        }
-                    }
+                                )
+                            })
+                            .collect(),
+                    };
                 }
             }
+
+            new_commands.push(rewrite::rebuild_invocation(invocation, new_command, new_arguments, env));
         }
+        new_jobs.push(rewrite::rebuild_job(job, new_commands));
     }
+    rewrite::rebuild_jobs(jobs, new_jobs)
 }
 
 /// Type-locks and resolves every command invocation in `jobs` before any of them
 /// actually runs, recursing into every closure body, `$(...)`/`(...)` substitution
 /// body, and `match`/`for`/`where` carve-out along the way (see `walk_jobs`, this
 /// function's own single entry point into that recursive walk). On success, returns
-/// `jobs` completely unchanged -- this task does no rewriting (that's a later task); on
-/// failure, every problem collected along the way is reported together as a single
-/// `CrushError` (see `format_errors`).
+/// `jobs` with every eligible namespace lookup permanently baked in (Task 7 -- see this
+/// module's own doc comment, `may_bake` and `rewrite::bake_reference`), or the original
+/// `jobs` untouched if nothing anywhere needed rewriting; on failure, every problem
+/// collected along the way is reported together as a single `CrushError` (see
+/// `format_errors`).
 ///
 /// `is_module_root` is threaded through from `source()`/`file()`/`string()` for a later
 /// task (e.g. namespace-shadow detection, where only a module's own top level may
@@ -1417,7 +1704,7 @@ pub fn validate(jobs: Vec<Job>, env: &Scope, _is_module_root: bool) -> CrushResu
     // mechanism above) -- `walk_jobs` ORs `ctx.env_mutated.get()` into whatever it
     // passes `resolve_command` as its own `past_dynamic_scope_mutation` argument.
     let mut past_dynamic_scope_mutation = false;
-    walk_jobs(
+    let rewritten = walk_jobs(
         &jobs,
         &mut type_env,
         env,
@@ -1428,7 +1715,11 @@ pub fn validate(jobs: Vec<Job>, env: &Scope, _is_module_root: bool) -> CrushResu
     );
 
     if errors.is_empty() {
-        Ok(jobs)
+        // Task 7: every reference `walk_jobs` permanently baked in (see `may_bake`/
+        // `rewrite::bake_reference`), anywhere in the tree, has already been threaded
+        // back up to this one top-level result -- `None` means nothing anywhere needed
+        // rewriting, so the original, untouched `jobs` are handed back as-is.
+        Ok(rewritten.unwrap_or(jobs))
     } else {
         Err(format_errors(errors))
     }
@@ -1510,5 +1801,300 @@ mod tests {
         };
         assert!(message.contains("totally_bogus_command_name_one"));
         assert!(message.contains("totally_bogus_command_name_two"));
+    }
+
+    // --- Task 7: permanent early-binding ---------------------------------------------
+    //
+    // Each test below validates one snippet and inspects the tree `validate()` actually
+    // *returns*: a reference that got baked in no longer appears anywhere in it as an
+    // `Identifier`, one that didn't still does. Between them they reach every recursive
+    // call site in `walk_jobs`/`recurse_into_argument_value`/`recurse_declared_value`/
+    // `handle_match_body`/`handle_for_body`/`handle_row_binding_body` that has to thread a
+    // rewrite back up -- a call site that silently dropped its rewrite would leave the
+    // old `Identifier` in place, and fail its test here.
+
+    /// Every `Identifier` name anywhere in `jobs`, at any nesting depth: command
+    /// positions, argument values, `GetAttr` parents, closure bodies and substitutions.
+    fn remaining_identifiers(jobs: &[Job]) -> Vec<String> {
+        fn value(v: &ValueDefinition, out: &mut Vec<String>) {
+            match v {
+                ValueDefinition::Identifier(name, _) => out.push(name.text().to_string()),
+                ValueDefinition::GetAttr(parent, _) => value(parent, out),
+                ValueDefinition::ClosureDefinition { jobs, .. } => job_list(jobs, out),
+                ValueDefinition::JobDefinition(job) => job_list(std::slice::from_ref(job.as_ref()), out),
+                ValueDefinition::JobListDefinition(jobs, _) => job_list(jobs, out),
+                ValueDefinition::Value(_, _) | ValueDefinition::Bound { .. } => {}
+            }
+        }
+        fn job_list(jobs: &[Job], out: &mut Vec<String>) {
+            for job in jobs {
+                for invocation in job.commands() {
+                    value(invocation.command(), out);
+                    for arg in invocation.arguments() {
+                        value(&arg.value, out);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        job_list(jobs, &mut out);
+        out
+    }
+
+    /// Validates `source` (which must validate cleanly) and returns every `Identifier`
+    /// name left in the returned, possibly-rewritten tree. Also asserts `name` *was* an
+    /// `Identifier` somewhere in the tree before validation, so an `assert_baked` can
+    /// never pass vacuously just because the snippet didn't parse the way the test
+    /// assumed.
+    fn identifiers_after_validate(source: &str, name: &str) -> Vec<String> {
+        let env = root_with_builtins();
+        let jobs = parse(source, &env);
+        assert!(
+            remaining_identifiers(&jobs).iter().any(|id| id == name),
+            "test snippet {:?} never contained `{}` as an Identifier in the first place",
+            source,
+            name
+        );
+        let rewritten = match validate(jobs, &env, false) {
+            Ok(jobs) => jobs,
+            Err(e) => panic!("expected {:?} to validate, got: {}", source, e.message()),
+        };
+        remaining_identifiers(&rewritten)
+    }
+
+    fn assert_baked(source: &str, name: &str) {
+        let ids = identifiers_after_validate(source, name);
+        assert!(
+            !ids.iter().any(|id| id == name),
+            "expected `{}` to be baked in everywhere in {:?}, but it's still an Identifier (remaining: {:?})",
+            name,
+            source,
+            ids
+        );
+    }
+
+    fn assert_not_baked(source: &str, name: &str) {
+        let ids = identifiers_after_validate(source, name);
+        assert!(
+            ids.iter().any(|id| id == name),
+            "expected `{}` to stay an ordinary Identifier in {:?} (remaining: {:?})",
+            name,
+            source,
+            ids
+        );
+    }
+
+    #[test]
+    fn bakes_top_level_command_position() {
+        assert_baked("files", "files");
+    }
+
+    #[test]
+    fn bakes_getattr_root_in_argument_position() {
+        assert_baked("echo $fs.files", "fs");
+    }
+
+    #[test]
+    fn bakes_getattr_root_in_command_position() {
+        assert_baked("$fs.files", "fs");
+    }
+
+    #[test]
+    fn bakes_inside_closure_argument() {
+        assert_baked("echo {|| files}", "files");
+    }
+
+    #[test]
+    fn bakes_inside_job_substitution() {
+        assert_baked("echo $(files | count)", "files");
+    }
+
+    #[test]
+    fn bakes_inside_getitem_job_definition() {
+        // `a[b]` compiles to a `JobDefinition` (a one-job `a.__getitem__ b` call) --
+        // unlike `$(...)`, which compiles to a `JobListDefinition`.
+        assert_baked("echo $crush.env[\"HOME\"]", "crush");
+    }
+
+    #[test]
+    fn bakes_inside_job_list_substitution() {
+        assert_baked("echo $(echo 1; files)", "files");
+    }
+
+    #[test]
+    fn bakes_substitution_in_command_position() {
+        assert_baked("$(files | count)", "files");
+    }
+
+    #[test]
+    fn bakes_inside_let_declared_closure() {
+        assert_baked("$f := {|| files}", "files");
+    }
+
+    #[test]
+    fn bakes_let_declared_reference() {
+        assert_baked("$f := $fs.files", "fs");
+    }
+
+    #[test]
+    fn bakes_inside_set_declared_closure() {
+        assert_baked("$f := {|| 1}\n$f = {|| files}", "files");
+    }
+
+    #[test]
+    fn bakes_let_destructure_value() {
+        assert_baked("[$a $b] := $($list.of 1 2)", "list");
+    }
+
+    #[test]
+    fn bakes_set_destructure_value() {
+        assert_baked("$a := 1\n$b := 2\n[$a $b] = $($list.of 3 4)", "list");
+    }
+
+    #[test]
+    fn bakes_directly_written_declaration_command() {
+        assert_baked("$var.let x=1", "var");
+    }
+
+    #[test]
+    fn bakes_every_directly_written_declaration_command() {
+        assert_baked("$x := 1\n$var.set x=2", "var");
+        assert_baked("$var.let_destructure \"a\" \"b\" value=1", "var");
+        assert_baked("$a := 1\n$b := 1\n$var.set_destructure \"a\" \"b\" value=1", "var");
+        assert_baked("$var.use $math", "var");
+    }
+
+    #[test]
+    fn bakes_use_argument() {
+        assert_baked("$var.use $math", "math");
+    }
+
+    #[test]
+    fn bakes_match_subject_and_arm_bodies_but_never_arm_keywords() {
+        let source = "match $true {\n case $true {files}\n any $false {files}\n default {files}\n}";
+        assert_baked(source, "files");
+        // `true` appears as the subject and as an arm value -- both ordinary references.
+        assert_baked(source, "true");
+        // ...but each arm's own keyword must stay a raw `Identifier`: `match` reads it
+        // straight off the AST, and `any` is itself a real, read-only global builtin.
+        assert_not_baked(source, "case");
+        assert_not_baked(source, "any");
+        assert_not_baked(source, "default");
+    }
+
+    #[test]
+    fn bakes_for_iterator_and_body_but_not_loop_variable() {
+        let source = "for i=$(seq 2) {files; echo $i}";
+        assert_baked(source, "files");
+        assert_baked(source, "seq");
+        assert_not_baked(source, "i");
+    }
+
+    #[test]
+    fn bakes_known_schema_row_binding_body_but_not_its_columns() {
+        // `files`'s output columns are statically known (`type`, `file`, ...); `type`
+        // is also a real global, but here it's a column, seeded into the body's frame.
+        let source = "files | where {($type == \"file\")} | each {files}";
+        assert_baked(source, "files");
+        assert_not_baked(source, "type");
+    }
+
+    #[test]
+    fn bakes_row_binding_non_closure_argument() {
+        assert_baked("seq 1 6 | fold {($acc + $value)} initial=$(seq 1 | count)", "count");
+    }
+
+    #[test]
+    fn does_not_bake_inside_unknown_schema_row_binding_body() {
+        let source = "$t := $($json.from \"[]\")\n$t | where {$definition.starts_with \"x\"} | count";
+        assert_not_baked(source, "definition");
+        // ...nor inside a closure nested in that body.
+        assert_not_baked(
+            "$t := $($json.from \"[]\")\n$t | each {if $true {echo $definition}}",
+            "definition",
+        );
+    }
+
+    #[test]
+    fn does_not_bake_after_eval_in_same_job_list() {
+        assert_not_baked("eval \"1\"\nfiles", "files");
+        assert_not_baked("eval \"1\"\n$f := {|| files}", "files");
+        // An `eval` inside a closure only affects that closure's own scope.
+        assert_baked("$g := {|| eval \"1\"}\nfiles", "files");
+    }
+
+    #[test]
+    fn does_not_bake_after_use_in_same_job_list() {
+        assert_not_baked("$var.use $math\nfiles", "files");
+    }
+
+    #[test]
+    fn does_not_bake_inside_a_signature_less_block() {
+        // A block binds whatever named arguments its caller passes -- see
+        // `WalkMode::suppress_bake`.
+        assert_not_baked("$f := {files}", "files");
+        assert_not_baked("echo {files}", "files");
+        // ...including inside anything nested in it.
+        assert_not_baked("$f := {$g := {|| files}; $g}", "files");
+        assert_not_baked("$f := {echo $(files)}", "files");
+        assert_not_baked("$f := {for i=$(seq 1) {files}}", "files");
+        assert_not_baked("$f := {for i=$(files) {echo $i}}", "files");
+        assert_not_baked("$f := {match $true {case $true {files}}}", "files");
+        // (`files`'s own output columns are statically known, so the `each` body isn't
+        // already suppressed for an unknown schema -- only for being inside the block.)
+        assert_not_baked("$f := {files | each {seq 1}}", "seq");
+        assert_not_baked("$f := {echo $crush.env[\"HOME\"]}", "crush");
+        // A closure *with* a signature (even an empty one) is still baked.
+        assert_baked("$f := {|| files}", "files");
+        assert_baked("$f := {|| files | each {seq 1}}", "seq");
+    }
+
+    #[test]
+    fn a_match_arm_body_is_baked_but_a_block_inside_it_is_not() {
+        // The arm body itself is invoked by `match`, with no arguments...
+        assert_baked("match $true {case $true {files}}", "files");
+        // ...but a block it merely passes on to some other command is not.
+        assert_not_baked("match $true {case $true {echo {files}}}", "files");
+    }
+
+    #[test]
+    fn does_not_bake_a_locally_declared_name() {
+        assert_not_baked("$files := {|| 1}\nfiles", "files");
+        // Order-independent for a `:=`-stored closure, same as sibling visibility.
+        assert_not_baked("$f := {|| files}\n$files := {|| 1}", "files");
+    }
+
+    #[test]
+    fn does_not_bake_a_writable_origin() {
+        let env = root_with_builtins();
+        let local = env.create_child(&env, crate::lang::state::scope::ScopeType::Namespace);
+        local.declare("counter", Value::Integer(1)).unwrap();
+        let jobs = parse("$later := {|| counter}", &local);
+        let rewritten = validate(jobs, &local, false).unwrap();
+        assert!(remaining_identifiers(&rewritten).iter().any(|id| id == "counter"));
+    }
+
+    #[test]
+    fn a_baked_tree_renders_exactly_like_the_original() {
+        // A baked reference (`ValueDefinition::Bound`) renders as the reference written,
+        // not as its value -- so a closure's `definition` still re-parses to the same
+        // thing (`$struct.of`'s scope would otherwise print as a bare `struct`).
+        let env = root_with_builtins();
+        let source = "echo {|| files; $fs.files; $struct.of a=$true}";
+        let jobs = parse(source, &env);
+        let before: Vec<String> = jobs.iter().map(|j| j.to_string()).collect();
+        let rewritten = validate(jobs, &env, false).unwrap();
+        assert!(!remaining_identifiers(&rewritten).iter().any(|id| id == "struct"));
+        let after: Vec<String> = rewritten.iter().map(|j| j.to_string()).collect();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn unchanged_jobs_are_returned_as_is() {
+        let env = root_with_builtins();
+        let jobs = parse("\"hello\"", &env);
+        let original = jobs[0].commands().as_ptr();
+        let rewritten = validate(jobs, &env, false).unwrap();
+        assert!(std::ptr::eq(original, rewritten[0].commands().as_ptr()));
     }
 }

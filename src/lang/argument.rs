@@ -281,6 +281,14 @@ impl Display for ArgumentDefinition {
                 f.write_str("--")?;
                 f.write_str(&name.text())
             }
+            // Same, for a `--flag`'s `true` once the static validation pass has
+            // early-bound it (see `ValueDefinition::Bound`).
+            (ArgumentType::Named(name), ValueDefinition::Bound { reference, .. })
+                if matches!(reference.as_ref(), ValueDefinition::Identifier(ts, _) if ts.text().eq("true")) =>
+            {
+                f.write_str("--")?;
+                f.write_str(&name.text())
+            }
             (ArgumentType::Named(name), _) => {
                 f.write_str(&name.text())?;
                 f.write_str("=")?;

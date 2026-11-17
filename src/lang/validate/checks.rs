@@ -110,7 +110,7 @@ pub(super) fn to_validation_argument(
         _ => None,
     };
     let value = match &arg.value {
-        ValueDefinition::Value(v, _) => ArgumentValue::Value(v.clone()),
+        ValueDefinition::Value(v, _) | ValueDefinition::Bound { value: v, .. } => ArgumentValue::Value(v.clone()),
         other => match super::static_type_of(other, type_env, env) {
             Some(t) => ArgumentValue::Type(t),
             None => ArgumentValue::Unknown,
@@ -515,7 +515,9 @@ pub(super) fn compute_pipe_inputs(
             None => {
                 let literal_output = if invocation.arguments().is_empty() {
                     match invocation.command() {
-                        ValueDefinition::Value(v, _) => Some(v.value_type()),
+                        ValueDefinition::Value(v, _) | ValueDefinition::Bound { value: v, .. } => {
+                            Some(v.value_type())
+                        }
                         _ => None,
                     }
                 } else {

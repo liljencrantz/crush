@@ -68,6 +68,9 @@ fn arg_can_block(local_arguments: &[ArgumentDefinition]) -> bool {
 pub(crate) fn resolve_through_namespace(def: &ValueDefinition, env: &Scope) -> Option<Value> {
     match def {
         ValueDefinition::Value(v, _) => Some(v.clone()),
+        // Already permanently resolved through a read-only frame by the static
+        // validation pass -- exactly as stable as a literal.
+        ValueDefinition::Bound { value, .. } => Some(value.clone()),
         ValueDefinition::GetAttr(parent, entry) => match resolve_through_namespace(parent, env)? {
             Value::Scope(s) => {
                 let result = s.get(&entry.text()).ok().flatten();
@@ -259,10 +262,16 @@ pub fn eval_command_definition(
                 // not a `!matches!(.., GetAttr(..))` deny-list: execution is the dangerous
                 // side, so a future ValueDefinition variant should fail closed (never
                 // execute) by default, not fail open.
+                // An early-bound bareword (`ValueDefinition::Bound`, see its own doc
+                // comment) was *written* as exactly that bareword, so it counts too.
                 Value::File(s)
                     if matches!(
                         command,
                         ValueDefinition::Identifier(_, _) | ValueDefinition::Value(_, _)
+                    ) || matches!(
+                        command,
+                        ValueDefinition::Bound { reference, .. }
+                            if matches!(reference.as_ref(), ValueDefinition::Identifier(_, _))
                     ) =>
                 {
                     if s.is_dir() && arguments.len() == 0 {

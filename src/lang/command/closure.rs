@@ -1056,8 +1056,16 @@ impl<'a> ClosureSerializer<'a> {
     }
 
     fn value_definition(&mut self, v: &ValueDefinition) -> CrushResult<model::ValueDefinition> {
+        // An early-bound reference (see `ValueDefinition::Bound`'s own doc comment) is
+        // sent as the original reference it replaced -- the far side resolves it
+        // dynamically again, exactly as every closure crossing a process boundary did
+        // before early binding existed.
+        if let ValueDefinition::Bound { reference, .. } = v {
+            return self.value_definition(reference);
+        }
         Ok(model::ValueDefinition {
             value_definition: Some(match v {
+                ValueDefinition::Bound { .. } => unreachable!("handled above"),
                 ValueDefinition::Value(v, source) => {
                     model::value_definition::ValueDefinition::Value(model::Value {
                         value: v.serialize(self.elements, self.state)? as u64,

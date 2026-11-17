@@ -1,0 +1,30 @@
+# `terminate` must actually stop a backgrounded `while`/`loop` whose condition and body
+# are pure builtins -- neither reaches any other termination checkpoint (no external
+# process, no controlled stream send, and a one-statement closure body skips the
+# closure's own between-statements check), so each loop checks its enclosing job's
+# termination flag itself, every iteration.
+#
+# Before that check existed, such a loop never actually stopped: it only *looked*
+# stoppable because, once the script's scope was torn down at exit, the next dynamic
+# lookup of `$true` failed and errored the loop out. Permanent early-binding (the static
+# validation pass bakes `$true` in, `ValueDefinition::Bound`) removed that accident,
+# turning it into a real hang at exit -- which is exactly what this test catches: if
+# either loop ignores `terminate`, this script never exits and run_system_test's own
+# timeout fails it.
+#
+# Every closure here is written with an explicit (empty) `||` signature: a
+# signature-less block's body is deliberately never early-bound (it can be called with
+# arbitrary named arguments), so only a closure with a signature gets `$true` baked in
+# -- which is what removes the accidental exit path, and so what this test needs.
+#
+# Terminated immediately after starting, so the loop's own nested job (the block
+# body's) may not even exist yet when `terminate` runs -- the loops check every
+# enclosing job too, not just their own.
+$while_job := $({|| while {|| $true}} &)
+terminate $while_job
+$loop_job := $({|| loop {|| 1}} &)
+terminate $loop_job
+# ...and once the loops have had a chance to get going, too.
+$late_while_job := $({|| while {|| $true}} &)
+sleep 200ms
+terminate $late_while_job

@@ -1,6 +1,6 @@
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
-use crate::lang::errors::{CrushResult, data_error};
+use crate::lang::errors::{CrushResult, data_error, terminate};
 use crate::lang::pipe::pipe;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::ScopeType::Loop;
@@ -39,6 +39,26 @@ fn r#while(mut context: CommandContext) -> CrushResult<()> {
     let cfg: While = While::parse(context.remove_arguments(), &context.global_state.printer())?;
 
     loop {
+        // Checked once per iteration, directly on the enclosing job's own flag: a loop
+        // whose condition/body are pure builtins (`while {$true} {}`) never reaches any
+        // other termination checkpoint (no external process, no controlled stream send,
+        // and a one-statement closure body skips the closure's own between-statements
+        // check), so without this, `terminate` could never stop it. It used to *look*
+        // stoppable only by accident: once the script's own scope was torn down at exit,
+        // the next dynamic lookup of `$true` failed and errored the loop out -- which
+        // the static validation pass's permanent early-binding of `$true` (see
+        // `ValueDefinition::Bound`) rightly removes, turning that into a real hang at
+        // exit. Checks the enclosing jobs too (see
+        // `termination_requested_including_ancestors`), since the loop's own nested job
+        // may have been created after `terminate` already ran. The flag stays true once
+        // set (see `JobHandle::termination_requested`), so a later `resume` doesn't
+        // un-terminate the loop either.
+        if context
+            .global_state
+            .termination_requested_including_ancestors(&context.command_handle().job_handle)
+        {
+            return terminate();
+        }
         let (sender, receiver) = pipe();
 
         let cond_env = context.scope.create_child(&context.scope, Loop);

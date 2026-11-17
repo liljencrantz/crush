@@ -1018,7 +1018,8 @@ impl Scope {
     }
 
     /// Like `get`, but also reports whether the scope frame that actually answered the
-    /// lookup is read-only. Used by the static validator (see Task 7) to decide
+    /// lookup is read-only. Used by the static validator's early-binding rewrite
+    /// (`crate::lang::validate::rewrite::bake_reference`) to decide
     /// whether a name can be baked in permanently at validation time: only safe when
     /// `name` resolved in a read-only frame -- a builtin namespace, a locked module --
     /// never when it resolved in an ordinary writable frame (an interactive session's
@@ -1029,7 +1030,6 @@ impl Scope {
     /// then `parent_scope`, recursively) -- the two have to agree on *which* value
     /// resolves, differing only in also tagging it with the origin frame's
     /// read-only-ness.
-    #[allow(dead_code)] // not yet wired up outside tests; consumed by Task 7's early-binding rewrite
     pub(crate) fn get_with_read_only_origin(
         &self,
         name: &str,

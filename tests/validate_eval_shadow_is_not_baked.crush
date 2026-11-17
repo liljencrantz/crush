@@ -1,0 +1,10 @@
+# Permanent early-binding (Task 7) must not bake in a reference that comes after an
+# `eval`/`source` call in the same job list: those declare into the *current*,
+# writable scope, which is consulted before the read-only root -- so an `eval`'d
+# `$files` shadows the global `files` (`$fs.files`) for the rest of this script, and
+# a bare `files` after it must still resolve to that shadow at runtime.
+eval "$files := {|| \"shadowed\"}"
+echo $(files)
+# Same inside a closure defined after the `eval`.
+$f := {|| files}
+echo $($f)

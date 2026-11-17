@@ -1,0 +1,13 @@
+# Permanent early-binding (Task 7) must never bake in a bareword inside an
+# unknown-schema row-binding body (`where`/`each`/...): at runtime the row's own
+# columns are bound as variables in that body's scope, *nearer* than any global, and
+# their names aren't statically known here -- so a reference that resolves to a
+# read-only global right now (`$definition`/`$files`, both real global builtins) may
+# really be a column. `$json.from`'s output schema isn't statically known, and unlike
+# an empty `jobs` table, this one has a row, so the body genuinely runs.
+$t := $($json.from "[{\"definition\": \"xyz\", \"files\": \"abc\"}]")
+echo $($t | where {$definition.starts_with "x"} | count)
+echo $($t | where {($files == "abc")} | count)
+$t | each {echo $files}
+# ...including inside a nested closure written in that body.
+$t | each {if $true {echo $definition}}

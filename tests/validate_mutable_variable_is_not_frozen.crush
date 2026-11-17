@@ -1,0 +1,15 @@
+# Early binding (Task 7) must only ever bake in a lookup whose origin frame is
+# read-only. `$counter` lives in the interactive session's own, writable scope, so
+# line 2's `counter` reference -- which its own compiled unit doesn't declare, and so
+# can only resolve through the real scope -- must stay an ordinary, dynamically
+# resolved reference: the reassignment earlier on the same line must be visible when
+# the closure runs (`2`), not whatever `counter` held when line 2 was validated (`1`).
+source tests/pty_test_helpers.crush
+$t := $(pty_spawn)
+$n := $(pty_enable_counted_prompt $t)
+
+$n = $(pty_run $t $n "$counter := 1")
+$n = $(pty_run $t $n "$later := {|| counter}; $counter = 2; echo $(\"{}_{}\".format \"COUNTER\" ($later()))")
+$t.wait_for "COUNTER_2" timeout=5s
+
+$t.close

@@ -1,0 +1,5 @@
+# Ordinary, same-file shadowing of a namespace member (`files`, i.e. `$fs.files`) by a
+# local variable is still allowed and still wins: the validator's own tracker sees the
+# local `$files` declaration, so `files` is never baked in as the namespace member.
+$files := {|| "shadowed"}
+echo ($files())

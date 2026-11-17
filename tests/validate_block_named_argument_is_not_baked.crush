@@ -1,0 +1,12 @@
+# A signature-less closure (`{...}`, no `|...|`) binds every named argument its caller
+# passes as a local variable -- names the static validation pass can't see. So nothing
+# in such a block's body may be permanently early-bound: here `type` is also a real,
+# read-only global builtin, and baking it would silently make `$f type=3` print the
+# global instead of the caller's `3`. The same goes for a closure nested inside such a
+# block, which sees the block's caller-bound names too.
+$f := {echo $type}
+$f type=3
+$g := {if $true {echo $type}}
+$g type=4
+$h := {$inner := {|| echo $type}; $inner}
+$h type=5

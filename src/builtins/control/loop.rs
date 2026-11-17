@@ -1,6 +1,6 @@
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
-use crate::lang::errors::CrushResult;
+use crate::lang::errors::{CrushResult, terminate};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::ScopeType;
 use crate::lang::value::ValueType;
@@ -37,6 +37,14 @@ pub struct Loop {
 fn r#loop(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Loop = Loop::parse(context.remove_arguments(), &context.global_state.printer())?;
     loop {
+        // See `while`'s own identical check (`while.rs`) for why a loop needs to check
+        // its enclosing job's termination flag itself, every iteration.
+        if context
+            .global_state
+            .termination_requested_including_ancestors(&context.command_handle().job_handle)
+        {
+            return terminate();
+        }
         let env = context.scope.create_child(&context.scope, ScopeType::Loop);
         cfg.body.eval(context.empty().with_scope(env.clone()))?;
         if env.is_stopped() {

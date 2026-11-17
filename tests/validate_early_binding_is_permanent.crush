@@ -1,0 +1,30 @@
+# Permanent early-binding (Task 7 of the static validation pass): a bareword that
+# resolves, at validation time, through a *read-only* namespace frame (here, plain
+# `files`, i.e. `$fs.files`) is baked into the compiled tree once and for all -- a
+# shadowing `$files` declared later by a *separately compiled* unit (here, a later
+# interactive line) must not change what the already-compiled closure calls.
+#
+# This has to be three genuinely separate interactive lines, not one script: within
+# a single compiled unit, a `$files :=` anywhere in the same file is already seen by
+# the validator's own tracker and correctly makes `files` mean the local variable
+# (see `tests/validate_namespace_shadow_detected_at_compile.crush`), so only a
+# separately compiled shadow can demonstrate early binding at all.
+#
+# Line 3 checks that calling `$print_files` still produces the same stream `$fs.files`
+# does (compared by row count, in command-mode `$(... | count)` substitutions -- inside
+# a `(...)` expression, `|` is an operator, not a pipe). Before this change, the call
+# re-resolved `files` dynamically at call time, found line 2's string, and "ran" it (a
+# non-command value with no arguments is just emitted as-is), so the comparison printed
+# `EARLY_BOUND_$false` (observed directly against the pre-change debug binary). The marker is split into two `.format`ted pieces so the
+# echoed command line itself can never satisfy `wait_for` (see
+# `tests/pty_fg_moves_control_between_jobs.crush` for why).
+source tests/pty_test_helpers.crush
+$t := $(pty_spawn)
+$n := $(pty_enable_counted_prompt $t)
+
+$n = $(pty_run $t $n "$print_files := {|| files}")
+$n = $(pty_run $t $n "$files := \"oops, not a namespace member anymore\"")
+$n = $(pty_run $t $n "echo $(\"{}_{}\".format \"EARLY_BOUND\" (($($print_files | count)) == ($($fs.files | count))))")
+$t.wait_for "EARLY_BOUND_$true" timeout=5s
+
+$t.close

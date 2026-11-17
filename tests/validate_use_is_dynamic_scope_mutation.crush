@@ -1,0 +1,8 @@
+# `$var.use` puts a scope into the current scope's `uses` chain at runtime, which the
+# static validation pass can't see ahead of time -- so it's treated like
+# `source`/`eval`: a bareword after it that only resolves through the `use`d scope
+# (here `floor`, a `$math` member that isn't otherwise visible as a bare word) must not
+# be rejected as an unknown command (it used to be, before Task 7), nor -- for the same
+# reason -- permanently baked in to whatever it resolves to before the `use` runs.
+$var.use $math
+echo $(floor 2.5)

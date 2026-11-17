@@ -650,6 +650,43 @@ impl GlobalState {
     /// closure jobs underneath it would leave one phantom "Terminated" row per
     /// descendant for `jobs` to report, instead of just the one row the user actually
     /// asked about.
+    /// Whether termination has been requested for `job` *or any job it is nested
+    /// inside*. A closure body runs as its own nested job (see `descendant_job_ids`),
+    /// and `terminate` only reaches descendants that already exist at the moment it
+    /// runs -- a nested job created *after* its ancestor was terminated (e.g. a
+    /// backgrounded `{while {$true} {}} &` terminated before its worker thread got as
+    /// far as creating the block body's nested job) never has its own flag set at all.
+    /// Walking up the ancestry here closes that gap for a caller that polls (`while`/
+    /// `loop`, once per iteration). Lock order matches `terminate`'s own: `self.data`
+    /// first, then each job's own lock.
+    pub fn termination_requested_including_ancestors(&self, job: &JobHandle) -> bool {
+        if job.termination_requested() {
+            return true;
+        }
+        let data = self.data.lock().unwrap();
+        let mut next = data
+            .jobs
+            .iter()
+            .find(|jd| jd.id == job.id())
+            .and_then(|jd| jd.parent);
+        let mut visited = HashSet::new();
+        while let Some(parent_id) = next {
+            if !visited.insert(parent_id) {
+                break;
+            }
+            let Some(jd) = data.jobs.iter().find(|jd| jd.id == parent_id) else {
+                break;
+            };
+            if let Some(live) = jd.job_control_data.upgrade() {
+                if JobHandle::from(jd.id, live).termination_requested() {
+                    return true;
+                }
+            }
+            next = jd.parent;
+        }
+        false
+    }
+
     pub fn terminate(&self, jid: JobId) -> CrushResult<()> {
         let mut to_notify: Vec<JobController> = Vec::new();
         let res = {

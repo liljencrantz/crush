@@ -22,15 +22,17 @@
 # status, and `terminated_reported` is cleared so a later, genuinely new termination
 # gets its own one-time report too.
 #
-# `terminate` is called immediately after starting the loop, before anything else that
-# could fail: a `while {$true} {}` loop ignores its own control channel entirely and
-# never actually stops, and (confirmed directly) a script that ends with such a job
-# still running *and never terminated* hangs waiting for it at exit -- `terminate`
-# itself is enough to let the process exit cleanly despite the loop still spinning
-# (crush's own exit path doesn't wait on a job once it's been told to stop, whether or
-# not the job's own thread actually honors that), so issuing it first makes every
-# later assertion below safe to fail without hanging the whole test run.
-$job_id := $({while {$true} {}} &)
+# The job that ignores `terminate` here was originally a backgrounded `while {$true} {}`
+# loop. `while`/`loop` now check their enclosing job's termination flag every iteration
+# (see `tests/terminate_stops_builtin_loops.crush`), so a loop no longer ignores it. A
+# pty session's `wait_for` still doesn't check for termination while it polls, so it now
+# plays the "marked Terminated, but still genuinely running" job. Its 5s timeout bounds
+# how long it keeps running, and so how long this script takes to exit; every assertion
+# below runs well within it. (The original loop version only ever let this script exit
+# by accident: the old exit path *does* wait for every thread, and the loop only died
+# once the script's scope was torn down and its next lookup of `$true` failed -- an
+# accident the static validation pass's early binding of `$true` removed.)
+$job_id := $({$($pty.create cat).wait_for "NEVER_APPEARS" timeout=5s} &)
 terminate $job_id
 
 # First listing after terminate: reported once, Terminated.
