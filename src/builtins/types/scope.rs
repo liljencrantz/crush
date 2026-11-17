@@ -163,7 +163,7 @@ fn __read_only__(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.scope.__name__,
     can_block = false,
-    output = Unknown,
+    output = Known(ValueType::one_of(vec![ValueType::String, ValueType::Empty])),
     short = "The name of this scope, or empty if unnamed.",
 )]
 struct Name {}
