@@ -1,0 +1,10 @@
+# `source`/`eval` both run their own content directly against this script's own real
+# Scope (see src/lang/validate/mod.rs's `past_dynamic_scope_mutation` doc comment) --
+# a name either one declares must still be usable afterward, as an ordinary bareword
+# command/variable, without the static validation pass (which can't see into either)
+# wrongly rejecting the whole script before it even starts.
+source tests/validate_source_helper.crush
+validate_source_helper_fn
+
+eval "$validate_eval_var := 42"
+echo $validate_eval_var

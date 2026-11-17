@@ -137,39 +137,47 @@ fn resolve_known_value(value_def: &ValueDefinition, env: &Scope) -> Option<Value
     }
 }
 
-/// Resolves the real `source` builtin (`global.control.source`) once per `validate()`
-/// call, for `is_source_call` to compare invocations against. `None` only if `source`
-/// itself somehow isn't declared (never true for a real root scope) -- in that case
-/// `is_source_call` simply never matches anything, same as if this returned an inert
-/// placeholder.
-fn source_command(env: &Scope) -> Option<Command> {
-    env.global_static_cmd(AnySequence::Owned(vec![
-        AnyStr::Borrowed("global"),
-        AnyStr::Borrowed("control"),
-        AnyStr::Borrowed("source"),
-    ]))
-    .ok()
+/// Resolves the real `source` and `eval` builtins (`global.control.source`,
+/// `global.control.eval`) once per `validate()` call, for `is_dynamic_scope_mutation`
+/// to compare invocations against. Either (or both) may be missing from the result if
+/// somehow not declared (never true for a real root scope) -- `is_dynamic_scope_mutation`
+/// then simply never matches that one.
+fn dynamic_scope_mutating_commands(env: &Scope) -> Vec<Command> {
+    ["source", "eval"]
+        .into_iter()
+        .filter_map(|name| {
+            env.global_static_cmd(AnySequence::Owned(vec![
+                AnyStr::Borrowed("global"),
+                AnyStr::Borrowed("control"),
+                AnyStr::Borrowed(name),
+            ]))
+            .ok()
+        })
+        .collect()
 }
 
 /// Whether `command` -- a non-declaration invocation's own command position, already
-/// known to have resolved successfully -- is actually a call to the real `source`
-/// builtin, however it was written. A bare `source` (the common case, matching every
-/// existing test) is an `Identifier`, which `resolve_through_namespace` deliberately
-/// never resolves on its own (see that function's own doc comment) -- so this checks
-/// `env.get` directly for that shape first, falling back to `resolve_through_namespace`
-/// for a `$global.control.source`-style `GetAttr` chain. See `validate`'s own
-/// `past_dynamic_scope_mutation` for why this matters.
-fn is_source_call(command: &ValueDefinition, source_cmd: &Option<Command>, env: &Scope) -> bool {
-    let Some(source_cmd) = source_cmd else {
+/// known to have resolved successfully -- is actually a call to the real `source` or
+/// `eval` builtin, however it was written. A bare `source`/`eval` (the common case,
+/// matching every existing test) is an `Identifier`, which `resolve_through_namespace`
+/// deliberately never resolves on its own (see that function's own doc comment) -- so
+/// this checks `env.get` directly for that shape first, falling back to
+/// `resolve_through_namespace` for a `$global.control.source`-style `GetAttr` chain.
+/// See `validate`'s own `past_dynamic_scope_mutation` for why this matters.
+fn is_dynamic_scope_mutation(command: &ValueDefinition, mutating_cmds: &[Command], env: &Scope) -> bool {
+    if mutating_cmds.is_empty() {
         return false;
-    };
+    }
     let resolved = match command {
         ValueDefinition::Identifier(name, _) => env.get(name.text().as_ref()).ok().flatten(),
         ValueDefinition::GetAttr(_, _) => resolve_through_namespace(command, env),
         ValueDefinition::Value(v, _) => Some(v.clone()),
         _ => None,
     };
-    matches!(resolved, Some(Value::Command(resolved)) if Arc::ptr_eq(&resolved, source_cmd))
+    matches!(
+        resolved,
+        Some(Value::Command(resolved)) if mutating_cmds.iter().any(|c| Arc::ptr_eq(&resolved, c))
+    )
 }
 
 /// Resolves `command` -- the command position of a non-declaration `CommandInvocation`
@@ -179,6 +187,17 @@ fn is_source_call(command: &ValueDefinition, source_cmd: &Option<Command>, env: 
 /// eager than `resolve_through_namespace`), then, only for a bare word with no `$`
 /// sigil, a `$PATH` lookup -- so this can never flag something that would actually
 /// resolve at runtime.
+///
+/// `past_dynamic_scope_mutation` (see `validate`'s own doc comment) only ever
+/// suppresses the final `Identifier` fallback -- the "every real resolution path
+/// failed, so this is unknown" error -- never anything else: every lookup above that
+/// point still runs exactly as normal and wins immediately if it resolves, and the
+/// entire `GetAttr` branch below is untouched by it. A `source`/`eval` call earlier in
+/// the same script can only ever *add* names to the real `Scope`, never make an
+/// already-resolvable reference (a `TypeEnv`/`env`/`$PATH` hit, or a `GetAttr`'s own
+/// namespace/type/method resolution) stop resolving, so narrowing the suppression to
+/// just this one fallback can never turn a real mistake into a false negative beyond
+/// the specific, accepted tradeoff `past_dynamic_scope_mutation` documents.
 ///
 /// A `GetAttr(parent, name)` is resolved up to three different ways, tried in order,
 /// depending on what it actually is:
@@ -199,7 +218,13 @@ fn is_source_call(command: &ValueDefinition, source_cmd: &Option<Command>, env: 
 /// Every other `ValueDefinition` shape in command position (a literal, a substitution,
 /// an inline closure) is left unchecked: either already fully resolved or not
 /// statically resolvable at all.
-fn resolve_command(command: &ValueDefinition, type_env: &TypeEnv, env: &Scope, errors: &mut Vec<ValidationError>) {
+fn resolve_command(
+    command: &ValueDefinition,
+    type_env: &TypeEnv,
+    env: &Scope,
+    past_dynamic_scope_mutation: bool,
+    errors: &mut Vec<ValidationError>,
+) {
     match command {
         ValueDefinition::Identifier(name_source, explicit_sigil) => {
             let name = name_source.text();
@@ -217,6 +242,18 @@ fn resolve_command(command: &ValueDefinition, type_env: &TypeEnv, env: &Scope, e
                         return;
                     }
                 }
+            }
+            if past_dynamic_scope_mutation {
+                // Every real resolution path above just failed -- but an earlier
+                // `source`/`eval` call in this same script could still have declared
+                // this exact name dynamically, into the same real `Scope`, before this
+                // invocation actually runs (see `validate`'s own doc comment). Left
+                // unchecked, not flagged -- this function's own doc comment above
+                // explains why this can never suppress a genuine mistake beyond that
+                // one, accepted tradeoff.
+                return;
+            }
+            if !explicit_sigil {
                 errors.push(ValidationError::new(
                     format!("Unknown command name `{}`", name),
                     command.source(),
@@ -290,26 +327,47 @@ fn resolve_command(command: &ValueDefinition, type_env: &TypeEnv, env: &Scope, e
 pub fn validate(jobs: Vec<Job>, env: &Scope, _is_module_root: bool) -> CrushResult<Vec<Job>> {
     let mut type_env = TypeEnv::new();
     let mut errors: Vec<ValidationError> = Vec::new();
-    let source_cmd = source_command(env);
-    // Once a top-level `source <file>` call is seen, every *later* top-level command
-    // in this same script stops being resolved -- `source` deliberately runs the
-    // sourced file's own top-level statements directly against this same, real
-    // `Scope` (see `tests/source.crush`'s own doc comment: "source runs the sourced
-    // file in the calling scope"), so it can declare a name this pass has no way to
-    // see (the sourced file isn't even parsed here, let alone walked) until it
-    // actually runs -- which, for this whole-job-list-before-anything-runs pass,
-    // hasn't happened yet. Resolving commands only up to the first `source` call is
-    // the conservative, never-a-false-positive choice -- it costs this pass precision
-    // for the rest of the script, not correctness. `eval` doesn't need the same
-    // treatment: its own content is never visible here at all (just an ordinary
-    // runtime string argument, not parsed), so it can never cause *this* pass to
-    // falsely flag a name -- any problem inside it is instead caught by the fresh,
-    // nested `validate()` call `eval` itself triggers once it actually runs.
+    let dynamic_scope_mutating_cmds = dynamic_scope_mutating_commands(env);
+    // Once a top-level `source <file>` or `eval <string>` call is seen, an
+    // *otherwise-unresolved* bareword/command name in every *later* top-level
+    // invocation in this same script stops being flagged as an error (see
+    // `resolve_command`'s own doc comment for exactly how narrow this is -- it only
+    // ever suppresses that one fallback, nothing else). Both builtins run their own
+    // content -- a file's statements, or an arbitrary string -- directly against this
+    // same, real `Scope` (see `tests/source.crush`'s own doc comment: "source runs the
+    // sourced file in the calling scope"; `src/builtins/control/mod.rs`'s `run_units`
+    // passes `&context.scope` to both `execute::file`/`execute::string` the same way),
+    // so either can declare a name this pre-execution pass has no way to see yet --
+    // the sourced file/`eval`d string isn't even parsed here, let alone walked, and
+    // for this whole-job-list-before-anything-runs pass, it hasn't actually run yet
+    // either. Suppressing the "unresolved" error for the rest of the script once
+    // either is seen is the conservative, never-a-false-positive choice -- it costs
+    // this pass precision for the rest of the script, not correctness: a genuinely
+    // bogus, unrelated name after that point is simply left unchecked by this pass
+    // (reduced coverage, not a false positive) and still correctly errors once actually
+    // reached at runtime -- see `tests/validate_dynamic_scope_mutation_does_not_hide_unrelated_runtime_errors.crush`.
+    //
+    // Known, accepted limitation (parked for Task 6, not fixed here): a `source`/
+    // `eval` call *hidden* inside a `try`/`if`/`for`/`match` body or a `$(...)`
+    // substitution is not detected by this check at all, since Task 4 deliberately
+    // never recurses into any closure/substitution yet (see this module's own top
+    // doc comment) -- a name such a hidden call declares is therefore still flagged
+    // as unresolved by this pass today. That is reduced coverage, consistent with
+    // this design's "a false positive is never acceptable, reduced coverage is" --
+    // not a new false-positive risk -- and is Task 6's job to close once it adds real
+    // recursion into those bodies.
     let mut past_dynamic_scope_mutation = false;
 
     for job in &jobs {
         for invocation in job.commands() {
             match as_declaration(invocation, env) {
+                // Type-locking (`Let`/`Set` below) stays fully active even after
+                // `past_dynamic_scope_mutation` becomes true -- unlike bareword/command
+                // resolution, it's never suppressed. This is technically not airtight
+                // (a sourced/eval'd file could `$var.unset`+redeclare a name this
+                // script already tracks, with a different type, invisibly to this
+                // pass), but that's a deliberately contrived case not worth the extra
+                // complexity of suppressing type-locking too; left as-is.
                 Some(DeclarationKind::Let(pairs)) => {
                     for (name, value_def) in pairs {
                         let ty = static_type_of(&value_def, &type_env, env);
@@ -343,21 +401,27 @@ pub fn validate(jobs: Vec<Job>, env: &Scope, _is_module_root: bool) -> CrushResu
                         type_env.declare(name, None);
                     }
                 }
-                Some(DeclarationKind::SetDestructure(names, _value)) => {
-                    // Same reasoning as `LetDestructure` -- no type-lock check is
-                    // possible here either. Still look each name up (rather than
-                    // silently skipping the whole invocation) so every name mentioned
-                    // here is actually touched by this pass.
-                    for name in &names {
-                        let _ = type_env.lookup(name.as_ref());
-                    }
+                Some(DeclarationKind::SetDestructure(_names, _value)) => {
+                    // Same reasoning as `LetDestructure` -- the shared value's type
+                    // can't be attributed to any one name, so no type-lock check is
+                    // possible here. Unlike `Set`, there's deliberately no presence
+                    // check either: a name `type_env.lookup` doesn't know about could
+                    // just as well be a pre-existing global this script never
+                    // declared itself (exactly the same reasoning `Set`'s own
+                    // `lookup`-returns-`None` case already relies on) -- treating
+                    // that as an error would be a real false positive, not reduced
+                    // coverage, so there is genuinely nothing safe to act on here.
                 }
                 Some(DeclarationKind::Use) => {}
                 None => {
-                    if !past_dynamic_scope_mutation {
-                        resolve_command(invocation.command(), &type_env, env, &mut errors);
-                    }
-                    if is_source_call(invocation.command(), &source_cmd, env) {
+                    resolve_command(
+                        invocation.command(),
+                        &type_env,
+                        env,
+                        past_dynamic_scope_mutation,
+                        &mut errors,
+                    );
+                    if is_dynamic_scope_mutation(invocation.command(), &dynamic_scope_mutating_cmds, env) {
                         past_dynamic_scope_mutation = true;
                     }
                 }

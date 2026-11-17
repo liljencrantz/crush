@@ -1,0 +1,9 @@
+# Proves the `past_dynamic_scope_mutation` suppression (see src/lang/validate/mod.rs)
+# isn't a blanket "stop checking anything after a source/eval call" -- a genuinely
+# bogus, unrelated command name after a `source` call is simply left unchecked by the
+# *static* pass (reduced coverage, not a false positive) but still correctly fails at
+# *runtime* once actually reached. "reached" printing proves the static pass did not
+# reject this whole script up front the way it does for a mistake it can see directly.
+source tests/validate_source_helper.crush
+echo "reached"
+totally_bogus_command_name_nobody_has

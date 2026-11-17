@@ -1,0 +1,7 @@
+# Helper for tests/validate_dynamic_scope_mutation_allows_later_use.crush and
+# tests/validate_dynamic_scope_mutation_does_not_hide_unrelated_runtime_errors.crush --
+# declares a name that only sourcing this file makes visible, exercising the
+# `past_dynamic_scope_mutation` suppression in src/lang/validate/mod.rs.
+$validate_source_helper_fn := {
+    echo "from sourced helper"
+}

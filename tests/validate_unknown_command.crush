@@ -1,1 +1,4 @@
+# The static pass rejects the whole job list before any of it runs -- "before" must
+# never be printed, proving this isn't just "the bad line itself errors."
+echo "before"
 totally_bogus_command_name_nobody_has 1 2 3
