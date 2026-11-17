@@ -30,10 +30,15 @@ assert (("{0} and {1}".format("a", "b")) == "a and b") "ordinary format indices 
 
 # `string.is_digit`'s radix is a plain usize (so a negative one is already rejected by
 # argument parsing), but nothing checked it was actually in char::is_digit's own valid
-# range (1..=36) before calling it -- any other value panicked.
+# range (1..=36) before calling it -- any other value panicked. `is_digit` also now has
+# a `dynamic_output` that re-runs this same check at validation time when `radix` is a
+# literal -- so a literal out-of-range radix is now rejected before anything runs at
+# all (see tests/validate_is_digit_radix_checked.crush), which this file's own
+# whole-script-exits-0 shape can't exercise directly. Routed through `eval` here
+# specifically to keep testing the runtime-only path.
 $msg = ""
 try {
-    "5".is_digit radix=100
+    eval "\"5\".is_digit radix=100"
 } catch {|$e|
     $msg = $e.message
 }
