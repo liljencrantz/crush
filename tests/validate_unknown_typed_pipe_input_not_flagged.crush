@@ -3,11 +3,11 @@
 # outside must not be wrongly flagged as a pipe-type mismatch just because `count`
 # expects a stream and nothing here can statically prove one is coming. This isn't new
 # behavior Task 5 adds -- it's a regression guard: the new argument/pipe checks must
-# never turn "the type is unknown" into a false positive. (This pass does not recurse
-# into a closure's own body at all yet, so `$data | count` inside it isn't actually
-# looked at either way -- but calling `$process` through a locally `:=`-declared
-# variable, from outside the closure, must still not be flagged just because its
-# argument's own static type is unknown.)
+# never turn "the type is unknown" into a false positive. This holds both inside the
+# closure's own body, which the pass does walk -- `$data` is a parameter with no
+# annotation, so `$data | count` there is left unchecked -- and at the call site:
+# calling `$process` through a locally `:=`-declared variable must not be flagged just
+# because its argument's own static type is unknown.
 #
 # Asserting the count is merely positive (rather than printing/matching an exact number)
 # deliberately avoids coupling this test to the repository's own top-level file count,

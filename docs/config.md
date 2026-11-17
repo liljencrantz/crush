@@ -44,6 +44,22 @@ something inside it is actually used. A module's own file runs once, the first t
 it's touched, with its own declarations (`$greet := ...` above) becoming that
 namespace's members — exactly like any other namespace, it's read-only once loaded.
 
+A module file's top level may only contain declarations: `:=`/`=` (including
+destructuring), `$var.use`, and assigning attributes or items on a name the module
+itself declared earlier -- which is how a class's methods are attached:
+
+```shell script
+$Point := $(class)
+$Point.describe = {|| "a point"}
+```
+
+Anything else at the top level -- an `echo`, an `if` wrapping a declaration -- is
+rejected, since nothing run there is ever seen by whoever uses the module. To compute a
+value conditionally, put the condition inside the declaration's value instead:
+`$x := $(if $cond {5} else {10})`. A module that breaks this rule, or fails to load
+for any other reason, doesn't load: the first use of it reports an ordinary error,
+and the rest of the session carries on.
+
 If the same module name exists in both directories, the user's own takes precedence,
 the same as with the two config files above. If a module's name collides with an
 existing builtin (e.g. a file named `fs.crush`), the builtin always wins — the

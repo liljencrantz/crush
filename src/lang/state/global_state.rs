@@ -638,18 +638,6 @@ impl GlobalState {
         res
     }
 
-    /// Terminates `jid`, and every job nested inside it (see `descendant_job_ids`'s doc
-    /// comment) -- so terminating a job that's currently running a closure (e.g. one of
-    /// `$stream.tee`'s branches) also reaches whatever that closure's own body is doing,
-    /// not just `jid`'s own directly-registered controllers.
-    ///
-    /// Only `jid` itself gets a `terminated_snapshot` (see that field's doc comment), and
-    /// only if it isn't holding the foreground (see `terminate_and_snapshot`) --
-    /// descendants are terminated exactly as before this existed (status flip + control
-    /// broadcast only). Otherwise a single `terminate` on a job with several nested
-    /// closure jobs underneath it would leave one phantom "Terminated" row per
-    /// descendant for `jobs` to report, instead of just the one row the user actually
-    /// asked about.
     /// Whether termination has been requested for `job` *or any job it is nested
     /// inside*. A closure body runs as its own nested job (see `descendant_job_ids`),
     /// and `terminate` only reaches descendants that already exist at the moment it
@@ -687,6 +675,18 @@ impl GlobalState {
         false
     }
 
+    /// Terminates `jid`, and every job nested inside it (see `descendant_job_ids`'s doc
+    /// comment) -- so terminating a job that's currently running a closure (e.g. one of
+    /// `$stream.tee`'s branches) also reaches whatever that closure's own body is doing,
+    /// not just `jid`'s own directly-registered controllers.
+    ///
+    /// Only `jid` itself gets a `terminated_snapshot` (see that field's doc comment), and
+    /// only if it isn't holding the foreground (see `terminate_and_snapshot`) --
+    /// descendants are terminated exactly as before this existed (status flip + control
+    /// broadcast only). Otherwise a single `terminate` on a job with several nested
+    /// closure jobs underneath it would leave one phantom "Terminated" row per
+    /// descendant for `jobs` to report, instead of just the one row the user actually
+    /// asked about.
     pub fn terminate(&self, jid: JobId) -> CrushResult<()> {
         let mut to_notify: Vec<JobController> = Vec::new();
         let res = {

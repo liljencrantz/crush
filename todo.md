@@ -22,3 +22,4 @@
 * syntax highlighting does not understand closure parameters
 * Regular file completion of strings
 * Drop chmod/chown/touch and more methods from file. Make commands where appropriate.
+* Static validation pass: close the open gaps in docs/static_validation_limitations.md (missing-required-parameter check, quadratic validation cost, ...)

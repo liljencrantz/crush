@@ -182,6 +182,62 @@ only the very last file's value this way becomes `source`'s own return value. `e
 does the same thing for a string, binary blob, or stream of Crush code instead of a
 file on disk.
 
+### Checking code before it runs
+
+Crush checks each unit of code -- a script file, a `source`d file, an `eval`d string, a
+module file, or one line typed at the interactive prompt -- as a whole, after parsing
+it and before running any of it. The check looks for mistakes that would otherwise
+only show up once execution reached them: a command name that doesn't resolve to
+anything (with suggestions for similarly-spelled ones), a variable reassigned with `=`
+to a value of a different type, an unknown named argument, an argument of the wrong
+type, the wrong number of arguments, and a pipeline stage that can't accept what the
+previous stage produces. It looks inside closure bodies too, whether or not they're
+ever called.
+
+If anything is found, *nothing* in that unit runs -- not even the statements before
+the mistake -- and every problem found is reported together, each with its own
+location (the first 20 in full, then a count of the rest):
+
+```shell script
+crush# echo "never printed"; totally_bogus_one; totally_bogus_two
+Found 2 errors:
+
+ * line 1: Unknown command name `totally_bogus_one`
+ * line 1: Unknown command name `totally_bogus_two`
+```
+
+The check only ever rejects code it can prove wrong. Wherever the meaning of a name
+can't be known ahead of time, it's left for runtime instead -- for example, anything
+after a `source`, `eval`, `$var.use` or `@`/`@@` spread declaration in the same scope
+(any of which can declare names the check can't see), the body of a `{...}` block
+without a signature whose caller isn't known (its caller may pass any named
+argument, each of which becomes a local variable), and a `where`/`each`/... body
+whose input columns aren't known.
+
+#### Early binding
+
+When the check finds that a name refers to a builtin -- a member of a read-only
+namespace like `$fs` or `$global`, or of a loaded module -- and nothing in the same
+unit could shadow it, it binds that reference permanently. Code checked later as a
+separate unit can declare a variable of the same name without changing what the
+already-checked code calls:
+
+```shell script
+crush# $f := {|| files | count}
+crush# $files := {|| "shadowed"}
+crush# $f
+21
+crush# files
+shadowed
+```
+
+A name is only bound this way when the check can be sure the builtin is what it
+refers to: not when the same unit declares that name anywhere (even after the
+reference), not after a `source`/`eval`/`$var.use`/spread declaration that could
+shadow it, and not inside a block whose caller may pass it as a named argument. A
+closure sent to another process (`sudo`, `$remote.exec`) looks its names up again
+there.
+
 ## Commands and jobs
 
 The structure of a Crush command is a space separated list. The first element of the
