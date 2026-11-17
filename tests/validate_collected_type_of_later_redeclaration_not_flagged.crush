@@ -1,0 +1,18 @@
+# A closure whose call time this pass doesn't know may run while a name it uses still
+# has an earlier declaration's value -- so a *later* or *repeated* declaration of that
+# name must not decide its type there. Each closure below calls a string method on
+# `$x` while `$x` is still the string, before it gets redeclared as an integer.
+$x := "abc"
+$run := {|| timeout 5s {|| echo $($x.upper)}; $x := 1; echo $x}
+$run
+$and_case := {|| and {echo $($x.upper); $true}; $x := 2; echo $x}
+$and_case
+$P := $(class)
+$P.m = {|| echo $($x.upper)}
+$p := $($P.new)
+$p.m
+# A shadowing redeclaration after `$var.unset` (not a type-changing `=`).
+$f := {|| echo $($x.upper)}
+$f
+$var.unset "x"
+$x := 1

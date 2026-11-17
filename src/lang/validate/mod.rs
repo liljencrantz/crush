@@ -347,15 +347,17 @@ fn is_dynamic_scope_mutation(command: &ValueDefinition, mutating_cmds: &[Command
 ///   (`src/builtins/stream/{where,each,select,fold,predicate}.rs`): run their closure(s)
 ///   once per input row, binding exactly that row's columns by name (plus `acc` for
 ///   `fold`) -- `handle_row_binding_body`.
-/// - `inline` -- `if`/`while`/`loop`/`try`/`timeit`/`timer` (`if.rs`, `while.rs`,
+/// - `inline` -- `if`/`while`/`loop`/`try`/`timeit`/`timer`/`and`/`or` (`if.rs`, `while.rs`,
 ///   `loop.rs`, `try.rs`, `timeit.rs`, `timer.rs`): each evaluates its closure
 ///   argument(s) right away, each time in a fresh child scope, with no arguments at all
 ///   -- except `try`'s `catch` clause, which gets the error as one *unnamed* argument
 ///   (which a signature-less block only exposes as its reserved `__unnamed__` list, and a
-///   `|$e|` signature declares). Nothing
-///   else is modeled for these (`CarveOutKind::Inline`).
+///   `|$e|` signature declares). `and`/`or` (`src/builtins/cond.rs`, `global.cond`)
+///   likewise run each closure argument right away, in order, until one decides the
+///   result. Nothing else is modeled for these (`CarveOutKind::Inline`).
 ///
 /// Deliberately *not* on the list: `schedule` (runs its closure later, from a timer),
+/// `timeout` (its closure can keep running after the call returns),
 /// `cmd`/`help` (don't run a closure argument at all), and every builtin that stores a
 /// closure (`struct.of`, `dict.of`, `__setattr__`, ...) or invokes one in some way this
 /// pass doesn't model (`$list.each`-style methods, `sort`/`group` keys, ...). Leaving a
@@ -395,6 +397,7 @@ fn carve_out_commands(env: &Scope) -> CarveOutCommands {
         inline: ["if", "while", "loop", "try", "timeit", "timer"]
             .into_iter()
             .filter_map(|name| resolve(["global", "control", name]))
+            .chain(["and", "or"].into_iter().filter_map(|name| resolve(["global", "cond", name])))
             .collect(),
     }
 }
@@ -418,7 +421,7 @@ enum CarveOutKind {
     /// isn't statically derivable from `initial` without real value-flow analysis), empty
     /// for the rest.
     RowBinding { extra_seeds: &'static [&'static str] },
-    /// `if`/`while`/`loop`/`try`/`timeit`/`timer`.
+    /// `if`/`while`/`loop`/`try`/`timeit`/`timer`/`and`/`or`.
     Inline,
     Other,
 }
@@ -838,6 +841,11 @@ enum Caller {
 struct ScopeChain<'a> {
     jobs: &'a [Job],
     parent: Option<&'a ScopeChain<'a>>,
+    /// The index, in `jobs`, of the job currently being walked -- kept up to date by
+    /// `walk_jobs` while it walks `jobs` itself (never while walking a substitution that
+    /// merely shares this chain), so a closure found anywhere inside that job knows
+    /// which of `jobs`'s declarations come textually before it (see `walk_closure`).
+    position: Cell<usize>,
 }
 
 /// Every `ValueDefinition` directly in `invocation` that may hold a nested job list: its
@@ -975,11 +983,29 @@ fn walk_closure(
             for (depth, level_jobs) in levels.iter().enumerate().rev() {
                 let declarations = collect_top_level_declarations(level_jobs, type_env, env);
                 if depth == 0 {
-                    collected.extend(declarations);
+                    // A declaration's type is only what this closure will see when the
+                    // name is declared exactly once in this list, and textually before
+                    // the closure: one declared after it may not have run yet when the
+                    // closure is called (the name may still mean something else, e.g. a
+                    // global), and one declared more than once (`$var.unset "x"` then
+                    // `$x := ...` again) may be either. Either way the name stays
+                    // locally bound -- it must still resolve -- just with an unknown
+                    // type, so nothing type-dependent is checked against it (confirmed
+                    // false positive: `$x := "abc"; $run := {|| timeout 5s {|| echo
+                    // $($x.upper)}; $x := 1}` rejected `.upper` for an integer).
+                    let position = scope_chain.position.get();
+                    let mut counts: std::collections::HashMap<AnyStr, usize> = std::collections::HashMap::new();
+                    for (name, _, _) in &declarations {
+                        *counts.entry(name.clone()).or_default() += 1;
+                    }
+                    collected.extend(declarations.into_iter().map(|(name, ty, job_idx)| {
+                        let ty = if job_idx < position && counts[&name] == 1 { ty } else { None };
+                        (name, ty)
+                    }));
                 } else {
                     // An enclosing scope's declaration may have been typed against a
                     // frame this walk isn't in any more -- only its name is trusted.
-                    collected.extend(declarations.into_iter().map(|(name, _)| (name, None)));
+                    collected.extend(declarations.into_iter().map(|(name, _, _)| (name, None)));
                 }
             }
             collected.extend(closure_param_seeds(signature, type_env, env));
@@ -991,6 +1017,7 @@ fn walk_closure(
     let body_chain = ScopeChain {
         jobs,
         parent: Some(scope_chain),
+        position: Cell::new(0),
     };
     let new_jobs = walk_jobs(
         jobs,
@@ -1110,7 +1137,8 @@ fn recurse_into_argument_value(
 /// One-level scan of `jobs`'s own top-level `CommandInvocation`s (`Job::commands()`,
 /// never recursing into any argument's own nested closure/substitution) for every
 /// `var.let`/`var.let_destructure` target and its statically-known type, in whatever
-/// order they appear in `jobs` -- *not* filtered to only names declared so far. Used to
+/// order they appear in `jobs`, each with the index of the job declaring it -- *not*
+/// filtered to only names declared so far. Used to
 /// seed `TypeEnv::enter_collected_child` for a `Caller::Unknown` closure (see
 /// `walk_closure`), so that closure's body can see every sibling declared anywhere in
 /// the same enclosing job list, regardless of whether that sibling's own declaration
@@ -1126,20 +1154,20 @@ fn collect_top_level_declarations(
     jobs: &[Job],
     type_env: &TypeEnv,
     env: &Scope,
-) -> Vec<(AnyStr, Option<ValueType>)> {
+) -> Vec<(AnyStr, Option<ValueType>, usize)> {
     let mut result = Vec::new();
-    for job in jobs {
+    for (job_idx, job) in jobs.iter().enumerate() {
         for invocation in job.commands() {
             match as_declaration(invocation, env) {
                 Some(DeclarationKind::Let(pairs)) => {
                     for (name, value_def) in pairs {
                         let ty = static_type_of(&value_def, type_env, env);
-                        result.push((name, ty));
+                        result.push((name, ty, job_idx));
                     }
                 }
                 Some(DeclarationKind::LetDestructure(names, _value)) => {
                     for name in names {
-                        result.push((name, None));
+                        result.push((name, None, job_idx));
                     }
                 }
                 _ => {}
@@ -1552,7 +1580,11 @@ fn walk_jobs(
     errors: &mut Vec<ValidationError>,
 ) -> Option<Vec<Job>> {
     let mut new_jobs: Vec<Option<Job>> = Vec::with_capacity(jobs.len());
-    for job in jobs {
+    let owns_scope_chain_level = std::ptr::eq(jobs.as_ptr(), scope_chain.jobs.as_ptr());
+    for (job_idx, job) in jobs.iter().enumerate() {
+        if owns_scope_chain_level {
+            scope_chain.position.set(job_idx);
+        }
         type_env.set_globals_untrusted(*past_dynamic_scope_mutation);
         // Pipe-type-compatibility validation (Task 5) and, as of Task 6, the per-stage
         // `PipeInputType`s the row-binding carve-out needs (see
@@ -1977,6 +2009,7 @@ pub fn validate(jobs: Vec<Job>, env: &Scope, is_module_root: bool) -> CrushResul
     let root_chain = ScopeChain {
         jobs: &jobs,
         parent: None,
+        position: Cell::new(0),
     };
     let rewritten = walk_jobs(
         &jobs,
@@ -2488,6 +2521,23 @@ mod tests {
         assert_validates("$f := {|| totally_bogus_command_name}\n$crush.env[\"PATH\"] = \"/tmp\"");
         // An inline body really runs before the mutation, so it's still checked.
         assert_rejected("if $true {totally_bogus_command_name}\n$crush.env[\"PATH\"] = \"/tmp\"");
+    }
+
+    #[test]
+    fn a_collected_name_is_typed_only_by_a_single_earlier_declaration() {
+        // Declared once, before the closure: its type is still checked.
+        assert_rejected("$x := 5\n$f := {|| $x.upper}");
+        // Declared after the closure, or more than once: name known, type not.
+        assert_validates("$f := {|| $x.upper}\n$x := 5");
+        assert_validates("$x := \"abc\"\n$f := {|| $x.upper}\n$var.unset \"x\"\n$x := 5");
+        assert_validates("$x := \"abc\"\n$r := {|| timeout 5s {|| $x.upper}; $x := 1}");
+    }
+
+    #[test]
+    fn and_or_bodies_are_inline() {
+        assert_rejected("and $true {totally_bogus_command_name}");
+        assert_rejected("or $false {totally_bogus_command_name}");
+        assert_baked("and $true {files | count}", "files");
     }
 
     #[test]

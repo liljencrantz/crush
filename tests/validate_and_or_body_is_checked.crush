@@ -1,0 +1,5 @@
+# `and`/`or` run their closure arguments right away, with no arguments of their own,
+# so a statically detectable mistake inside one rejects the whole script before
+# anything runs (exit status 2, "before" never prints).
+echo "before"
+and $true {totally_bogus_command_name_nobody_has}
