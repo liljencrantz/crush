@@ -1,7 +1,9 @@
 use crate::lang::any_str::AnyStr;
 use crate::data::table::ColumnVec;
+use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::{Known, Unknown};
+use crate::lang::command::{OutputType, PipeInputType};
 use crate::lang::errors::{CrushResult, argument_error, command_error};
 use crate::lang::ordered_string_map::OrderedStringMap;
 use crate::lang::state::argument_vector::ArgumentVector;
@@ -15,6 +17,80 @@ use ordered_map::{Entry, OrderedMap};
 use signature::signature;
 use std::collections::HashSet;
 use std::sync::OnceLock;
+
+/// The receiver's own key/value types, when it's a statically-known, parametrized
+/// `Dict(K, V)` -- `Dict(Any, Any)` (an untyped dict) is included too, since
+/// `is_compatible_with` already treats `Any` as accepting anything, so there's no
+/// need to special-case it away here.
+fn receiver_dict_types(receiver: &Option<ArgumentValue>) -> Option<(ValueType, ValueType)> {
+    match receiver {
+        Some(ArgumentValue::Type(ValueType::Dict(k, v))) => {
+            Some((k.as_ref().clone(), v.as_ref().clone()))
+        }
+        Some(ArgumentValue::Value(Value::Dict(d))) => Some((d.key_type(), d.value_type())),
+        _ => None,
+    }
+}
+
+/// One `ValidationArgument`'s own statically-known type, if any.
+fn argument_value_type(value: &ArgumentValue) -> Option<ValueType> {
+    match value {
+        ArgumentValue::Value(v) => Some(v.value_type()),
+        ArgumentValue::Type(t) => Some(t.clone()),
+        ArgumentValue::Unknown => None,
+    }
+}
+
+/// Resolves one argument, by name or by its position among unnamed arguments --
+/// same shape as `string::integer_argument_literal`, but returning the argument
+/// itself (so a mismatch can be reported against its own source location) instead
+/// of a parsed literal value.
+fn find_argument<'a>(
+    arguments: &'a [ValidationArgument],
+    field_name: &str,
+    positional_index: usize,
+) -> Option<&'a ValidationArgument> {
+    let mut seen = 0usize;
+    for arg in arguments {
+        let is_this_one = match &arg.argument_type {
+            Some(name) => name == field_name,
+            None => {
+                let matched = seen == positional_index;
+                seen += 1;
+                matched
+            }
+        };
+        if is_this_one {
+            return Some(arg);
+        }
+    }
+    None
+}
+
+/// Checks one `key`-named/positional argument against the dict's own key type,
+/// whenever both the receiver's key type and the argument's own type are statically
+/// known. Shared by every method here that takes a `key` -- `__setitem__`,
+/// `__getitem__`, `contains`, and `remove` -- none of which currently check the
+/// key's type ahead of time; `get`/`contains`/`remove` don't even check it at
+/// runtime (a wrong-typed key just silently never matches, rather than erroring),
+/// so this closes a real, previously-silent gap for those three specifically, not
+/// just an earlier version of `Dict::insert`'s own existing runtime check.
+fn check_key_argument(
+    key_type: &ValueType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<()> {
+    if let Some(key_arg) = find_argument(arguments, "key", 0) {
+        if let Some(actual) = argument_value_type(&key_arg.value) {
+            if !key_type.is_compatible_with(&actual) {
+                return key_arg.error(format!(
+                    "Invalid key type, expected `{}`, got `{}`.",
+                    key_type, actual
+                ));
+            }
+        }
+    }
+    Ok(())
+}
 
 pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
     static CELL: OnceLock<OrderedMap<AnyStr, Command>> = OnceLock::new();
@@ -198,10 +274,35 @@ fn of(mut context: CommandContext) -> CrushResult<()> {
     }
 }
 
+/// `__setitem__`'s own `dynamic_output`: the output type is always `Empty`, so this
+/// exists purely for the side effect of checking `key`/`value` ahead of time --
+/// mirrors `Dict::insert`'s own two runtime checks.
+fn setitem_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    if let Some((key_type, value_type)) = receiver_dict_types(&receiver) {
+        check_key_argument(&key_type, arguments)?;
+        if let Some(value_arg) = find_argument(arguments, "value", 1) {
+            if let Some(actual) = argument_value_type(&value_arg.value) {
+                if !value_type.is_compatible_with(&actual) {
+                    return value_arg.error(format!(
+                        "Invalid value type, expected `{}`, got `{}`.",
+                        value_type, actual
+                    ));
+                }
+            }
+        }
+    }
+    Ok(Known(ValueType::Empty))
+}
+
 #[signature(
     types.dict.__setitem__,
     can_block = false,
     output = Known(ValueType::Empty),
+    dynamic_output = setitem_dynamic_output,
     short = "Create a new mapping or replace an existing one.",
     example = "# Create a new dict",
     example = "$d := $($dict.of a=1 b=2)",
@@ -211,9 +312,9 @@ fn of(mut context: CommandContext) -> CrushResult<()> {
     example = "$d[b]=22",
 )]
 struct SetItem {
-    #[description("the key of the value to set.")]
+    #[description("the key of the value to set. Must be of the key type of this dict.")]
     key: Value,
-    #[description("the new value.")]
+    #[description("the new value. Must be of the value type of this dict.")]
     value: Value,
 }
 
@@ -224,18 +325,36 @@ fn __setitem__(mut context: CommandContext) -> CrushResult<()> {
     context.output.empty()
 }
 
+/// `__getitem__`'s own `dynamic_output`: checks `key` ahead of time, same as
+/// `setitem_dynamic_output`. The output type stays `Any`, not `Known(V)`, even when
+/// `V` is statically known -- unlike `remove`, a missing key here doesn't produce
+/// nothing, it produces `Value::Empty` (see `fn __getitem__`'s own `.unwrap_or
+/// (Value::Empty)`), which wouldn't actually be a `V` for most `V`, so claiming
+/// `Known(V)` would be a real, if narrow, lie.
+fn getitem_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    if let Some((key_type, _value_type)) = receiver_dict_types(&receiver) {
+        check_key_argument(&key_type, arguments)?;
+    }
+    Ok(Known(ValueType::Any))
+}
+
 #[signature(
     types.dict.__getitem__,
     can_block = false,
     output = Known(ValueType::Any),
+    dynamic_output = getitem_dynamic_output,
     short = "Return the value mapped to the specified key of the dict.",
     example = "# Create a new dict",
     example = "$d := $($dict.of a=1 b=2)",
-    example = "# Return the value mapped to the key 2, which is 2",
+    example = "# Return the value mapped to the key \"b\", which is 2",
     example = "$d[b]",
 )]
 struct GetItem {
-    #[description("the key of the value to get.")]
+    #[description("the key of the value to get. Must be of the key type of this dict.")]
     key: Value,
 }
 
@@ -248,14 +367,29 @@ fn __getitem__(mut context: CommandContext) -> CrushResult<()> {
         .send(dict.get(&cfg.key).unwrap_or(Value::Empty))
 }
 
+/// `contains`'s own `dynamic_output`: the output type is always `Bool`, so this
+/// exists purely for the side effect of checking `key` ahead of time -- same as
+/// `getitem_dynamic_output`.
+fn contains_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    if let Some((key_type, _value_type)) = receiver_dict_types(&receiver) {
+        check_key_argument(&key_type, arguments)?;
+    }
+    Ok(Known(ValueType::Bool))
+}
+
 #[signature(
     types.dict.contains,
     can_block = false,
     output = Known(ValueType::Bool),
+    dynamic_output = contains_dynamic_output,
     short = "Returns whether the given key is in the dict.",
 )]
 struct Contains {
-    #[description("the value to check.")]
+    #[description("the value to check. Must be of the key type of this dict.")]
     key: Value,
 }
 
@@ -266,14 +400,33 @@ fn contains(mut context: CommandContext) -> CrushResult<()> {
     context.output.send(Value::Bool(dict.contains(&cfg.key)))
 }
 
+/// `remove`'s own `dynamic_output`: checks `key` ahead of time, and -- unlike
+/// `__getitem__` -- can safely specialize the output type to the dict's own `V`
+/// when it's statically known, since `fn remove`'s own `.map(|c| o.send(c))` sends
+/// nothing at all on a miss (never a wrongly-typed `Value::Empty`).
+fn remove_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    match receiver_dict_types(&receiver) {
+        Some((key_type, value_type)) => {
+            check_key_argument(&key_type, arguments)?;
+            Ok(Known(value_type))
+        }
+        None => Ok(Unknown),
+    }
+}
+
 #[signature(
     types.dict.remove,
     can_block = false,
     output = Unknown,
+    dynamic_output = remove_dynamic_output,
     short = "Remove a mapping from the dict and return the value, or nothing if there was no value in the dict.",
 )]
 struct Remove {
-    #[description("the value to remove.")]
+    #[description("the value to remove. Must be of the key type of this dict.")]
     key: Value,
 }
 
@@ -471,5 +624,180 @@ fn join(mut context: CommandContext) -> CrushResult<()> {
         context
             .output
             .send(Dict::new_with_data(key_type, value_type, out)?.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::argument::SwitchStyle;
+    use crate::lang::ast::source::{Source, SourceType};
+    use std::sync::Arc;
+
+    fn dict_receiver(key_type: ValueType, value_type: ValueType) -> Option<ArgumentValue> {
+        Some(ArgumentValue::Type(ValueType::Dict(
+            Box::new(key_type),
+            Box::new(value_type),
+        )))
+    }
+
+    fn named_arg(name: &'static str, value: ArgumentValue) -> ValidationArgument {
+        ValidationArgument {
+            argument_type: Some(name.to_string()),
+            switch_style: SwitchStyle::None,
+            value,
+            source: Source::new(SourceType::Input, Arc::from("")),
+        }
+    }
+
+    fn typed_arg(t: ValueType) -> ValidationArgument {
+        ValidationArgument {
+            argument_type: None,
+            switch_style: SwitchStyle::None,
+            value: ArgumentValue::Type(t),
+            source: Source::new(SourceType::Input, Arc::from("")),
+        }
+    }
+
+    #[test]
+    fn setitem_accepts_a_matching_key_and_value() {
+        let args = vec![
+            named_arg("key", ArgumentValue::Type(ValueType::String)),
+            named_arg("value", ArgumentValue::Type(ValueType::Integer)),
+        ];
+        assert!(
+            setitem_dynamic_output(
+                dict_receiver(ValueType::String, ValueType::Integer),
+                PipeInputType::None,
+                &args
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn setitem_rejects_a_mismatched_key() {
+        let args = vec![
+            named_arg("key", ArgumentValue::Type(ValueType::Integer)),
+            named_arg("value", ArgumentValue::Type(ValueType::Integer)),
+        ];
+        assert!(
+            setitem_dynamic_output(
+                dict_receiver(ValueType::String, ValueType::Integer),
+                PipeInputType::None,
+                &args
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn setitem_rejects_a_mismatched_value() {
+        let args = vec![
+            named_arg("key", ArgumentValue::Type(ValueType::String)),
+            named_arg("value", ArgumentValue::Type(ValueType::String)),
+        ];
+        assert!(
+            setitem_dynamic_output(
+                dict_receiver(ValueType::String, ValueType::Integer),
+                PipeInputType::None,
+                &args
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn setitem_on_an_untyped_dict_accepts_anything() {
+        let args = vec![
+            named_arg("key", ArgumentValue::Type(ValueType::Integer)),
+            named_arg("value", ArgumentValue::Type(ValueType::String)),
+        ];
+        assert!(
+            setitem_dynamic_output(
+                dict_receiver(ValueType::Any, ValueType::Any),
+                PipeInputType::None,
+                &args
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn getitem_rejects_a_mismatched_key_positionally() {
+        let args = vec![typed_arg(ValueType::Integer)];
+        assert!(
+            getitem_dynamic_output(
+                dict_receiver(ValueType::String, ValueType::Integer),
+                PipeInputType::None,
+                &args
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn getitem_output_stays_any_even_when_value_type_is_known() {
+        let args = vec![typed_arg(ValueType::String)];
+        match getitem_dynamic_output(
+            dict_receiver(ValueType::String, ValueType::Integer),
+            PipeInputType::None,
+            &args,
+        )
+        .unwrap()
+        {
+            OutputType::Known(ValueType::Any) => {}
+            other => panic!("expected Known(Any), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn contains_rejects_a_mismatched_key() {
+        let args = vec![typed_arg(ValueType::Integer)];
+        assert!(
+            contains_dynamic_output(
+                dict_receiver(ValueType::String, ValueType::Integer),
+                PipeInputType::None,
+                &args
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn remove_rejects_a_mismatched_key() {
+        let args = vec![typed_arg(ValueType::Integer)];
+        assert!(
+            remove_dynamic_output(
+                dict_receiver(ValueType::String, ValueType::Integer),
+                PipeInputType::None,
+                &args
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn remove_specializes_output_to_the_value_type() {
+        let args = vec![typed_arg(ValueType::String)];
+        match remove_dynamic_output(
+            dict_receiver(ValueType::String, ValueType::Integer),
+            PipeInputType::None,
+            &args,
+        )
+        .unwrap()
+        {
+            OutputType::Known(ValueType::Integer) => {}
+            other => panic!("expected Known(Integer), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn remove_is_unknown_when_the_receiver_is_unresolved() {
+        let args = vec![typed_arg(ValueType::String)];
+        match remove_dynamic_output(None, PipeInputType::None, &args).unwrap() {
+            OutputType::Unknown => {}
+            other => panic!("expected Unknown, got {:?}", other),
+        }
     }
 }

@@ -1,7 +1,9 @@
 use crate::lang::any_str::AnyStr;
 use crate::data::table::ColumnVec;
+use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::command::OutputType::Known;
 use crate::lang::command::OutputType::Unknown;
+use crate::lang::command::{OutputType, PipeInputType};
 use crate::lang::errors::{CrushResult, command_error, data_error};
 use crate::lang::pipe::{Stream, ValueSender};
 use crate::lang::state::argument_vector::ArgumentVector;
@@ -14,6 +16,78 @@ use ordered_map::OrderedMap;
 use signature::signature;
 use std::clone::Clone;
 use std::sync::OnceLock;
+
+/// The receiver's own element type, when it's a statically-known, parametrized
+/// `List(T)` -- `List(Any)` (an untyped list) is included too, for the same reason
+/// `receiver_dict_types` (`dict.rs`) includes `Dict(Any, Any)`.
+fn receiver_list_element_type(receiver: &Option<ArgumentValue>) -> Option<ValueType> {
+    match receiver {
+        Some(ArgumentValue::Type(ValueType::List(t))) => Some(t.as_ref().clone()),
+        Some(ArgumentValue::Value(Value::List(l))) => Some(l.element_type()),
+        _ => None,
+    }
+}
+
+/// One `ValidationArgument`'s own statically-known type, if any -- same shape as
+/// `dict::argument_value_type`.
+fn argument_value_type(value: &ArgumentValue) -> Option<ValueType> {
+    match value {
+        ArgumentValue::Value(v) => Some(v.value_type()),
+        ArgumentValue::Type(t) => Some(t.clone()),
+        ArgumentValue::Unknown => None,
+    }
+}
+
+/// Resolves one argument, by name or by its position among unnamed arguments --
+/// same shape as `dict::find_argument`.
+fn find_argument<'a>(
+    arguments: &'a [ValidationArgument],
+    field_name: &str,
+    positional_index: usize,
+) -> Option<&'a ValidationArgument> {
+    let mut seen = 0usize;
+    for arg in arguments {
+        let is_this_one = match &arg.argument_type {
+            Some(name) => name == field_name,
+            None => {
+                let matched = seen == positional_index;
+                seen += 1;
+                matched
+            }
+        };
+        if is_this_one {
+            return Some(arg);
+        }
+    }
+    None
+}
+
+/// Checks one `value`-named/positional argument against the list's own element
+/// type, whenever both the receiver's element type and the argument's own type are
+/// statically known. Shared by `__setitem__` and `insert`, whose runtime
+/// counterparts (`List::set`/`List::insert`) already perform this same check --
+/// this re-runs it ahead of time, same shape as `string.format`'s own
+/// validation-time re-check of a runtime check that already exists.
+fn check_value_argument(
+    element_type: &ValueType,
+    arguments: &[ValidationArgument],
+    positional_index: usize,
+) -> CrushResult<()> {
+    if *element_type == ValueType::Any {
+        return Ok(());
+    }
+    if let Some(value_arg) = find_argument(arguments, "value", positional_index) {
+        if let Some(actual) = argument_value_type(&value_arg.value) {
+            if !element_type.is_compatible_with(&actual) {
+                return value_arg.error(format!(
+                    "Invalid argument type, tried to use a value of type `{}` in a list of `{}`.",
+                    actual, element_type
+                ));
+            }
+        }
+    }
+    Ok(())
+}
 
 pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
     static CELL: OnceLock<OrderedMap<AnyStr, Command>> = OnceLock::new();
@@ -226,10 +300,43 @@ fn empty(mut context: CommandContext) -> CrushResult<()> {
         .send(Value::Bool(context.this.list()?.len() == 0))
 }
 
+/// `push`'s own `dynamic_output`: checks every pushed element against the list's
+/// own element type ahead of time, mirroring `List::append`'s own runtime check --
+/// `values` is an unnamed `Vec<Value>`, so every argument here is one pushed
+/// element, not one argument named `values` holding the whole vector (same shape
+/// as `glob.rs`'s own `filter_dynamic_output` iterating its own `columns`). Also
+/// specializes the output to the receiver's own real `List(T)`, instead of the
+/// hardcoded `List(Any)` placeholder, whenever `T` is known.
+fn push_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    let element_type = receiver_list_element_type(&receiver);
+    if let Some(t) = &element_type {
+        if *t != ValueType::Any {
+            for arg in arguments {
+                if let Some(actual) = argument_value_type(&arg.value) {
+                    if !t.is_compatible_with(&actual) {
+                        return arg.error(format!(
+                            "Invalid element type, tried to push en element of type `{}` into a list of `{}`.",
+                            actual, t
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(Known(ValueType::List(Box::new(
+        element_type.unwrap_or(ValueType::Any),
+    ))))
+}
+
 #[signature(
     types.list.push,
     can_block = false,
     output = Known(ValueType::List(Box::from(ValueType::Any))),
+    dynamic_output = push_dynamic_output,
     short = "Push elements to the end of the list.",
 )]
 struct Push {
@@ -257,10 +364,28 @@ fn push(mut context: CommandContext) -> CrushResult<()> {
     context.output.send(l.into())
 }
 
+/// `pop`/`peek`'s own shared `dynamic_output`: both were previously declared as
+/// `output = Known(ValueType::Empty)`, which is actually wrong whenever the list is
+/// non-empty -- `fn pop`/`fn peek` both send the real popped/peeked element itself
+/// (of the list's own element type), never an `Empty` value; they only ever send
+/// nothing at all (on an empty list), never a wrongly-typed placeholder, so
+/// specializing to the receiver's own element type is always safe.
+fn pop_or_peek_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    _arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    match receiver_list_element_type(&receiver) {
+        Some(t) => Ok(Known(t)),
+        None => Ok(Unknown),
+    }
+}
+
 #[signature(
     types.list.pop,
     can_block = false,
-    output = Known(ValueType::Empty),
+    output = Unknown,
+    dynamic_output = pop_or_peek_dynamic_output,
     short = "Remove the last element from the list.",
 )]
 struct Pop {}
@@ -275,7 +400,8 @@ fn pop(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.list.peek,
     can_block = false,
-    output = Known(ValueType::Empty),
+    output = Unknown,
+    dynamic_output = pop_or_peek_dynamic_output,
     short = "Return the last element from the list without removing it.",
 )]
 struct Peek {}
@@ -302,10 +428,24 @@ fn clear(mut context: CommandContext) -> CrushResult<()> {
     context.output.send(l.into())
 }
 
+/// `__setitem__`'s own `dynamic_output`: the output type is always `Empty`, so this
+/// exists purely for the side effect of checking `value` ahead of time.
+fn setitem_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    if let Some(t) = receiver_list_element_type(&receiver) {
+        check_value_argument(&t, arguments, 1)?;
+    }
+    Ok(Known(ValueType::Empty))
+}
+
 #[signature(
     types.list.__setitem__,
     can_block = false,
     output = Known(ValueType::Empty),
+    dynamic_output = setitem_dynamic_output,
     short = "Assign a new value to the element at the specified index.",
 )]
 struct SetItem {
@@ -322,10 +462,26 @@ fn __setitem__(mut context: CommandContext) -> CrushResult<()> {
     context.output.empty()
 }
 
+/// `remove`'s own `dynamic_output`: specializes the output type to the receiver's
+/// own real element type, instead of the hardcoded `Any` placeholder, whenever it's
+/// statically known. Safe to always substitute (unlike `dict`'s own `__getitem__`):
+/// `fn remove`'s own `?` errors out-of-bounds rather than silently sending a
+/// wrongly-typed placeholder value.
+fn remove_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    _arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    Ok(Known(
+        receiver_list_element_type(&receiver).unwrap_or(ValueType::Any),
+    ))
+}
+
 #[signature(
     types.list.remove,
     can_block = false,
     output = Known(ValueType::Any),
+    dynamic_output = remove_dynamic_output,
     short = "Remove the element at the specified index and return it.",
 )]
 struct Remove {
@@ -339,10 +495,24 @@ fn remove(mut context: CommandContext) -> CrushResult<()> {
     context.output.send(list.remove(cfg.idx)?)
 }
 
+/// `insert`'s own `dynamic_output`: checks `value` ahead of time, same shape as
+/// `setitem_dynamic_output`, mirroring `List::insert`'s own existing runtime check.
+fn insert_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    if let Some(t) = receiver_list_element_type(&receiver) {
+        check_value_argument(&t, arguments, 1)?;
+    }
+    Ok(Unknown)
+}
+
 #[signature(
     types.list.insert,
     can_block = false,
     output = Unknown,
+    dynamic_output = insert_dynamic_output,
     short = "Insert a new element at the specified index. Following values will be shifted forward.",
 )]
 struct Insert {
@@ -391,10 +561,25 @@ fn clone(mut context: CommandContext) -> CrushResult<()> {
     context.output.send(context.this.list()?.copy().into())
 }
 
+/// `__getitem__`'s own `dynamic_output`: same specialization as `remove`'s own --
+/// `fn __getitem__`'s own `?` errors out-of-bounds rather than sending a wrongly-
+/// typed placeholder, so always substituting the receiver's own element type is
+/// safe.
+fn getitem_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    _arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    Ok(Known(
+        receiver_list_element_type(&receiver).unwrap_or(ValueType::Any),
+    ))
+}
+
 #[signature(
     types.list.__getitem__,
     can_block = false,
     output = Known(ValueType::Any),
+    dynamic_output = getitem_dynamic_output,
     short = "Return the value at the specified index of the list.",
 )]
 struct GetItem {
@@ -434,4 +619,126 @@ fn slice(mut context: CommandContext) -> CrushResult<()> {
         return command_error("Tried to slice beyond end of `list`.");
     }
     context.output.send(s.slice(cfg.from, to)?.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::argument::SwitchStyle;
+    use crate::lang::ast::source::{Source, SourceType};
+    use std::sync::Arc;
+
+    fn list_receiver(element_type: ValueType) -> Option<ArgumentValue> {
+        Some(ArgumentValue::Type(ValueType::List(Box::new(
+            element_type,
+        ))))
+    }
+
+    fn named_arg(name: &'static str, value: ArgumentValue) -> ValidationArgument {
+        ValidationArgument {
+            argument_type: Some(name.to_string()),
+            switch_style: SwitchStyle::None,
+            value,
+            source: Source::new(SourceType::Input, Arc::from("")),
+        }
+    }
+
+    fn typed_arg(t: ValueType) -> ValidationArgument {
+        ValidationArgument {
+            argument_type: None,
+            switch_style: SwitchStyle::None,
+            value: ArgumentValue::Type(t),
+            source: Source::new(SourceType::Input, Arc::from("")),
+        }
+    }
+
+    #[test]
+    fn push_accepts_matching_elements() {
+        let args = vec![typed_arg(ValueType::Integer), typed_arg(ValueType::Integer)];
+        match push_dynamic_output(list_receiver(ValueType::Integer), PipeInputType::None, &args)
+            .unwrap()
+        {
+            OutputType::Known(ValueType::List(t)) => assert_eq!(*t, ValueType::Integer),
+            other => panic!("expected Known(List(Integer)), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn push_rejects_a_mismatched_element() {
+        let args = vec![typed_arg(ValueType::Integer), typed_arg(ValueType::String)];
+        assert!(
+            push_dynamic_output(list_receiver(ValueType::Integer), PipeInputType::None, &args)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn push_on_an_untyped_list_accepts_anything() {
+        let args = vec![typed_arg(ValueType::Integer), typed_arg(ValueType::String)];
+        assert!(
+            push_dynamic_output(list_receiver(ValueType::Any), PipeInputType::None, &args).is_ok()
+        );
+    }
+
+    #[test]
+    fn setitem_rejects_a_mismatched_value() {
+        let args = vec![
+            typed_arg(ValueType::Integer),
+            named_arg("value", ArgumentValue::Type(ValueType::String)),
+        ];
+        assert!(
+            setitem_dynamic_output(list_receiver(ValueType::Integer), PipeInputType::None, &args)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn insert_rejects_a_mismatched_value() {
+        let args = vec![
+            typed_arg(ValueType::Integer),
+            named_arg("value", ArgumentValue::Type(ValueType::String)),
+        ];
+        assert!(
+            insert_dynamic_output(list_receiver(ValueType::Integer), PipeInputType::None, &args)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn remove_specializes_output_to_the_element_type() {
+        match remove_dynamic_output(list_receiver(ValueType::String), PipeInputType::None, &[])
+            .unwrap()
+        {
+            OutputType::Known(ValueType::String) => {}
+            other => panic!("expected Known(String), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn getitem_specializes_output_to_the_element_type() {
+        match getitem_dynamic_output(list_receiver(ValueType::String), PipeInputType::None, &[])
+            .unwrap()
+        {
+            OutputType::Known(ValueType::String) => {}
+            other => panic!("expected Known(String), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn pop_and_peek_specialize_output_to_the_element_type() {
+        match pop_or_peek_dynamic_output(list_receiver(ValueType::Float), PipeInputType::None, &[])
+            .unwrap()
+        {
+            OutputType::Known(ValueType::Float) => {}
+            other => panic!("expected Known(Float), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn pop_and_peek_are_unknown_when_the_receiver_is_unresolved() {
+        match pop_or_peek_dynamic_output(None, PipeInputType::None, &[]).unwrap() {
+            OutputType::Unknown => {}
+            other => panic!("expected Unknown, got {:?}", other),
+        }
+    }
 }
