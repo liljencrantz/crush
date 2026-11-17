@@ -1,7 +1,9 @@
+use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::ast::lexer::LanguageMode;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
 use crate::lang::command::OutputType::Unknown;
+use crate::lang::command::{OutputType, PipeInputType};
 use crate::lang::command_invocation::resolve_external_command;
 use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::errors::{CrushResult, assertion_error, command_error, throw_error};
@@ -53,7 +55,7 @@ fn r#break(context: CommandContext) -> CrushResult<()> {
     can_block = false,
     short = "Break execution of a closure command and optionally return a value.",
     long = "The `return` command can only be used when inside of a closure command. Closure blocks can not break early using the `return` command. Do note that you can use the `return` command inside of a closure block which is nested arbitrarily deeply inside of a closure command, which will stop execution of all inner blocks and return the closure command.",
-    output = Unknown,
+    output = Known(ValueType::Empty),
     example = "# Define a factorial command",
     example = "$factorial := {",
     example = "  |$number: $integer|",
@@ -175,10 +177,53 @@ fn sleep(mut context: CommandContext) -> CrushResult<()> {
     Ok(())
 }
 
+/// `timeout`'s own `dynamic_output`: `fn timeout`'s own body runs `command` with a
+/// fresh, empty pipe as its input (`JobContext::new_nested(empty_channel(), ...)`,
+/// not `timeout`'s own `input`), and sends exactly its result straight through on
+/// success -- so the real output is exactly `command`'s own `output_type(Unknown)`,
+/// whenever the argument resolves to a real, already-known `Command` value (true for
+/// e.g. a bareword/`$`-referenced command; a closure *literal* argument like the
+/// `{sleep 30s}` in `timeout 5s {sleep 30s}` doesn't resolve this way yet -- see
+/// `value_def_to_argument_value`'s own doc comment, which only ever converts a
+/// `ValueDefinition::Value`/`Bound` node, never a raw, unevaluated `ClosureDefinition`
+/// -- so this fires far less often in practice than the runtime path it mirrors, same
+/// caveat as `union`/`join`/`zip` before it).
+fn timeout_dynamic_output(
+    _receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    let mut seen_unnamed = 0usize;
+    for arg in arguments {
+        let is_command = match &arg.argument_type {
+            Some(name) => name == "command",
+            None => {
+                let matched = seen_unnamed == 1;
+                seen_unnamed += 1;
+                matched
+            }
+        };
+        if !is_command {
+            continue;
+        }
+        return Ok(match &arg.value {
+            ArgumentValue::Value(Value::Command(cmd)) => {
+                match cmd.output_type(&OutputType::Unknown) {
+                    Some(t) => Known(t),
+                    None => Unknown,
+                }
+            }
+            _ => Unknown,
+        });
+    }
+    Ok(Unknown)
+}
+
 #[signature(
     control.timeout,
     can_block = true,
     output = Unknown,
+    dynamic_output = timeout_dynamic_output,
     short = "Run a command, terminating it if it hasn't finished within the given duration.",
     long = "If `command` finishes before `duration` elapses, `timeout` returns its result",
     long = "normally. Otherwise, a termination signal is sent to it -- the same cooperative",

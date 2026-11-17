@@ -1,19 +1,20 @@
 use crate::lang::argument::Argument;
 use crate::lang::command::Command;
-use crate::lang::command::OutputType::Unknown;
+use crate::lang::command::OutputType::Known;
 use crate::lang::data::r#struct::Struct;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::ordered_string_map::OrderedStringMap;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::ScopeType::Loop;
 use crate::lang::value::Value;
+use crate::lang::value::ValueType;
 use signature::signature;
 
 #[signature(
     control.r#for,
     can_block = true,
     short = "Execute a command once for each element in a stream.",
-    output = Unknown,
+    output = Known(ValueType::Empty),
     example = "# Iterate over the processes on the host",
     example = "for i=$($host.procs) {",
     example = "  echo $(\"Iterating over process {}\".format $i.name)",
