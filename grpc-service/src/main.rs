@@ -122,7 +122,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Create the reflection service
     let reflection_service = tonic_reflection::server::Builder::configure()
         .register_encoded_file_descriptor_set(descriptor_set)
-        .build()?;
+        .build_v1()?;
 
     // The one and only thing ever written to stdout: tests/system.rs reads exactly this
     // one line to learn which port got chosen and to know the socket is bound and ready

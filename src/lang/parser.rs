@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
     The AST parser is written in `lalrpop`, and is located in the file `lalrparser.lalrpop`.
     There is a build rule that converts that into this file.
 */
-lalrpop_mod!(pub lalrparser, "/lang/lalrparser.rs");
+lalrpop_mod!(#[allow(unused_variables)] pub lalrparser, "/lang/lalrparser.rs");
 
 fn close_quote(input: &str) -> String {
     let mut was_backslash = false;

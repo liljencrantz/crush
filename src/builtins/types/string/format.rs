@@ -18,7 +18,7 @@ enum FormatState {
 }
 
 fn format_argument(res: &mut String, key: impl Display, arg: Option<&Argument>) -> CrushResult<()> {
-    res.push_str(arg.ok_or_else({|| format!("Missing argument `{}`", key.to_string())})?.value.to_string().as_str());
+    res.push_str(arg.ok_or_else(|| format!("Missing argument `{}`", key.to_string()))?.value.to_string().as_str());
     Ok(())
 }
 
