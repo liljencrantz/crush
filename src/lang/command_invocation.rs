@@ -65,7 +65,7 @@ fn arg_can_block(local_arguments: &[ArgumentDefinition]) -> bool {
 /// compiled exactly once, before any call ever binds its parameters/locals, so this
 /// function is never even called again to notice such a change. Treating any of them
 /// as resolved here would be unsound, not just imprecise. See `CommandInvocation::new`.
-fn resolve_through_namespace(def: &ValueDefinition, env: &Scope) -> Option<Value> {
+pub(crate) fn resolve_through_namespace(def: &ValueDefinition, env: &Scope) -> Option<Value> {
     match def {
         ValueDefinition::Value(v, _) => Some(v.clone()),
         ValueDefinition::GetAttr(parent, entry) => match resolve_through_namespace(parent, env)? {
