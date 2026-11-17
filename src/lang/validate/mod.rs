@@ -18,6 +18,7 @@ for this task (later tasks add closure recursion and argument/pipe checks on top
 same `TypeEnv`).
 */
 
+pub mod checks;
 pub mod declare;
 pub mod env;
 
@@ -421,12 +422,38 @@ pub fn validate(jobs: Vec<Job>, env: &Scope, _is_module_root: bool) -> CrushResu
                         past_dynamic_scope_mutation,
                         &mut errors,
                     );
+                    // Argument/pipe validation (Task 5): only ever runs for whatever
+                    // this invocation's command position actually resolves to a real
+                    // `Command` for -- see `checks::resolve_command_value`'s own doc
+                    // comment for exactly which cases that covers. An invocation whose
+                    // name didn't resolve at all (already reported by `resolve_command`
+                    // above, including the `past_dynamic_scope_mutation`-suppressed
+                    // case) or that only resolves to a local variable/external process
+                    // simply isn't checked any further here -- reduced coverage, never
+                    // a second, redundant error on top of `resolve_command`'s own.
+                    if let Some(cmd) = checks::resolve_command_value(invocation.command(), &type_env, env) {
+                        errors.extend(checks::check_arguments(
+                            &cmd,
+                            invocation.arguments(),
+                            &type_env,
+                            env,
+                        ));
+                    }
                     if is_dynamic_scope_mutation(invocation.command(), &dynamic_scope_mutating_cmds, env) {
                         past_dynamic_scope_mutation = true;
                     }
                 }
             }
         }
+        // Pipe-type-compatibility validation (Task 5): checked once per `Job`, after
+        // every one of its commands has had a chance to type-lock/declare (so this
+        // walk's own `TypeEnv` state is fully caught up for this job) -- see
+        // `checks::check_pipe`'s own doc comment. Harmless to run unconditionally, even
+        // for a job that's really a `var.let`/etc. declaration in disguise: such a job's
+        // own pipeline never has anything meaningful to reject (see that function's own
+        // doc comment on what "unresolved" falls back to), so this never produces a
+        // false positive there either.
+        errors.extend(checks::check_pipe(job, &type_env, env));
     }
 
     if errors.is_empty() {

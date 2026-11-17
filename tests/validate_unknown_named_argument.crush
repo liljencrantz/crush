@@ -1,0 +1,6 @@
+# The static pass rejects the whole job list before any of it runs -- "before" must
+# never be printed, proving this isn't just "the bad line itself errors." `sleep` has
+# no named parameter called `nonexistent_argument_name` and accepts no arbitrary named
+# arguments, so this is a knowable, catchable-before-running mistake.
+echo "before"
+sleep nonexistent_argument_name=5

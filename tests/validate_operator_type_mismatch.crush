@@ -1,0 +1,8 @@
+# The static pass rejects the whole job list before any of it runs -- "before" must
+# never be printed, proving this isn't just "the bad expression itself errors at the
+# moment it's reached." `3 + 4s` desugars at compile time to `(3).__add__(4s)` (see
+# `crate::lang::ast::operator_method`), and `__add__`'s one parameter accepts a
+# `integer`/`float`, not a `duration` -- a knowable mismatch, buried one level inside
+# `echo`'s own parenthesized argument, which the static pass must look inside to catch.
+echo "before"
+echo (3 + 4s)

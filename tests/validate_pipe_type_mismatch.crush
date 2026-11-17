@@ -1,0 +1,7 @@
+# The static pass rejects the whole job list before any of it runs -- "before" must
+# never be printed, proving this isn't just "the bad pipeline itself errors once it's
+# actually run." `3` pipes a plain integer into `sort`, whose own `dynamic_output`
+# (`sort_dynamic_output`) rejects anything that isn't stream-shaped -- a knowable
+# pipe-type mismatch, catchable before anything runs at all.
+echo "before"
+3 | sort
