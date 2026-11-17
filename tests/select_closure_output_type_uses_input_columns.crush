@@ -1,0 +1,10 @@
+# `select`'s own computed-column closures (e.g. `fnorp={($size+1)}`) get their input
+# stream's columns injected as per-row named arguments, never as declared parameters
+# -- so a closure's own cached, construction-time return type (computed before select
+# ever runs, with no idea what columns it'll receive) can't know `$size`'s type at
+# all on its own. `Closure::output_type` re-resolves the body with the real column
+# schema (passed in via its own `input` argument) seeded in, so this now resolves
+# correctly instead of falling back to `$any`.
+$t := $(typeof $(files | select fnorp={($size + 1)}))
+assert ($t == $(table_input_stream fnorp=$integer)) \
+    "select's own computed column should pick up the real $size column type, not $any"

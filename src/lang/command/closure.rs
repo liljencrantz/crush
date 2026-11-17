@@ -8,6 +8,7 @@ use crate::lang::command::{
 use crate::lang::command_invocation::CommandInvocation;
 use crate::lang::data::dict::Dict;
 use crate::lang::data::list::List;
+use crate::lang::data::table::ColumnType;
 use crate::lang::errors::{
     CrushResult, CrushResultExtra, argument_error, error, serialization_error, terminate,
 };
@@ -437,6 +438,17 @@ fn collect_return_value_types(
     }
 }
 
+/// `t`, unless it's `ValueType::Any` -- every unannotated parameter's own default
+/// (see `param_seeds`'s own doc comment), which is never treated as "known" for
+/// seeding purposes: declaring it would make a genuinely untyped name look like a
+/// real constraint instead of the "could be anything" it actually means.
+fn known_or_none(t: &ValueType) -> Option<ValueType> {
+    match t {
+        ValueType::Any => None,
+        t => Some(t.clone()),
+    }
+}
+
 /// The `(name, type)` seeds a closure's own parameters contribute, for resolving its
 /// body's own statically-known type at creation time: a parameter isn't bound in the
 /// real `Scope` yet at this point (parameters only bind when the closure is actually
@@ -444,19 +456,28 @@ fn collect_return_value_types(
 /// known type, right from `signature_data` -- already-compiled by `compile_signature`
 /// (unlike `ParameterDefinition`, the raw, uncompiled AST this mirrors
 /// `crate::lang::validate::mod::closure_param_seeds`'s own purpose for, there's no need
-/// to re-derive anything here). `ValueType::Any` is every unannotated parameter's own
-/// default (see that function's own doc comment for why it's deliberately never
-/// treated as "known" here either).
+/// to re-derive anything here).
 fn param_seeds(signature_data: &[Parameter]) -> Vec<(AnyStr, Option<ValueType>)> {
     signature_data
         .iter()
-        .map(|p| {
-            let ty = match p.value_type {
-                ValueType::Any => None,
-                ref t => Some(t.clone()),
-            };
-            (p.name.clone(), ty)
-        })
+        .map(|p| (p.name.clone(), known_or_none(&p.value_type)))
+        .collect()
+}
+
+/// The `(name, type)` seeds a row-binding caller's own column schema contributes --
+/// `select`/`where`/`each`/`fold`/`any_match`/`all_match` all inject each of their
+/// own input stream's columns as a plain named argument, by column name, into
+/// whatever closure they're given (confirmed by `src/lang/validate/mod.rs`'s own
+/// `handle_row_binding_body` doc comment, which this mirrors for the same reason
+/// that one exists: these names aren't declared parameters and aren't bound in the
+/// real `Scope` either, so there's nothing to seed them from except the caller's own
+/// already-known schema). Used by `Closure::output_type` to refine its answer when
+/// `input` is table-shaped, since a plain `{($size + 1)}`-style row-binding closure's
+/// own cached, construction-time `return_type` has no way to know these names at all.
+fn column_seeds(columns: &[ColumnType]) -> Vec<(AnyStr, Option<ValueType>)> {
+    columns
+        .iter()
+        .map(|c| (c.name_any().clone(), known_or_none(&c.cell_type)))
         .collect()
 }
 
@@ -566,8 +587,31 @@ impl CrushCommand for Closure {
         })
     }
 
-    fn output_type(&self, _input: &OutputType) -> Option<ValueType> {
-        self.return_type.clone()
+    fn output_type(&self, input: &OutputType) -> Option<ValueType> {
+        // The cached, construction-time `return_type` already covers everything a
+        // closure's own declared parameters can tell it -- but a row-binding caller
+        // (`select`/`where`/`each`/`fold`/`any_match`/`all_match`) injects its own
+        // input stream's columns as plain named arguments, by column name, which
+        // aren't declared parameters at all (see `column_seeds`'s own doc comment).
+        // Those names are invisible at construction time, so when `input` actually
+        // carries that schema, re-resolve the body fresh with the column names
+        // seeded in -- never worse than the cached answer (the column seeds are
+        // added, not substituted, so a closure with its own typed parameters still
+        // gets their type too), and sometimes strictly better.
+        let columns = match input {
+            OutputType::Known(
+                ValueType::TableInputStream(c)
+                | ValueType::TableOutputStream(c)
+                | ValueType::Table(c),
+            ) => c,
+            _ => return self.return_type.clone(),
+        };
+        let (is_block, mut seeds) = match &self.closure_type {
+            ClosureType::Block => (true, Vec::new()),
+            ClosureType::Command { signature_data, .. } => (false, param_seeds(signature_data)),
+        };
+        seeds.extend(column_seeds(columns));
+        return_type_of(&self.jobs, &self.parent_scope, &seeds, is_block)
     }
 
     fn completion_data(&self) -> &[Parameter] {
@@ -1756,6 +1800,56 @@ mod tests {
     fn param_seeds_gives_a_known_type_for_an_annotated_parameter() {
         let seeds = param_seeds(&[int_param("sss")]);
         assert_eq!(seeds, vec![(AnyStr::from("sss"), Some(ValueType::Integer))]);
+    }
+
+    #[test]
+    fn column_seeds_gives_a_known_type_for_a_column() {
+        let seeds = column_seeds(&[ColumnType::new_from_string(
+            "size".to_string(),
+            ValueType::Integer,
+            "".to_string(),
+        )]);
+        assert_eq!(seeds, vec![(AnyStr::from("size"), Some(ValueType::Integer))]);
+    }
+
+    #[test]
+    fn column_seeds_gives_no_type_for_an_any_typed_column() {
+        let seeds = column_seeds(&[ColumnType::new_from_string(
+            "whatever".to_string(),
+            ValueType::Any,
+            "".to_string(),
+        )]);
+        assert_eq!(seeds, vec![(AnyStr::from("whatever"), None)]);
+    }
+
+    #[test]
+    fn closure_output_type_resolves_via_input_columns_for_a_row_binding_body() {
+        // Mirrors `select fnorp={($size + 1)}`'s own shape: `$size` is never a
+        // declared parameter -- `select` injects it as a per-row named argument --
+        // so the cached, construction-time `return_type` can't know it at all;
+        // `output_type`'s own `input` parameter, carrying the preceding stage's
+        // real column schema, is what makes this resolvable in the first place.
+        let env = Scope::create_root();
+        let jobs: Arc<[Job]> = Arc::from(vec![job(vec![invocation(
+            get_attr(identifier("size"), "__add__"),
+            vec![unnamed_arg(int_literal(1))],
+            &env,
+        )])]);
+        let closure = Closure::block(jobs, &env, Source::new(SourceType::Input, Arc::from("")));
+        let input = OutputType::Known(ValueType::TableInputStream(vec![ColumnType::new_from_string(
+            "size".to_string(),
+            ValueType::Integer,
+            "".to_string(),
+        )]));
+        assert_eq!(closure.output_type(&input), Some(ValueType::Integer));
+    }
+
+    #[test]
+    fn closure_output_type_falls_back_to_the_cached_value_for_a_non_table_input() {
+        let env = Scope::create_root();
+        let jobs: Arc<[Job]> = Arc::from(vec![job(vec![invocation(int_literal(5), vec![], &env)])]);
+        let closure = Closure::block(jobs, &env, Source::new(SourceType::Input, Arc::from("")));
+        assert_eq!(closure.output_type(&OutputType::Unknown), Some(ValueType::Integer));
     }
 
     #[test]
