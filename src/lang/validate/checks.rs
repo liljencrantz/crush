@@ -566,7 +566,7 @@ pub(super) fn compute_pipe_inputs(
                         PipeInputType::Known(t) => OutputType::Known(t.clone()),
                     };
                     match cmd.output_type(&as_output) {
-                        Some(t) => PipeInputType::Known(t.clone()),
+                        Some(t) => PipeInputType::Known(t),
                         None => PipeInputType::Unknown,
                     }
                 }

@@ -204,7 +204,7 @@ fn member_parent_type(parent: &ValueDefinition, type_env: &TypeEnv, env: &Scope)
         ValueDefinition::GetAttr(grand_parent, entry) => {
             let grand_parent_ty = member_parent_type(grand_parent, type_env, env)?;
             let method = grand_parent_ty.fields().get(entry.text().as_ref() as &str)?;
-            method.output_type(&OutputType::Unknown).cloned()
+            method.output_type(&OutputType::Unknown)
         }
         other => match static_type_of(other, type_env, env)? {
             ValueType::Command => None,

@@ -566,8 +566,8 @@ impl CrushCommand for Closure {
         })
     }
 
-    fn output_type(&self, _input: &OutputType) -> Option<&ValueType> {
-        self.return_type.as_ref()
+    fn output_type(&self, _input: &OutputType) -> Option<ValueType> {
+        self.return_type.clone()
     }
 
     fn completion_data(&self) -> &[Parameter] {

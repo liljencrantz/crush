@@ -42,8 +42,7 @@ pub fn run(config: Config, mut input: Stream, context: CommandContext) -> CrushR
                 .output_type(&OutputType::Known(ValueType::TableInputStream(
                     input_type.clone(),
                 )))
-                .unwrap_or(&ValueType::Any)
-                .clone(),
+                .unwrap_or(ValueType::Any),
             ValueSource::Argument(idx) => input_type[*idx].cell_type.clone(),
         };
         match location {
@@ -157,7 +156,6 @@ pub fn select_dynamic_output(
                         .output_type(&OutputType::Known(ValueType::TableInputStream(
                             input_columns.to_vec(),
                         )))
-                        .cloned()
                         .unwrap_or(ValueType::Any),
                     ArgumentValue::Unknown | ArgumentValue::Type(_) => ValueType::Any,
                     _ => return arg.error("Invalid argument"),

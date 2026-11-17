@@ -149,7 +149,7 @@ fn finalize_command(
                 PipeInputType::Known(t) => OutputType::Known(t.clone()),
             };
             let next = match cmd.output_type(&as_output) {
-                Some(t) => PipeInputType::Known(t.clone()),
+                Some(t) => PipeInputType::Known(t),
                 None => PipeInputType::Unknown,
             };
             (next, None)
@@ -214,9 +214,9 @@ impl CrushCommand for PredictedOutputCommand {
         unreachable!("PredictedOutputCommand is never bound")
     }
 
-    fn output_type<'a>(&'a self, _input: &'a OutputType) -> Option<&'a ValueType> {
+    fn output_type(&self, _input: &OutputType) -> Option<ValueType> {
         match &self.output {
-            OutputType::Known(t) => Some(t),
+            OutputType::Known(t) => Some(t.clone()),
             _ => None,
         }
     }

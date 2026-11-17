@@ -137,8 +137,14 @@ pub trait CrushCommand: Help + Display {
     ) -> CrushResult<usize>;
     /// A helper method that binds this command to be a method of the specified object
     fn bind_helper(&self, wrapped: &Command, this: Value) -> Command;
-    /// The return type of this command, if known
-    fn output_type<'a>(&'a self, input: &'a OutputType) -> Option<&'a ValueType>;
+    /// The return type of this command, if known. Owned rather than borrowed: a
+    /// future implementor may need to compute this freshly per call (e.g. a closure
+    /// using `input`'s own column names, which aren't known at closure-creation
+    /// time, to refine its cached return type), which a borrow tied to `&self`
+    /// couldn't express. Nearly every caller already cloned the old `&ValueType`
+    /// immediately anyway, so this mostly just moves that clone from the caller's
+    /// side to here.
+    fn output_type(&self, input: &OutputType) -> Option<ValueType>;
     /// Information about the parameters that can be passed to this command, which is useful for providing completions
     fn completion_data(&self) -> &[Parameter];
     fn definition(&self) -> Option<String>;
@@ -344,8 +350,8 @@ impl CrushCommand for SimpleCommand {
         })
     }
 
-    fn output_type<'a>(&'a self, input: &'a OutputType) -> Option<&'a ValueType> {
-        self.output.calculate(input)
+    fn output_type(&self, input: &OutputType) -> Option<ValueType> {
+        self.output.calculate(input).cloned()
     }
 
     fn completion_data(&self) -> &[Parameter] {
@@ -449,7 +455,7 @@ impl CrushCommand for ConditionCommand {
         })
     }
 
-    fn output_type(&self, _input: &OutputType) -> Option<&ValueType> {
+    fn output_type(&self, _input: &OutputType) -> Option<ValueType> {
         None
     }
 
@@ -647,7 +653,7 @@ impl CrushCommand for BoundCommand {
         })
     }
 
-    fn output_type<'a>(&'a self, input: &'a OutputType) -> Option<&'a ValueType> {
+    fn output_type(&self, input: &OutputType) -> Option<ValueType> {
         self.command.output_type(input)
     }
 
