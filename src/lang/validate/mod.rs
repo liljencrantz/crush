@@ -1987,6 +1987,25 @@ fn walk_jobs(
 /// `module_root::check_module_root` restricts such a job list's own top level to
 /// declarations only; see that module's own doc comment for why. Never true for an
 /// ordinary script, `source`d file, `eval`d string, or interactive line.
+/// `value_def`'s own statically-known type, resolved purely against a real, already-
+/// populated `env` -- no `TypeEnv` of the caller's own to seed, since this is meant for
+/// callers outside the validation pass itself (`Closure::command`/`Closure::block`,
+/// computing a closure's own return type at creation time from real, already-bound
+/// values, not from a pre-execution static walk). A fresh, empty `TypeEnv::new()` makes
+/// every bareword lookup fall straight through to `env` (see `bareword_type`'s own
+/// `None` branch), so this is exactly `static_type_of` with nothing of its own to add.
+pub(crate) fn static_type_of_in_scope(value_def: &ValueDefinition, env: &Scope) -> Option<ValueType> {
+    static_type_of(value_def, &TypeEnv::new(), env)
+}
+
+/// `job`'s own statically-known final output type, resolved purely against a real
+/// `env` -- see `static_type_of_in_scope`'s own doc comment for why no `TypeEnv` is
+/// needed here either. Used by `Closure::block`/`Closure::command` to resolve "the
+/// return type of the last command" from a closure body's own last job.
+pub(crate) fn job_output_type_in_scope(job: &Job, env: &Scope) -> Option<ValueType> {
+    checks::job_output_type(job, &TypeEnv::new(), env)
+}
+
 pub fn validate(jobs: Vec<Job>, env: &Scope, is_module_root: bool) -> CrushResult<Vec<Job>> {
     let mut type_env = TypeEnv::new();
     let mut errors: Vec<ValidationError> = Vec::new();

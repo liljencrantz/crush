@@ -347,6 +347,116 @@ pub struct Closure {
     parent_scope: Scope,
     closure_type: ClosureType,
     source: Source,
+    /// Computed once, at creation time (see `return_type_of` and its call sites in
+    /// `Closure::command`/`Closure::block`) -- never recomputed afterward, even if
+    /// `parent_scope` later gains bindings that would resolve something this missed.
+    return_type: Option<ValueType>,
+}
+
+/// Whether `value_def` is the exact, hardcoded `$global.control.return` reference every
+/// bare `return` keyword compiles to (see `Node::control_expr` in
+/// `src/lang/ast/node.rs`) -- never a generic bareword lookup, so this is a plain
+/// structural match, the same technique `Node::is_val_ref` uses for `$global.types.val`.
+/// `return` is a reserved word (`RESERVED_DECLARATION_NAMES`,
+/// `src/lang/state/scope.rs`) that can never be locally shadowed, so there's no need to
+/// resolve this through `parent_scope` at all.
+fn is_return_ref(value_def: &ValueDefinition) -> bool {
+    match value_def {
+        ValueDefinition::GetAttr(parent, entry) if entry.text().as_ref() == "return" => {
+            match parent.as_ref() {
+                ValueDefinition::GetAttr(grandparent, entry2)
+                    if entry2.text().as_ref() == "control" =>
+                {
+                    matches!(
+                        grandparent.as_ref(),
+                        ValueDefinition::Identifier(name, _) if name.text().as_ref() == "global"
+                    )
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Recursively collects the statically-known type of every explicit `return <value>`'s
+/// own argument found anywhere in `jobs`, appending each to `types`. Descends into a
+/// nested *block* (a `ClosureDefinition` with no `signature`, e.g. an `if`/`while`/
+/// `for`/`match`/`try` body) and into a `$(...)`/`(...)` substitution's own job(s),
+/// since neither introduces a new `return` target of its own -- but never into a
+/// nested *command* closure (`signature: Some(...)`), whose own `return` belongs to it,
+/// not to the closure this walk started from. A bare `return` with no argument at all
+/// is skipped: `Scope::do_return(None)` leaves the calling statement's own job result
+/// as the return value (see `Closure::eval_inner`'s own `take_return_value` handling),
+/// which this walk doesn't attempt to resolve -- reduced coverage, never a false claim.
+fn collect_return_value_types(jobs: &[Job], env: &Scope, types: &mut Vec<ValueType>) {
+    for job in jobs {
+        for invocation in job.commands() {
+            if is_return_ref(invocation.command()) {
+                if let Some(arg) = invocation.arguments().first() {
+                    if let Some(t) = crate::lang::validate::static_type_of_in_scope(&arg.value, env) {
+                        types.push(t);
+                    }
+                }
+                continue;
+            }
+            for arg in invocation.arguments() {
+                match &arg.value {
+                    ValueDefinition::ClosureDefinition {
+                        signature: None,
+                        jobs: inner_jobs,
+                        ..
+                    } => collect_return_value_types(inner_jobs, env, types),
+                    ValueDefinition::JobDefinition(inner_job) => {
+                        collect_return_value_types(
+                            std::slice::from_ref(inner_job.as_ref()),
+                            env,
+                            types,
+                        )
+                    }
+                    ValueDefinition::JobListDefinition(inner_jobs, _) => {
+                        collect_return_value_types(inner_jobs, env, types)
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// A closure/block body's own statically-known return type, computed once at creation
+/// time (per the user's own request: "calculate and store the return type on initial
+/// creation"). For a block, this is just the type of its own last command (its last
+/// job's own last stage -- `jobs.last()` mirrors `ValueDefinition::eval`'s own
+/// `JobListDefinition` arm, which runs every earlier job with its output discarded).
+/// For a command closure, it's the union of that same last-command type and every
+/// explicit `return <value>`'s own type found anywhere in the body (`collect_return_
+/// value_types`) -- deduplicated, collapsed to the one type directly if only one
+/// distinct type was ever found, or wrapped in `ValueType::one_of` otherwise. `None`
+/// when nothing in the body resolved to a known type at all (never a guess).
+fn return_type_of(jobs: &[Job], env: &Scope, is_block: bool) -> Option<ValueType> {
+    let mut types = Vec::new();
+    if let Some(last_job) = jobs.last() {
+        if let Some(t) = crate::lang::validate::job_output_type_in_scope(last_job, env) {
+            types.push(t);
+        }
+    }
+    if !is_block {
+        collect_return_value_types(jobs, env, &mut types);
+    }
+
+    let mut deduped: Vec<ValueType> = Vec::new();
+    for t in types {
+        if !deduped.contains(&t) {
+            deduped.push(t);
+        }
+    }
+
+    match deduped.len() {
+        0 => None,
+        1 => deduped.into_iter().next(),
+        _ => Some(ValueType::one_of(deduped)),
+    }
 }
 
 impl Help for Closure {
@@ -399,7 +509,7 @@ impl CrushCommand for Closure {
     }
 
     fn output_type(&self, _input: &OutputType) -> Option<&ValueType> {
-        None
+        self.return_type.as_ref()
     }
 
     fn completion_data(&self) -> &[Parameter] {
@@ -619,6 +729,7 @@ impl Closure {
     ) -> CrushResult<Closure> {
         let name = name.map(|n| n.text());
         let signature_data = compile_signature(&signature, parent_scope, state)?;
+        let return_type = return_type_of(&job_definitions, parent_scope, false);
         Ok(Closure {
             jobs: job_definitions,
             parent_scope: parent_scope.clone(),
@@ -630,15 +741,18 @@ impl Closure {
                 name,
             },
             source,
+            return_type,
         })
     }
 
     pub fn block(job_definitions: Arc<[Job]>, parent_scope: &Scope, source: Source) -> Closure {
+        let return_type = return_type_of(&job_definitions, parent_scope, true);
         Closure {
             jobs: job_definitions,
             parent_scope: parent_scope.clone(),
             closure_type: ClosureType::Block,
             source,
+            return_type,
         }
     }
 
@@ -1154,13 +1268,17 @@ impl<'a> ClosureDeserializer<'a> {
         {
             element::Element::Closure(s) => {
                 let env = Scope::deserialize(s.env as usize, self.elements, self.state)?;
+                let jobs: Arc<[Job]> = s
+                    .job_definitions
+                    .iter()
+                    .map(|j| self.job(j))
+                    .collect::<CrushResult<Vec<_>>>()
+                    .map(Arc::from)?;
+                let is_block = matches!(&s.closure_type, Some(model::closure::ClosureType::Block(_)));
+                let return_type = return_type_of(&jobs, &env, is_block);
                 Ok(Arc::from(Closure {
-                    jobs: s
-                        .job_definitions
-                        .iter()
-                        .map(|j| self.job(j))
-                        .collect::<CrushResult<Vec<_>>>()
-                        .map(Arc::from)?,
+                    jobs,
+                    return_type,
 
                     closure_type: match &s.closure_type {
                         Some(model::closure::ClosureType::Block(_)) => ClosureType::Block,
@@ -1491,6 +1609,174 @@ mod tests {
             Value::Integer(i),
             Source::new(SourceType::Input, Arc::from("")),
         )
+    }
+
+    fn string_literal(s: &'static str) -> ValueDefinition {
+        ValueDefinition::Value(
+            Value::String(s.into()),
+            Source::new(SourceType::Input, Arc::from("")),
+        )
+    }
+
+    /// The exact `$global.control.return` chain every bare `return` keyword compiles
+    /// to (see `Node::control_expr`) -- what `is_return_ref` is matching against.
+    fn return_ref() -> ValueDefinition {
+        let src = |s: &'static str| Source::new(SourceType::Input, Arc::from(s));
+        ValueDefinition::GetAttr(
+            Arc::new(ValueDefinition::GetAttr(
+                Arc::new(ValueDefinition::Identifier(src("global"), true)),
+                src("control"),
+            )),
+            src("return"),
+        )
+    }
+
+    fn unnamed_arg(value: ValueDefinition) -> ArgumentDefinition {
+        ArgumentDefinition {
+            argument_type: ArgumentType::Unnamed,
+            switch_style: SwitchStyle::None,
+            value,
+            source: Source::new(SourceType::Input, Arc::from("")),
+        }
+    }
+
+    fn invocation(
+        command: ValueDefinition,
+        args: Vec<ArgumentDefinition>,
+        env: &Scope,
+    ) -> CommandInvocation {
+        CommandInvocation::new(
+            command,
+            Source::new(SourceType::Input, Arc::from("")),
+            args,
+            env,
+        )
+    }
+
+    fn job(commands: Vec<CommandInvocation>) -> Job {
+        Job::new(commands, Source::new(SourceType::Input, Arc::from("")), false)
+    }
+
+    #[test]
+    fn is_return_ref_matches_only_the_global_control_return_chain() {
+        assert!(is_return_ref(&return_ref()));
+        assert!(!is_return_ref(&int_literal(5)));
+    }
+
+    #[test]
+    fn block_return_type_is_the_last_commands_type() {
+        let env = Scope::create_root();
+        let jobs = vec![job(vec![invocation(int_literal(5), vec![], &env)])];
+        assert_eq!(return_type_of(&jobs, &env, true), Some(ValueType::Integer));
+    }
+
+    #[test]
+    fn block_return_type_ignores_return_statements() {
+        let env = Scope::create_root();
+        let jobs = vec![
+            job(vec![invocation(
+                return_ref(),
+                vec![unnamed_arg(string_literal("hello"))],
+                &env,
+            )]),
+            job(vec![invocation(int_literal(5), vec![], &env)]),
+        ];
+        // A block's own return type is only ever its last command's type -- the
+        // return statement above is irrelevant to it, per the user's own spec.
+        assert_eq!(return_type_of(&jobs, &env, true), Some(ValueType::Integer));
+    }
+
+    #[test]
+    fn closure_return_type_unions_last_command_and_return_statements() {
+        let env = Scope::create_root();
+        let jobs = vec![
+            job(vec![invocation(
+                return_ref(),
+                vec![unnamed_arg(string_literal("hello"))],
+                &env,
+            )]),
+            job(vec![invocation(int_literal(5), vec![], &env)]),
+        ];
+        match return_type_of(&jobs, &env, false) {
+            Some(ValueType::OneOf(types)) => {
+                assert!(types.iter().any(|t| *t == ValueType::String));
+                assert!(types.iter().any(|t| *t == ValueType::Integer));
+                assert_eq!(types.len(), 2);
+            }
+            other => panic!("expected a two-way OneOf, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn closure_return_type_collapses_to_a_single_type_when_everything_agrees() {
+        let env = Scope::create_root();
+        let jobs = vec![
+            job(vec![invocation(
+                return_ref(),
+                vec![unnamed_arg(int_literal(1))],
+                &env,
+            )]),
+            job(vec![invocation(int_literal(5), vec![], &env)]),
+        ];
+        // Both the explicit `return` and the last command agree on `Integer` -- the
+        // result is that one type directly, not a one-element OneOf wrapping it.
+        assert_eq!(return_type_of(&jobs, &env, false), Some(ValueType::Integer));
+    }
+
+    #[test]
+    fn a_bare_return_with_no_value_contributes_nothing() {
+        let env = Scope::create_root();
+        let jobs = vec![
+            job(vec![invocation(return_ref(), vec![], &env)]),
+            job(vec![invocation(int_literal(5), vec![], &env)]),
+        ];
+        assert_eq!(return_type_of(&jobs, &env, false), Some(ValueType::Integer));
+    }
+
+    #[test]
+    fn collect_return_value_types_recurses_into_a_nested_block() {
+        let env = Scope::create_root();
+        let nested_block = ValueDefinition::ClosureDefinition {
+            name: None,
+            signature: None,
+            jobs: Arc::from(vec![job(vec![invocation(
+                return_ref(),
+                vec![unnamed_arg(string_literal("deep"))],
+                &env,
+            )])]),
+            source: Source::new(SourceType::Input, Arc::from("")),
+        };
+        let outer_jobs = vec![job(vec![invocation(
+            int_literal(0),
+            vec![unnamed_arg(nested_block)],
+            &env,
+        )])];
+        let mut types = Vec::new();
+        collect_return_value_types(&outer_jobs, &env, &mut types);
+        assert_eq!(types, vec![ValueType::String]);
+    }
+
+    #[test]
+    fn collect_return_value_types_does_not_recurse_into_a_nested_command_closure() {
+        let env = Scope::create_root();
+        let nested_command = ValueDefinition::ClosureDefinition {
+            name: None,
+            signature: Some(Arc::from(Vec::new())),
+            jobs: Arc::from(vec![job(vec![invocation(
+                return_ref(),
+                vec![unnamed_arg(string_literal("deep"))],
+                &env,
+            )])]),
+            source: Source::new(SourceType::Input, Arc::from("")),
+        };
+        let outer_jobs = vec![job(vec![invocation(
+            int_literal(0),
+            vec![unnamed_arg(nested_command)],
+            &env,
+        )])];
+        let mut types = Vec::new();
+        collect_return_value_types(&outer_jobs, &env, &mut types);
+        assert!(types.is_empty());
     }
 
     #[test]
