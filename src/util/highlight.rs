@@ -136,7 +136,10 @@ fn finalize_command(
         );
     };
     match cmd.dynamic_output() {
-        Some(f) => match f(pipe_input.clone(), args) {
+        // The highlighter works from an approximate token stream, not a resolved AST,
+        // so it has no way to know a method call's own receiver -- always `None` here,
+        // same as "this argument's value isn't resolved yet" elsewhere in this file.
+        Some(f) => match f(None, pipe_input.clone(), args) {
             Ok(output) => (resolve_output(&output, pipe_input), None),
             Err(_) => (PipeInputType::Unknown, Some("error")),
         },
@@ -279,6 +282,17 @@ struct BracketFrame {
 /// falling back to no highlighting at all for the entire line. Shared by both output
 /// modes below so the (fairly involved) command/argument-tracking state machine only
 /// needs to live in one place.
+///
+/// One known, accepted gap in that state machine: `pending_match_block` below is a
+/// plain boolean, not depth-aware, so if a `match`'s own condition expression itself
+/// contains a `{...}` (a closure literal used directly as the condition, with no
+/// parentheses around it -- a construct nobody has an actual reason to write), that
+/// inner `{` gets mistaken for the match's own body, and the match's real body one
+/// level further out ends up tagged as an ordinary block instead -- so its arms'
+/// `case 1 { ... }`-style keyword/value pairs would be (incorrectly) flagged by
+/// `adjacent_value_without_operator` after all. Narrow enough, and contrived enough
+/// to trigger, that tracking real nesting depth for it wasn't judged worth the
+/// added complexity.
 fn classify_tokens<'a>(
     code: &'a str,
     scope: &Option<Scope>,
@@ -333,6 +347,41 @@ fn classify_tokens<'a>(
     // or as the outer job's own `literal_job_output`) once the matching close is seen --
     // see `BracketFrame`'s own doc comment.
     let mut bracket_stack: Vec<BracketFrame> = Vec::new();
+    // Mirrors the *lexer's* own mode stack (`Lexer::mode` in lexer.rs) exactly: `(`
+    // always pushes `Expression`, `$(` always pushes `Command`, `)` always pops --
+    // regardless of what mode was already active -- while `{...}`/`[...]` don't touch
+    // it at all (their contents inherit whatever mode was already current). This is
+    // what lets `adjacent_value_without_operator` below know, at any token, whether
+    // expression-mode's "no bareword argument list, only `name(arg, arg)`" rule
+    // actually applies here, as opposed to being inside a `$(...)` substitution's own
+    // command-mode job even though it's nested inside an outer `(...)`.
+    let mut mode_stack: Vec<LanguageMode> = vec![initial_mode];
+    // One entry per currently-open `{...}`, parallel to (but independent of)
+    // `bracket_stack` above: true if this `{` is a `match`'s own outer body (right
+    // after `match <condition>`), false for every other kind of block (closures,
+    // if/while/for/try bodies, and a match *arm's* own inner body). This is what lets
+    // `expect_arm_keyword` below know, once an arm's own `}` pops back out, that it
+    // has returned to the match's own body (awaiting the next arm) rather than to
+    // some other kind of enclosing block.
+    let mut match_block_stack: Vec<bool> = Vec::new();
+    // Set on `Match`, consumed by the very next `{` (becoming that block's own
+    // `match_block_stack` entry and, if it's actually the match's own body,
+    // immediately setting `expect_arm_keyword` below -- see this function's doc
+    // comment for the one, rare case that can get this wrong) -- and defensively
+    // cleared on a job boundary too, so a `match` left incomplete mid-keystroke can't
+    // linger and mis-tag some later, unrelated `{`.
+    let mut pending_match_block = false;
+    // Transient, one-token-lookahead flags together exempting the two legal
+    // keyword-adjacent-to-value transitions a match arm's syntax requires, without
+    // exempting any adjacency *inside* the value expression itself (where the same
+    // token shape would otherwise mask a genuine bug -- see `arm_head_exempt`'s own
+    // comment at its use site for the full reasoning). `expect_arm_keyword`: the
+    // next token, if it's a bareword `String`, is a match arm's own keyword, not a
+    // second value colliding with whatever just closed (the match's own `{`, or a
+    // sibling arm's own `}`). `expect_arm_value_start`: the next token is that
+    // keyword's value starting, not colliding with the keyword itself.
+    let mut expect_arm_keyword = false;
+    let mut expect_arm_value_start = false;
     let argument_source = Source::new(SourceType::Input, Arc::from(code));
 
     let mut result: Vec<(Token, Option<&'static str>)> = Vec::with_capacity(tokens.len());
@@ -340,6 +389,100 @@ fn classify_tokens<'a>(
     for idx in 0..tokens.len() {
         let tok = tokens[idx].clone();
         let ntok = tokens.get(idx + 1);
+
+        // Expression mode's grammar only ever accepts a bareword command-style
+        // argument list (`NAME ARG1 ARG2`, no commas) in command mode -- a call
+        // there is always `NAME(ARG1, ARG2)`. So two "starts/ends a value" tokens
+        // sitting directly next to each other, with no operator/comma/`.`/`(`/`[`
+        // between them, is a syntax error in expression mode even though the exact
+        // same adjacency is exactly how command mode's own argument list looks.
+        // `GetItemStart`/`ExprModeStart` are deliberately left out of
+        // `tok_starts_value`: right after a value they're not a second, competing
+        // value but a postfix on the first one (`list[0]`, `foo(1)`), and
+        // `BlockStart` is left out of both sets entirely, since a value directly
+        // followed by `{` is exactly how an `if`/`while`/`for`/`match` condition
+        // (and a match arm's own value) leads into its body.
+        let current_mode = *mode_stack.last().unwrap_or(&initial_mode);
+        let prev_ends_value = matches!(
+            prev,
+            Some(
+                Token::String(_, _)
+                    | Token::Identifier(_, _)
+                    | Token::Integer(_, _)
+                    | Token::Float(_, _)
+                    | Token::Duration(_, _)
+                    | Token::QuotedString(_, _)
+                    | Token::Glob(_, _)
+                    | Token::Regex(_, _)
+                    | Token::File(_, _)
+                    | Token::QuotedFile(_, _)
+                    | Token::SubEnd(_)
+                    | Token::GetItemEnd(_)
+                    | Token::BlockEnd(_)
+            )
+        );
+        let tok_starts_value = matches!(
+            tok,
+            Token::String(_, _)
+                | Token::Identifier(_, _)
+                | Token::Integer(_, _)
+                | Token::Float(_, _)
+                | Token::Duration(_, _)
+                | Token::QuotedString(_, _)
+                | Token::Glob(_, _)
+                | Token::Regex(_, _)
+                | Token::File(_, _)
+                | Token::QuotedFile(_, _)
+                | Token::SubStart(_)
+        );
+        // The two legal exceptions to the rule above, both only while sitting
+        // directly inside a match's own body (never one level deeper, inside an
+        // arm's own block): a sibling arm's closing `}` directly followed by the
+        // next arm's bareword keyword (`case`/`is`/`any`) with nothing between them,
+        // and that keyword directly followed by its own value. Each is a one-token
+        // lookahead, consumed by exactly the one token it was set for -- never by
+        // anything further into the arm's value expression, where the same keyword
+        // -> value adjacency would otherwise mask a genuine `case 1 2 { ... }`-style
+        // bug (two values with nothing joining them, same as anywhere else).
+        let arm_head_exempt = (expect_arm_keyword && matches!(tok, Token::String(_, _)))
+            || expect_arm_value_start;
+        let adjacent_value_without_operator = matches!(current_mode, LanguageMode::Expression)
+            && prev_ends_value
+            && tok_starts_value
+            && !arm_head_exempt;
+
+        // Bookkeeping for the checks above, kept up to date for whichever token
+        // comes *next* -- never for `tok` itself, which is always classified using
+        // the state as it stood before this token was seen.
+        let keyword_consumed_this_token = expect_arm_keyword && matches!(tok, Token::String(_, _));
+        expect_arm_value_start = keyword_consumed_this_token;
+        expect_arm_keyword = false;
+        match &tok {
+            Token::Match(_) => pending_match_block = true,
+            Token::Separator(_, _) | Token::Pipe(_) => pending_match_block = false,
+            Token::BlockStart(_) => {
+                let is_match_outer = pending_match_block;
+                match_block_stack.push(is_match_outer);
+                pending_match_block = false;
+                if is_match_outer {
+                    expect_arm_keyword = true;
+                }
+            }
+            Token::BlockEnd(_) => {
+                match_block_stack.pop();
+                if matches!(match_block_stack.last(), Some(true)) {
+                    expect_arm_keyword = true;
+                }
+            }
+            Token::ExprModeStart(_) => mode_stack.push(LanguageMode::Expression),
+            Token::SubStart(_) => mode_stack.push(LanguageMode::Command),
+            Token::SubEnd(_) => {
+                if mode_stack.len() > 1 {
+                    mode_stack.pop();
+                }
+            }
+            _ => {}
+        }
 
         new_command = match (new_command, prev.clone(), tok.clone(), ntok) {
             // A `;`/newline or a pipe always opens a fresh job. Also resets
@@ -669,6 +812,7 @@ fn classify_tokens<'a>(
             current_reference_exists,
             &expected_argument_type,
             inside_closure,
+            adjacent_value_without_operator,
         );
         result.push((tok.clone(), category));
 
@@ -824,8 +968,13 @@ fn get_category(
     current_reference_exists: bool,
     expected_argument_type: &Option<ValueType>,
     inside_closure: bool,
+    adjacent_value_without_operator: bool,
 ) -> Option<&'static str> {
     use crate::lang::ast::token::Token::*;
+
+    if adjacent_value_without_operator {
+        return Some("error");
+    }
 
     if let (Some(expected), Some(actual)) = (expected_argument_type, token_type(token.clone(), scope))
     {
@@ -901,6 +1050,22 @@ fn get_category(
             }
         }
         Float(_, _) | Integer(_, _) | Duration(_, _) => Some("numeric_literal"),
+        // The grammar only ever accepts a bare `String` token right after
+        // `MemberOperator` (`<i: Item> MemberOperator <l: String>` in the lalrpop
+        // grammar -- never a quoted string, identifier, or anything else), so
+        // anything else following it is a syntax error, in either language mode.
+        // This is what actually catches a case like `files ..` typed inside
+        // expression mode: unlike command mode (where `..` lexes as one `File`
+        // token, the parent-directory literal), expression mode's lexer always
+        // treats a leading `.` as `MemberOperator` -- so `..` there lexes as two
+        // separate `MemberOperator` tokens back to back, the first one immediately
+        // followed by the second instead of a member name. `None` (end of input
+        // right after the `.`) stays unflagged: the user may simply not have typed
+        // the member name yet.
+        MemberOperator(_) => match next_token_type {
+            None | Some(String(_, _)) => Some("operator"),
+            _ => Some("error"),
+        },
         Unnamed(_)
         | Named(_)
         | Pipe(_)
@@ -919,7 +1084,6 @@ fn get_category(
         | Slash(_)
         | Mod(_)
         | Rem(_)
-        | MemberOperator(_)
         | TypeAnnotationColon(_)
         | ExprModeStart(_)
         | SubStart(_)
@@ -1318,6 +1482,134 @@ mod tests {
         assert_eq!(classified[1].1, Some("file_literal"));
     }
 
+    /// Expression mode's lexer always treats a leading `.` as `MemberOperator`
+    /// (unlike command mode, where `..` lexes as one `File` token, the parent-
+    /// directory literal) -- so `files ..` typed inside expression mode lexes as
+    /// `files`, `MemberOperator`, `MemberOperator`, the bareword-call syntax that's
+    /// only valid in command mode. The grammar only ever accepts a bare `String`
+    /// right after `MemberOperator`, so the first dot -- immediately followed by the
+    /// second, not a member name -- must be flagged, even though both dots lex as
+    /// perfectly ordinary tokens on their own.
+    #[test]
+    fn member_operator_not_followed_by_a_member_name_is_an_error() {
+        let classified = classify_tokens("files ..", &None, LanguageMode::Expression).0;
+        assert_eq!(classified[1].1, Some("error"), "first dot of `..`");
+    }
+
+    /// A single, ordinary member access must keep highlighting as a plain operator,
+    /// in both modes -- this is the common case the fix above must not break.
+    #[test]
+    fn member_operator_followed_by_a_member_name_is_not_an_error() {
+        for mode in [LanguageMode::Command, LanguageMode::Expression] {
+            let classified = classify_tokens("$x.foo", &None, mode).0;
+            assert_eq!(classified[1].1, Some("operator"), "mode {:?}", mode);
+        }
+    }
+
+    /// A `MemberOperator` with nothing after it at all -- the user simply hasn't
+    /// typed the member name yet, e.g. mid-keystroke on `$x.` in an interactive
+    /// session -- must not be flagged as an error.
+    #[test]
+    fn trailing_member_operator_with_nothing_after_it_is_not_an_error() {
+        let classified = classify_tokens("$x.", &None, LanguageMode::Expression).0;
+        assert_eq!(classified[1].1, Some("operator"));
+    }
+
+    // --- expression mode: no bareword argument list ---
+
+    /// The general case the member-operator check above is only one instance of:
+    /// expression mode has no `NAME ARG1 ARG2` call syntax at all (only
+    /// `NAME(ARG1, ARG2)`), so two adjacent value tokens with nothing joining them
+    /// are a syntax error there, even when neither one is a dot.
+    #[test]
+    fn adjacent_values_with_no_operator_is_an_error_in_expression_mode() {
+        let classified = classify_tokens("echo 1 2", &None, LanguageMode::Expression).0;
+        assert_eq!(classified[2].1, Some("error"), "the second `2`");
+    }
+
+    /// The exact same token shape is the ordinary, valid way to write a command's
+    /// argument list in command mode -- this check must never fire there.
+    #[test]
+    fn adjacent_values_with_no_operator_is_not_an_error_in_command_mode() {
+        let classified = classify_tokens("echo 1 2", &None, LanguageMode::Command).0;
+        assert_eq!(classified[2].1, Some("numeric_literal"));
+    }
+
+    /// Comma-separated call arguments -- the actual, correct expression-mode syntax
+    /// -- must not be flagged.
+    #[test]
+    fn comma_separated_call_arguments_are_not_an_error() {
+        let classified = classify_tokens("echo(1, 2)", &None, LanguageMode::Expression).0;
+        for (tok, category) in &classified {
+            assert_ne!(
+                *category,
+                Some("error"),
+                "{:?} should not be flagged in a properly comma-separated call",
+                tok
+            );
+        }
+    }
+
+    /// The rule applies inside a nested call's own argument list too, not just at
+    /// the top level.
+    #[test]
+    fn adjacent_values_with_no_operator_is_an_error_inside_a_call_argument() {
+        let classified = classify_tokens("echo(bar 1)", &None, LanguageMode::Expression).0;
+        assert_eq!(classified[3].1, Some("error"), "the `1` directly after `bar`");
+    }
+
+    /// Values joined by a real operator must never be flagged.
+    #[test]
+    fn values_joined_by_an_operator_are_not_an_error() {
+        let classified = classify_tokens("$foo + 5", &None, LanguageMode::Expression).0;
+        assert_eq!(classified[2].1, Some("numeric_literal"));
+    }
+
+    /// A value directly followed by `{` is how an `if`/`while`/`for`/`match`
+    /// condition leads into its body -- never a syntax error on its own.
+    #[test]
+    fn value_directly_followed_by_a_block_is_not_an_error() {
+        let classified = classify_tokens("if $x {1}", &None, LanguageMode::Expression).0;
+        assert_eq!(classified[3].1, Some("numeric_literal"), "the `1` inside the body");
+        for (tok, category) in &classified {
+            assert_ne!(*category, Some("error"), "{:?}", tok);
+        }
+    }
+
+    /// A match arm's own bareword keyword (`case`/`is`/`any`) is directly followed
+    /// by its value with no comma -- the exact token shape the check above exists
+    /// to catch, but legal here specifically because it sits directly inside a
+    /// match's own body. Must not be flagged, for every arm, including ones whose
+    /// value is itself a bareword-looking literal.
+    #[test]
+    fn match_arm_keyword_directly_followed_by_its_value_is_not_an_error() {
+        let classified =
+            classify_tokens("match $x {case 1 {1} case \"a\" {2} default {3}}", &None, LanguageMode::Expression).0;
+        for (tok, category) in &classified {
+            assert_ne!(*category, Some("error"), "{:?}", tok);
+        }
+    }
+
+    /// The exemption above is for exactly one token transition (the keyword
+    /// directly followed by its value's first token) -- a genuine bug *within* that
+    /// value expression, two values with nothing joining them, must still be caught,
+    /// not masked just because it's sitting inside a match arm.
+    #[test]
+    fn adjacent_values_inside_a_match_arm_value_is_still_an_error() {
+        let classified = classify_tokens("match $x {case 1 2 {1}}", &None, LanguageMode::Expression).0;
+        assert_eq!(classified[5].1, Some("error"), "the `2` directly after `1`");
+    }
+
+    /// Popping back out of a `$(...)` substitution to an enclosing expression-mode
+    /// call must restore expression mode, not get stuck in the substitution's own
+    /// (command-mode) rules -- a value directly adjacent to its close must still be
+    /// flagged.
+    #[test]
+    fn value_directly_after_a_substitution_closing_in_expression_mode_is_an_error() {
+        let classified = classify_tokens("echo($(ls) 1)", &None, LanguageMode::Expression).0;
+        assert_eq!(classified[5].1, Some("error"), "the `1` directly after `$(ls)`");
+    }
+
     // --- dynamic_output integration ---
 
     fn sort_like(_context: CommandContext) -> CrushResult<()> {
@@ -1328,6 +1620,7 @@ mod tests {
     /// non-stream (here, specifically `Integer`) input outright, and otherwise passes the
     /// input type through unchanged.
     fn sort_like_dynamic_output(
+        _receiver: Option<ArgumentValue>,
         input: PipeInputType,
         _arguments: &[ValidationArgument],
     ) -> CrushResult<OutputType> {
@@ -1352,6 +1645,7 @@ mod tests {
     /// Mirrors `$csv.from`'s own `dynamic_output` closely enough for a test: rejects a
     /// literal unnamed argument whose value is `"bad"`.
     fn takes_args_dynamic_output(
+        _receiver: Option<ArgumentValue>,
         _input: PipeInputType,
         arguments: &[ValidationArgument],
     ) -> CrushResult<OutputType> {
@@ -1397,6 +1691,7 @@ mod tests {
     /// `Integer` -- used to prove that a `$(...)` substitution's own computed type
     /// reaches here as `ArgumentValue::Type`, not just `Unknown`.
     fn checks_arg_type_dynamic_output(
+        _receiver: Option<ArgumentValue>,
         _input: PipeInputType,
         arguments: &[ValidationArgument],
     ) -> CrushResult<OutputType> {
@@ -1431,6 +1726,7 @@ mod tests {
     /// type (computed recursively from its body) reaches here as a real `Command`, not
     /// just `Unknown`.
     fn closure_arg_like_dynamic_output(
+        _receiver: Option<ArgumentValue>,
         _input: PipeInputType,
         arguments: &[ValidationArgument],
     ) -> CrushResult<OutputType> {
@@ -1464,6 +1760,7 @@ mod tests {
     /// command's argument list, i.e. that entering/leaving the bracket didn't corrupt or
     /// lose track of the outer command at all.
     fn two_args_like_dynamic_output(
+        _receiver: Option<ArgumentValue>,
         _input: PipeInputType,
         arguments: &[ValidationArgument],
     ) -> CrushResult<OutputType> {
