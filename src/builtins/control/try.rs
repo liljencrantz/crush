@@ -1,15 +1,112 @@
-use crate::lang::argument::Argument;
-use crate::lang::command::Command;
+use crate::lang::argument::{Argument, ArgumentValue, ValidationArgument};
+use crate::lang::command::OutputType::{Known, Unknown};
+use crate::lang::command::{Command, OutputType, PipeInputType};
 use crate::lang::errors::{CrushError, CrushResult, command_error};
 use crate::lang::pipe::pipe;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::ScopeType;
 use crate::lang::value::Value;
+use crate::lang::value::ValueType;
 use signature::signature;
+
+/// Deduplicates `types`, then collapses to the one type directly if only one
+/// distinct type survives, or wraps the rest in `ValueType::one_of` -- same shape
+/// as `Closure::return_type_of`'s own dedup/collapse step.
+fn union_types(types: Vec<ValueType>) -> ValueType {
+    let mut deduped: Vec<ValueType> = Vec::new();
+    for t in types {
+        if !deduped.contains(&t) {
+            deduped.push(t);
+        }
+    }
+    match deduped.len() {
+        1 => deduped.into_iter().next().unwrap(),
+        _ => ValueType::one_of(deduped),
+    }
+}
+
+/// `try`'s own `dynamic_output`: `body`'s own output on success, or (on failure)
+/// whichever matching `catch` clause's own body ran, or `Value::Empty` if there are
+/// no catch clauses at all (`fn r#try`'s own `clauses.is_empty()` arm) -- so the real
+/// output is the union of `body`'s type, every catch clause's own body's type, and
+/// `Empty` only when there are no catch clauses at all. Mirrors `parse_catches`'s own
+/// structural parsing of the flat `[body, "catch", filter?, block, "catch", ...]`
+/// argument shape, treating the argument right after each literal "catch" as the
+/// block directly when it's unresolved (the common case: a closure *literal* block,
+/// which never resolves via `value_def_to_argument_value` -- see that function's own
+/// doc comment) or already known to be a `Command`, and as a filter (with the block
+/// one position further on) only when it's known to be something else. Bails to
+/// `Unknown` the moment the shape doesn't match what `parse_catches` itself expects,
+/// or any clause's own body doesn't resolve to a known `Command` -- same "never a
+/// false positive" rule as `if_dynamic_output`.
+fn try_dynamic_output(
+    _receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    if arguments.is_empty() {
+        return Ok(Unknown);
+    }
+
+    let body_type = match &arguments[0].value {
+        ArgumentValue::Value(Value::Command(cmd)) => cmd.output_type(&Unknown),
+        _ => None,
+    };
+    let Some(body_type) = body_type else {
+        return Ok(Unknown);
+    };
+
+    let rest = &arguments[1..];
+    if rest.is_empty() {
+        return Ok(Known(union_types(vec![body_type, ValueType::Empty])));
+    }
+
+    let mut types = vec![body_type];
+    let mut i = 0;
+    while i < rest.len() {
+        let is_catch_keyword =
+            matches!(&rest[i].value, ArgumentValue::Value(Value::String(s)) if s.as_str() == "catch");
+        if !is_catch_keyword {
+            return Ok(Unknown);
+        }
+        i += 1;
+        if i >= rest.len() {
+            return Ok(Unknown);
+        }
+
+        let is_known_command = matches!(
+            &rest[i].value,
+            ArgumentValue::Value(Value::Command(_)) | ArgumentValue::Type(ValueType::Command)
+        );
+        let is_unresolved = matches!(&rest[i].value, ArgumentValue::Unknown);
+        let block_idx = if is_known_command || is_unresolved {
+            i
+        } else {
+            // A known, non-Command value right after "catch" is a real filter --
+            // the block is one position further on.
+            i + 1
+        };
+        if block_idx >= rest.len() {
+            return Ok(Unknown);
+        }
+
+        match &rest[block_idx].value {
+            ArgumentValue::Value(Value::Command(cmd)) => match cmd.output_type(&Unknown) {
+                Some(t) => types.push(t),
+                None => return Ok(Unknown),
+            },
+            _ => return Ok(Unknown),
+        }
+        i = block_idx + 1;
+    }
+
+    Ok(Known(union_types(types)))
+}
 
 #[signature(
     control.r#try,
     condition = true,
+    dynamic_output = try_dynamic_output,
     short = "Execute a command, recovering from any error it produces.",
     long = "If `body` fails, execution of `body` stops at the failing statement. Zero or",
     long = "more `catch <filter>? {...}` clauses may follow `body`, each the literal word",
@@ -172,4 +269,129 @@ fn r#try(mut context: CommandContext) -> CrushResult<()> {
     // No clause's filter matched -- propagate the original error, exactly as if this
     // try had no catch clauses that could ever apply to it.
     Err(err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::argument::SwitchStyle;
+    use crate::lang::ast::source::{Source, SourceType};
+    use crate::lang::value::value_type::ValueTypeExt;
+    use std::sync::Arc;
+
+    fn string_method(name: &str) -> Value {
+        Value::Command(ValueType::String.fields().get(name).unwrap().clone())
+    }
+
+    fn unnamed_arg(value: ArgumentValue) -> ValidationArgument {
+        ValidationArgument {
+            argument_type: None,
+            switch_style: SwitchStyle::None,
+            value,
+            source: Source::new(SourceType::Input, Arc::from("")),
+        }
+    }
+
+    fn command_arg(name: &str) -> ValidationArgument {
+        unnamed_arg(ArgumentValue::Value(string_method(name)))
+    }
+
+    fn catch_keyword() -> ValidationArgument {
+        unnamed_arg(ArgumentValue::Value(Value::from("catch")))
+    }
+
+    #[test]
+    fn no_catch_clauses_unions_body_and_empty() {
+        let args = vec![command_arg("len")];
+        match try_dynamic_output(None, PipeInputType::None, &args).unwrap() {
+            OutputType::Known(ValueType::OneOf(types)) => {
+                assert!(types.iter().any(|t| *t == ValueType::Integer));
+                assert!(types.iter().any(|t| *t == ValueType::Empty));
+                assert_eq!(types.len(), 2);
+            }
+            other => panic!("expected a two-way OneOf, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn a_filterless_catch_clause_unions_with_body() {
+        // try { ... } catch { ... } -- the argument right after "catch" is the
+        // block itself, no filter in between.
+        let args = vec![command_arg("len"), catch_keyword(), command_arg("upper")];
+        match try_dynamic_output(None, PipeInputType::None, &args).unwrap() {
+            OutputType::Known(ValueType::OneOf(types)) => {
+                assert!(types.iter().any(|t| *t == ValueType::Integer));
+                assert!(types.iter().any(|t| *t == ValueType::String));
+                assert_eq!(types.len(), 2);
+            }
+            other => panic!("expected a two-way OneOf, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn a_filtered_catch_clause_skips_the_filter_to_find_the_block() {
+        // try { ... } catch <filter> { ... } -- a known, non-Command value right
+        // after "catch" is a real filter, so the block is one position further on.
+        let args = vec![
+            command_arg("len"),
+            catch_keyword(),
+            unnamed_arg(ArgumentValue::Value(Value::from("SomeErrorType"))),
+            command_arg("upper"),
+        ];
+        match try_dynamic_output(None, PipeInputType::None, &args).unwrap() {
+            OutputType::Known(ValueType::OneOf(types)) => {
+                assert!(types.iter().any(|t| *t == ValueType::Integer));
+                assert!(types.iter().any(|t| *t == ValueType::String));
+                assert_eq!(types.len(), 2);
+            }
+            other => panic!("expected a two-way OneOf, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn multiple_catch_clauses_all_contribute() {
+        let args = vec![
+            command_arg("len"),
+            catch_keyword(),
+            command_arg("upper"),
+            catch_keyword(),
+            command_arg("lower"),
+        ];
+        match try_dynamic_output(None, PipeInputType::None, &args).unwrap() {
+            OutputType::Known(ValueType::OneOf(types)) => {
+                assert!(types.iter().any(|t| *t == ValueType::Integer));
+                assert!(types.iter().any(|t| *t == ValueType::String));
+                assert_eq!(types.len(), 2);
+            }
+            other => panic!("expected a two-way OneOf, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn everything_agreeing_collapses_to_one_type() {
+        let args = vec![command_arg("upper"), catch_keyword(), command_arg("lower")];
+        match try_dynamic_output(None, PipeInputType::None, &args).unwrap() {
+            OutputType::Known(ValueType::String) => {}
+            other => panic!("expected Known(String), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn body_unresolved_is_unknown() {
+        let args = vec![unnamed_arg(ArgumentValue::Unknown)];
+        match try_dynamic_output(None, PipeInputType::None, &args).unwrap() {
+            OutputType::Unknown => {}
+            other => panic!("expected Unknown, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn a_malformed_shape_is_unknown_not_a_guess() {
+        // Second argument isn't the literal "catch" at all.
+        let args = vec![command_arg("len"), command_arg("upper")];
+        match try_dynamic_output(None, PipeInputType::None, &args).unwrap() {
+            OutputType::Unknown => {}
+            other => panic!("expected Unknown, got {:?}", other),
+        }
+    }
 }
