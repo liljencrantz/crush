@@ -1,0 +1,8 @@
+# `zip`'s own `dynamic_output` checks each argument is a streamable type ahead of
+# time, mirroring the runtime's own `.stream(...)` call. Fires end-to-end here since
+# the bad argument (a plain integer) is a literal, not a substitution -- the
+# combined-output-schema half of the same check is verified via direct unit tests
+# instead, since zip's two streams are almost always produced via $(...), which the
+# validator doesn't see through (the same pre-existing limitation as union/join).
+echo "before"
+zip 5 $(seq 1 3)
