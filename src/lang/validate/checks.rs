@@ -499,19 +499,21 @@ fn is_extra_streamable(t: &ValueType) -> bool {
 /// ruled out further downstream, so pipe checking continues with `PipeInputType::Unknown`
 /// from that point on -- reduced coverage, never a false positive.
 ///
-/// Also returns the `PipeInputType` that flows *into* each of `job`'s own stages
-/// (aligned with `job.commands()`, one entry per invocation, pushed *before* that
-/// invocation's own output is folded in) -- needed by `super`'s recursive job-list
-/// walker to know, at the moment it reaches a `where` invocation, what its condition
-/// closure's own column bindings should be seeded with (see that carve-out's own doc
-/// comment). `check_pipe` itself only needs the errors, not the per-stage types, so
-/// it's a thin wrapper over this function that discards them.
+/// Also returns, alongside the per-stage vector, the `PipeInputType` that flows *into*
+/// each of `job`'s own stages (aligned with `job.commands()`, one entry per invocation,
+/// pushed *before* that invocation's own output is folded in) -- needed by `super`'s
+/// recursive job-list walker to know, at the moment it reaches a `where` invocation,
+/// what its condition closure's own column bindings should be seeded with (see that
+/// carve-out's own doc comment) -- and, as the second element of the returned tuple,
+/// `job`'s own *final* output (the running `pipe_input` after the last stage), used by
+/// `job_output_type` below to let `static_type_of` see through a `$(...)`/`(...)`
+/// substitution.
 pub(super) fn compute_pipe_inputs(
     job: &Job,
     type_env: &TypeEnv,
     env: &Scope,
     errors: &mut Vec<ValidationError>,
-) -> Vec<PipeInputType> {
+) -> (Vec<PipeInputType>, PipeInputType) {
     let mut result = Vec::with_capacity(job.commands().len());
     let mut pipe_input = PipeInputType::None;
 
@@ -570,13 +572,13 @@ pub(super) fn compute_pipe_inputs(
                 }
             },
             None => {
+                // `static_type_of` subsumes the old, narrower `Value`/`Bound`-only
+                // match: it handles those identically, plus a `$(...)`/`(...)`
+                // substitution used directly as a job's own head with no further
+                // arguments (e.g. `$(echo 3) | sort`'s first stage) -- see
+                // `job_output_type`'s own doc comment.
                 let literal_output = if invocation.arguments().is_empty() {
-                    match invocation.command() {
-                        ValueDefinition::Value(v, _) | ValueDefinition::Bound { value: v, .. } => {
-                            Some(v.value_type())
-                        }
-                        _ => None,
-                    }
+                    super::static_type_of(invocation.command(), type_env, env)
                 } else {
                     None
                 };
@@ -588,5 +590,28 @@ pub(super) fn compute_pipe_inputs(
         };
     }
 
-    result
+    (result, pipe_input)
+}
+
+/// `job`'s own statically-known final output type, if any -- the type a
+/// `$(job)`/`(job)` substitution evaluates to. Reuses `compute_pipe_inputs`'s own
+/// pipeline-walking logic (so a substitution's output is resolved exactly as
+/// precisely as a top-level pipeline's own last stage is), discarding any errors it
+/// collects along the way: those are already reported separately, by the real
+/// recursive walk over this same job (see `recurse_into_argument_value`'s own
+/// `JobDefinition`/`JobListDefinition` arms) -- this is purely a type lookup, run
+/// again, possibly from a different call site, for `static_type_of`'s own purposes.
+pub(super) fn job_output_type(job: &Job, type_env: &TypeEnv, env: &Scope) -> Option<ValueType> {
+    // A backgrounded job (`cmd &`) is its own independent execution context: it
+    // returns its own job id (an `Integer`) immediately, never whatever its last
+    // stage would otherwise produce -- see `Job::eval`'s own `is_background` arm
+    // (`context.output.send(Value::from(job_id))`). Checked first, since the job's
+    // last stage's own type is simply irrelevant here, not merely unknown.
+    if job.is_background() {
+        return Some(ValueType::Integer);
+    }
+    match compute_pipe_inputs(job, type_env, env, &mut Vec::new()).1 {
+        PipeInputType::Known(t) => Some(t),
+        PipeInputType::None | PipeInputType::Unknown => None,
+    }
 }

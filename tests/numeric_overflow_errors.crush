@@ -83,17 +83,24 @@ assert (($(seq 5 | tail 2 | count)) == 2) "ordinary tail usage should still work
 # the i32 chrono's own Duration arithmetic takes, both used to panic -- the division
 # directly (chrono's own Div impl unconditionally `.expect()`s its internal
 # checked_div), the factor via a silent `as i32` wraparound that could multiply by the
-# wrong number entirely instead of erroring.
+# wrong number entirely instead of erroring. `$msg`'s own assignment inside each `try`
+# is routed through `eval` (same as the format-string case above): the validator can
+# now resolve a parenthesized expression's own real static type (`(1h) / 0` as
+# `duration`), so without `eval` it would reject the reassignment from `$msg`'s
+# existing type (`string`) ahead of time -- correctly, since it's a genuine type-
+# locking violation on its own terms, but one this test deliberately relies on never
+# actually being taken (division by zero always errors first), which only `eval`'s
+# own always-unresolvable-at-validation-time result preserves.
 $msg = ""
 try {
-    $msg = ((1h) / 0)
+    eval "\$msg = ((1h) / 0)"
 } catch {|$e|
     $msg = $e.message
 }
 assert ($(like $msg $($glob.new "*zero*")) or $(like $msg $($glob.new "*Division*"))) "duration division by zero should be a catchable error, not a panic"
 $msg = ""
 try {
-    $msg = ((1h) * 100000000000000000)
+    eval "\$msg = ((1h) * 100000000000000000)"
 } catch {|$e|
     $msg = $e.message
 }

@@ -1,5 +1,7 @@
 use crate::CrushResult;
+use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::command::OutputType::Known;
+use crate::lang::command::{OutputType, PipeInputType};
 use crate::lang::help::Help;
 use crate::lang::value::Value;
 use crate::lang::value::ValueType;
@@ -9,10 +11,45 @@ use crate::util::highlight::highlight_colors;
 use signature::signature;
 use std::collections::HashSet;
 
+/// `help`'s own `dynamic_output`: its real output depends on `format` -- `fn help`'s
+/// own body sends a real `String` for `"markdown"`/`"html"`, and only `Value::Empty`
+/// for the default, `"terminal"` (which renders straight to the printer instead).
+/// The previous, hardcoded `Known(Empty)` was always wrong for the two string-
+/// producing formats, just unreachable until `static_type_of` could resolve a
+/// `$(help ...)` substitution's own type at all.
+fn help_dynamic_output(
+    _receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    let mut seen_unnamed = 0usize;
+    for arg in arguments {
+        let is_format = match &arg.argument_type {
+            Some(name) => name == "format",
+            None => {
+                let matched = seen_unnamed == 1;
+                seen_unnamed += 1;
+                matched
+            }
+        };
+        if !is_format {
+            continue;
+        }
+        if let ArgumentValue::Value(Value::String(format)) = &arg.value {
+            return Ok(Known(match format.as_ref() {
+                "markdown" | "html" => ValueType::String,
+                _ => ValueType::Empty,
+            }));
+        }
+    }
+    Ok(Known(ValueType::Empty))
+}
+
 #[signature(
     control.help,
     can_block = false,
     output = Known(ValueType::Empty),
+    dynamic_output = help_dynamic_output,
     short = "Show help on the specified value.",
     long = "The help command will show you help about a thing that you pass in. If you,",
     long = "for example pass in an integer (e.g. `help 3`), then you will see a help",

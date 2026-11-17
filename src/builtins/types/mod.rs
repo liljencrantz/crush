@@ -351,11 +351,37 @@ fn like(mut context: CommandContext) -> CrushResult<()> {
     context.output.send(Value::from(false))
 }
 
+/// `val`'s own `dynamic_output`: `fn val`'s own runtime body sends `cfg.value`
+/// straight through, unchanged, so the real output type is always exactly the
+/// `value` argument's own type -- echoed back here whenever it's statically known,
+/// falling back to the previous, always-correct-but-imprecise `Any` otherwise.
+/// Matters well beyond a literal `val` invocation written by hand: expression
+/// mode's parser desugars *every* bare value used as a standalone job (`(1 + 1)`,
+/// `(1h)`, any parenthesized expression -- see `Node::val`'s own doc comment in
+/// `src/lang/ast/node.rs`) into a synthetic call to this exact command, so without
+/// this, the validator could never see through an expression-mode value at all --
+/// every one of them resolved to `Any`, not just an unresolvable `Unknown`.
+fn val_dynamic_output(
+    _receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    Ok(match arguments.first() {
+        Some(arg) => match &arg.value {
+            ArgumentValue::Value(v) => Known(v.value_type()),
+            ArgumentValue::Type(t) => Known(t.clone()),
+            ArgumentValue::Unknown => Known(ValueType::Any),
+        },
+        None => Known(ValueType::Any),
+    })
+}
+
 #[signature(
     types.val,
     can_block = false,
     short = "Return value.",
     output = Known(ValueType::Any),
+    dynamic_output = val_dynamic_output,
     long = "This command is useful if you want to pass a command as input in a pipeline instead of executing it. It is different from the echo command in that val sends the value through the pipeline, whereas echo prints it to screen.",
     example = "val $val",
 )]

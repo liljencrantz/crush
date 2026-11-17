@@ -161,10 +161,15 @@ fn bareword_type(name: &str, type_env: &TypeEnv, env: &Scope) -> Option<ValueTyp
 /// (`$m := $s.len` binds the `len` method, not an integer), and every member a type's
 /// own method table (`ValueTypeExt::fields`) knows about is a method -- so a `GetAttr`
 /// that resolves there is a `command`, never its method's own output type (see
-/// `member_parent_type` for where that output type *does* matter). Returns `None` for
-/// anything else (a substitution, an inline closure, an unresolvable `GetAttr`), which
-/// is never a false positive downstream: every caller of this function treats `None` as
-/// "nothing further can be checked here", not as a problem in its own right.
+/// `member_parent_type` for where that output type *does* matter). A `JobDefinition`/
+/// `JobListDefinition` (a `$(...)`/`(...)` substitution) resolves via
+/// `checks::job_output_type`, over its single job or its last one respectively (a
+/// `JobListDefinition`'s earlier jobs run with their output discarded -- see
+/// `ValueDefinition::eval`'s own `JobListDefinition` arm). Returns `None` for
+/// anything else still (an inline closure, an unresolvable `GetAttr`, or a
+/// substitution whose own last stage isn't itself statically known), which is never a
+/// false positive downstream: every caller of this function treats `None` as "nothing
+/// further can be checked here", not as a problem in its own right.
 ///
 /// Stateless and not cached: a `ValueDefinition` already carries enough structure to
 /// re-derive its type on demand wherever it's consulted (here, and by
@@ -177,6 +182,10 @@ fn static_type_of(value_def: &ValueDefinition, type_env: &TypeEnv, env: &Scope) 
             let parent_ty = member_parent_type(parent, type_env, env)?;
             parent_ty.fields().get(entry.text().as_ref() as &str)?;
             Some(ValueType::Command)
+        }
+        ValueDefinition::JobDefinition(job) => checks::job_output_type(job, type_env, env),
+        ValueDefinition::JobListDefinition(jobs, _) => {
+            checks::job_output_type(jobs.last()?, type_env, env)
         }
         _ => None,
     }
@@ -595,7 +604,32 @@ fn resolve_command(
                 return;
             }
             if let Some(parent_ty) = member_parent_type(parent, type_env, env) {
-                if parent_ty.fields().get(method_name.as_ref() as &str).is_none() {
+                // `ValueType::Struct`'s own `fields()` table is never exhaustive --
+                // unlike every other type, whose methods are all declared up front via
+                // `#[signature]`, a real struct instance (especially one created by
+                // `class`) can carry arbitrary fields and methods attached dynamically
+                // (user-defined members, and the special `__setattr__`/`__setitem__`
+                // mechanism itself -- see `struct.rs`'s own doc comment on `$struct.of`)
+                // that this static table never lists at all (it only ever has `of`/
+                // `join`). So a "missing field" conclusion drawn from it would almost
+                // always be wrong, not almost always right like it is for every other
+                // type -- this was dormant before `static_type_of` could resolve a
+                // `$(class)`-style substitution's own type at all (`job_output_type`),
+                // and became a real, reachable false positive the moment it could
+                // (confirmed: `$P := $(class)` then `$P.show = {...}`).
+                //
+                // `ValueType::Any` needs the same exclusion for a different reason:
+                // its own `fields()` is the deliberately-empty catch-all (any real
+                // value could be of any concrete type, so there's nothing to look
+                // up), and a genuinely-untyped value (e.g. an element of a `List
+                // (Any)`) legitimately resolves to it -- `closure_param_seeds`'s own
+                // doc comment already establishes this same rule for an unannotated
+                // closure parameter; this just applies it uniformly, since
+                // `job_output_type` now makes `Any` reachable here too (confirmed:
+                // `$messages := $($list.of(...)); ($($messages[0]).len)`).
+                if !matches!(parent_ty, ValueType::Struct | ValueType::Any)
+                    && parent_ty.fields().get(method_name.as_ref() as &str).is_none()
+                {
                     errors.push(ValidationError::new(
                         format!(
                             "Missing field `{}` in value of type `{}`",
@@ -1598,7 +1632,7 @@ fn walk_jobs(
         // so computing it before or after this job's own single command makes no
         // difference there. In a suppressed body any command name may be one of the
         // body's invisible bindings, so its errors are discarded there.
-        let pipe_inputs = if mode.suppress_resolution {
+        let (pipe_inputs, _) = if mode.suppress_resolution {
             checks::compute_pipe_inputs(job, type_env, env, &mut Vec::new())
         } else {
             checks::compute_pipe_inputs(job, type_env, env, errors)
@@ -2579,6 +2613,51 @@ mod tests {
     fn is_module_root_false_does_not_apply_the_restriction() {
         let env = root_with_builtins();
         let jobs = parse("echo \"side effect\"", &env);
+        assert!(validate(jobs, &env, false).is_ok());
+    }
+
+    // --- static_type_of seeing through a $(...)/(...) substitution ---------------------
+
+    #[test]
+    fn a_pipe_type_mismatch_through_a_substitution_is_rejected() {
+        let env = root_with_builtins();
+        // The substitution's own last stage is a bare literal `3` -- unstreamable --
+        // same shape as the already-established `3 | sort` case, just reached through
+        // `$(...)` instead of written directly.
+        let jobs = parse("$(echo \"x\"; 3) | sort", &env);
+        assert!(validate(jobs, &env, false).is_err());
+    }
+
+    #[test]
+    fn a_method_call_on_a_parenthesized_expression_sees_its_real_type() {
+        let env = root_with_builtins();
+        // `(1h)` is expression mode's own synthetic `$global.types.val`-wrapped job
+        // (see `Node::val`'s doc comment) -- resolving it via `job_output_type` is
+        // what lets this bogus method name be rejected ahead of time at all.
+        let jobs = parse("(1h).bogus_method_nobody_has(5)", &env);
+        assert!(validate(jobs, &env, false).is_err());
+    }
+
+    #[test]
+    fn a_struct_receiver_is_never_flagged_for_a_missing_field() {
+        let env = root_with_builtins();
+        // `class`'s own struct instances carry dynamically-attached members
+        // (`__setattr__` among them) that `ValueType::Struct`'s static `fields()`
+        // table never lists -- a real false positive once `$(class)`'s own type
+        // became resolvable at all (confirmed regression, fixed by excluding
+        // `Struct` from the "missing field" check).
+        let jobs = parse("$p := $(class)\n$p.anything = 1\n", &env);
+        assert!(validate(jobs, &env, false).is_ok());
+    }
+
+    #[test]
+    fn a_background_job_types_as_its_own_integer_job_id_not_its_last_stage() {
+        let env = root_with_builtins();
+        // `cmd &`'s own real runtime value is always its own job id (an `Integer`),
+        // regardless of what its last stage would otherwise produce -- so adding an
+        // `Integer` to it must be accepted, not rejected against whatever the bare
+        // `echo "x"` literal job would otherwise resolve to.
+        let jobs = parse("$id := $(echo \"x\" &)\necho ($id + 1)\n", &env);
         assert!(validate(jobs, &env, false).is_ok());
     }
 }
