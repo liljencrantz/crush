@@ -1,0 +1,8 @@
+# `stream.union` has a `dynamic_output` that checks its own argument count at
+# validation time -- always statically known, regardless of whether each stream
+# argument's own type is resolvable -- so a literal, top-level call with fewer than
+# two streams is now rejected before anything runs at all (see
+# tests/stream_union.crush for the runtime-only counterpart, which routes through
+# `eval` to keep its call non-literal).
+echo "before"
+union $(seq 0 2)

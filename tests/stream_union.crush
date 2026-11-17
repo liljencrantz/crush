@@ -21,7 +21,12 @@ try {
 } catch { |$e| $union_errored = $true }
 assert $union_errored "union of streams with different column types should error"
 
-# fewer than two streams should error
+# fewer than two streams should error. union's own dynamic_output now also checks
+# argument count at validation time (always statically known, regardless of whether
+# each stream's own type is resolvable) -- routed through eval here to keep testing
+# the runtime path specifically, since a literal top-level `union $(seq 0 2)` would
+# now be rejected before anything runs at all (see
+# tests/validate_union_arity_checked.crush for that case).
 $union_arity_errored := $false
-try { union $(seq 0 2) } catch { |$e| $union_arity_errored = $true }
+try { eval "union $(seq 0 2)" } catch { |$e| $union_arity_errored = $true }
 assert $union_arity_errored "union needs at least two streams"
