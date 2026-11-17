@@ -1017,6 +1017,52 @@ impl Scope {
         }
     }
 
+    /// Like `get`, but also reports whether the scope frame that actually answered the
+    /// lookup is read-only. Used by the static validator (see Task 7) to decide
+    /// whether a name can be baked in permanently at validation time: only safe when
+    /// `name` resolved in a read-only frame -- a builtin namespace, a locked module --
+    /// never when it resolved in an ordinary writable frame (an interactive session's
+    /// own variables, a closure's locals, ...), since those can be legitimately
+    /// reassigned later.
+    ///
+    /// Must walk the exact same resolution order as `get` (own mapping, then `uses`,
+    /// then `parent_scope`, recursively) -- the two have to agree on *which* value
+    /// resolves, differing only in also tagging it with the origin frame's
+    /// read-only-ness.
+    #[allow(dead_code)] // not yet wired up outside tests; consumed by Task 7's early-binding rewrite
+    pub(crate) fn get_with_read_only_origin(
+        &self,
+        name: &str,
+    ) -> CrushResult<Option<(Value, bool)>> {
+        let data = self.lock_for_lookup(name)?;
+        match lookup(name, &data) {
+            Some(v) => Ok(Some((v, data.is_readonly))),
+            None => {
+                let uses = data.uses.clone();
+                drop(data);
+                for used in &uses {
+                    if let Some(res) = used.get_with_read_only_origin(name)? {
+                        return Ok(Some(res));
+                    }
+                }
+
+                // Same rationale as `get`: re-locking here only ever needs
+                // `parent_scope`, which is fixed at construction, so this never forces
+                // a full load on a `Loader::Table` scope that only had `name` checked
+                // so far.
+                let data = self.lock_for_lookup(name)?;
+
+                match data.parent_scope.clone() {
+                    Some(p) => {
+                        drop(data);
+                        p.get_with_read_only_origin(name)
+                    }
+                    None => Ok(None),
+                }
+            }
+        }
+    }
+
     pub fn r#use(&self, other: &Scope) {
         let mut inner = self.lock().unwrap();
         if inner
@@ -1318,5 +1364,57 @@ mod tests {
     fn reload_fails_for_regular_scope() {
         let root = Scope::create_root();
         assert!(root.reload().is_err());
+    }
+
+    #[test]
+    fn get_with_read_only_origin_reports_origin_frames_readonly_ness() -> CrushResult<()> {
+        let root = Scope::create_root();
+
+        // A namespace scope: read-only once its loader has run (see `lock_for`).
+        let ns = root.create_namespace(
+            "test_ro_origin_namespace",
+            "short description",
+            None,
+            Box::new(|env| env.declare("ro_val", Value::from(1))),
+        )?;
+        // Force the loader to run so the namespace actually becomes read-only.
+        ns.get_local("ro_val")?;
+        assert!(ns.is_read_only());
+
+        // An ordinary writable child scope with its own `:=`-declared value.
+        let writable = root.create_child(&root, ScopeType::Loop);
+        writable.declare("rw_val", Value::from(2))?;
+        assert!(!writable.is_read_only());
+
+        // A scope reachable only through `uses`, also read-only.
+        let used = root.create_namespace(
+            "test_ro_origin_used_namespace",
+            "short description",
+            None,
+            Box::new(|env| env.declare("use_val", Value::from(3))),
+        )?;
+        used.get_local("use_val")?;
+        assert!(used.is_read_only());
+        writable.r#use(&used);
+
+        // A name in the read-only namespace -> Some((value, true)).
+        let expected = ns.get("ro_val")?.map(|v| (v, true));
+        assert!(ns.get_with_read_only_origin("ro_val")? == expected);
+
+        // A name only in the writable scope -> Some((value, false)).
+        let expected = writable.get("rw_val")?.map(|v| (v, false));
+        assert!(writable.get_with_read_only_origin("rw_val")? == expected);
+
+        // A name only reachable via `uses` -> the right value, tagged with the
+        // read-only-ness of the scope that actually held it (the used namespace, so
+        // `true`), not of `writable` itself (which is not read-only).
+        let expected = writable.get("use_val")?.map(|v| (v, true));
+        assert!(writable.get_with_read_only_origin("use_val")? == expected);
+
+        // An unknown name -> None.
+        assert!(writable.get_with_read_only_origin("does_not_exist")?.is_none());
+        assert!(writable.get("does_not_exist")?.is_none());
+
+        Ok(())
     }
 }
