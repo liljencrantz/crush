@@ -2412,14 +2412,14 @@ mod tests {
 
     #[test]
     fn does_not_bake_after_a_spread_declaration_in_same_job_list() {
-        assert_not_baked("$d := $($dict.of)\n$var.let @@ $d\nfiles", "files");
-        assert_not_baked("$d := $($dict.of)\n$var.set @@ $d\nfiles", "files");
+        assert_not_baked("$d := $($dict.of a=1)\n$var.let @@ $d\nfiles", "files");
+        assert_not_baked("$d := $($dict.of a=1)\n$var.set @@ $d\nfiles", "files");
         assert_not_baked(
-            "$l := $($list.of)\n$var.let_destructure @ $l value=$($list.of)\nfiles",
+            "$l := $($list.of 1)\n$var.let_destructure @ $l value=$($list.of 1)\nfiles",
             "files",
         );
         // ...but only from that point on.
-        assert_baked("files\n$d := $($dict.of)\n$var.let @@ $d", "files");
+        assert_baked("files\n$d := $($dict.of a=1)\n$var.let @@ $d", "files");
     }
 
     #[test]

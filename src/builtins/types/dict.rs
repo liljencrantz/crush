@@ -190,10 +190,87 @@ fn new(mut context: CommandContext) -> CrushResult<()> {
     }
 }
 
+/// `of`'s own `dynamic_output`: mirrors `fn of`'s own runtime parsing and type-
+/// inference exactly -- named arguments (`a=1 b=2`) give a `Dict(String, V)`, with
+/// `V` the single value type everyone agrees on or `Any` otherwise; unnamed
+/// arguments (`1 a 2 b`) must come in an even count, alternating key/value, with the
+/// key type required to agree (a real, statically-detectable error otherwise,
+/// matching `fn of`'s own "Multiple key types specified in `dict`") and the value
+/// type following the same agree-or-`Any` rule. Mixing both, or giving neither, is
+/// also a real error here, matching `fn of`'s own checks. Falls back to `Unknown`
+/// the moment any one argument's own type isn't statically known -- `of`'s own
+/// arguments are overwhelmingly literals in practice, unlike most other dict/list
+/// constructors this session, so this is expected to fire often, not just in tests.
+fn dict_of_dynamic_output(
+    _receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    let has_named = arguments.iter().any(|a| a.argument_type.is_some());
+    let has_unnamed = arguments.iter().any(|a| a.argument_type.is_none());
+
+    if has_named && has_unnamed {
+        return command_error("Cannot specify both elements and values.");
+    }
+    if arguments.is_empty() {
+        return command_error("No values specified.");
+    }
+
+    if has_named {
+        let mut value_types: Vec<ValueType> = Vec::new();
+        for arg in arguments {
+            match argument_value_type(&arg.value) {
+                Some(t) => {
+                    if !value_types.contains(&t) {
+                        value_types.push(t);
+                    }
+                }
+                None => return Ok(Unknown),
+            }
+        }
+        let value_type = if value_types.len() == 1 {
+            value_types.into_iter().next().unwrap()
+        } else {
+            ValueType::Any
+        };
+        return Ok(Known(ValueType::Dict(
+            Box::new(ValueType::String),
+            Box::new(value_type),
+        )));
+    }
+
+    if arguments.len() % 2 == 1 {
+        return command_error("Expected an even number of arguments");
+    }
+    let mut key_types: Vec<ValueType> = Vec::new();
+    let mut value_types: Vec<ValueType> = Vec::new();
+    for (idx, arg) in arguments.iter().enumerate() {
+        let t = match argument_value_type(&arg.value) {
+            Some(t) => t,
+            None => return Ok(Unknown),
+        };
+        let bucket = if idx % 2 == 0 { &mut key_types } else { &mut value_types };
+        if !bucket.contains(&t) {
+            bucket.push(t);
+        }
+    }
+    if key_types.len() != 1 {
+        return command_error("Multiple key types specified in `dict`.");
+    }
+    let key_type = key_types.into_iter().next().unwrap();
+    let value_type = if value_types.len() == 1 {
+        value_types.into_iter().next().unwrap()
+    } else {
+        ValueType::Any
+    };
+    Ok(Known(ValueType::Dict(Box::new(key_type), Box::new(value_type))))
+}
+
 #[signature(
     types.dict.of,
     can_block = false,
     output = Unknown,
+    dynamic_output = dict_of_dynamic_output,
     short = "Create a new dict with the specified elements.",
     long = "If the keys are strings, you can provide the elements as named arguments. Otherwise, you must provide them as a list of alternating keys and values.",
     long = "",
@@ -454,10 +531,27 @@ fn len(mut context: CommandContext) -> CrushResult<()> {
         .send(Value::Integer(context.this.dict()?.len() as i128))
 }
 
+/// Shared by `clear`/`clone`'s own `dynamic_output`: both simply send the receiver
+/// itself (`clear`) or a copy of it (`clone`), so the output is always exactly the
+/// receiver's own `Dict(K, V)` when it's statically known.
+fn echo_receiver_dict_type(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    _arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    Ok(match receiver_dict_types(&receiver) {
+        Some((key_type, value_type)) => {
+            Known(ValueType::Dict(Box::new(key_type), Box::new(value_type)))
+        }
+        None => Unknown,
+    })
+}
+
 #[signature(
     types.dict.clear,
     can_block = false,
     output = Unknown,
+    dynamic_output = echo_receiver_dict_type,
     short = "Remove all mappings from this dict.",
 )]
 struct Clear {}
@@ -473,6 +567,7 @@ fn clear(mut context: CommandContext) -> CrushResult<()> {
     types.dict.clone,
     can_block = false,
     output = Unknown,
+    dynamic_output = echo_receiver_dict_type,
     short = "Create a new dict with the same set of mappings as this one.",
 )]
 struct CloneCmd {}
@@ -576,10 +671,61 @@ fn collect(mut context: CommandContext) -> CrushResult<()> {
     }
 }
 
+/// `join`'s own `dynamic_output`: mirrors `fn join`'s own runtime schema-agreement
+/// check exactly (same shape as `union`'s own dynamic_output) -- the receiver (if
+/// any) plus every `dicts` argument must all statically resolve to a real `Dict`
+/// type (falling back to `Unknown` the moment any one doesn't, or when there's
+/// nothing to join at all), then every key type found must agree (a real,
+/// statically-detectable error otherwise, matching `fn join`'s own "Multiple key
+/// types specified in dict"), while the value type falls back to `Any` when they
+/// don't all agree -- `fn join` already tolerates mismatched value types at runtime.
+fn dict_join_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    let mut types: Vec<(ValueType, ValueType)> = Vec::new();
+    if let Some(t) = receiver_dict_types(&receiver) {
+        types.push(t);
+    }
+    for arg in arguments {
+        match receiver_dict_types(&Some(arg.value.clone())) {
+            Some(t) => types.push(t),
+            None => return Ok(Unknown),
+        }
+    }
+    if types.is_empty() {
+        return Ok(Unknown);
+    }
+
+    let mut key_types: Vec<ValueType> = Vec::new();
+    let mut value_types: Vec<ValueType> = Vec::new();
+    for (k, v) in types {
+        if !key_types.contains(&k) {
+            key_types.push(k);
+        }
+        if !value_types.contains(&v) {
+            value_types.push(v);
+        }
+    }
+
+    if key_types.len() != 1 {
+        return command_error("Multiple key types specified in dict");
+    }
+    let key_type = key_types.into_iter().next().unwrap();
+    let value_type = if value_types.len() == 1 {
+        value_types.into_iter().next().unwrap()
+    } else {
+        ValueType::Any
+    };
+    Ok(Known(ValueType::Dict(Box::new(key_type), Box::new(value_type))))
+}
+
 #[signature(
     types.dict.join,
     can_block = false,
     output = Unknown,
+    dynamic_output = dict_join_dynamic_output,
     short = "Create a new dict by merging this dict with the given dicts, keeping the first value seen for any duplicate key.",
 )]
 struct Join {
@@ -796,6 +942,152 @@ mod tests {
     fn remove_is_unknown_when_the_receiver_is_unresolved() {
         let args = vec![typed_arg(ValueType::String)];
         match remove_dynamic_output(None, PipeInputType::None, &args).unwrap() {
+            OutputType::Unknown => {}
+            other => panic!("expected Unknown, got {:?}", other),
+        }
+    }
+
+    fn dict_type(k: ValueType, v: ValueType) -> ValueType {
+        ValueType::Dict(Box::new(k), Box::new(v))
+    }
+
+    #[test]
+    fn join_resolves_schema_agreement() {
+        let receiver = dict_receiver(ValueType::String, ValueType::Integer);
+        let args = vec![typed_arg(dict_type(ValueType::String, ValueType::Integer))];
+        match dict_join_dynamic_output(receiver, PipeInputType::None, &args).unwrap() {
+            OutputType::Known(ValueType::Dict(k, v)) => {
+                assert_eq!(*k, ValueType::String);
+                assert_eq!(*v, ValueType::Integer);
+            }
+            other => panic!("expected Known(Dict), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn join_rejects_mismatched_key_types() {
+        let receiver = dict_receiver(ValueType::String, ValueType::Integer);
+        let args = vec![typed_arg(dict_type(ValueType::Integer, ValueType::Integer))];
+        assert!(dict_join_dynamic_output(receiver, PipeInputType::None, &args).is_err());
+    }
+
+    #[test]
+    fn join_falls_back_to_any_value_type_on_mismatch() {
+        let receiver = dict_receiver(ValueType::String, ValueType::Integer);
+        let args = vec![typed_arg(dict_type(ValueType::String, ValueType::String))];
+        match dict_join_dynamic_output(receiver, PipeInputType::None, &args).unwrap() {
+            OutputType::Known(ValueType::Dict(k, v)) => {
+                assert_eq!(*k, ValueType::String);
+                assert_eq!(*v, ValueType::Any);
+            }
+            other => panic!("expected Known(Dict), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn join_is_unknown_when_an_argument_is_unresolved() {
+        let receiver = dict_receiver(ValueType::String, ValueType::Integer);
+        let args = vec![ValidationArgument {
+            argument_type: None,
+            switch_style: SwitchStyle::None,
+            value: ArgumentValue::Unknown,
+            source: Source::new(SourceType::Input, Arc::from("")),
+        }];
+        match dict_join_dynamic_output(receiver, PipeInputType::None, &args).unwrap() {
+            OutputType::Unknown => {}
+            other => panic!("expected Unknown, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn of_named_args_give_string_keyed_dict() {
+        let args = vec![
+            named_arg("a", ArgumentValue::Type(ValueType::Integer)),
+            named_arg("b", ArgumentValue::Type(ValueType::Integer)),
+        ];
+        match dict_of_dynamic_output(None, PipeInputType::None, &args).unwrap() {
+            OutputType::Known(ValueType::Dict(k, v)) => {
+                assert_eq!(*k, ValueType::String);
+                assert_eq!(*v, ValueType::Integer);
+            }
+            other => panic!("expected Known(Dict), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn of_named_args_fall_back_to_any_value_type_on_mismatch() {
+        let args = vec![
+            named_arg("a", ArgumentValue::Type(ValueType::Integer)),
+            named_arg("b", ArgumentValue::Type(ValueType::String)),
+        ];
+        match dict_of_dynamic_output(None, PipeInputType::None, &args).unwrap() {
+            OutputType::Known(ValueType::Dict(k, v)) => {
+                assert_eq!(*k, ValueType::String);
+                assert_eq!(*v, ValueType::Any);
+            }
+            other => panic!("expected Known(Dict), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn of_unnamed_args_alternate_key_value() {
+        let args = vec![
+            typed_arg(ValueType::Integer),
+            typed_arg(ValueType::String),
+            typed_arg(ValueType::Integer),
+            typed_arg(ValueType::String),
+        ];
+        match dict_of_dynamic_output(None, PipeInputType::None, &args).unwrap() {
+            OutputType::Known(ValueType::Dict(k, v)) => {
+                assert_eq!(*k, ValueType::Integer);
+                assert_eq!(*v, ValueType::String);
+            }
+            other => panic!("expected Known(Dict), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn of_rejects_mismatched_key_types_in_unnamed_form() {
+        let args = vec![
+            typed_arg(ValueType::Integer),
+            typed_arg(ValueType::String),
+            typed_arg(ValueType::String),
+            typed_arg(ValueType::String),
+        ];
+        assert!(dict_of_dynamic_output(None, PipeInputType::None, &args).is_err());
+    }
+
+    #[test]
+    fn of_rejects_odd_unnamed_argument_count() {
+        let args = vec![
+            typed_arg(ValueType::Integer),
+            typed_arg(ValueType::String),
+            typed_arg(ValueType::Integer),
+        ];
+        assert!(dict_of_dynamic_output(None, PipeInputType::None, &args).is_err());
+    }
+
+    #[test]
+    fn of_rejects_mixed_named_and_unnamed() {
+        let args = vec![
+            typed_arg(ValueType::Integer),
+            named_arg("a", ArgumentValue::Type(ValueType::Integer)),
+        ];
+        assert!(dict_of_dynamic_output(None, PipeInputType::None, &args).is_err());
+    }
+
+    #[test]
+    fn of_rejects_no_arguments() {
+        let args: Vec<ValidationArgument> = vec![];
+        assert!(dict_of_dynamic_output(None, PipeInputType::None, &args).is_err());
+    }
+
+    #[test]
+    fn of_is_unknown_when_an_argument_is_unresolved() {
+        let args = vec![
+            named_arg("a", ArgumentValue::Unknown),
+        ];
+        match dict_of_dynamic_output(None, PipeInputType::None, &args).unwrap() {
             OutputType::Unknown => {}
             other => panic!("expected Unknown, got {:?}", other),
         }

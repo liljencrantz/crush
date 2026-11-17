@@ -413,10 +413,24 @@ fn peek(mut context: CommandContext) -> CrushResult<()> {
     Ok(())
 }
 
+/// `clear`'s own `dynamic_output`: it simply sends the receiver itself, so the
+/// output is always exactly the receiver's own `List(T)` when it's statically known.
+fn clear_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    _arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    Ok(match receiver_list_element_type(&receiver) {
+        Some(t) => Known(ValueType::List(Box::new(t))),
+        None => Unknown,
+    })
+}
+
 #[signature(
     types.list.clear,
     can_block = false,
     output = Unknown,
+    dynamic_output = clear_dynamic_output,
     short = "Remove all values from this list.",
 )]
 struct Clear {}
