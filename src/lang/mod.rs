@@ -27,5 +27,6 @@ pub mod signature;
 mod signature_binding_tests;
 pub mod state;
 pub mod threads;
+pub mod validate;
 pub mod value;
 pub mod vec_reader;

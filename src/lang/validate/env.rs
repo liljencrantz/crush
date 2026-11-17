@@ -1,0 +1,193 @@
+/*!
+`TypeEnv` is the shared lexical/type tracker used by the static validation pass (see
+`crate::lang::validate`). It is deliberately a separate, lightweight stack of frames rather
+than the real `Scope` (`crate::lang::state::scope::Scope`): the validation pass walks the AST
+*before* anything is executed, so it needs to answer "what does this name mean, statically,
+right here" using only what a single linear/lexical scan has seen so far -- not the fully
+dynamic, mutex-protected runtime namespace `Scope` provides.
+
+The same tracker answers three different questions for later tasks in the static validation
+pass, which is why it exists as one shared type instead of three:
+- type-locking: is a variable's type changing on reassignment?
+- command-name resolution: is this bareword a locally-declared name?
+- namespace-shadow detection: does a local declaration shadow a builtin?
+
+All three are really "what does this name mean, here, statically?" asked for different
+purposes.
+*/
+
+use crate::lang::any_str::AnyStr;
+use crate::lang::value::ValueType;
+use std::collections::HashMap;
+
+/// A stack of lexical frames, each mapping a locally-declared name to its statically known
+/// type (or `None` if the name is locally bound but no static type can be said, e.g. a
+/// `for` loop variable).
+///
+/// `lookup` walks the stack top-down (innermost frame first), mirroring ordinary lexical
+/// scoping: an inner declaration shadows an outer one with the same name.
+pub struct TypeEnv {
+    frames: Vec<HashMap<AnyStr, Option<ValueType>>>,
+}
+
+impl TypeEnv {
+    /// Creates a new, empty tracker with a single (root) frame.
+    pub fn new() -> TypeEnv {
+        TypeEnv {
+            frames: vec![HashMap::new()],
+        }
+    }
+
+    /// Records `name` in the current (innermost) frame. `ty: None` means "known to be
+    /// locally bound, but no static type can be said" -- used e.g. for a `for` loop's
+    /// loop variable, whose type depends on the (not statically known) stream it iterates.
+    pub fn declare(&mut self, name: impl Into<AnyStr>, ty: Option<ValueType>) {
+        self.frames
+            .last_mut()
+            .expect("TypeEnv always has at least one frame")
+            .insert(name.into(), ty);
+    }
+
+    /// Searches frames top-down (innermost first) for `name`.
+    ///
+    /// - `None`: not locally bound at all -- falls through to real-`Scope`/namespace
+    ///   resolution elsewhere.
+    /// - `Some(None)`: locally bound, but with no statically known type.
+    /// - `Some(Some(t))`: locally bound with known type `t`.
+    pub fn lookup(&self, name: &str) -> Option<Option<&ValueType>> {
+        for frame in self.frames.iter().rev() {
+            if let Some(ty) = frame.get(name) {
+                return Some(ty.as_ref());
+            }
+        }
+        None
+    }
+
+    /// Pushes a fresh, empty frame. Used for an inline `if`/`while`/`for`/`match`/`try`
+    /// body, or a closure passed directly as an argument -- anything whose own declarations
+    /// must not be visible once the frame is popped, and which starts with no bindings of
+    /// its own beyond what the enclosing frames already had.
+    pub fn enter_strict_child(&mut self) {
+        self.frames.push(HashMap::new());
+    }
+
+    /// Like `enter_strict_child`, but additionally seeds the new frame with `extra`
+    /// bindings up front. Used to inject a dynamic binding a construct introduces for its
+    /// own body -- e.g. `for`'s loop variable or `where`'s column bindings -- without that
+    /// binding leaking into the enclosing frame once the body is done.
+    pub fn enter_strict_child_with(
+        &mut self,
+        extra: impl IntoIterator<Item = (AnyStr, Option<ValueType>)>,
+    ) {
+        self.frames.push(extra.into_iter().collect());
+    }
+
+    /// Pushes a fresh frame pre-populated with every name in `declared`. Used only for a
+    /// closure that is itself the value of a `:=`/`=` declaration, so that the closure body
+    /// can see sibling declarations regardless of their text order -- the caller is
+    /// expected to have already collected the full set of names the closure's scope should
+    /// know about before calling this.
+    pub fn enter_collected_child(
+        &mut self,
+        declared: impl IntoIterator<Item = (AnyStr, Option<ValueType>)>,
+    ) {
+        self.frames.push(declared.into_iter().collect());
+    }
+
+    /// Pops the current (innermost) frame.
+    pub fn exit_child(&mut self) {
+        self.frames.pop();
+    }
+}
+
+impl Default for TypeEnv {
+    fn default() -> TypeEnv {
+        TypeEnv::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_finds_a_declared_name_in_the_current_frame() {
+        let mut env = TypeEnv::new();
+        env.declare("x", Some(ValueType::String));
+        assert_eq!(env.lookup("x"), Some(Some(&ValueType::String)));
+    }
+
+    #[test]
+    fn lookup_finds_a_name_declared_in_an_enclosing_frame() {
+        let mut env = TypeEnv::new();
+        env.declare("x", Some(ValueType::String));
+        env.enter_strict_child();
+        assert_eq!(env.lookup("x"), Some(Some(&ValueType::String)));
+    }
+
+    #[test]
+    fn lookup_does_not_see_a_name_declared_in_a_sibling_frame_after_it_exits() {
+        let mut env = TypeEnv::new();
+        env.enter_strict_child();
+        env.declare("x", Some(ValueType::String));
+        env.exit_child();
+        assert_eq!(env.lookup("x"), None);
+    }
+
+    #[test]
+    fn strict_child_does_not_see_a_name_declared_later_at_the_same_level() {
+        let mut env = TypeEnv::new();
+        env.declare("a", Some(ValueType::String));
+        env.enter_strict_child();
+        // "b" has not been declared anywhere yet -- the strict child does not somehow know
+        // about it in advance.
+        assert_eq!(env.lookup("b"), None);
+        env.exit_child();
+        // Only *after* that check does "b" get declared, back in the parent frame. A buggy
+        // implementation that pre-scanned or otherwise gave a strict child advance knowledge
+        // of later sibling declarations would have falsely found "b" above.
+        env.declare("b", Some(ValueType::String));
+        assert_eq!(env.lookup("b"), Some(Some(&ValueType::String)));
+    }
+
+    #[test]
+    fn collected_child_sees_a_name_declared_later_at_the_enclosing_level() {
+        let mut env = TypeEnv::new();
+        // Built as if a later sibling declaration had already been scanned ahead of time --
+        // the actual scanning-ahead is a later task's job; this only proves the frame, once
+        // given the full set, honors it.
+        let declared: Vec<(AnyStr, Option<ValueType>)> = vec![
+            (AnyStr::from("a"), Some(ValueType::String)),
+            (AnyStr::from("b"), Some(ValueType::Integer)),
+        ];
+        env.enter_collected_child(declared);
+        assert_eq!(env.lookup("b"), Some(Some(&ValueType::Integer)));
+    }
+
+    #[test]
+    fn unknown_type_declaration_is_locally_bound_but_has_no_static_type() {
+        let mut env = TypeEnv::new();
+        env.declare("x", None);
+        assert_eq!(env.lookup("x"), Some(None));
+    }
+
+    #[test]
+    fn enter_strict_child_with_seeds_the_new_frame_with_given_bindings() {
+        let mut env = TypeEnv::new();
+        env.enter_strict_child_with(vec![(AnyStr::from("line"), Some(ValueType::String))]);
+        assert_eq!(env.lookup("line"), Some(Some(&ValueType::String)));
+    }
+
+    #[test]
+    fn exit_child_pops_only_the_innermost_frame() {
+        let mut env = TypeEnv::new();
+        env.declare("outer", Some(ValueType::String));
+        env.enter_strict_child();
+        env.declare("inner", Some(ValueType::Integer));
+        assert_eq!(env.lookup("outer"), Some(Some(&ValueType::String)));
+        assert_eq!(env.lookup("inner"), Some(Some(&ValueType::Integer)));
+        env.exit_child();
+        assert_eq!(env.lookup("outer"), Some(Some(&ValueType::String)));
+        assert_eq!(env.lookup("inner"), None);
+    }
+}
