@@ -8,7 +8,8 @@ that decision then needs:
 
 - `bake_reference`: given a reference (`ValueDefinition::Identifier`, or the root
   `Identifier` of a `GetAttr` chain) that `walk_jobs` has already cleared for baking,
-  replaces it with the `ValueDefinition::Value` it resolves to *now* -- but only when the
+  replaces it with a `ValueDefinition::Bound` holding the value it resolves to *now*
+  (and the original reference, for display/serialization) -- but only when the
   scope frame that actually answered the lookup is read-only
   (`Scope::get_with_read_only_origin`), never an ordinary writable frame.
 - The `rebuild_*`/`with_closure_jobs` helpers that reconstruct an enclosing

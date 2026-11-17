@@ -274,17 +274,16 @@ impl ArgumentEvaluator for Vec<ArgumentDefinition> {
 
 impl Display for ArgumentDefinition {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        match (&self.argument_type, &self.value) {
+        // An early-bound reference (see `ValueDefinition::Bound`) is shown as the
+        // reference it was written as -- so a baked `--flag`'s `true` still renders as
+        // `--flag`.
+        let written = match &self.value {
+            ValueDefinition::Bound { reference, .. } => reference.as_ref(),
+            v => v,
+        };
+        match (&self.argument_type, written) {
             (ArgumentType::Named(name), ValueDefinition::Identifier(ts, _))
                 if ts.text().eq("true") =>
-            {
-                f.write_str("--")?;
-                f.write_str(&name.text())
-            }
-            // Same, for a `--flag`'s `true` once the static validation pass has
-            // early-bound it (see `ValueDefinition::Bound`).
-            (ArgumentType::Named(name), ValueDefinition::Bound { reference, .. })
-                if matches!(reference.as_ref(), ValueDefinition::Identifier(ts, _) if ts.text().eq("true")) =>
             {
                 f.write_str("--")?;
                 f.write_str(&name.text())

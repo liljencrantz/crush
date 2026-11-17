@@ -1,5 +1,6 @@
-# Regression test: a job that's marked `Terminated` but never actually dies (e.g. an
-# internal loop that doesn't check its own control channel), and is later `resume`d,
+# Regression test: a job that's marked `Terminated` but never actually dies (here, a
+# pty session's `wait_for`, which doesn't check for termination while it polls), and
+# is later `resume`d,
 # must show up again as `Running` -- not stay hidden forever just because it was once
 # `Terminated`.
 #
@@ -10,11 +11,12 @@
 # `snapshot` cleared it, and only to re-arm it for a fresh `terminate`, not to un-hide
 # an already-flagged job. But status can leave `Terminated`: `resume`/
 # `resume_foreground`/`pause` all set it back to `Running`/`Paused` regardless of its
-# current value. Reproduced directly: `terminate` a backgrounded `while {$true} {}`
-# loop (which ignores the signal entirely and keeps running), list `jobs` twice (both
-# correctly showed it once, then hidden), then `resume` it -- before the fix, every
-# listing afterward showed nothing for it at all, even though its thread was still
-# genuinely running; after the fix, it shows up again with status `Running`.
+# current value. Reproduced directly: `terminate` a backgrounded job that ignores the
+# request and keeps running (originally a `while {$true} {}` loop, which no longer
+# ignores it -- see below), list `jobs` twice (both correctly show it once, then
+# hidden), then `resume` it -- before the fix, every listing afterward showed nothing
+# for it at all, even though its thread was still genuinely running; after the fix, it
+# shows up again with status `Running`.
 #
 # Fixed by only suppressing a job while it's observably *still* `Terminated` (either
 # still alive with that same live status, or already fully gone) -- if its live status

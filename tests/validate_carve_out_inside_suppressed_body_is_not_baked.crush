@@ -1,0 +1,16 @@
+# A `for`/`match`/known-schema row-binding body nested *inside* an unknown-schema
+# row-binding body (`$t`'s columns aren't statically known: `$json.from`) still runs in
+# that outer body's scope at runtime, so it still sees the outer row's columns -- here
+# `definition`, which is also a real, read-only global builtin. Such a nested carve-out
+# body must inherit the outer body's suppression: nothing in it may be early-bound
+# (otherwise `$definition` silently becomes the global `definition` command), and
+# nothing in it may be flagged as unresolved either.
+$t := $($json.from "[{\"definition\": \"xyz\"}]")
+$t | each {for i=$(seq 1) {echo $definition}}
+$t | each {match $true {case $true {echo $definition}}}
+$t | each {files | head 1 | each {echo $definition}}
+$t | each {files | head 1 | where {($definition == "xyz")} | each {echo "where_kept_row"}}
+# A name only the (unknown) row could bind must not be rejected inside the nested
+# carve-out body either -- `nested_only_column` is resolvable nowhere statically.
+$u := $($json.from "[{\"nested_only_column\": \"col\"}]")
+$u | each {for i=$(seq 1) {echo $($nested_only_column)}}

@@ -1,0 +1,9 @@
+# `$var.let @@ $dict` (and `$var.set @@ ...`, or an `@ $list` spread) declares names
+# that are only known at runtime -- the static validation pass can't see which. So it's
+# treated like `source`/`eval`: a bareword after it must neither be permanently
+# early-bound (here `$d`'s `files` key shadows the global `files`, i.e. `$fs.files`) nor
+# rejected as unresolved (here `only_from_spread`, declared by nothing else).
+$d := $($dict.of files={|| "shadowed"} only_from_spread="spread")
+$var.let @@ $d
+echo $(files)
+echo $($only_from_spread)

@@ -695,11 +695,21 @@ impl WalkMode {
         }
     }
 
-    /// `self`, plus whatever bake suppression the enclosing job list already had -- for
-    /// a carve-out body (see `suppress_bake`'s own doc comment on why a carve-out never
-    /// *adds* it, only inherits it).
-    fn with_inherited_bake_suppression(self, inherited: Inherited) -> WalkMode {
+    /// `self`, plus whatever suppression the enclosing job list already had -- for a
+    /// carve-out body (`match`/`for`/row-binding). Both flags, not just
+    /// `suppress_bake`: a carve-out body nested inside an unknown-schema row-binding
+    /// body still runs in that outer body's scope, so it still sees the outer row's
+    /// (statically unknown) columns -- every bareword in it is exactly as unverifiable,
+    /// and exactly as unsafe to bake, as one written directly in the outer body
+    /// (`$t | each {for i=$(seq 1) {echo $definition}}` used to bake `$definition` to
+    /// the global builtin, and reject a reference to a column no global shares -- see
+    /// `tests/validate_carve_out_inside_suppressed_body_is_not_baked.crush`). A
+    /// carve-out only ever *inherits* `suppress_bake`, never adds it (see that field's
+    /// own doc comment); `suppress_resolution` it may also add itself (an unknown-schema
+    /// row-binding body, `WalkMode::SUPPRESSED`).
+    fn with_inherited_suppression(self, inherited: Inherited) -> WalkMode {
         WalkMode {
+            suppress_resolution: self.suppress_resolution || inherited.suppress_resolution,
             suppress_bake: self.suppress_bake || inherited.suppress_bake,
             ..self
         }
@@ -843,7 +853,8 @@ fn recurse_into_argument_value(
                 None
             }
         }
-        // Already baked (only ever seen if an already-rewritten tree is walked again).
+        // A literal (the common case), or an already-baked reference (only if an
+        // already-rewritten tree were ever walked again) -- nothing to recurse into or bake.
         ValueDefinition::Value(_, _) | ValueDefinition::Bound { .. } => None,
     }
 }
@@ -993,7 +1004,7 @@ fn handle_match_body(
                 type_env,
                 env,
                 ctx,
-                WalkMode::MATCH_ARMS.with_inherited_bake_suppression(inherited),
+                WalkMode::MATCH_ARMS.with_inherited_suppression(inherited),
                 &mut own_past_dynamic_scope_mutation,
                 errors,
             );
@@ -1057,7 +1068,7 @@ fn handle_for_body(
                     type_env,
                     env,
                     ctx,
-                    WalkMode::NORMAL.with_inherited_bake_suppression(inherited),
+                    WalkMode::NORMAL.with_inherited_suppression(inherited),
                     &mut own_past_dynamic_scope_mutation,
                     errors,
                 );
@@ -1169,7 +1180,7 @@ fn handle_row_binding_body(
                 }
                 None => WalkMode::SUPPRESSED,
             }
-            .with_inherited_bake_suppression(inherited);
+            .with_inherited_suppression(inherited);
             enter_strict_child_seeded(type_env, seeds);
             let mut own_past_dynamic_scope_mutation = *past_dynamic_scope_mutation;
             let new_jobs = walk_jobs(jobs, type_env, env, ctx, mode, &mut own_past_dynamic_scope_mutation, errors);
@@ -1250,6 +1261,28 @@ fn bake_declaration_command(
     } else {
         None
     }
+}
+
+/// Whether `invocation` -- already identified as a `var.let`/`var.set`/destructuring
+/// declaration -- carries an `@ $list`/`@@ $dict` spread argument, which declares
+/// names only known at runtime (`$var.let @@ $d` declares one variable per key of
+/// `$d`). `declare::named_pairs` can only ever see literally-written `name=value` pairs,
+/// so such a declaration is treated exactly like a `source`/`eval` call instead: from
+/// this point on in this job list, an unresolved bareword isn't flagged and nothing is
+/// early-bound (see `may_bake`) -- any name might now be shadowed by one of the spread's
+/// keys (see `tests/validate_spread_declaration_is_dynamic_scope_mutation.crush`).
+///
+/// A declaration builtin reached through an *alias* (`$l := $var.let; $l files=...`)
+/// is a related, deliberately-accepted gap: `as_declaration` only recognizes the real
+/// `var.*` commands written directly (or via the `:=` sugar), so such a call is just an
+/// ordinary invocation to this pass -- its declared names are invisible to it, and a
+/// later reference to one may still be (wrongly) early-bound. Contrived enough not to be
+/// worth tracking value flow for.
+fn has_spread_argument(invocation: &CommandInvocation) -> bool {
+    invocation
+        .arguments()
+        .iter()
+        .any(|arg| matches!(arg.argument_type, ArgumentType::ArgumentList | ArgumentType::ArgumentDict))
 }
 
 /// The index, in `invocation.arguments()`, of every *named* argument, in order --
@@ -1372,7 +1405,21 @@ fn walk_jobs(
             let mut new_command: Option<ValueDefinition> = None;
             let mut new_arguments: Vec<Option<ValueDefinition>> = vec![None; invocation.arguments().len()];
 
-            match as_declaration(invocation, env) {
+            let declaration = as_declaration(invocation, env);
+            // Checked now, acted on only once this invocation's own values have been
+            // walked below (they're evaluated before the declaration takes effect) --
+            // see `has_spread_argument`.
+            let is_spread_declaration = matches!(
+                declaration,
+                Some(
+                    DeclarationKind::Let(_)
+                        | DeclarationKind::Set(_)
+                        | DeclarationKind::LetDestructure(_, _)
+                        | DeclarationKind::SetDestructure(_, _)
+                )
+            ) && has_spread_argument(invocation);
+
+            match declaration {
                 // Type-locking (`Let`/`Set` below) stays fully active even after
                 // `past_dynamic_scope_mutation` becomes true -- unlike bareword/command
                 // resolution, it's never suppressed. This is technically not airtight
@@ -1634,6 +1681,10 @@ fn walk_jobs(
                             .collect(),
                     };
                 }
+            }
+
+            if is_spread_declaration {
+                *past_dynamic_scope_mutation = true;
             }
 
             new_commands.push(rewrite::rebuild_invocation(invocation, new_command, new_arguments, env));
@@ -2021,6 +2072,31 @@ mod tests {
         assert_not_baked("eval \"1\"\n$f := {|| files}", "files");
         // An `eval` inside a closure only affects that closure's own scope.
         assert_baked("$g := {|| eval \"1\"}\nfiles", "files");
+    }
+
+    #[test]
+    fn does_not_bake_after_a_spread_declaration_in_same_job_list() {
+        assert_not_baked("$d := $($dict.of)\n$var.let @@ $d\nfiles", "files");
+        assert_not_baked("$d := $($dict.of)\n$var.set @@ $d\nfiles", "files");
+        assert_not_baked(
+            "$l := $($list.of)\n$var.let_destructure @ $l value=$($list.of)\nfiles",
+            "files",
+        );
+        // ...but only from that point on.
+        assert_baked("files\n$d := $($dict.of)\n$var.let @@ $d", "files");
+    }
+
+    #[test]
+    fn does_not_bake_inside_a_carve_out_nested_in_an_unknown_schema_body() {
+        let prefix = "$t := $($json.from \"[]\")\n";
+        for body in [
+            "$t | each {for i=$(seq 1) {echo $definition}}",
+            "$t | each {match $true {case $true {echo $definition}}}",
+            "$t | each {files | each {echo $definition}}",
+            "$t | each {files | where {($definition == \"x\")} | count}",
+        ] {
+            assert_not_baked(&format!("{}{}", prefix, body), "definition");
+        }
     }
 
     #[test]
