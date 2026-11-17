@@ -1036,7 +1036,23 @@ impl Scope {
     ) -> CrushResult<Option<(Value, bool)>> {
         let data = self.lock_for_lookup(name)?;
         match lookup(name, &data) {
-            Some(v) => Ok(Some((v, data.is_readonly))),
+            Some(v) => {
+                // `data.is_readonly` here would only reflect `lock_for_lookup`'s
+                // partial load, which never flips `is_readonly` to `true` for a
+                // `Loader::Table` namespace until something forces a *full* load (see
+                // `lock_for`'s `Some(table)` arm: only its `want = None` branch sets
+                // it) -- so reading it straight off this guard would wrongly report
+                // "writable" for a builtin/locked namespace whose members just haven't
+                // all been touched yet, which is the common case for a validator
+                // running near parse time. Drop this partial lock and go through
+                // `is_read_only()` instead, which forces a full load before answering
+                // -- the same two-step pattern `resolve_through_namespace` already
+                // relies on (a `get`, then separately `is_read_only()`) -- so the
+                // reported flag never depends on whether some unrelated earlier call
+                // happened to already fully load this scope first.
+                drop(data);
+                Ok(Some((v, self.is_read_only())))
+            }
             None => {
                 let uses = data.uses.clone();
                 drop(data);
@@ -1414,6 +1430,40 @@ mod tests {
         // An unknown name -> None.
         assert!(writable.get_with_read_only_origin("does_not_exist")?.is_none());
         assert!(writable.get("does_not_exist")?.is_none());
+
+        Ok(())
+    }
+
+    /// A `Loader::Table` namespace (`create_lazy_namespace` -- the real mechanism
+    /// virtually every builtin module uses, e.g. `var`/`math`/`fs`) only materializes
+    /// the single requested entry on a partial lookup and -- unlike the `Loader::Closure`
+    /// case above -- does *not* flip `is_readonly` to `true` until something forces a
+    /// *full* load (see `lock_for`'s `Some(table)` arm: only its `want = None` branch
+    /// sets `is_readonly`). `ScopeData::lazy_namespace` starts `is_readonly: false`.
+    /// So the very first lookup of any one member, before anything else has
+    /// incidentally fully loaded the namespace, is exactly the case a naive partial-lock
+    /// read of `is_readonly` gets wrong.
+    static TEST_LAZY_NAMESPACE_TABLE: phf::Map<&'static str, Entry> = phf::phf_map! {
+        "lazy_val" => Entry::Value(|| Ok(Value::from(10))),
+        "other_lazy_val" => Entry::Value(|| Ok(Value::from(20))),
+    };
+
+    #[test]
+    fn get_with_read_only_origin_is_true_for_lazy_table_namespace_on_first_lookup() -> CrushResult<()>
+    {
+        let root = Scope::create_root();
+        let lazy_ns = root.create_lazy_namespace(
+            "test_ro_origin_lazy_namespace",
+            "short description",
+            None,
+            &TEST_LAZY_NAMESPACE_TABLE,
+        )?;
+
+        // Nothing above has touched `lazy_ns` yet, so it is still fully unloaded here
+        // -- this lookup must report read-only regardless, not just once some other,
+        // unrelated full load has already happened to run first.
+        let expected = lazy_ns.get("lazy_val")?.map(|v| (v, true));
+        assert!(lazy_ns.get_with_read_only_origin("lazy_val")? == expected);
 
         Ok(())
     }
