@@ -22,6 +22,10 @@ itself calls back into for every closure body, `$(...)`/`(...)` substitution bod
 doc comment). There is deliberately only one such walker, for Tasks 7/8 to extend without
 having to keep a second copy in sync.
 
+`module_root` holds Task 8's `check_module_root`, the one check that doesn't go through
+`walk_jobs` at all: a flat, non-recursive scan of the top-level `Job` list, run only when
+`validate()`'s own `is_module_root` parameter is true.
+
 As of Task 7 that walk is also a tree rewrite, not just a check: every bareword/`GetAttr`
 reference that no local declaration in this compiled unit shadows, and that resolves
 through a *read-only* scope frame right now (a builtin namespace, a locked module), is
@@ -37,6 +41,7 @@ for when a reference is deliberately *not* baked even though it resolves read-on
 pub mod checks;
 pub mod declare;
 pub mod env;
+pub mod module_root;
 pub mod rewrite;
 
 use crate::lang::any_sequence::AnySequence;
@@ -1704,12 +1709,18 @@ fn walk_jobs(
 /// collected along the way is reported together as a single `CrushError` (see
 /// `format_errors`).
 ///
-/// `is_module_root` is threaded through from `source()`/`file()`/`string()` for a later
-/// task (e.g. namespace-shadow detection, where only a module's own top level may
-/// legally declare into the shared namespace) -- unused by this task's checks.
-pub fn validate(jobs: Vec<Job>, env: &Scope, _is_module_root: bool) -> CrushResult<Vec<Job>> {
+/// `is_module_root` is threaded through from `source()`/`file()`/`string()`, true only
+/// for a module's own top-level job list (a `*.crush` file lazily loaded as a namespace,
+/// `src/lang/modules.rs`'s own `execute::file(..., true)` call) -- Task 8's
+/// `module_root::check_module_root` restricts such a job list's own top level to
+/// declarations only; see that module's own doc comment for why. Never true for an
+/// ordinary script, `source`d file, `eval`d string, or interactive line.
+pub fn validate(jobs: Vec<Job>, env: &Scope, is_module_root: bool) -> CrushResult<Vec<Job>> {
     let mut type_env = TypeEnv::new();
     let mut errors: Vec<ValidationError> = Vec::new();
+    if is_module_root {
+        errors.extend(module_root::check_module_root(&jobs, env));
+    }
     let ctx = ValidationContext {
         dynamic_scope_mutating_cmds: dynamic_scope_mutating_commands(env),
         env_mutating_cmds: env_mutating_commands(env),
@@ -2172,5 +2183,25 @@ mod tests {
         let original = jobs[0].commands().as_ptr();
         let rewritten = validate(jobs, &env, false).unwrap();
         assert!(std::ptr::eq(original, rewritten[0].commands().as_ptr()));
+    }
+
+    // --- Task 8: module root-level restriction -- wiring ------------------------------
+    //
+    // The rule itself (which shapes count as a declaration) is covered exhaustively by
+    // `module_root`'s own tests, which call `check_module_root` directly; these two just
+    // confirm `validate()` actually consults it, and only when `is_module_root` is true.
+
+    #[test]
+    fn is_module_root_rejects_a_non_declaration_top_level_statement() {
+        let env = root_with_builtins();
+        let jobs = parse("echo \"side effect\"", &env);
+        assert!(validate(jobs, &env, true).is_err());
+    }
+
+    #[test]
+    fn is_module_root_false_does_not_apply_the_restriction() {
+        let env = root_with_builtins();
+        let jobs = parse("echo \"side effect\"", &env);
+        assert!(validate(jobs, &env, false).is_ok());
     }
 }
