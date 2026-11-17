@@ -1,0 +1,9 @@
+# Every row-binding command binds the input row's columns as variables in its closure.
+# With an input whose columns aren't statically known, a column reference -- here one
+# that also names a global builtin (`definition`) and one that names nothing else --
+# must not be rejected.
+$t := $($json.from "[{\"definition\": \"xyz\", \"only_column\": 2}]")
+$t | select doubled={($only_column * 2)} first={$definition} | each {echo $doubled $first}
+echo $($t | fold {($acc + $only_column)} initial=0)
+echo $($t | any_match {$definition.starts_with "x"})
+echo $($t | all_match {($only_column == 2)})

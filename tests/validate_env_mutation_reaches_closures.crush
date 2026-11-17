@@ -1,0 +1,24 @@
+# A `$crush.env["PATH"]` change can make a bare command name resolvable that wasn't
+# when the code was checked. That must not be rejected as unknown when it's referenced:
+# - inside a closure stored *before* the change but called after it;
+# - after a change made inside some other closure that already ran.
+$dir := $(convert $file $("/tmp/.validate_env_test_{}".format $($random.integer 1000000000)))
+$dir.mkdir
+$script := $(convert $file $("{}/validate_env_test_cmd".format $dir))
+$bin.from "#!/bin/sh\necho ran external\n" | $bin.to $script
+$script.chmod "u+x"
+$old_path := $($crush.env["PATH"])
+
+$stored := {|| validate_env_test_cmd}
+$crush.env["PATH"] = $("{}:{}".format $dir $old_path)
+$out := $($($stored) | materialize | convert $string)
+assert ($out.starts_with("ran external"))
+$crush.env["PATH"] = $old_path
+
+$change_path := {|| $crush.env["PATH"] = $("{}:{}".format $dir $old_path)}
+$change_path
+$out2 := $($(validate_env_test_cmd) | materialize | convert $string)
+assert ($out2.starts_with("ran external"))
+$crush.env["PATH"] = $old_path
+
+cmd rm "-rf" $dir

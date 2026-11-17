@@ -1,0 +1,5 @@
+# Passing more positional arguments than a builtin accepts is caught by the static
+# validation pass before anything runs (exit status 2, and "before" never prints) --
+# not left to fail only once execution reaches it.
+echo "before"
+sleep 1s 2s 3s

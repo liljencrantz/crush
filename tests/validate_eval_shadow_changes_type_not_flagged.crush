@@ -1,0 +1,5 @@
+# After an `eval`, a name may be shadowed by something of an entirely different type:
+# here `$files` stops being the `files` command and becomes a string, so calling a
+# string method on it must not be rejected for the command's type.
+eval "$files := \"shadow\""
+echo $($files.upper)

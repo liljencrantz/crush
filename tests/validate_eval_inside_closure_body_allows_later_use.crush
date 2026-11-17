@@ -1,0 +1,6 @@
+# An `eval` inside a closure body declares into that body's own scope, so a name it
+# declares is usable later in the same body without being rejected as unknown.
+if $true {
+    eval "$declared_in_if := 7"
+    echo $declared_in_if
+}

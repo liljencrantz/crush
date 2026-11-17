@@ -1,0 +1,5 @@
+# A `try` body is validated like any other code: a statically detectable mistake inside
+# it rejects the whole script before anything runs (exit status 2, "before" never
+# prints), rather than being left for `try` to catch at runtime.
+echo "before"
+try {totally_bogus_command_name_nobody_has} catch {echo "caught"}

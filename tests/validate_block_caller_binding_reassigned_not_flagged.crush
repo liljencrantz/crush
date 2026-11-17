@@ -1,0 +1,6 @@
+# A signature-less block binds each named argument its caller passes as a local
+# variable. Here the caller's `x` shadows the outer integer `$x`, so reassigning it to
+# a string inside the block is not a type-changing reassignment of the outer `$x`.
+$x := 1
+$f := {$x = "reassigned"; echo $x}
+$f x="caller"
