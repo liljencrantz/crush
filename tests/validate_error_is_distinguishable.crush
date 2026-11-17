@@ -1,0 +1,19 @@
+# A unit of code rejected by the static validation pass raises a `ValidationError`,
+# distinguishable from an ordinary runtime failure by type -- the same type that makes
+# `crush file.crush` exit with status 2 rather than 1 (see e.g.
+# tests/validate_unknown_command.crush.status).
+$rejected := ""
+try {
+    eval "totally_bogus_command_name_nobody_has"
+} catch ValidationError { |$e|
+    $rejected = $e.type
+}
+assert ($rejected == "ValidationError")
+
+$failed := ""
+try {
+    eval "convert $integer \"notanumber\""
+} catch { |$e|
+    $failed = $e.type
+}
+assert ($failed != "ValidationError")

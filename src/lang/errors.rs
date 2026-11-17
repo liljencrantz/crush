@@ -23,6 +23,12 @@ pub enum CrushErrorType {
     /// discriminate a failed assertion from any other kind of error by `$e.type ==
     /// "AssertionError"`, without depending on message wording.
     AssertionError(String),
+    /// Raised by the static validation pass (`crate::lang::validate`) when it rejects a
+    /// unit of code before any of it runs. A dedicated variant so that being rejected up
+    /// front can be told apart from failing while running: a `catch` block can test
+    /// `$e.type == "ValidationError"`, and `crush file.crush` exits with status 2
+    /// instead of 1 when this is what reached the top.
+    ValidationError(String),
     /// A user-raised error from the `throw` builtin: `(error_type, message)`. Unlike
     /// every other variant, its `type_name()` is the caller's own string rather than
     /// the Rust variant name -- see `type_name()`'s special case below -- so a script
@@ -141,7 +147,7 @@ impl CrushError {
 
     pub fn message(&self) -> String {
         match &self.error_type {
-            InvalidArgument(s) | InvalidData(s) | GenericError(s) | AssertionError(s) => s.clone(),
+            InvalidArgument(s) | InvalidData(s) | GenericError(s) | AssertionError(s) | ValidationError(s) => s.clone(),
             Thrown(_, message) => message.clone(),
             SendError(e) => e.to_string(),
             EOFError => "EOF error".to_string(),

@@ -62,7 +62,7 @@ use crate::lang::command_invocation::{
     suggest_similar_commands,
 };
 use crate::lang::data::table::ColumnType;
-use crate::lang::errors::CrushErrorType::GenericError;
+use crate::lang::errors::CrushErrorType::ValidationError as ValidationErrorType;
 use crate::lang::errors::{CrushError, CrushResult};
 use crate::lang::job::Job;
 use crate::lang::state::scope::Scope;
@@ -107,7 +107,8 @@ impl ValidationError {
     }
 }
 
-/// Combines every collected `ValidationError` into one `CrushError`. A single error is
+/// Combines every collected `ValidationError` into one `CrushError`, of type
+/// `CrushErrorType::ValidationError` (see that variant's own doc comment). A single error is
 /// reported exactly as it would be on its own. Several are reported as a numbered list
 /// under a `Found N errors:` header, one per line, each with its own location (see
 /// `ValidationError::located_message`) -- the first `MAX_REPORTED_ERRORS` in full,
@@ -116,7 +117,7 @@ fn format_errors(errors: Vec<ValidationError>) -> CrushError {
     let first_source = errors[0].source.clone();
     if errors.len() == 1 {
         let message = errors.into_iter().next().map(|e| e.message).unwrap_or_default();
-        return CrushError::from(GenericError(message)).with_source(&first_source);
+        return CrushError::from(ValidationErrorType(message)).with_source(&first_source);
     }
     let total = errors.len();
     let overflow = total.saturating_sub(MAX_REPORTED_ERRORS);
@@ -131,7 +132,7 @@ fn format_errors(errors: Vec<ValidationError>) -> CrushError {
     if overflow > 0 {
         lines.push(format!("...and {} more errors", overflow));
     }
-    CrushError::from(GenericError(lines.join("\n"))).with_source(&first_source)
+    CrushError::from(ValidationErrorType(lines.join("\n"))).with_source(&first_source)
 }
 
 /// Looks up `name`'s static type: `type_env` first (an inner frame shadows an outer

@@ -4,7 +4,8 @@
 # reject this script up front the way it does for a mistake visible directly at the
 # top level. The mistake is instead only caught by the fresh, nested validate() call
 # `eval` itself triggers once it actually runs -- by which point this earlier
-# statement has already executed. The script still fails overall (nonzero exit),
+# statement has already executed. The script still fails overall -- with exit status
+# 2, since what reached the top is that nested validate() call's own ValidationError --
 # just not before any output at all.
 echo "before"
 eval "totally_bogus_command_name_nobody_has 1 2"

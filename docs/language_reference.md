@@ -154,7 +154,9 @@ Crush runs in one of three modes, chosen by how it's invoked from the command li
 
 ### Exit status
 
-Running a file exits `0` on success and `1` if an uncaught error reached the top.
+Running a file exits `0` on success, `2` if the error that reached the top was a
+[validation error](#checking-code-before-it-runs) (the code was rejected before it
+ran), and `1` for any other uncaught error.
 Call **`exit`** with a `status=<integer>` argument to set a specific status
 explicitly -- this always wins over the automatic `0`/`1`, including when it happens
 partway through the file. By default `exit` fails (refusing to exit) if other jobs are
@@ -205,6 +207,10 @@ Found 2 errors:
  * line 1: Unknown command name `totally_bogus_one`
  * line 1: Unknown command name `totally_bogus_two`
 ```
+
+The error's type is `ValidationError`, so a `catch` can tell "rejected before running"
+apart from a runtime failure (useful around `eval` of generated code):
+`try {eval $code} catch ValidationError {|$e| ...}`.
 
 The check only ever rejects code it can prove wrong. Wherever the meaning of a name
 can't be known ahead of time, it's left for runtime instead -- for example, anything

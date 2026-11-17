@@ -130,8 +130,16 @@ fn run() -> CrushResult<i32> {
             // override an exit status the script already set explicitly (e.g. via
             // exit) -- though in practice execute::file only returns Err here
             // when nothing already did that, since exit itself doesn't error.
-            if result.is_err() && global_state.exit_status().is_none() {
-                global_state.set_exit_status(1);
+            // A unit of code the static validation pass rejected before running any of
+            // it exits 2 rather than 1, so a caller (most importantly this project's own
+            // tests) can tell "rejected up front" apart from "failed while running".
+            if let Err(err) = &result {
+                if global_state.exit_status().is_none() {
+                    global_state.set_exit_status(match err.error_type() {
+                        CrushErrorType::ValidationError(_) => 2,
+                        _ => 1,
+                    });
+                }
             }
             global_state.printer().handle_error(result);
         }
