@@ -14,7 +14,8 @@ holds argument-shape/type validation and pipe-type-compatibility validation
 This module (`mod.rs`) is the pass's own entry point, `validate()`, called once by
 `source()` (`crate::lang::execute`) right after parsing and before any job actually runs.
 `validate()` itself just sets up the shared, per-call state (a fresh `TypeEnv`, the real
-`source`/`eval`/`match`/`for`/`where` `Command`s resolved once) and makes one call into
+`source`/`eval`/`$crush.env`-mutating/`match`/`for`/`where` `Command`s resolved once) and
+makes one call into
 `walk_jobs`, this pass's single recursive job-list walker -- the same function `walk_jobs`
 itself calls back into for every closure body, `$(...)`/`(...)` substitution body, and the
 `match`/`for`/`where` carve-outs' own bodies it finds along the way (see `walk_jobs`'s own
@@ -165,29 +166,44 @@ fn resolve_bareword_command(command: &ValueDefinition, env: &Scope) -> Option<Va
     }
 }
 
-/// Resolves the real `source` and `eval` builtins (`global.control.source`,
-/// `global.control.eval`) once per `validate()` call, for `is_dynamic_scope_mutation`
-/// to compare invocations against. Either (or both) may be missing from the result if
-/// somehow not declared (never true for a real root scope) -- `is_dynamic_scope_mutation`
-/// then simply never matches that one.
+/// Resolves the real builtins that can declare a name into the real `Scope` (or make an
+/// external command newly resolvable) in a way this pass has no way to see ahead of
+/// time -- `global.control.source`, `global.control.eval`, `global.crush.env.__setitem__`
+/// (`$crush.env["PATH"] = ...`, used to extend the external-command search path at
+/// runtime -- confirmed as a real regression, `tests/pwd_sigil_command_resolution.crush`,
+/// which dynamically adds a directory to `$PATH` and then calls a bareword command only
+/// found there), and `global.crush.env.unset` (the same risk in reverse: it could make an
+/// *external* command that resolved via `$PATH` at validation time stop being resolvable,
+/// though this pass only ever uses `past_dynamic_scope_mutation` to stop *flagging*
+/// things, never to retroactively un-approve an earlier resolution, so this is really
+/// just "unset is the same *kind* of unpredictable scope mutation as the other three,
+/// treat it the same way" rather than a specific regression of its own). Resolved once
+/// per `validate()` call, for `is_dynamic_scope_mutation` to compare invocations against.
+/// Any of the four may be missing from the result if somehow not declared (never true
+/// for a real root scope) -- `is_dynamic_scope_mutation` then simply never matches that
+/// one.
 fn dynamic_scope_mutating_commands(env: &Scope) -> Vec<Command> {
-    ["source", "eval"]
-        .into_iter()
-        .filter_map(|name| {
-            env.global_static_cmd(AnySequence::Owned(vec![
-                AnyStr::Borrowed("global"),
-                AnyStr::Borrowed("control"),
-                AnyStr::Borrowed(name),
-            ]))
-            .ok()
-        })
-        .collect()
+    [
+        vec!["global", "control", "source"],
+        vec!["global", "control", "eval"],
+        vec!["global", "crush", "env", "__setitem__"],
+        vec!["global", "crush", "env", "unset"],
+    ]
+    .into_iter()
+    .filter_map(|path| {
+        env.global_static_cmd(AnySequence::Owned(
+            path.into_iter().map(AnyStr::Borrowed).collect(),
+        ))
+        .ok()
+    })
+    .collect()
 }
 
 /// Whether `command` -- a non-declaration invocation's own command position, already
-/// known to have resolved successfully -- is actually a call to the real `source` or
-/// `eval` builtin, however it was written (see `resolve_bareword_command`). See
-/// `validate`'s own `past_dynamic_scope_mutation` for why this matters.
+/// known to have resolved successfully -- is actually a call to one of the real
+/// dynamic-scope-mutating builtins (`source`/`eval`/`$crush.env`'s `__setitem__`/`unset`),
+/// however it was written (see `resolve_bareword_command`). See `validate`'s own
+/// `past_dynamic_scope_mutation` for why this matters.
 fn is_dynamic_scope_mutation(command: &ValueDefinition, mutating_cmds: &[Command], env: &Scope) -> bool {
     if mutating_cmds.is_empty() {
         return false;
@@ -482,9 +498,14 @@ fn closure_param_seeds(
 /// as a parameter, must not leak into the enclosing frame once its body is done, and it
 /// must not see a sibling declared later in the same enclosing job list either (that
 /// order-independent visibility is `enter_collected_child`'s own, narrower job, used
-/// only for the two-tier-visibility carve-out); it also gets a *fresh*, independent
-/// `past_dynamic_scope_mutation` of its own (see `walk_jobs`'s own doc comment on that
-/// parameter), discarded once the body's done -- a real new scope. A
+/// only for the two-tier-visibility carve-out); it also gets its own, independent
+/// `past_dynamic_scope_mutation` of its own, *seeded from* (but never written back to)
+/// the caller's own current value (see `walk_jobs`'s own doc comment on that parameter
+/// for why this is a one-way copy, not a shared flag) -- a real new scope, but one that,
+/// like a real runtime child `Scope`, still starts out seeing whatever the enclosing
+/// scope had *already* mutated by the time this closure is reached, even though nothing
+/// that happens *inside* this closure's own body can mutate that enclosing scope's own
+/// state in turn. A
 /// `JobDefinition`/`JobListDefinition` (a `$(...)`/`(...)` substitution), by contrast,
 /// walks in the *same* frame, with no push/pop at all -- a substitution introduces no
 /// new scope of its own -- and for exactly that reason also shares the *same*
@@ -510,7 +531,7 @@ fn recurse_into_argument_value(
     match value_def {
         ValueDefinition::ClosureDefinition { jobs, signature, .. } => {
             enter_strict_child_seeded(type_env, closure_param_seeds(signature, env));
-            let mut own_past_dynamic_scope_mutation = false;
+            let mut own_past_dynamic_scope_mutation = *past_dynamic_scope_mutation;
             walk_jobs(jobs, type_env, env, ctx, false, false, &mut own_past_dynamic_scope_mutation, errors);
             type_env.exit_child();
         }
@@ -607,10 +628,11 @@ fn recurse_declared_value(
         let mut collected = collect_top_level_declarations(enclosing_jobs, type_env, env);
         collected.extend(closure_param_seeds(signature, env));
         type_env.enter_collected_child(collected);
-        // A real new scope, same as any other closure -- its own fresh, independent
-        // `past_dynamic_scope_mutation` (see `recurse_into_argument_value`'s own doc
+        // A real new scope, same as any other closure -- its own independent
+        // `past_dynamic_scope_mutation`, seeded from (never written back to) the
+        // caller's own current value (see `recurse_into_argument_value`'s own doc
         // comment on why a closure and a substitution differ here).
-        let mut own_past_dynamic_scope_mutation = false;
+        let mut own_past_dynamic_scope_mutation = *past_dynamic_scope_mutation;
         walk_jobs(jobs, type_env, env, ctx, false, false, &mut own_past_dynamic_scope_mutation, errors);
         type_env.exit_child();
     } else {
@@ -643,7 +665,7 @@ fn handle_match_body(
     for arg in invocation.arguments() {
         if let ValueDefinition::ClosureDefinition { jobs, signature, .. } = &arg.value {
             enter_strict_child_seeded(type_env, closure_param_seeds(signature, env));
-            let mut own_past_dynamic_scope_mutation = false;
+            let mut own_past_dynamic_scope_mutation = *past_dynamic_scope_mutation;
             walk_jobs(jobs, type_env, env, ctx, true, false, &mut own_past_dynamic_scope_mutation, errors);
             type_env.exit_child();
         } else {
@@ -686,7 +708,7 @@ fn handle_for_body(
                     seeds.push((name.clone(), None));
                 }
                 enter_strict_child_seeded(type_env, seeds);
-                let mut own_past_dynamic_scope_mutation = false;
+                let mut own_past_dynamic_scope_mutation = *past_dynamic_scope_mutation;
                 walk_jobs(jobs, type_env, env, ctx, false, false, &mut own_past_dynamic_scope_mutation, errors);
                 type_env.exit_child();
                 continue;
@@ -766,7 +788,7 @@ fn handle_where_body(
                 None => true,
             };
             enter_strict_child_seeded(type_env, seeds);
-            let mut own_past_dynamic_scope_mutation = false;
+            let mut own_past_dynamic_scope_mutation = *past_dynamic_scope_mutation;
             walk_jobs(
                 jobs,
                 type_env,
@@ -815,22 +837,32 @@ fn handle_where_body(
 /// doc comment for the real regression this caused). Every other recursive call passes
 /// `false`.
 ///
-/// `past_dynamic_scope_mutation`: the live `source`/`eval` suppression flag for *this*
-/// job list (see `validate`'s own doc comment on why this exists at all), passed as a
-/// `&mut bool` rather than a plain seed so that a `$(...)`/`(...)` substitution -- which
-/// shares this very same job list's scope, per `recurse_into_argument_value`'s own doc
-/// comment -- can be handed the *same* `&mut bool` and have its own mutations (and the
-/// enclosing list's mutations before it) flow both ways, exactly as if it had been
-/// written inline. A closure body, by contrast, is a real new scope: every call site
-/// that recurses into one (`recurse_into_argument_value`/`recurse_declared_value`/
-/// `handle_match_body`/`handle_for_body`/`handle_where_body`, each at their own
-/// `ClosureDefinition` arm) declares its own fresh, local `bool` (always seeded
-/// `false`) and passes `&mut` that instead, discarded once the body's done -- never a
-/// flag shared across nesting levels, because a `source`/`eval` call's own declarations
-/// only ever land in whatever real `Scope` that job list actually executes against; a
-/// `source` call inside one closure body must not suppress unresolved-bareword errors
-/// in a sibling closure body, or back out in the enclosing scope after the closure
-/// returns.
+/// `past_dynamic_scope_mutation`: the live `source`/`eval`/`$crush.env`-mutation
+/// suppression flag for *this* job list (see `validate`'s own doc comment on why this
+/// exists at all), passed as a `&mut bool` rather than a plain seed so that a
+/// `$(...)`/`(...)` substitution -- which shares this very same job list's scope, per
+/// `recurse_into_argument_value`'s own doc comment -- can be handed the *same*
+/// `&mut bool` and have its own mutations (and the enclosing list's mutations before
+/// it) flow both ways, exactly as if it had been written inline. A closure body, by
+/// contrast, is a real new scope: every call site that recurses into one
+/// (`recurse_into_argument_value`/`recurse_declared_value`/`handle_match_body`/
+/// `handle_for_body`/`handle_where_body`, each at their own `ClosureDefinition` arm)
+/// declares its own fresh, local `bool`, seeded from (but never written back to) the
+/// caller's own current value -- a one-way copy, not a shared flag, mirroring how a
+/// real runtime child `Scope` sees whatever its parent had already mutated by the time
+/// the child is created, but can never itself mutate the parent back. This is still
+/// never a flag shared *across* nesting levels in the direction that matters for
+/// soundness: a `source`/`eval`/`$crush.env` call *inside* one closure body must not
+/// suppress unresolved-bareword errors in a sibling closure body processed afterward
+/// (that sibling only ever sees the *enclosing* list's own value as of the moment
+/// *it's* reached, never anything a previously-processed sibling did internally), or
+/// leak back out into the enclosing scope once the closure returns -- confirmed by two
+/// real regressions: `tests/pwd_sigil_command_resolution.crush` needs a top-level
+/// `$crush.env` mutation to still suppress a bareword referenced inside a *later*
+/// `try` body (fixed by the one-way seeding this describes); a synthetic sibling-`if`
+/// test (not meant to be rejected or accepted blindly, just checked by hand) confirms a
+/// mutation *inside* one `if` body's own closure does *not* leak into a separate,
+/// later sibling `if` body.
 fn walk_jobs(
     jobs: &[Job],
     type_env: &mut TypeEnv,
@@ -1043,11 +1075,12 @@ pub fn validate(jobs: Vec<Job>, env: &Scope, _is_module_root: bool) -> CrushResu
         dynamic_scope_mutating_cmds: dynamic_scope_mutating_commands(env),
         control_flow_cmds: control_flow_commands(env),
     };
-    // Once a top-level `source <file>` or `eval <string>` call is seen, an
+    // Once a top-level `source <file>` call, `eval <string>` call, or `$crush.env`
+    // mutation (`$crush.env["X"] = ...`/`$crush.env.unset "X"`) is seen, an
     // *otherwise-unresolved* bareword/command name in every *later* invocation in this
     // same job list stops being flagged as an error (see `resolve_command`'s own doc
     // comment for exactly how narrow this is -- it only ever suppresses that one
-    // fallback, nothing else). Both builtins run their own content -- a file's
+    // fallback, nothing else). `source`/`eval` run their own content -- a file's
     // statements, or an arbitrary string -- directly against this same, real `Scope`
     // (see `tests/source.crush`'s own doc comment: "source runs the sourced file in the
     // calling scope"; `src/builtins/control/mod.rs`'s `run_units` passes
@@ -1055,12 +1088,19 @@ pub fn validate(jobs: Vec<Job>, env: &Scope, _is_module_root: bool) -> CrushResu
     // either can declare a name this pre-execution pass has no way to see yet -- the
     // sourced file/`eval`d string isn't even parsed here, let alone walked, and for
     // this whole-job-list-before-anything-runs pass, it hasn't actually run yet either.
-    // Suppressing the "unresolved" error for the rest of the job list once either is
-    // seen is the conservative, never-a-false-positive choice -- it costs this pass
-    // precision for the rest of that job list, not correctness: a genuinely bogus,
-    // unrelated name after that point is simply left unchecked by this pass (reduced
-    // coverage, not a false positive) and still correctly errors once actually reached
-    // at runtime -- see
+    // A `$crush.env` mutation is the same risk through a different door: extending
+    // `$PATH` at runtime (`$crush.env["PATH"] = ...`) can make a bareword resolvable as
+    // an external process in a way `resolve_external_command`'s own validation-time
+    // `$PATH` snapshot has no way to see ahead of time either (confirmed by a real
+    // regression. `tests/pwd_sigil_command_resolution.crush` extends `$PATH` at runtime
+    // to reach a fake executable it creates for exactly this purpose, then calls it
+    // bare -- see `dynamic_scope_mutating_commands`'s own doc comment). Suppressing the
+    // "unresolved" error for the rest of the job list once any of these is seen is the
+    // conservative, never-a-false-positive choice -- it costs this pass precision for
+    // the rest of that job list, not correctness: a genuinely bogus, unrelated name
+    // after that point is simply left unchecked by this pass (reduced coverage, not a
+    // false positive) and still correctly errors once actually reached at runtime --
+    // see
     // `tests/validate_dynamic_scope_mutation_does_not_hide_unrelated_runtime_errors.crush`.
     //
     // As of Task 6, this is tracked independently *per job list that is itself a real,
