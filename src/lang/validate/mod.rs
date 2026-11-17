@@ -74,11 +74,10 @@ const MAX_REPORTED_ERRORS: usize = 20;
 /// about all of them in one pass instead of requiring a fix-rerun-fix cycle.
 struct ValidationError {
     message: String,
-    /// Where in the source this problem was found. Only the *first* collected error's
-    /// source is actually attached to the final, combined `CrushError` (see
-    /// `format_errors`) -- there's no single location that could represent every
-    /// problem in a multi-error report, but giving the overall error *some* location
-    /// is still more useful than none.
+    /// Where in the source this problem was found. A multi-error report prints every
+    /// error's own location next to its message (see `format_errors`); the first
+    /// error's is additionally attached to the combined `CrushError` itself, so the
+    /// usual source excerpt still points somewhere useful.
     source: Source,
 }
 
@@ -89,20 +88,38 @@ impl ValidationError {
             source: source.clone(),
         }
     }
+
+    /// `message`, prefixed with this error's own location: `file:line: message` for
+    /// code read from a file, `line N: message` otherwise.
+    fn located_message(&self) -> String {
+        match self.source.file() {
+            Some(file) => format!("{}:{}: {}", file.display(), self.source.line_number(), self.message),
+            None => format!("line {}: {}", self.source.line_number(), self.message),
+        }
+    }
 }
 
-/// Combines every collected `ValidationError` into one `CrushError`: the first
-/// `MAX_REPORTED_ERRORS` in full, one per line, followed by a count of however many
-/// more there were. `errors` must be non-empty.
+/// Combines every collected `ValidationError` into one `CrushError`. A single error is
+/// reported exactly as it would be on its own. Several are reported as a numbered list
+/// under a `Found N errors:` header, one per line, each with its own location (see
+/// `ValidationError::located_message`) -- the first `MAX_REPORTED_ERRORS` in full,
+/// followed by a count of however many more there were. `errors` must be non-empty.
 fn format_errors(errors: Vec<ValidationError>) -> CrushError {
+    let first_source = errors[0].source.clone();
+    if errors.len() == 1 {
+        let message = errors.into_iter().next().map(|e| e.message).unwrap_or_default();
+        return CrushError::from(GenericError(message)).with_source(&first_source);
+    }
     let total = errors.len();
     let overflow = total.saturating_sub(MAX_REPORTED_ERRORS);
-    let first_source = errors[0].source.clone();
-    let mut lines: Vec<String> = errors
-        .into_iter()
-        .take(MAX_REPORTED_ERRORS)
-        .map(|e| e.message)
-        .collect();
+    let mut lines = vec![format!("Found {} errors:", total)];
+    lines.extend(
+        errors
+            .iter()
+            .take(MAX_REPORTED_ERRORS)
+            .enumerate()
+            .map(|(idx, e)| format!("{}. {}", idx + 1, e.located_message())),
+    );
     if overflow > 0 {
         lines.push(format!("...and {} more errors", overflow));
     }

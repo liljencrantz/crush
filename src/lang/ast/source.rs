@@ -59,6 +59,12 @@ impl Source {
         self.string[0..self.location.start].lines().count()
     }
 
+    /// The 1-based line number this source's span starts on, counted in its whole
+    /// original text.
+    pub fn line_number(&self) -> usize {
+        self.string[0..self.location.start].matches('\n').count() + 1
+    }
+
     pub fn substring(&self, location: Location) -> Source {
         Source {
             source_type: self.source_type.clone(),

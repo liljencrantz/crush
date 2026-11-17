@@ -1,8 +1,31 @@
+# Every error the static validation pass finds is reported together, each as its own
+# numbered entry carrying its own location -- not just the first one's -- and past 20
+# errors the rest are summarized as a count instead of listed.
 $msg := ""
 try {
-    eval "totally_bogus_command_name_one\ntotally_bogus_command_name_two"
+    eval "echo \"fine\"\ntotally_bogus_command_name_one\necho \"fine\"\ntotally_bogus_command_name_two"
 } catch { |$e|
     $msg = $e.message
 }
-assert ($(like $msg $($glob.new "*totally_bogus_command_name_one*")))
-assert ($(like $msg $($glob.new "*totally_bogus_command_name_two*")))
+assert ($(like $msg $($glob.new "Found 2 errors:*")))
+assert ($(like $msg $($glob.new "*\n1. line 2: Unknown command name `totally_bogus_command_name_one`*")))
+assert ($(like $msg $($glob.new "*\n2. line 4: Unknown command name `totally_bogus_command_name_two`*")))
+assert ($(not $(like $msg $($glob.new "*\n3. *"))))
+
+# 25 errors (`seq 25` counts from 0): the first 20 are listed in full, the remaining 5
+# only counted.
+$src := ""
+for i=$(seq 25) {
+    $src = $("{}totally_bogus_command_{}\n".format $src $i)
+}
+$many := ""
+try {
+    eval $src
+} catch { |$e|
+    $many = $e.message
+}
+assert ($(like $many $($glob.new "Found 25 errors:*")))
+assert ($(like $many $($glob.new "*\n20. line 20: Unknown command name `totally_bogus_command_19`*")))
+assert ($(not $(like $many $($glob.new "*totally_bogus_command_20*"))))
+assert ($(not $(like $many $($glob.new "*\n21. *"))))
+assert ($(like $many $($glob.new "*\n...and 5 more errors")))
