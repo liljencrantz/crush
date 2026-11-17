@@ -240,6 +240,35 @@ fn check_argument_type(
                 ),
                 &arg.source,
             ));
+            return;
+        }
+    }
+
+    // `#[values(...)]` (`Parameter.allowed`) is a value-level constraint, not a
+    // type-level one, so it can only ever be checked against a literal/baked
+    // `ArgumentValue::Value` -- knowing just the argument's *type* (`ArgumentValue::
+    // Type`, e.g. a type-locked local variable) says nothing about which of the
+    // allowed values it might hold at runtime, so that case is left unchecked here,
+    // same as everywhere else in this pass. Skipped entirely once the type check
+    // above already failed, to avoid reporting two different complaints about the
+    // same argument.
+    if let Some(allowed) = &param.allowed {
+        if let ArgumentValue::Value(v) = &converted.value {
+            if !allowed.contains(v) {
+                errors.push(ValidationError::new(
+                    format!(
+                        "Invalid value for argument `{}`: `{}` is not one of {}",
+                        param.name,
+                        v,
+                        allowed
+                            .iter()
+                            .map(|a| format!("`{}`", a))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    &arg.source,
+                ));
+            }
         }
     }
 }

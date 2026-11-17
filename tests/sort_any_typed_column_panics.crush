@@ -1,0 +1,25 @@
+# KNOWN, UNFIXED BUG (found while adding sort's own dynamic_output comparability
+# check -- see src/builtins/stream/sort.rs's commit history): a column whose
+# statically-declared type is `Any` is treated as comparable by `ValueType::
+# is_comparable()`'s own type-level default (it just defers to `is_hashable()`, whose
+# `_ => true` fallthrough covers `Any`), even though the column's real, per-row values
+# might not be comparable at all.
+#
+# `select`'s own new-column type is `Any` whenever its source closure's own output
+# type isn't statically resolvable (the common case for an inline, unannotated
+# closure) -- so a `select`-computed column holding a genuinely non-comparable value
+# (here, a `TableInputStream`, since `$fs.files` is invoked and returns one) sails
+# through both the validation-time check (correctly left unchecked, since `Any`
+# *could* have been comparable) and sort's own *runtime* `is_comparable()` gate (which
+# has the exact same gap), and only fails deep inside the actual comparison, as a
+# panic in a worker thread instead of a clean, catchable error.
+#
+# This is pre-existing (not introduced or widened by sort's new dynamic_output check --
+# the runtime gate already had this exact shape before it), and is intentionally not
+# fixed here: a real fix needs a value-level check at comparison time (or a stricter
+# is_comparable() for `Any`), which is a design decision, not a mechanical one. This
+# test pins the current (buggy) behavior -- a clean process exit with status 1 and a
+# panic message on stderr -- so a future fix is easy to notice (the panic message
+# disappearing, or the exit status/behavior changing, means it's time to update or
+# delete this test and write a proper positive one in its place).
+files | select cmd={$fs.files} | sort cmd | count

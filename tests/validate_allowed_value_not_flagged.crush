@@ -1,0 +1,5 @@
+# A literal argument that *is* one of a #[values(...)]-constrained parameter's
+# allowed values must never be flagged -- the counterpart to
+# tests/validate_allowed_values_checked.crush, confirming the new check doesn't
+# produce a false positive on valid, already-accepted code.
+help format="terminal"

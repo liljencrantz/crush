@@ -1,0 +1,8 @@
+# A `#[values(...)]`-constrained parameter (`Parameter.allowed`) is now checked
+# statically whenever the argument is a literal value -- http's own `method` field is
+# the real, existing example this was found against (it declares `#[values("GET",
+# "POST", ...)]` but nothing previously checked an argument against it, at validation
+# time or at runtime -- this closes a generic gap in check_argument_type that benefits
+# every command using #[values(...)], not just http).
+echo "before"
+http "http://127.0.0.1:1/" method="BOGUS"
