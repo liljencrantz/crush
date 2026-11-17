@@ -1,0 +1,4 @@
+# `string.is_digit`'s own `dynamic_output` mirrors its runtime radix check
+# ((1..=36).contains(&radix)) ahead of time, whenever `radix` is a literal.
+echo "before"
+echo ("5".is_digit(radix=100))

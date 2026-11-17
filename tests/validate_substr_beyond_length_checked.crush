@@ -1,0 +1,5 @@
+# The receiver-dependent half of string.substr's dynamic_output check: `to` beyond
+# the string's own length, caught statically only because the receiver here is a
+# literal (see tests/validate_substr_checked.crush for the argument-only half).
+echo "before"
+echo ("hi".substr(to=10))

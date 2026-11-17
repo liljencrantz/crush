@@ -1,0 +1,5 @@
+# Valid, already-accepted uses of is_digit's radix and substr's from/to must never be
+# flagged -- the counterpart to validate_is_digit_radix_checked.crush,
+# validate_substr_checked.crush, and validate_substr_beyond_length_checked.crush.
+assert (("ff".is_digit(radix=16)) == $true)
+assert (("hello".substr(from=1, to=3)) == "el")

@@ -1,0 +1,7 @@
+# `string.substr`'s own `dynamic_output` mirrors both of its runtime checks ahead of
+# time: `from > to` (argument-only, always checkable), and `to` beyond the receiver's
+# own length (only checkable when the receiver -- the string itself -- is also a
+# literal). This case covers the argument-only check; see
+# tests/validate_substr_beyond_length_checked.crush for the receiver-dependent one.
+echo "before"
+echo ("hello".substr(from=3, to=1))

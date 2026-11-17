@@ -1,6 +1,8 @@
 use crate::lang::any_str::AnyStr;
+use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
+use crate::lang::command::{OutputType, PipeInputType};
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::signature::text::Text;
 use crate::lang::state::argument_vector::ArgumentVector;
@@ -405,10 +407,56 @@ per_char_method!(is_whitespace, |ch| ch.is_whitespace());
 struct IsControl {}
 per_char_method!(is_control, |ch| ch.is_control());
 
+/// Resolves one `usize`-typed argument's own literal value, by name or by its
+/// position among unnamed arguments -- same shape as `math::number_argument_type`,
+/// over a plain integer field instead of `Number`.
+fn integer_argument_literal(
+    arguments: &[ValidationArgument],
+    field_name: &str,
+    positional_index: usize,
+) -> Option<i128> {
+    let mut seen = 0usize;
+    for arg in arguments {
+        let is_this_one = match &arg.argument_type {
+            Some(name) => name == field_name,
+            None => {
+                let matched = seen == positional_index;
+                seen += 1;
+                matched
+            }
+        };
+        if !is_this_one {
+            continue;
+        }
+        return match &arg.value {
+            ArgumentValue::Value(Value::Integer(v)) => Some(*v),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// `is_digit`'s own `dynamic_output`: the output type is always `Bool`, so this exists
+/// purely for the side effect of checking `radix` ahead of time -- mirrors the
+/// runtime's own `(1..=36).contains(&cfg.radix)` check, whenever `radix` is a literal.
+fn is_digit_dynamic_output(
+    _receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    if let Some(radix) = integer_argument_literal(arguments, "radix", 0) {
+        if !(1..=36).contains(&radix) {
+            return command_error("Radix must be between 1 and 36.");
+        }
+    }
+    Ok(Known(ValueType::Bool))
+}
+
 #[signature(
     types.string.is_digit,
     can_block = false,
     output = Known(ValueType::Bool),
+    dynamic_output = is_digit_dynamic_output,
     short = "True if every character of this string is a digit in the specified radix.",
     long = "\"123\".is_digit # true"
 )]
@@ -433,10 +481,41 @@ fn is_digit(mut context: CommandContext) -> CrushResult<()> {
     ))
 }
 
+/// `substr`'s own `dynamic_output`: the output type is always `String`, so this exists
+/// purely for the side effect of checking `from`/`to` ahead of time -- mirrors the
+/// runtime's own two checks: `from > to` (argument-only, always checkable regardless
+/// of the receiver) and `to` beyond the string's own length (only checkable when the
+/// receiver -- the string itself -- is also a literal, the same pattern as `string.
+/// format`'s own receiver check).
+fn substr_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    let from = integer_argument_literal(arguments, "from", 0);
+    let to = integer_argument_literal(arguments, "to", 1);
+
+    if let (Some(from), Some(to)) = (from, to) {
+        if to < from {
+            return command_error("The `from` index must not be larger than the `to` index.");
+        }
+    }
+
+    if let (Some(ArgumentValue::Value(Value::String(s))), Some(to)) = (receiver, to) {
+        let char_count = s.chars().count() as i128;
+        if to > char_count {
+            return command_error("Substring goes beyond end of string");
+        }
+    }
+
+    Ok(Known(ValueType::String))
+}
+
 #[signature(
     types.string.substr,
     can_block = false,
     output = Known(ValueType::String),
+    dynamic_output = substr_dynamic_output,
     short = "Extract a substring from this string.",
 )]
 struct Substr {
