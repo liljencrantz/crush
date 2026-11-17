@@ -12,6 +12,7 @@ use std::collections::HashSet;
 /// the exact inverse of `select`. Falls back to `Unknown` when the input isn't known to
 /// be table-shaped yet, or when a column name isn't resolved to a literal yet.
 fn drop_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
     input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {

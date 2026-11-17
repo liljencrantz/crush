@@ -32,6 +32,7 @@ const NON_COLUMN_ARGUMENTS: [&str; 3] = ["separator", "head", "trim"];
 /// came from a command substitution rather than a literal type), and rejects a column
 /// argument whose value could never be a type at all.
 fn from_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
     _input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {

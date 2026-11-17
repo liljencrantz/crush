@@ -1,9 +1,10 @@
 use crate::lang::any_str::AnyStr;
-use crate::lang::any_sequence::AnySequence;
 use crate::lang::command::Command;
-use crate::lang::command::OutputType::{Known, Unknown};
-use crate::lang::command::TypeMap;
+use crate::lang::command::OutputType::Known;
+use crate::lang::command::{OutputType, PipeInputType};
+use crate::lang::argument::ValidationArgument;
 use crate::lang::errors::{CrushResult, command_error};
+use crate::lang::signature::duration_or_time::DurationOrTime;
 use crate::lang::state::argument_vector::ArgumentVector;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::this::This;
@@ -14,71 +15,15 @@ use ordered_map::OrderedMap;
 use signature::signature;
 use std::sync::OnceLock;
 
-/// Builds this command's full dotted path as a zero-allocation `AnySequence<AnyStr>`:
-/// a `static` array of `AnyStr::Borrowed` (no `ArcStr`/`Vec` allocation, ever), borrowed
-/// for `'static`. A `macro_rules!`, not a function, because each invocation needs its own
-/// `static` item sized for its own literal -- a function parameter can't do that.
-macro_rules! full {
-    ($name:expr) => {{
-        static PATH: [AnyStr; 4] = [
-            AnyStr::Borrowed("global"),
-            AnyStr::Borrowed("types"),
-            AnyStr::Borrowed("duration"),
-            AnyStr::Borrowed($name),
-        ];
-        AnySequence::Borrowed(&PATH)
-    }};
-}
-
 pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
     static CELL: OnceLock<OrderedMap<AnyStr, Command>> = OnceLock::new();
     CELL.get_or_init(|| {
         let mut res: OrderedMap<AnyStr, Command> = OrderedMap::new();
 
-        res.declare(
-            full!("__add__"),
-            add,
-            false,
-            "duration + ($delta.duration | $time.time)",
-            "Add the specified delta or time to this duration.",
-            None::<&str>,
-            Unknown,
-            AnySequence::Borrowed(&[]),
-            None,
-        );
-        res.declare(
-            full!("__sub__"),
-            sub,
-            false,
-            "duration - $delta.duration",
-            "Remove the specified delta from this duration.",
-            None::<&str>,
-            Known(ValueType::Duration),
-            AnySequence::Borrowed(&[]),
-            None,
-        );
-        res.declare(
-            full!("__mul__"),
-            mul,
-            false,
-            "duration * $factor.integer",
-            "Multiply this duration by the specified factor.",
-            None::<&str>,
-            Known(ValueType::Duration),
-            AnySequence::Borrowed(&[]),
-            None,
-        );
-        res.declare(
-            full!("__div__"),
-            div,
-            false,
-            "duration / $divisor.integer",
-            "Divide this duration by the specified divisor.",
-            None::<&str>,
-            Known(ValueType::Duration),
-            AnySequence::Borrowed(&[]),
-            None,
-        );
+        Add::declare_method(&mut res);
+        Sub::declare_method(&mut res);
+        Mul::declare_method(&mut res);
+        Div::declare_method(&mut res);
         Of::declare_method(&mut res);
         Milliseconds::declare_method(&mut res);
         Seconds::declare_method(&mut res);
@@ -92,6 +37,33 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
     })
 }
 
+/// `duration.__add__`'s own `dynamic_output`: `Duration + Duration` stays a `Duration`,
+/// `Duration + Time` produces a `Time` -- mirrors `math::number_argument_type`'s shape
+/// for `Number`, but over `DurationOrTime`.
+fn add_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    match crate::builtins::binary_op::duration_or_time_argument_type(arguments, "delta", 0)? {
+        Some(ValueType::Duration) => Ok(Known(ValueType::Duration)),
+        Some(ValueType::Time) => Ok(Known(ValueType::Time)),
+        Some(_) | None => Ok(OutputType::Unknown),
+    }
+}
+
+#[signature(
+    types.duration.__add__,
+    can_block = false,
+    output = OutputType::Unknown,
+    dynamic_output = add_dynamic_output,
+    short = "Add the specified delta or time to this duration.",
+)]
+struct Add {
+    #[description("the delta or time to add.")]
+    delta: DurationOrTime,
+}
+
 // Not implemented via binary_op! like the other builtins that still use it below:
 // chrono::Duration's (TimeDelta's) own Add/Sub/Mul/Div -- and DateTime's Add --
 // each panic internally on overflow. They're thin wrappers around their own
@@ -103,27 +75,35 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
 // calling thread -- confirmed directly: `(1h / 0)` and a sufficiently large
 // duration literal multiplied by a large factor both panicked before this fix,
 // the first in the main thread, the second in a thread pool worker.
-fn add(mut context: CommandContext) -> CrushResult<()> {
-    context.arguments.check_len(1)?;
+fn __add__(mut context: CommandContext) -> CrushResult<()> {
+    let cfg: Add = Add::parse(context.remove_arguments(), &context.global_state.printer())?;
     let this = context.this.duration()?;
-    match context.arguments.value(0)? {
-        Value::Duration(v) => match this.checked_add(&v) {
+    match cfg.delta {
+        DurationOrTime::Duration(v) => match this.checked_add(&v) {
             Some(res) => context.output.send(Value::Duration(res)),
             None => command_error("Duration overflow"),
         },
-        Value::Time(v) => match v.checked_add_signed(this) {
+        DurationOrTime::Time(v) => match v.checked_add_signed(this) {
             Some(res) => context.output.send(Value::Time(res)),
             None => command_error("Duration overflow"),
         },
-        other => command_error(format!(
-            "Incompatible argument type `{}` for arithmetic operation.",
-            other.value_type()
-        )),
     }
 }
 
-// See add above for why this isn't binary_op!.
-fn sub(mut context: CommandContext) -> CrushResult<()> {
+#[signature(
+    types.duration.__sub__,
+    can_block = false,
+    output = Known(ValueType::Duration),
+    short = "Remove the specified delta from this duration.",
+)]
+#[allow(unused)]
+struct Sub {
+    #[description("the delta to subtract.")]
+    delta: Duration,
+}
+
+// See __add__ above for why this isn't binary_op!.
+fn __sub__(mut context: CommandContext) -> CrushResult<()> {
     context.arguments.check_len(1)?;
     let this = context.this.duration()?;
     match context.arguments.value(0)? {
@@ -138,11 +118,23 @@ fn sub(mut context: CommandContext) -> CrushResult<()> {
     }
 }
 
-// See add above for why this isn't binary_op!. Also guards the factor itself: the
+#[signature(
+    types.duration.__mul__,
+    can_block = false,
+    output = Known(ValueType::Duration),
+    short = "Multiply this duration by the specified factor.",
+)]
+#[allow(unused)]
+struct Mul {
+    #[description("the factor to multiply by.")]
+    factor: i128,
+}
+
+// See __add__ above for why this isn't binary_op!. Also guards the factor itself: the
 // old `b as i32` cast silently wrapped an out-of-i32-range `Value::Integer` (an
 // i128) into some unrelated i32 instead of rejecting it, multiplying by the wrong
 // number rather than erroring.
-fn mul(mut context: CommandContext) -> CrushResult<()> {
+fn __mul__(mut context: CommandContext) -> CrushResult<()> {
     context.arguments.check_len(1)?;
     let this = context.this.duration()?;
     match context.arguments.value(0)? {
@@ -163,11 +155,23 @@ fn mul(mut context: CommandContext) -> CrushResult<()> {
     }
 }
 
-// See add above for why this isn't binary_op!. Same out-of-range-factor guard as
-// mul above, plus the division-by-zero check `checked_div` alone can't distinguish
+#[signature(
+    types.duration.__div__,
+    can_block = false,
+    output = Known(ValueType::Duration),
+    short = "Divide this duration by the specified divisor.",
+)]
+#[allow(unused)]
+struct Div {
+    #[description("the divisor to divide by.")]
+    divisor: i128,
+}
+
+// See __add__ above for why this isn't binary_op!. Same out-of-range-factor guard as
+// __mul__ above, plus the division-by-zero check `checked_div` alone can't distinguish
 // from a genuine overflow -- an explicit check gives a clearer error for the far
 // more likely cause.
-fn div(mut context: CommandContext) -> CrushResult<()> {
+fn __div__(mut context: CommandContext) -> CrushResult<()> {
     context.arguments.check_len(1)?;
     let this = context.this.duration()?;
     match context.arguments.value(0)? {

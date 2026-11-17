@@ -19,7 +19,7 @@ mod groups;
 mod grpc;
 mod host;
 mod io;
-mod math;
+pub(crate) mod math;
 pub mod pty;
 mod random;
 mod remote;

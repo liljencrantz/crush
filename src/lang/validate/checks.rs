@@ -99,14 +99,32 @@ pub(super) fn resolve_command_value(
     }
 }
 
-/// Converts one real, compiled `ArgumentDefinition` into the `ValidationArgument` shape
-/// a command's `dynamic_output` function (and this module's own type-mismatch checks)
-/// actually consume -- see `crate::lang::argument::ArgumentValue`'s own doc comment for
-/// what each variant means. A literal argument gives the real `Value` directly; a
+/// Resolves a bare `ValueDefinition` to the `ArgumentValue` shape a `dynamic_output`
+/// function consumes -- see `crate::lang::argument::ArgumentValue`'s own doc comment
+/// for what each variant means. A literal value gives the real `Value` directly; a
 /// bareword/`GetAttr` whose static type is knowable (via `super::static_type_of`, the
 /// same type-locking machinery `TypeEnv` already backs) gives just that `ValueType`;
 /// anything else -- a substitution, an inline closure, an unresolvable reference --
-/// gives `Unknown`, never a guess.
+/// gives `Unknown`, never a guess. Shared by `to_validation_argument` (a real argument)
+/// and `compute_pipe_inputs` (a `GetAttr` invocation's own *parent*, for
+/// `DynamicOutputFn`'s `receiver` parameter).
+pub(super) fn value_def_to_argument_value(
+    value_def: &ValueDefinition,
+    type_env: &TypeEnv,
+    env: &Scope,
+) -> ArgumentValue {
+    match value_def {
+        ValueDefinition::Value(v, _) | ValueDefinition::Bound { value: v, .. } => ArgumentValue::Value(v.clone()),
+        other => match super::static_type_of(other, type_env, env) {
+            Some(t) => ArgumentValue::Type(t),
+            None => ArgumentValue::Unknown,
+        },
+    }
+}
+
+/// Converts one real, compiled `ArgumentDefinition` into the `ValidationArgument` shape
+/// a command's `dynamic_output` function (and this module's own type-mismatch checks)
+/// actually consume.
 pub(super) fn to_validation_argument(
     arg: &ArgumentDefinition,
     type_env: &TypeEnv,
@@ -116,13 +134,7 @@ pub(super) fn to_validation_argument(
         ArgumentType::Named(name) => Some(name.text().to_string()),
         _ => None,
     };
-    let value = match &arg.value {
-        ValueDefinition::Value(v, _) | ValueDefinition::Bound { value: v, .. } => ArgumentValue::Value(v.clone()),
-        other => match super::static_type_of(other, type_env, env) {
-            Some(t) => ArgumentValue::Type(t),
-            None => ArgumentValue::Unknown,
-        },
-    };
+    let value = value_def_to_argument_value(&arg.value, type_env, env);
     ValidationArgument {
         argument_type,
         switch_style: arg.switch_style,
@@ -480,6 +492,15 @@ pub(super) fn compute_pipe_inputs(
         pipe_input = match &resolved {
             Some(cmd) => match cmd.dynamic_output() {
                 Some(f) => {
+                    // A method call's `GetAttr` parent is this invocation's own
+                    // receiver (`this`) -- the only way `dynamic_output` can see it,
+                    // since it's never one of `invocation.arguments()`.
+                    let receiver = match invocation.command() {
+                        ValueDefinition::GetAttr(parent, _) => {
+                            Some(value_def_to_argument_value(parent, type_env, env))
+                        }
+                        _ => None,
+                    };
                     let args: Vec<ValidationArgument> = invocation
                         .arguments()
                         .iter()
@@ -489,7 +510,7 @@ pub(super) fn compute_pipe_inputs(
                         PipeInputType::Known(t) if is_extra_streamable(t) => PipeInputType::Unknown,
                         other => other.clone(),
                     };
-                    match f(dynamic_input.clone(), &args) {
+                    match f(receiver, dynamic_input.clone(), &args) {
                         Ok(output) => resolve_output(&output, &dynamic_input),
                         Err(e) => {
                             // `e` may already carry a more precise location than this

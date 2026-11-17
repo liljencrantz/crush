@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `dynamic_output`/`output_type` against ahead of time anyway). Only the (plain,
 /// literal) group-by column names need to resolve for this to work.
 fn group_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
     input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {

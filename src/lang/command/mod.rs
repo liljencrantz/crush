@@ -2,7 +2,7 @@ mod closure;
 
 use crate::lang::any_sequence::AnySequence;
 use crate::lang::any_str::AnyStr;
-use crate::lang::argument::{ArgumentDefinition, ValidationArgument};
+use crate::lang::argument::{ArgumentDefinition, ArgumentValue, ValidationArgument};
 use crate::lang::ast::source::Source;
 use crate::lang::ast::tracked_string::TrackedString;
 use crate::lang::completion::Completion;
@@ -18,7 +18,6 @@ use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueDefinition, ValueType};
 use closure::Closure;
-use ordered_map::OrderedMap;
 use std::fmt::{Display, Formatter};
 use std::sync::Arc;
 
@@ -56,7 +55,17 @@ pub enum PipeInputType {
 /// arguments -- for commands whose output signature depends on how they were called
 /// (e.g. which named arguments were given), unlike the static `output = Known(...)`
 /// declared in `#[signature(...)]`, which is always used for documentation/completion.
-pub type DynamicOutputFn = fn(PipeInputType, &[ValidationArgument]) -> CrushResult<OutputType>;
+/// `receiver` carries the invocation's own `this` (for a method call, `parent` in
+/// `parent.method(...)`) at whatever knowledge level the validator has for it -- the
+/// same three-way split as any argument (`ArgumentValue::Value`/`Type`/`Unknown`),
+/// `None` when the command isn't a method call at all (no receiver exists). Needed by
+/// e.g. `string.format`'s own `dynamic_output`, which validates its *receiver* (the
+/// format string itself), not one of its arguments.
+pub type DynamicOutputFn = fn(
+    receiver: Option<ArgumentValue>,
+    pipe_input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType>;
 
 /// A small utility to help bind a command to a value.
 pub trait CommandBinder {
@@ -156,53 +165,6 @@ pub trait CrushCommand: Help + Display {
     /// didn't.
     fn dynamic_output(&self) -> Option<DynamicOutputFn> {
         None
-    }
-}
-
-pub trait TypeMap {
-    fn declare(
-        &mut self,
-        path: impl Into<AnySequence<AnyStr>>,
-        call: fn(context: CommandContext) -> CrushResult<()>,
-        can_block: bool,
-        signature: impl Into<AnyStr>,
-        short_help: impl Into<AnyStr>,
-        long_help: Option<impl Into<AnyStr>>,
-        output: OutputType,
-        completion_data: impl Into<AnySequence<Parameter>>,
-        dynamic_output: Option<DynamicOutputFn>,
-    );
-}
-
-impl TypeMap for OrderedMap<AnyStr, Command> {
-    fn declare(
-        &mut self,
-        path: impl Into<AnySequence<AnyStr>>,
-        call: fn(CommandContext) -> CrushResult<()>,
-        can_block: bool,
-        signature: impl Into<AnyStr>,
-        short_help: impl Into<AnyStr>,
-        long_help: Option<impl Into<AnyStr>>,
-        output: OutputType,
-        completion_data: impl Into<AnySequence<Parameter>>,
-        dynamic_output: Option<DynamicOutputFn>,
-    ) {
-        let path = path.into();
-        let name = path[path.len() - 1].clone();
-        self.insert(
-            name,
-            <dyn CrushCommand>::command(
-                call,
-                can_block,
-                path,
-                signature,
-                short_help,
-                long_help,
-                output,
-                completion_data,
-                dynamic_output,
-            ),
-        );
     }
 }
 

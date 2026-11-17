@@ -1,7 +1,10 @@
+use crate::builtins::math::number_argument_type;
 use crate::lang::any_str::AnyStr;
+use crate::lang::argument::ValidationArgument;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
 use crate::lang::command::OutputType::Unknown;
+use crate::lang::command::{OutputType, PipeInputType};
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::signature::number::Number;
 use crate::lang::state::argument_vector::ArgumentVector;
@@ -12,6 +15,20 @@ use crate::lang::value::ValueType;
 use ordered_map::OrderedMap;
 use signature::signature;
 use std::sync::OnceLock;
+
+/// Shared by `Add`/`Sub`/`Mul`/`Div`'s own `dynamic_output`: each preserves whichever
+/// of `Integer`/`Float` its `term` argument was actually given, exactly like
+/// `math::abs_sign_dynamic_output` does for `Number`-typed arguments elsewhere.
+fn arithmetic_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    match number_argument_type(arguments, "term", 0)? {
+        Some(t) => Ok(Known(t)),
+        None => Ok(Unknown),
+    }
+}
 
 pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
     static CELL: OnceLock<OrderedMap<AnyStr, Command>> = OnceLock::new();
@@ -35,6 +52,7 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
     types.integer.__add__,
     can_block = false,
     output = Unknown,
+    dynamic_output = arithmetic_dynamic_output,
     short = "Add this number and the specified term and return the result.",
 )]
 #[allow(unused)]
@@ -68,6 +86,7 @@ fn __add__(mut context: CommandContext) -> CrushResult<()> {
     types.integer.__sub__,
     can_block = false,
     output = Unknown,
+    dynamic_output = arithmetic_dynamic_output,
     short = "Subtract the specified term from this number and return the result.",
 )]
 #[allow(unused)]
@@ -97,6 +116,7 @@ fn __sub__(mut context: CommandContext) -> CrushResult<()> {
     types.integer.__mul__,
     can_block = false,
     output = Unknown,
+    dynamic_output = arithmetic_dynamic_output,
     short = "Multiply this number and the specified factor and return the result.",
 )]
 #[allow(unused)]
@@ -126,6 +146,7 @@ fn __mul__(mut context: CommandContext) -> CrushResult<()> {
     types.integer.__div__,
     can_block = false,
     output = Unknown,
+    dynamic_output = arithmetic_dynamic_output,
     short = "Divide this number by the specified factor.",
     long = "Dividing an integer by an integer zero is an error. Dividing by a float zero",
     long = "follows IEEE 754 (producing infinity or NaN), since the result is a float.",

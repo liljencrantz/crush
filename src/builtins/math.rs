@@ -16,7 +16,7 @@ use signature::signature;
 /// actually given rather than always producing one fixed type. `Ok(None)` means the
 /// argument wasn't given at all, or its value isn't resolved yet; only a literal of some
 /// other type entirely is a real error.
-fn number_argument_type(
+pub(crate) fn number_argument_type(
     arguments: &[ValidationArgument],
     field_name: &str,
     positional_index: usize,
@@ -37,6 +37,9 @@ fn number_argument_type(
         return match &arg.value {
             ArgumentValue::Value(Value::Integer(_)) => Ok(Some(ValueType::Integer)),
             ArgumentValue::Value(Value::Float(_)) => Ok(Some(ValueType::Float)),
+            ArgumentValue::Type(t @ (ValueType::Integer | ValueType::Float)) => {
+                Ok(Some(t.clone()))
+            }
             ArgumentValue::Unknown | ArgumentValue::Type(_) => Ok(None),
             _ => arg.error(format!("`{}` must be given a number", field_name)),
         };
@@ -220,6 +223,7 @@ fn pow(mut context: CommandContext) -> CrushResult<()> {
 }
 
 fn abs_sign_dynamic_output(
+    _receiver: Option<ArgumentValue>,
     _input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {
@@ -291,6 +295,7 @@ math_fun!(round, Round, |x: f64| x.round());
 /// wins, which covers the overwhelmingly common case cheaply. Mixed types fall back to
 /// Unknown rather than evaluating the comparison to find out exactly which one it'd be.
 fn clamp_dynamic_output(
+    _receiver: Option<ArgumentValue>,
     _input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {

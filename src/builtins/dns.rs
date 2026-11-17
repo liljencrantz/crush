@@ -73,6 +73,7 @@ const MAX_CNAME_DEPTH: u32 = 8;
 /// actual DNS response, which doesn't exist yet at this point. This reports the type
 /// `$dns.query` produces in the ordinary case.
 fn query_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
     _input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {

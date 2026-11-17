@@ -46,6 +46,7 @@ fn check_no_nan(rows: &[Row], indices: &[usize]) -> CrushResult<()> {
 /// error rather than being deferred to runtime. Only a genuinely unknown input type
 /// (`Unknown`) falls back to `Passthrough`, since nothing can be ruled out yet.
 fn sort_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
     input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {

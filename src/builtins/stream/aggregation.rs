@@ -153,6 +153,7 @@ fn sum_any(mut s: Stream, column: usize) -> CrushResult<Value> {
 }
 
 fn sum_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
     input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {
@@ -253,6 +254,7 @@ fn avg_any(mut s: Stream, column: usize) -> CrushResult<Value> {
 }
 
 fn avg_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
     input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {
@@ -341,6 +343,7 @@ median_function!(
 );
 
 fn median_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
     input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {
@@ -456,6 +459,7 @@ aggr_function!(max_file, File, "max", "file", |a, b| std::cmp::max(a, b));
 /// Shared by `min`/`max`'s own `dynamic_output`: both accept exactly the same column
 /// types and simply echo the column's own type back unchanged.
 fn min_max_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
     input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {
@@ -552,6 +556,7 @@ prod_function!(prod_int, i128, 1, Integer);
 prod_function!(prod_float, f64, 1.0, Float);
 
 fn prod_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
     input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {
@@ -598,6 +603,7 @@ fn prod(mut context: CommandContext) -> CrushResult<()> {
 /// (string/file/integer/float) and errors per-row if it's something else. Its output is
 /// always a plain string, as long as the column it names actually exists.
 fn concat_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
     input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {

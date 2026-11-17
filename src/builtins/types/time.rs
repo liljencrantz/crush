@@ -1,10 +1,10 @@
 use crate::lang::any_str::AnyStr;
-use crate::lang::any_sequence::AnySequence;
+use crate::lang::argument::ValidationArgument;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
-use crate::lang::command::OutputType::Unknown;
-use crate::lang::command::TypeMap;
+use crate::lang::command::{OutputType, PipeInputType};
 use crate::lang::errors::CrushResult;
+use crate::lang::signature::duration_or_time::DurationOrTime;
 use crate::lang::state::argument_vector::ArgumentVector;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::this::This;
@@ -15,39 +15,13 @@ use ordered_map::OrderedMap;
 use signature::signature;
 use std::sync::OnceLock;
 
-/// Builds this command's full dotted path as a zero-allocation `AnySequence<AnyStr>`:
-/// a `static` array of `AnyStr::Borrowed` (no `ArcStr`/`Vec` allocation, ever), borrowed
-/// for `'static`. A `macro_rules!`, not a function, because each invocation needs its own
-/// `static` item sized for its own literal -- a function parameter can't do that.
-macro_rules! full {
-    ($name:expr) => {{
-        static PATH: [AnyStr; 4] = [
-            AnyStr::Borrowed("global"),
-            AnyStr::Borrowed("types"),
-            AnyStr::Borrowed("time"),
-            AnyStr::Borrowed($name),
-        ];
-        AnySequence::Borrowed(&PATH)
-    }};
-}
-
 pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
     static CELL: OnceLock<OrderedMap<AnyStr, Command>> = OnceLock::new();
     CELL.get_or_init(|| {
         let mut res: OrderedMap<AnyStr, Command> = OrderedMap::new();
 
         Add::declare_method(&mut res);
-        res.declare(
-            full!("__sub__"),
-            __sub__,
-            false,
-            "time - duration | time",
-            "Remove the specified duration from this time to produce an earlier time, or calculate the difference between two points in time.",
-            None::<&str>,
-            Unknown,
-            AnySequence::Borrowed(&[]),
-            None,
-        );
+        Sub::declare_method(&mut res);
         Now::declare_method(&mut res);
         Parse::declare_method(&mut res);
         Format::declare_method(&mut res);
@@ -56,7 +30,7 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
 }
 
 #[signature(
-    types.integer.__add__,
+    types.time.__add__,
     can_block = false,
     output = Known(ValueType::Time),
     short = "Add the specified delta to this time.",
@@ -69,16 +43,40 @@ struct Add {
 
 binary_op!(__add__, time, Duration, Time, |a, b| a + b);
 
-binary_op!(
-    __sub__,
-    time,
-    Duration,
-    Time,
-    |a, b| a - b,
-    Time,
-    Duration,
-    |a, b| a - b
-);
+/// `time.__sub__`'s own `dynamic_output`: `Time - Duration` stays a `Time`, `Time - Time`
+/// produces a `Duration` -- mirrors `duration::add_dynamic_output`'s shape, swapped.
+fn sub_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    match crate::builtins::binary_op::duration_or_time_argument_type(arguments, "term", 0)? {
+        Some(ValueType::Duration) => Ok(Known(ValueType::Time)),
+        Some(ValueType::Time) => Ok(Known(ValueType::Duration)),
+        Some(_) | None => Ok(OutputType::Unknown),
+    }
+}
+
+#[signature(
+    types.time.__sub__,
+    can_block = false,
+    output = OutputType::Unknown,
+    dynamic_output = sub_dynamic_output,
+    short = "Remove the specified duration from this time to produce an earlier time, or calculate the difference between two points in time.",
+)]
+struct Sub {
+    #[description("the duration or time to subtract.")]
+    term: DurationOrTime,
+}
+
+fn __sub__(mut context: CommandContext) -> CrushResult<()> {
+    let cfg: Sub = Sub::parse(context.remove_arguments(), &context.global_state.printer())?;
+    let this = context.this.time()?;
+    match cfg.term {
+        DurationOrTime::Duration(v) => context.output.send(Value::Time(this - v)),
+        DurationOrTime::Time(v) => context.output.send(Value::Duration(this - v)),
+    }
+}
 
 #[signature(
     types.time.now,

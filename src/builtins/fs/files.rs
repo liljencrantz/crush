@@ -441,6 +441,7 @@ fn column_data(config: &FilesSignature) -> (Vec<ColumnType>, Vec<Column>) {
 /// `FilesSignature`'s own fields do when not given at all. `directory`/`recurse` don't
 /// affect which columns are shown, so they're simply ignored here.
 fn files_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
     _input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {

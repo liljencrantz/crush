@@ -119,6 +119,7 @@ pub fn run(config: Config, mut input: Stream, context: CommandContext) -> CrushR
 /// anything concrete yet (e.g. a `{...}` closure literal, which this highlighter can't
 /// see the contents of -- see `classify_tokens`'s own notes on nested blocks).
 pub fn select_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
     input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {

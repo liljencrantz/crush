@@ -129,6 +129,7 @@ pub fn writer(
 /// it's given unnamed; a later, unrelated field that can also be given positionally
 /// (e.g. `$json.to`'s `compact`) is never mistaken for it.
 pub fn writer_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
     _input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {

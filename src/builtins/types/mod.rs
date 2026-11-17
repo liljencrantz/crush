@@ -40,6 +40,7 @@ pub mod r#type;
 /// `ValueType::materialize` -- the exact same conversion the real command applies to the
 /// actual value, just performed on its type alone.
 fn materialize_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
     input: PipeInputType,
     _arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {
@@ -196,6 +197,7 @@ struct Convert {
 /// is whether the actual conversion will succeed at runtime, which doesn't change the
 /// *type* either way.
 fn convert_dynamic_output(
+    _receiver: Option<crate::lang::argument::ArgumentValue>,
     _input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {
