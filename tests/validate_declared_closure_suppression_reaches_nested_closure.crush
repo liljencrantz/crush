@@ -1,0 +1,16 @@
+# A closure stored via `:=` (the two-tier-visibility case, reached through
+# `recurse_declared_value` rather than `recurse_into_argument_value`) written *inside*
+# an unknown-schema row-binding body still runs in that body's own lexical scope at
+# runtime, so its column bindings are visible inside it -- a reference inside it must be
+# left unchecked exactly like one written directly in the body, not flagged.
+#
+# `$t`'s columns aren't statically known here, so `$definition` (a column, shadowing the
+# global `definition` builtin) must not be rejected as "Missing field `starts_with` in
+# value of type `command`". Confirmed regression: `recurse_declared_value` always walked
+# the closure body with `WalkMode::NORMAL`, ignoring the caller's `suppress_resolution`.
+$t := $(jobs | materialize)
+assert (($($t | where { $check := {|| $definition.starts_with "x"}; $check } | count)) >= 0) \
+    "a := stored closure inside an unknown-schema where body must not be statically rejected"
+
+# Same shape via `each`, which shares the same row-binding code path.
+$t | each { $check := {|| $definition.starts_with "x"}; $check }

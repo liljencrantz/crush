@@ -819,11 +819,24 @@ fn recurse_declared_value(
         type_env.enter_collected_child(collected);
         // A real new scope, same as any other closure -- its own independent
         // `past_dynamic_scope_mutation`, seeded from (never written back to) the
-        // caller's own current value, and always `WalkMode::NORMAL` (see
-        // `recurse_into_argument_value`'s own doc comment on why a closure and a
-        // substitution differ here).
+        // caller's own current value. `suppress_resolution` is inherited from the
+        // caller via `WalkMode::inherit_suppression`, exactly as in
+        // `recurse_into_argument_value`'s own `ClosureDefinition` arm: a `:=`-stored
+        // closure inside an already-suppressed row-binding body runs in that same
+        // lexical scope, so it sees the same unknowable column bindings and would
+        // otherwise be falsely flagged for referencing them (see
+        // `tests/validate_declared_closure_suppression_reaches_nested_closure.crush`).
+        // For every unsuppressed caller this is simply `WalkMode::NORMAL`.
         let mut own_past_dynamic_scope_mutation = *past_dynamic_scope_mutation;
-        walk_jobs(jobs, type_env, env, ctx, WalkMode::NORMAL, &mut own_past_dynamic_scope_mutation, errors);
+        walk_jobs(
+            jobs,
+            type_env,
+            env,
+            ctx,
+            WalkMode::inherit_suppression(suppress_resolution),
+            &mut own_past_dynamic_scope_mutation,
+            errors,
+        );
         type_env.exit_child();
     } else {
         recurse_into_argument_value(
