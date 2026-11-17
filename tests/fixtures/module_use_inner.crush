@@ -1,0 +1,2 @@
+$var.use $global.fnorp
+$greet

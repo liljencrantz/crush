@@ -157,7 +157,7 @@ struct ReadOnly {}
 
 fn __read_only__(mut context: CommandContext) -> CrushResult<()> {
     let scope = context.this.scope()?;
-    context.output.send(Value::Bool(scope.is_read_only()))
+    context.output.send(Value::Bool(scope.is_read_only()?))
 }
 
 #[signature(

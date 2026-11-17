@@ -1051,7 +1051,7 @@ impl Scope {
                 // reported flag never depends on whether some unrelated earlier call
                 // happened to already fully load this scope first.
                 drop(data);
-                Ok(Some((v, self.is_read_only())))
+                Ok(Some((v, self.is_read_only()?)))
             }
             None => {
                 let uses = data.uses.clone();
@@ -1141,8 +1141,13 @@ impl Scope {
         self.lock().unwrap().is_readonly = true;
     }
 
-    pub fn is_read_only(&self) -> bool {
-        self.lock().unwrap().is_readonly
+    /// Whether this scope is write protected. Forces a lazily-loaded namespace to finish
+    /// loading first (a not-yet-loaded one only becomes read-only once its loader has
+    /// run -- see `lock_for`), so this fails, rather than panics, when that loader does:
+    /// a module whose file doesn't load (e.g. one the static validation pass rejects)
+    /// must surface as an ordinary error to whoever touched it, not crash the process.
+    pub fn is_read_only(&self) -> CrushResult<bool> {
+        Ok(self.lock()?.is_readonly)
     }
 
     pub fn name(&self) -> Option<AnyStr> {
@@ -1177,8 +1182,11 @@ impl Scope {
 impl Display for Scope {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let mut map = OrderedMap::new();
-        if let Err(_) = self.dump_internal(&mut map, false) {
-            return Err(std::fmt::Error {});
+        // A lazily-loaded namespace whose loader fails (e.g. a module file that doesn't
+        // load) can't list its members. `fmt::Error` would make every `to_string()` of
+        // it panic, so say what happened instead.
+        if let Err(e) = self.dump_internal(&mut map, false) {
+            return write!(f, "<failed to load: {}>", e.message());
         }
 
         let mut first = true;
@@ -1395,12 +1403,12 @@ mod tests {
         )?;
         // Force the loader to run so the namespace actually becomes read-only.
         ns.get_local("ro_val")?;
-        assert!(ns.is_read_only());
+        assert!(ns.is_read_only()?);
 
         // An ordinary writable child scope with its own `:=`-declared value.
         let writable = root.create_child(&root, ScopeType::Loop);
         writable.declare("rw_val", Value::from(2))?;
-        assert!(!writable.is_read_only());
+        assert!(!writable.is_read_only()?);
 
         // A scope reachable only through `uses`, also read-only.
         let used = root.create_namespace(
@@ -1410,7 +1418,7 @@ mod tests {
             Box::new(|env| env.declare("use_val", Value::from(3))),
         )?;
         used.get_local("use_val")?;
-        assert!(used.is_read_only());
+        assert!(used.is_read_only()?);
         writable.r#use(&used);
 
         // A name in the read-only namespace -> Some((value, true)).

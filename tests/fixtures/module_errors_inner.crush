@@ -1,0 +1,13 @@
+# Run by tests/module_validation_error_is_a_normal_error.crush with $XDG_CONFIG_HOME
+# pointed at tests/fixtures/xdg_config_module_errors.
+try {
+    $global.strayecho.x
+} catch { |$e|
+    echo $e.message
+}
+echo "still running"
+# Printing the failed namespace itself must not crash either.
+echo $global.strayecho
+# The class-method idiom at a module's root is a declaration, not a stray command.
+$p := $($global.classmod.Point.new)
+echo $($p.describe)

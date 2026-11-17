@@ -74,7 +74,10 @@ pub(crate) fn resolve_through_namespace(def: &ValueDefinition, env: &Scope) -> O
         ValueDefinition::GetAttr(parent, entry) => match resolve_through_namespace(parent, env)? {
             Value::Scope(s) => {
                 let result = s.get(&entry.text()).ok().flatten();
-                if s.is_read_only() { result } else { None }
+                // A namespace whose loader fails (a module file that doesn't load) is
+                // simply not resolvable here -- the real lookup at runtime reports the
+                // load error properly.
+                if matches!(s.is_read_only(), Ok(true)) { result } else { None }
             }
             _ => None,
         },

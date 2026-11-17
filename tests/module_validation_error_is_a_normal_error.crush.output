@@ -1,0 +1,4 @@
+A module's top level may only contain declarations (`:=`/`=`/destructuring, or `var.use`), not an ordinary command
+still running
+<failed to load: A module's top level may only contain declarations (`:=`/`=`/destructuring, or `var.use`), not an ordinary command>
+a point

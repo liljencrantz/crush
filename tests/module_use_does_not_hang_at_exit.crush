@@ -1,0 +1,8 @@
+# Regression test: `$var.use`-ing a crush-file module (src/lang/modules.rs) at a script's
+# top level used to hang the process at exit -- the module's namespace, kept alive by the
+# script's own scope's `uses` list, holds its loader, which holds a `GlobalState` clone,
+# which kept the printer thread `main` joins on exit alive forever. Run in a nested crush
+# process for the same reason as tests/module_autoload.crush.
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = "tests/fixtures/xdg_config"
+cmd $crush_bin "tests/fixtures/module_use_inner.crush"

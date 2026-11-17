@@ -24,12 +24,39 @@ for a genuinely conditional *value* is to compute it as a substitution nested in
 declaration's own value argument instead (`$x := $(if (1 == 1) {5} else {10})`) -- the
 declaration itself is still present, unconditionally, at the module's own top level; only
 the value it captures is conditional.
+
+The one non-`var.*` form also accepted is attribute/item assignment on a name an
+*earlier* top-level declaration already declared -- `$Point.describe = {...}`/
+`$table["key"] = ...`, which compile to a `__setattr__`/`__setitem__` call on that name
+(`Node::compile_standalone_assignment`), not to `var.set`. This is the documented way to
+build a class (`docs/language_reference.md`, "Creating custom types"): its methods are
+attached one assignment at a time, so a module exporting a class can't be written any
+other way. It's still an unconditional, top-level part of building something the module
+exports -- only ever mutating a value the module itself declared, never anything else.
 */
 
 use super::ValidationError;
-use super::declare::as_declaration;
+use super::declare::{DeclarationKind, as_declaration};
+use crate::lang::any_str::AnyStr;
+use crate::lang::command_invocation::CommandInvocation;
 use crate::lang::job::Job;
 use crate::lang::state::scope::Scope;
+use crate::lang::value::ValueDefinition;
+use std::collections::HashSet;
+
+/// Whether `invocation` is an attribute/item assignment (`$name.attr = ...`/
+/// `$name[key] = ...`, i.e. a `__setattr__`/`__setitem__` call directly on a bare
+/// `$name`) on one of `declared` -- see this module's own doc comment.
+fn is_member_assignment_on(invocation: &CommandInvocation, declared: &HashSet<AnyStr>) -> bool {
+    match invocation.command() {
+        ValueDefinition::GetAttr(parent, entry) => {
+            let method = entry.text();
+            (method.as_ref() as &str == "__setattr__" || method.as_ref() as &str == "__setitem__")
+                && matches!(parent.as_ref(), ValueDefinition::Identifier(name, _) if declared.contains(&name.text()))
+        }
+        _ => false,
+    }
+}
 
 /// Checks that every top-level job in `jobs` -- a module's own top-level job list -- is a
 /// declaration (see this module's own doc comment). Called by `validate()` only when
@@ -38,16 +65,22 @@ use crate::lang::state::scope::Scope;
 /// this check never recurses).
 pub(super) fn check_module_root(jobs: &[Job], env: &Scope) -> Vec<ValidationError> {
     let mut errors = Vec::new();
+    let mut declared: HashSet<AnyStr> = HashSet::new();
     for job in jobs {
+        // A zero-command job isn't something the real parser produces; nothing to check.
         let Some(last) = job.commands().last() else {
             continue;
         };
-        if as_declaration(last, env).is_none() {
-            errors.push(ValidationError::new(
+        match as_declaration(last, env) {
+            Some(DeclarationKind::Let(pairs)) => declared.extend(pairs.into_iter().map(|(name, _)| name)),
+            Some(DeclarationKind::LetDestructure(names, _)) => declared.extend(names),
+            Some(_) => {}
+            None if is_member_assignment_on(last, &declared) => {}
+            None => errors.push(ValidationError::new(
                 "A module's top level may only contain declarations \
                  (`:=`/`=`/destructuring, or `var.use`), not an ordinary command",
                 job.source(),
-            ));
+            )),
         }
     }
     errors
@@ -138,6 +171,28 @@ mod tests {
     #[test]
     fn a_declaration_wrapped_in_control_flow_is_rejected() {
         assert_rejected("if (1 == 1) { $x := 5 }");
+    }
+
+    #[test]
+    fn the_class_method_idiom_is_accepted() {
+        assert_accepted("$Point := $(class)\n$Point.describe = {|| \"a point\"}\n$Point.__short_help__ = \"A point\"");
+    }
+
+    #[test]
+    fn item_assignment_on_a_declared_name_is_accepted() {
+        assert_accepted("$d := $($dict.new $string $integer)\n$d[\"a\"] = 1");
+    }
+
+    #[test]
+    fn member_assignment_on_an_undeclared_name_is_rejected() {
+        // `$crush` is a real global, but not one this module declared.
+        assert_rejected("$crush.env[\"X\"] = \"y\"");
+        assert_rejected("$Point.describe = {|| \"a point\"}\n$Point := $(class)");
+    }
+
+    #[test]
+    fn a_last_command_declaration_after_a_pipeline_is_accepted() {
+        assert_accepted("echo \"noisy\" | $var.let x=5");
     }
 
     #[test]
