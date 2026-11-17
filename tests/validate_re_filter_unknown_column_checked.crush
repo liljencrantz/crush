@@ -1,0 +1,10 @@
+# `re.filter`'s own `dynamic_output` closes a real, previously-silent gap:
+# find_string_columns (shared with glob.filter) used to silently drop any requested
+# column name that doesn't exist, rather than erroring -- a typo'd column name was
+# never caught, not even at runtime. A regex literal (^(...)) is a direct literal, not
+# a substitution, so this fires end-to-end; glob.filter's own equivalent check is the
+# same logic but is verified via direct unit tests instead, since its own literal
+# syntax ($(...)) is itself a substitution the validator doesn't see through (a
+# separate, pre-existing, already-documented limitation).
+echo "before"
+files | ^(aaaa).filter bogus_column_xyz | count
