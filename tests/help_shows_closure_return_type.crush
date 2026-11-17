@@ -1,0 +1,18 @@
+# A closure/block's own `help` text should show its output signature whenever its
+# return type is statically known, exactly like any other command -- Closure::
+# output_type used to always return None, so this section was simply never shown at
+# all, regardless of how obvious the body's own return type was.
+
+# A block: its return type is just its last command's own type.
+$block_help := $(help topic={5} format="markdown")
+assert ($(like $block_help $($glob.new "*Output signature*integer*"))) \
+    "a block whose last command is a literal integer should show an integer output signature"
+
+# A command closure (explicit `|...|` signature): the union of its last command's type
+# and every `return <value>`'s own type -- here, both agree on `integer`, since `$sss`'s
+# own `: $integer` annotation lets `$sss + 1` resolve even though `$sss` isn't bound in
+# the real scope yet at closure-creation time (only parameter *type annotations* are
+# available then, not real argument values).
+$closure_help := $(help topic={|$sss: $integer| ($sss + 1)} format="markdown")
+assert ($(like $closure_help $($glob.new "*Output signature*integer*"))) \
+    "a closure whose body always resolves to integer should show an integer output signature"

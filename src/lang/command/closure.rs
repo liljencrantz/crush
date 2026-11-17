@@ -391,13 +391,22 @@ fn is_return_ref(value_def: &ValueDefinition) -> bool {
 /// handling), and that statement is just the `return` invocation itself -- whose own
 /// command body (`fn r#return`) always calls `context.output.empty()` regardless of
 /// what value, if any, was passed to it.
-fn collect_return_value_types(jobs: &[Job], env: &Scope, types: &mut Vec<ValueType>) {
+fn collect_return_value_types(
+    jobs: &[Job],
+    env: &Scope,
+    seeds: &[(AnyStr, Option<ValueType>)],
+    types: &mut Vec<ValueType>,
+) {
     for job in jobs {
         for invocation in job.commands() {
             if is_return_ref(invocation.command()) {
                 match invocation.arguments().first() {
                     Some(arg) => {
-                        if let Some(t) = crate::lang::validate::static_type_of_in_scope(&arg.value, env) {
+                        if let Some(t) = crate::lang::validate::static_type_of_in_scope(
+                            &arg.value,
+                            env,
+                            seeds.to_vec(),
+                        ) {
                             types.push(t);
                         }
                     }
@@ -411,22 +420,44 @@ fn collect_return_value_types(jobs: &[Job], env: &Scope, types: &mut Vec<ValueTy
                         signature: None,
                         jobs: inner_jobs,
                         ..
-                    } => collect_return_value_types(inner_jobs, env, types),
-                    ValueDefinition::JobDefinition(inner_job) => {
-                        collect_return_value_types(
-                            std::slice::from_ref(inner_job.as_ref()),
-                            env,
-                            types,
-                        )
-                    }
+                    } => collect_return_value_types(inner_jobs, env, seeds, types),
+                    ValueDefinition::JobDefinition(inner_job) => collect_return_value_types(
+                        std::slice::from_ref(inner_job.as_ref()),
+                        env,
+                        seeds,
+                        types,
+                    ),
                     ValueDefinition::JobListDefinition(inner_jobs, _) => {
-                        collect_return_value_types(inner_jobs, env, types)
+                        collect_return_value_types(inner_jobs, env, seeds, types)
                     }
                     _ => {}
                 }
             }
         }
     }
+}
+
+/// The `(name, type)` seeds a closure's own parameters contribute, for resolving its
+/// body's own statically-known type at creation time: a parameter isn't bound in the
+/// real `Scope` yet at this point (parameters only bind when the closure is actually
+/// *called*, not when it's created), but a `: $type`-annotated one already has a
+/// known type, right from `signature_data` -- already-compiled by `compile_signature`
+/// (unlike `ParameterDefinition`, the raw, uncompiled AST this mirrors
+/// `crate::lang::validate::mod::closure_param_seeds`'s own purpose for, there's no need
+/// to re-derive anything here). `ValueType::Any` is every unannotated parameter's own
+/// default (see that function's own doc comment for why it's deliberately never
+/// treated as "known" here either).
+fn param_seeds(signature_data: &[Parameter]) -> Vec<(AnyStr, Option<ValueType>)> {
+    signature_data
+        .iter()
+        .map(|p| {
+            let ty = match p.value_type {
+                ValueType::Any => None,
+                ref t => Some(t.clone()),
+            };
+            (p.name.clone(), ty)
+        })
+        .collect()
 }
 
 /// A closure/block body's own statically-known return type, computed once at creation
@@ -438,16 +469,25 @@ fn collect_return_value_types(jobs: &[Job], env: &Scope, types: &mut Vec<ValueTy
 /// explicit `return <value>`'s own type found anywhere in the body (`collect_return_
 /// value_types`) -- deduplicated, collapsed to the one type directly if only one
 /// distinct type was ever found, or wrapped in `ValueType::one_of` otherwise. `None`
-/// when nothing in the body resolved to a known type at all (never a guess).
-fn return_type_of(jobs: &[Job], env: &Scope, is_block: bool) -> Option<ValueType> {
+/// when nothing in the body resolved to a known type at all (never a guess). `seeds`
+/// is `param_seeds`'s own output -- empty for a block, which has no `: $type`-
+/// annotated parameters to offer at all.
+fn return_type_of(
+    jobs: &[Job],
+    env: &Scope,
+    seeds: &[(AnyStr, Option<ValueType>)],
+    is_block: bool,
+) -> Option<ValueType> {
     let mut types = Vec::new();
     if let Some(last_job) = jobs.last() {
-        if let Some(t) = crate::lang::validate::job_output_type_in_scope(last_job, env) {
+        if let Some(t) =
+            crate::lang::validate::job_output_type_in_scope(last_job, env, seeds.to_vec())
+        {
             types.push(t);
         }
     }
     if !is_block {
-        collect_return_value_types(jobs, env, &mut types);
+        collect_return_value_types(jobs, env, seeds, &mut types);
     }
 
     let mut deduped: Vec<ValueType> = Vec::new();
@@ -474,7 +514,20 @@ impl Help for Closure {
     }
 
     fn long_help(&self) -> Option<String> {
-        self.closure_type.long_help()
+        // Mirrors `SimpleCommand::long_help`'s own combining of its description with
+        // its output type's own "## Output signature" section exactly -- a closure/
+        // block should show one the same way any other command does, whenever its
+        // own `return_type` is known.
+        let output = self
+            .return_type
+            .as_ref()
+            .and_then(|t| OutputType::Known(t.clone()).format());
+        match (self.closure_type.long_help(), output) {
+            (Some(l), Some(o)) => Some(format!("{}\n\n{}", l, o)),
+            (Some(l), None) => Some(l),
+            (None, Some(o)) => Some(o),
+            (None, None) => None,
+        }
     }
 }
 
@@ -734,7 +787,8 @@ impl Closure {
     ) -> CrushResult<Closure> {
         let name = name.map(|n| n.text());
         let signature_data = compile_signature(&signature, parent_scope, state)?;
-        let return_type = return_type_of(&job_definitions, parent_scope, false);
+        let seeds = param_seeds(&signature_data);
+        let return_type = return_type_of(&job_definitions, parent_scope, &seeds, false);
         Ok(Closure {
             jobs: job_definitions,
             parent_scope: parent_scope.clone(),
@@ -751,7 +805,7 @@ impl Closure {
     }
 
     pub fn block(job_definitions: Arc<[Job]>, parent_scope: &Scope, source: Source) -> Closure {
-        let return_type = return_type_of(&job_definitions, parent_scope, true);
+        let return_type = return_type_of(&job_definitions, parent_scope, &[], true);
         Closure {
             jobs: job_definitions,
             parent_scope: parent_scope.clone(),
@@ -1279,46 +1333,47 @@ impl<'a> ClosureDeserializer<'a> {
                     .map(|j| self.job(j))
                     .collect::<CrushResult<Vec<_>>>()
                     .map(Arc::from)?;
-                let is_block = matches!(&s.closure_type, Some(model::closure::ClosureType::Block(_)));
-                let return_type = return_type_of(&jobs, &env, is_block);
+                let closure_type = match &s.closure_type {
+                    Some(model::closure::ClosureType::Block(_)) => ClosureType::Block,
+                    Some(model::closure::ClosureType::Command(command_closure)) => {
+                        ClosureType::Command {
+                            name: match command_closure.name {
+                                None | Some(model::command_closure::Name::HasName(_)) => None,
+                                Some(model::command_closure::Name::NameValue(idx)) => {
+                                    Some(AnyStr::deserialize(idx as usize, self.elements, self.state)?)
+                                }
+                            },
+                            signature_data: self.signature(&command_closure.signature_data)?,
+                            signature_string: String::deserialize(
+                                command_closure.signature_string as usize,
+                                self.elements,
+                                self.state,
+                            )?,
+                            short_help: String::deserialize(
+                                command_closure.short_help as usize,
+                                self.elements,
+                                self.state,
+                            )?,
+                            long_help: String::deserialize(
+                                command_closure.long_help as usize,
+                                self.elements,
+                                self.state,
+                            )?,
+                        }
+                    }
+                    None => return serialization_error("Invalid command signature"),
+                };
+                let (is_block, seeds) = match &closure_type {
+                    ClosureType::Block => (true, Vec::new()),
+                    ClosureType::Command { signature_data, .. } => {
+                        (false, param_seeds(signature_data))
+                    }
+                };
+                let return_type = return_type_of(&jobs, &env, &seeds, is_block);
                 Ok(Arc::from(Closure {
                     jobs,
                     return_type,
-
-                    closure_type: match &s.closure_type {
-                        Some(model::closure::ClosureType::Block(_)) => ClosureType::Block,
-                        Some(model::closure::ClosureType::Command(command_closure)) => {
-                            ClosureType::Command {
-                                name: match command_closure.name {
-                                    None | Some(model::command_closure::Name::HasName(_)) => None,
-                                    Some(model::command_closure::Name::NameValue(idx)) => {
-                                        Some(AnyStr::deserialize(
-                                            idx as usize,
-                                            self.elements,
-                                            self.state,
-                                        )?)
-                                    }
-                                },
-                                signature_data: self.signature(&command_closure.signature_data)?,
-                                signature_string: String::deserialize(
-                                    command_closure.signature_string as usize,
-                                    self.elements,
-                                    self.state,
-                                )?,
-                                short_help: String::deserialize(
-                                    command_closure.short_help as usize,
-                                    self.elements,
-                                    self.state,
-                                )?,
-                                long_help: String::deserialize(
-                                    command_closure.long_help as usize,
-                                    self.elements,
-                                    self.state,
-                                )?,
-                            }
-                        }
-                        None => return serialization_error("Invalid command signature"),
-                    },
+                    closure_type,
                     parent_scope: env,
                     source: Source::deserialize(s.source as usize, self.elements, self.state)?,
                 }))
@@ -1672,7 +1727,79 @@ mod tests {
     fn block_return_type_is_the_last_commands_type() {
         let env = Scope::create_root();
         let jobs = vec![job(vec![invocation(int_literal(5), vec![], &env)])];
-        assert_eq!(return_type_of(&jobs, &env, true), Some(ValueType::Integer));
+        assert_eq!(return_type_of(&jobs, &env, &[], true), Some(ValueType::Integer));
+    }
+
+    fn identifier(name: &'static str) -> ValueDefinition {
+        ValueDefinition::Identifier(Source::new(SourceType::Input, Arc::from(name)), true)
+    }
+
+    fn get_attr(parent: ValueDefinition, member: &'static str) -> ValueDefinition {
+        ValueDefinition::GetAttr(Arc::new(parent), Source::new(SourceType::Input, Arc::from(member)))
+    }
+
+    fn int_param(name: &'static str) -> Parameter {
+        Parameter {
+            name: AnyStr::from(name),
+            value_type: ValueType::Integer,
+            default: None,
+            allowed: None,
+            description: None,
+            complete: None,
+            named: false,
+            unnamed: false,
+            dirs_only: false,
+        }
+    }
+
+    #[test]
+    fn param_seeds_gives_a_known_type_for_an_annotated_parameter() {
+        let seeds = param_seeds(&[int_param("sss")]);
+        assert_eq!(seeds, vec![(AnyStr::from("sss"), Some(ValueType::Integer))]);
+    }
+
+    #[test]
+    fn param_seeds_gives_no_type_for_an_unannotated_parameter() {
+        let mut p = int_param("x");
+        p.value_type = ValueType::Any;
+        let seeds = param_seeds(&[p]);
+        assert_eq!(seeds, vec![(AnyStr::from("x"), None)]);
+    }
+
+    #[test]
+    fn closure_return_type_resolves_via_an_annotated_parameters_own_seed() {
+        // Mirrors `{|$sss: $integer| $sss + 1}`'s own desugared shape -- `$sss + 1`
+        // compiles to a `GetAttr($sss, "__add__")` invocation with `1` as its
+        // argument (`operator_method`, `src/lang/ast/mod.rs`). `$sss` isn't bound in
+        // `env` at all (a closure's own parameters only bind when it's actually
+        // called), so without its own seed from `param_seeds` this would resolve to
+        // `None`, same as `closure_return_type_resolves_via_an_annotated_parameters_
+        // own_seed`'s absence used to before parameter seeding existed.
+        let env = Scope::create_root();
+        let seeds = param_seeds(&[int_param("sss")]);
+        let jobs = vec![job(vec![invocation(
+            get_attr(identifier("sss"), "__add__"),
+            vec![unnamed_arg(int_literal(1))],
+            &env,
+        )])];
+        assert_eq!(
+            return_type_of(&jobs, &env, &seeds, false),
+            Some(ValueType::Integer)
+        );
+    }
+
+    #[test]
+    fn closure_return_type_is_unknown_for_an_unannotated_parameter() {
+        let env = Scope::create_root();
+        let mut p = int_param("sss");
+        p.value_type = ValueType::Any;
+        let seeds = param_seeds(&[p]);
+        let jobs = vec![job(vec![invocation(
+            get_attr(identifier("sss"), "__add__"),
+            vec![unnamed_arg(int_literal(1))],
+            &env,
+        )])];
+        assert_eq!(return_type_of(&jobs, &env, &seeds, false), None);
     }
 
     #[test]
@@ -1688,7 +1815,7 @@ mod tests {
         ];
         // A block's own return type is only ever its last command's type -- the
         // return statement above is irrelevant to it, per the user's own spec.
-        assert_eq!(return_type_of(&jobs, &env, true), Some(ValueType::Integer));
+        assert_eq!(return_type_of(&jobs, &env, &[], true), Some(ValueType::Integer));
     }
 
     #[test]
@@ -1702,7 +1829,7 @@ mod tests {
             )]),
             job(vec![invocation(int_literal(5), vec![], &env)]),
         ];
-        match return_type_of(&jobs, &env, false) {
+        match return_type_of(&jobs, &env, &[], false) {
             Some(ValueType::OneOf(types)) => {
                 assert!(types.iter().any(|t| *t == ValueType::String));
                 assert!(types.iter().any(|t| *t == ValueType::Integer));
@@ -1725,7 +1852,7 @@ mod tests {
         ];
         // Both the explicit `return` and the last command agree on `Integer` -- the
         // result is that one type directly, not a one-element OneOf wrapping it.
-        assert_eq!(return_type_of(&jobs, &env, false), Some(ValueType::Integer));
+        assert_eq!(return_type_of(&jobs, &env, &[], false), Some(ValueType::Integer));
     }
 
     #[test]
@@ -1738,7 +1865,7 @@ mod tests {
         // `fn r#return`'s own body always sends `Value::Empty`, regardless of
         // whether a value was passed to `return` -- so a bare `return` unions in
         // `Empty`, same as an explicit `return $()` would.
-        match return_type_of(&jobs, &env, false) {
+        match return_type_of(&jobs, &env, &[], false) {
             Some(ValueType::OneOf(types)) => {
                 assert!(types.iter().any(|t| *t == ValueType::Empty));
                 assert!(types.iter().any(|t| *t == ValueType::Integer));
@@ -1767,7 +1894,7 @@ mod tests {
             &env,
         )])];
         let mut types = Vec::new();
-        collect_return_value_types(&outer_jobs, &env, &mut types);
+        collect_return_value_types(&outer_jobs, &env, &[], &mut types);
         assert_eq!(types, vec![ValueType::String]);
     }
 
@@ -1790,7 +1917,7 @@ mod tests {
             &env,
         )])];
         let mut types = Vec::new();
-        collect_return_value_types(&outer_jobs, &env, &mut types);
+        collect_return_value_types(&outer_jobs, &env, &[], &mut types);
         assert!(types.is_empty());
     }
 

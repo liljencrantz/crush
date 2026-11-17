@@ -1987,23 +1987,46 @@ fn walk_jobs(
 /// `module_root::check_module_root` restricts such a job list's own top level to
 /// declarations only; see that module's own doc comment for why. Never true for an
 /// ordinary script, `source`d file, `eval`d string, or interactive line.
+/// Builds the one-off `TypeEnv` `static_type_of_in_scope`/`job_output_type_in_scope`
+/// resolve against: a fresh, empty tracker (so every bareword lookup not covered by
+/// `seeds` falls straight through to the real `env`, per `bareword_type`'s own `None`
+/// branch) with `seeds` declared into it directly -- a closure's own parameters,
+/// which aren't bound in the real `Scope` yet at the point its return type is
+/// computed (parameters only bind when the closure is actually *called*, not when
+/// it's created), but whose own `: $type` annotations (if any) are already known.
+fn scope_seeded_type_env(seeds: Vec<(AnyStr, Option<ValueType>)>) -> TypeEnv {
+    let mut type_env = TypeEnv::new();
+    for (name, ty) in seeds {
+        type_env.declare(name, ty);
+    }
+    type_env
+}
+
 /// `value_def`'s own statically-known type, resolved purely against a real, already-
-/// populated `env` -- no `TypeEnv` of the caller's own to seed, since this is meant for
-/// callers outside the validation pass itself (`Closure::command`/`Closure::block`,
-/// computing a closure's own return type at creation time from real, already-bound
-/// values, not from a pre-execution static walk). A fresh, empty `TypeEnv::new()` makes
-/// every bareword lookup fall straight through to `env` (see `bareword_type`'s own
-/// `None` branch), so this is exactly `static_type_of` with nothing of its own to add.
-pub(crate) fn static_type_of_in_scope(value_def: &ValueDefinition, env: &Scope) -> Option<ValueType> {
-    static_type_of(value_def, &TypeEnv::new(), env)
+/// populated `env` plus `seeds` -- no `TypeEnv` of the caller's own, since this is
+/// meant for callers outside the validation pass itself (`Closure::command`/
+/// `Closure::block`, computing a closure's own return type at creation time from real,
+/// already-bound values, not from a pre-execution static walk). See
+/// `scope_seeded_type_env`'s own doc comment for what `seeds` is for; pass an empty
+/// `Vec` when there's nothing of the sort to seed.
+pub(crate) fn static_type_of_in_scope(
+    value_def: &ValueDefinition,
+    env: &Scope,
+    seeds: Vec<(AnyStr, Option<ValueType>)>,
+) -> Option<ValueType> {
+    static_type_of(value_def, &scope_seeded_type_env(seeds), env)
 }
 
 /// `job`'s own statically-known final output type, resolved purely against a real
-/// `env` -- see `static_type_of_in_scope`'s own doc comment for why no `TypeEnv` is
-/// needed here either. Used by `Closure::block`/`Closure::command` to resolve "the
-/// return type of the last command" from a closure body's own last job.
-pub(crate) fn job_output_type_in_scope(job: &Job, env: &Scope) -> Option<ValueType> {
-    checks::job_output_type(job, &TypeEnv::new(), env)
+/// `env` plus `seeds` -- see `static_type_of_in_scope`'s own doc comment for both.
+/// Used by `Closure::block`/`Closure::command` to resolve "the return type of the
+/// last command" from a closure body's own last job.
+pub(crate) fn job_output_type_in_scope(
+    job: &Job,
+    env: &Scope,
+    seeds: Vec<(AnyStr, Option<ValueType>)>,
+) -> Option<ValueType> {
+    checks::job_output_type(job, &scope_seeded_type_env(seeds), env)
 }
 
 pub fn validate(jobs: Vec<Job>, env: &Scope, is_module_root: bool) -> CrushResult<Vec<Job>> {
