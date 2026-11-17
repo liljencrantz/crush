@@ -6,16 +6,21 @@ or builtin, or a local declaration that silently shadows a builtin.
 
 `env` holds `TypeEnv`, the shared lexical/type tracker every concern in this pass is built
 on top of. `declare` holds `as_declaration`, which recognizes a `CommandInvocation` as a
-declaration (`:=`/`=`/destructuring, or `use`) regardless of how it was written.
+declaration (`:=`/`=`/destructuring, or `use`) regardless of how it was written. `checks`
+holds argument-shape/type validation and pipe-type-compatibility validation
+(`check_arguments`/`check_pipe`) for whatever a `CommandInvocation`'s command position
+resolves to.
 
 This module (`mod.rs`) is the pass's own entry point, `validate()`, called once by
 `source()` (`crate::lang::execute`) right after parsing and before any job actually runs.
-This task (static validation, Task 4) only walks *top-level* jobs/commands -- no recursion
-into a closure's own body, no `match`/`for`/`where` carve-outs, no argument/pipe validation
-beyond resolving the invoked command itself. That's deliberate: a command written inside a
-closure or a `$(...)` substitution simply isn't checked yet by this pass, which is correct
-for this task (later tasks add closure recursion and argument/pipe checks on top of this
-same `TypeEnv`).
+This pass only walks *top-level* jobs/commands -- no recursion into a closure's own body,
+no `match`/`for`/`where` carve-outs. That's deliberate: a command written inside a closure
+simply isn't checked yet by this pass, which is correct for now (a later task adds closure
+recursion on top of this same `TypeEnv`). Argument/pipe validation (`checks`) *is* already
+wired in for every top-level invocation this pass resolves, and additionally recurses into
+a `$(...)`/`(...)` substitution's own nested `CommandInvocation`s (see
+`checks::check_nested_jobs`) -- needed because an operator like `3 + 4s` desugars at
+compile time into exactly that shape (`crate::lang::ast::operator_method`).
 */
 
 pub mod checks;
@@ -219,6 +224,13 @@ fn is_dynamic_scope_mutation(command: &ValueDefinition, mutating_cmds: &[Command
 /// Every other `ValueDefinition` shape in command position (a literal, a substitution,
 /// an inline closure) is left unchecked: either already fully resolved or not
 /// statically resolvable at all.
+///
+/// `checks::resolve_command_value` deliberately re-derives (rather than calls) this
+/// same three-way resolution order to additionally return the resolved `Command`
+/// itself (needed for argument/pipe checking, which this function has no reason to
+/// care about) -- a known, accepted duplication; if either function's resolution
+/// order ever changes, the other's doc comment (and this one) should be re-checked
+/// for drift.
 fn resolve_command(
     command: &ValueDefinition,
     type_env: &TypeEnv,

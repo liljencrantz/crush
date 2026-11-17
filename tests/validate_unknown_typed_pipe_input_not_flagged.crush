@@ -1,11 +1,16 @@
 # A closure parameter with no type annotation has a genuinely unknowable static type --
-# `$data`'s type can't be known without actually calling `$process`, so `$data | count`
-# inside its body must not be statically flagged as a pipe-type mismatch just because
-# `count` expects a stream and nothing here can prove one is coming. This isn't new
+# `$data`'s type can't be known without actually calling `$process`, so calling it from
+# outside must not be wrongly flagged as a pipe-type mismatch just because `count`
+# expects a stream and nothing here can statically prove one is coming. This isn't new
 # behavior Task 5 adds -- it's a regression guard: the new argument/pipe checks must
-# never turn "the type is unknown" into a false positive. (This task does not recurse
-# into a closure's own body at all yet, so `$data | count` isn't actually looked at by
-# this pass either way -- but calling `$process` from outside it must still not be
-# flagged just because its own closure-typed argument's output is unknown.)
+# never turn "the type is unknown" into a false positive. (This pass does not recurse
+# into a closure's own body at all yet, so `$data | count` inside it isn't actually
+# looked at either way -- but calling `$process` through a locally `:=`-declared
+# variable, from outside the closure, must still not be flagged just because its
+# argument's own static type is unknown.)
+#
+# Asserting the count is merely positive (rather than printing/matching an exact number)
+# deliberately avoids coupling this test to the repository's own top-level file count,
+# which drifts every time a file is added or removed.
 $process := {|$data| $data | count}
-echo ($process($(files)))
+assert (($process($(files))) > 0) "calling a closure through a locally-typed variable must not be statically rejected"

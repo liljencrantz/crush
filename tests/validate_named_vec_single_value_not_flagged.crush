@@ -1,0 +1,16 @@
+# Regression guard for a real, confirmed false positive: a named `Vec<T>` field (e.g.
+# `http`'s own `header: Vec<String>`, src/builtins/io/http.rs) declares
+# `Parameter.value_type` as `list $string`, but its generated parser also accepts a
+# single bare `string` directly as shorthand for a one-element list (see
+# `signature/src/signature.rs`'s own `vec_type_data`, whose `mappings` match a bare `T`
+# value *and* a `Value::List(_)`). `header="a:b"` must not be statically rejected for
+# "wrong type" just because the declared type is `list $string`, not `string`.
+#
+# "before" must print, proving the static pass accepted this call rather than
+# rejecting the whole script before anything ran -- the real, deliberately-unreachable
+# request (port 1 on localhost, nothing ever listens there) still fails at runtime, but
+# only *after* the argument shape was already accepted; that real network failure
+# (rather than a static validation rejection) is the only reason this script's own
+# exit status is non-zero.
+echo "before"
+http "http://127.0.0.1:1/" header="a:b"

@@ -1,0 +1,8 @@
+# Regression guard: `cmd`'s own body (`fn cmd`, src/builtins/control/cmd.rs) reads its
+# first argument by hand, accepting a `Value::File` *or* a `Value::String` directly --
+# but its own `#[signature(...)]`-declared `command: PathBuf` parameter only declares
+# `file`. A bare, unquoted command-mode argument with no `.`/`/`/`~` in it (e.g. `echo`)
+# lexes as a plain `string`, not a `file` (`Lexer::scan_string_or_file_or_glob`), so
+# this is the ordinary case for `cmd`, not an edge case -- it must not be statically
+# rejected.
+assert (($(cmd echo "hi" | materialize | convert $string)) == "hi\n") "a bare string command name passed to cmd must not be statically rejected"

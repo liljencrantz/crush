@@ -1,7 +1,7 @@
 # The static pass rejects the whole job list before any of it runs -- "before" must
 # never be printed, proving this isn't just "the bad line itself errors." `..` is a
-# `file` literal (the parent-directory path); `sleep`'s one parameter expects a
-# `duration`/`integer`, so this is a knowable type mismatch, catchable before anything
-# runs at all.
+# `file` literal (the parent-directory path); `sleep`'s one parameter (`duration:
+# Duration`, src/builtins/control/mod.rs) expects a `duration`, so this is a knowable
+# type mismatch, catchable before anything runs at all.
 echo "before"
 sleep ..

@@ -1,0 +1,7 @@
+# Regression guard: `Value::stream()` (src/lang/value/mod.rs) silently accepts a `list`
+# as real pipe input, converting it into a one-column stream -- but `sort`'s own
+# `dynamic_output` (`sort_dynamic_output`, src/builtins/stream/sort.rs) only ever
+# recognizes `table`/`table_input_stream`/`table_output_stream`, with no way to know
+# about this broader real-runtime conversion. A statically-known `list` piped into
+# `sort` must not be flagged as a pipe-type mismatch.
+assert (($($list.of 3 1 2 | sort | $list.collect)) == $($list.of 1 2 3)) "a list piped into sort must not be statically rejected"

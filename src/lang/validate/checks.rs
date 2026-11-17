@@ -116,24 +116,61 @@ pub(super) fn to_validation_argument(
 }
 
 /// Whether an argument whose own statically-known type is `actual` could still be
-/// accepted by a parameter declared `expected`, accounting for a documented,
-/// language-wide exception `ValueType::is_compatible_with` alone doesn't know about: a
-/// `string` value is silently converted wherever a `file` is expected (see
-/// `ValueType::File`'s own `long_help` text: "builtin commands that expect a `file`
-/// argument also accept a `string`, which crush converts automatically"). Confirmed as
-/// a real, no-false-positives-allowed necessity by a real regression: `cmd`'s own body
-/// (`src/builtins/control/cmd.rs`'s `fn cmd`) accepts a `Value::File` *or* `Value::String`
-/// in its first argument position by hand, even though its own `#[signature(...)]`-
-/// declared `command: PathBuf` would, read literally, only ever accept the former --
-/// and a bare, unquoted command-mode argument with no `.`/`/`/`~` in it (`cmd echo
-/// "hello"`'s own `echo`) lexes as a plain `string`, not a `file`, in the first place
-/// (`Lexer::scan_string_or_file_or_glob`), so this is the ordinary case, not an edge
-/// case.
+/// accepted by a parameter declared `expected`, accounting for three documented or
+/// confirmed-by-real-code exceptions `ValueType::is_compatible_with` alone doesn't
+/// know about (plain `==` for anything that isn't `Any`/`OneOf`, both ends of this
+/// pass's own real compatibility question):
+///
+/// 1. A `string` value is silently converted wherever a `file` is expected (see
+///    `ValueType::File`'s own `long_help` text: "builtin commands that expect a
+///    `file` argument also accept a `string`, which crush converts automatically").
+///    Confirmed as a real, no-false-positives-allowed necessity by a real regression:
+///    `cmd`'s own body (`src/builtins/control/cmd.rs`'s `fn cmd`) accepts a
+///    `Value::File` *or* `Value::String` in its first argument position by hand, even
+///    though its own `#[signature(...)]`-declared `command: PathBuf` would, read
+///    literally, only ever accept the former -- and a bare, unquoted command-mode
+///    argument with no `.`/`/`/`~` in it (`cmd echo "hello"`'s own `echo`) lexes as a
+///    plain `string`, not a `file`, in the first place
+///    (`Lexer::scan_string_or_file_or_glob`), so this is the ordinary case, not an
+///    edge case.
+/// 2. A *named* `Vec<T>` field declares `Parameter.value_type` as `List(T)`, but its
+///    generated parser (`signature/src/signature.rs`'s `vec_type_data`) *also* accepts
+///    a single bare `T` value directly as shorthand for a one-element list --
+///    `mappings` matches `(Some(name), T) => push(...)` *and*
+///    `(Some(name), Value::List(_)) => dump_all(...)`. Confirmed as a live false
+///    positive, not a hypothetical one: `http header="a:b"` (`header: Vec<String>` in
+///    `src/builtins/io/http.rs`) was rejected with "expected `list $string`, got
+///    `string`" despite being valid, already-accepted-at-runtime code.
+/// 3. Two `List`s are accepted regardless of their exact element type, matched by
+///    outer constructor only -- the real per-element check happens once each element
+///    is actually consumed (`dump_all`), which this static pass has no way to
+///    pre-verify any more precisely than `ValueType::List(_)` already says; rejecting
+///    on an element-type mismatch alone would be a real false positive for the common
+///    case (e.g. a statically-`List(Any)`-typed argument given to a `List(String)`
+///    parameter). This also covers a `SimpleSignature::Dict`-typed field (used for a
+///    Rust `Dict` field) declaring `Parameter.value_type` as `ValueType::Struct`
+///    (`signature/src/simple_signature.rs`'s own `value_type_real()`) while its real
+///    generated parser matches `Value::Dict` directly (`value()`, same file) -- a
+///    declared/real mismatch in the existing signature macro itself, not something
+///    this validator should trust literally. Not reachable through any builtin
+///    argument today (there's no way yet to get a statically-`Dict`-typed argument),
+///    but a real closure parameter with a `$dict` type annotation (Task 6) will make
+///    it reachable, so it's handled here now rather than left for that task to
+///    rediscover.
 fn type_is_acceptable(expected: &ValueType, actual: &ValueType) -> bool {
     if expected.is_compatible_with(actual) {
         return true;
     }
-    matches!(actual, ValueType::String) && expects_file(expected)
+    if matches!(actual, ValueType::String) && expects_file(expected) {
+        return true;
+    }
+    match expected {
+        ValueType::List(inner) => {
+            matches!(actual, ValueType::List(_)) || type_is_acceptable(inner, actual)
+        }
+        ValueType::Struct => matches!(actual, ValueType::Dict(_, _)),
+        _ => false,
+    }
 }
 
 /// Whether `expected` is (or, via `OneOf`, could be satisfied by) `ValueType::File` --
@@ -489,7 +526,18 @@ pub(super) fn check_pipe(job: &Job, type_env: &TypeEnv, env: &Scope) -> Vec<Vali
                     match f(dynamic_input.clone(), &args) {
                         Ok(output) => resolve_output(&output, &dynamic_input),
                         Err(e) => {
-                            errors.push(ValidationError::new(e.message(), invocation.source()));
+                            // `e` may already carry a more precise location than this
+                            // whole invocation's own `source()` -- e.g. `sort`'s own
+                            // unknown-column case (`sort_dynamic_output`) builds its
+                            // error via `arg.error(...)`, which attaches that one
+                            // argument's own `Source`. Falling back to the
+                            // invocation's source only when the error itself didn't
+                            // attach a more specific one of its own.
+                            let location = e
+                                .source()
+                                .clone()
+                                .unwrap_or_else(|| invocation.source().clone());
+                            errors.push(ValidationError::new(e.message(), &location));
                             PipeInputType::Unknown
                         }
                     }

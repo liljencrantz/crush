@@ -1,0 +1,8 @@
+# Regression guard: `select`'s own hand-built placeholder `Parameter`
+# (src/builtins/stream/mod.rs's `select_command`) sets both `named: true` and
+# `unnamed: true` on the very same entry -- it both accepts arbitrary named arguments
+# (`foo={...}`) and greedily consumes whatever's left positionally (`select file type`).
+# Checking `named` before `unnamed` would wrongly treat this parameter as "never
+# consumes a positional argument", rejecting any positional column name as "too many
+# positional arguments".
+assert (($(seq 0 3 | select value | count)) == 3) "select's own positional column-name argument must not be statically rejected"

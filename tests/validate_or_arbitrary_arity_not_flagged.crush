@@ -1,0 +1,6 @@
+# Regression guard: `and`/`or` (src/builtins/cond.rs) are hand-built via
+# `<dyn CrushCommand>::condition(...)` with a completely empty `completion_data()` --
+# they genuinely accept an arbitrary number of positional arguments, but an empty
+# parameter list looks structurally identical to "accepts zero arguments". Two ordinary
+# arguments to `or` must not be flagged as "too many positional arguments".
+assert (($true or $false)) "or's own arbitrary-arity arguments must not be statically rejected"
