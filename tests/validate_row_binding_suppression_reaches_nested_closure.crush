@@ -1,0 +1,30 @@
+# A nested closure (here, an `if`/`else`) written *inside* an unknown-schema
+# row-binding body (`where`/`each`/`select`/`fold`/`any_match`/`all_match`) still runs
+# in that exact same lexical scope at runtime -- its own column bindings are visible
+# inside it exactly as they are at the body's own top level -- so a reference inside it
+# must be left unchecked exactly like one written directly in the body itself, not
+# flagged just because it happens to be one level deeper.
+#
+# `$t`'s own columns aren't statically known here (it's a plain bareword variable, the
+# result of a pipe whose own first stage -- `jobs`, piped into `materialize` -- this
+# pass can't resolve to a concrete type, unlike a literal/substitution), so
+# `$definition` below is never verifiable either way; this must not be rejected.
+# Confirmed as a real regression during task 6's own second fix round: the row-binding
+# carve-out's own `suppress_resolution` flag correctly reached a plain reference
+# written directly in the body, but a closure recursed into *from* that body (an inline
+# `if`, here) always reset back to normal, unsuppressed checking, wrongly flagging
+# `$definition.starts_with` as "Missing field `starts_with` in value of type
+# `command`" (the real, global `definition` builtin shadowing the column of the same
+# name -- see `handle_row_binding_body`'s own doc comment for the base case this
+# generalizes).
+$t := $(jobs | materialize)
+assert (($($t | where { if ($true) { $definition.starts_with "x" } else {$false} } | count)) >= 0) \
+    "a nested if inside an unknown-schema where body must not be statically rejected"
+
+# Same shape, same fix, via `each` instead of `where` -- `handle_row_binding_body` is
+# shared by both, so this is the same code path, not a separate carve-out to protect
+# twice over, but worth confirming directly since each is the carve-out that gained
+# this behavior only as part of task 6's own fix round (where's never had it before).
+$t | each { if ($true) { $definition.starts_with "x" } else {$false} }
+
+echo ok

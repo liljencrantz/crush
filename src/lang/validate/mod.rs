@@ -613,14 +613,21 @@ impl WalkMode {
         suppress_resolution: true,
     };
 
-    /// Preserves `skip_first_command_resolution`/`suppress_resolution` as `false`,
-    /// `false` while still carrying forward *this* job list's own `suppress_resolution`
-    /// value into a substitution recursed into from it (`recurse_into_argument_value`'s
-    /// `JobDefinition`/`JobListDefinition` arms) -- a substitution shares its enclosing
-    /// job list's scope, so it must share that same suppression too (confirmed by a
-    /// real regression: `$t | where {($definition.starts_with("x"))} | count`, the
+    /// Always `skip_first_command_resolution: false`, but carries forward *this* job
+    /// list's own `suppress_resolution` value into whatever's recursed into from it via
+    /// `recurse_into_argument_value` -- used for both its `JobDefinition`/
+    /// `JobListDefinition` arms (a substitution shares its enclosing job list's exact
+    /// scope, so it must share that same suppression too -- confirmed by a real
+    /// regression: `$t | where {($definition.starts_with("x"))} | count`, the
     /// parenthesized/substitution form of a `where` condition, was still wrongly
-    /// rejected even once the plain, non-parenthesized form was correctly suppressed).
+    /// rejected even once the plain, non-parenthesized form was correctly suppressed)
+    /// and its `ClosureDefinition` arm (an inline `if`/`while`/... body found as an
+    /// *ordinary argument inside* an already-suppressed row-binding body still runs in
+    /// that exact same lexical scope at runtime, so it needs the same suppression too --
+    /// confirmed by a second real regression, `$t | where { if ($true) {
+    /// $definition.starts_with "x" } else {$false} } | count` -- see
+    /// `recurse_into_argument_value`'s own doc comment for why this is narrow, not a
+    /// general "closures inherit their caller's suppression" rule).
     fn inherit_suppression(suppress_resolution: bool) -> WalkMode {
         WalkMode {
             skip_first_command_resolution: false,
@@ -646,10 +653,27 @@ impl WalkMode {
 /// like a real runtime child `Scope`, still starts out seeing whatever the enclosing
 /// scope had *already* mutated by the time this closure is reached, even though nothing
 /// that happens *inside* this closure's own body can mutate that enclosing scope's own
-/// state in turn. It always walks with `WalkMode::NORMAL` -- a closure body is always
-/// its own, fresh decision; `suppress_resolution` never carries into one (only into a
-/// substitution, immediately below), matching how `match`'s/row-binding's own carve-outs
-/// already decide a closure body's mode independently, not by inheriting their caller's.
+/// state in turn. `skip_first_command_resolution` never carries into one -- a closure
+/// argument found this way is never itself a `match` body (`handle_match_body` only
+/// ever calls this for a closure's own *non*-closure arguments), so there's nothing to
+/// inherit there. `suppress_resolution` *does* carry into one, via
+/// `WalkMode::inherit_suppression`, for the same reason a substitution does (below): a
+/// closure found as an ordinary argument *inside* an already-suppressed row-binding
+/// body (e.g. an `if`/`while` written directly inside `where {...}`'s own condition)
+/// still runs in that exact same lexical scope at runtime -- its own column bindings are
+/// visible inside it exactly as they are at the body's own top level -- so a reference
+/// inside it is exactly as unverifiable as one written directly in the suppressed body
+/// itself (confirmed by a real regression: `$t | where { if ($true) {
+/// $definition.starts_with "x" } else {$false} } | count` was wrongly rejected even
+/// though `$t`'s columns aren't statically known, the same "nothing here can tell a
+/// real mistake apart from a legitimate reference" case `suppress_resolution` exists
+/// for in the first place). This is narrow, not a general "closures inherit their
+/// caller's suppression" rule: every *other* call site passes `suppress_resolution =
+/// false` in the first place (an ordinary, unsuppressed enclosing context), so
+/// `WalkMode::inherit_suppression(suppress_resolution)` is simply `WalkMode::NORMAL`
+/// for them -- a `:=`-stored closure defined elsewhere, or a closure passed to some
+/// unrelated command, still always gets its own fresh decision, never one inherited
+/// from an unrelated caller, exactly as before.
 ///
 /// A `JobDefinition`/`JobListDefinition` (a `$(...)`/`(...)` substitution), by contrast,
 /// walks in the *same* frame, with no push/pop at all -- a substitution introduces no
@@ -686,7 +710,7 @@ fn recurse_into_argument_value(
                 type_env,
                 env,
                 ctx,
-                WalkMode::NORMAL,
+                WalkMode::inherit_suppression(suppress_resolution),
                 &mut own_past_dynamic_scope_mutation,
                 errors,
             );
