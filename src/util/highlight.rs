@@ -14,7 +14,8 @@ use crate::lang::serialization::model::Element;
 use crate::lang::state::contexts::CommandContext as CrushCommandContext;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
-use crate::util::escape::{unescape, unescape_file, unescape_file_raw};
+use crate::util::escape::{unescape, unescape_file, unescape_file_raw, unescape_raw};
+use crate::util::glob::Glob;
 use crate::util::html_escape;
 use std::cmp::min;
 use std::collections::HashMap;
@@ -119,6 +120,7 @@ fn resolve_output(output: &OutputType, input: &PipeInputType) -> PipeInputType {
 /// recolored just for that.
 fn finalize_command(
     command: &Option<Command>,
+    receiver: Option<Value>,
     args: &[ValidationArgument],
     pipe_input: &PipeInputType,
     literal_job_output: &Option<ValueType>,
@@ -136,10 +138,11 @@ fn finalize_command(
         );
     };
     match cmd.dynamic_output() {
-        // The highlighter works from an approximate token stream, not a resolved AST,
-        // so it has no way to know a method call's own receiver -- always `None` here,
-        // same as "this argument's value isn't resolved yet" elsewhere in this file.
-        Some(f) => match f(None, pipe_input.clone(), args) {
+        // `receiver` is only ever `Some` when `command_context`'s own resolution site
+        // (above) found it was a real value, not a namespace walk -- see
+        // `current_command_receiver`'s own doc comment for why. Any other argument
+        // whose own value isn't resolved yet is still `None`, same as before.
+        Some(f) => match f(receiver.map(ArgumentValue::Value), pipe_input.clone(), args) {
             Ok(output) => (resolve_output(&output, pipe_input), None),
             Err(_) => (PipeInputType::Unknown, Some("error")),
         },
@@ -262,6 +265,7 @@ struct BracketFrame {
     push_name: Option<String>,
     saved_command_context: CommandContext,
     saved_current_command: Option<Command>,
+    saved_current_command_receiver: Option<Value>,
     saved_current_reference_exists: bool,
     saved_current_command_result_idx: Option<usize>,
     saved_current_args: Vec<ValidationArgument>,
@@ -322,6 +326,19 @@ fn classify_tokens<'a>(
     // namespace's members, like `help fs` would) fell through to `resolve_external_command`,
     // which only knows about OS executables, and got colored as an error.
     let mut current_reference_exists = false;
+    // The receiver a method call's own command was just resolved against (the "{" in
+    // `"{".format`), captured at the same point `current_command` itself is resolved --
+    // `command_context`'s own value right before `.field(name)` narrows it. `None` for
+    // a plain, non-method command (`format "x"` alone has no receiver at all) or when
+    // the receiver isn't a value `dynamic_output` could use anyway (`Value::Scope`,
+    // narrowed from a namespace chain like `host.procs`, is never this -- a real
+    // receiver is always kept separately from `command_context`'s own namespace-walk
+    // use). Passed into `finalize_command`'s `dynamic_output` call so a receiver-
+    // dependent check like `string.format`'s own (which only runs against a real
+    // `Value::String`) finally gets to see it at all -- before this, the receiver was
+    // always `None` unconditionally, so `"{".format 1`'s own invalid-format-string error
+    // was never caught (see `finalize_command`'s old comment, now stale for this case).
+    let mut current_command_receiver: Option<Value> = None;
     let mut latest_named_argument_info: Option<(usize, String)> = None;
     let mut command_context = match scope {
         None => CommandContext::Unknown,
@@ -497,6 +514,7 @@ fn classify_tokens<'a>(
             (_, _, Token::Separator(_, _) | Token::Pipe(_), _) => {
                 let (next_input, error_category) = finalize_command(
                     &current_command,
+                    current_command_receiver.take(),
                     &current_args,
                     &pipe_input,
                     &literal_job_output,
@@ -554,6 +572,7 @@ fn classify_tokens<'a>(
                     push_name,
                     saved_command_context: std::mem::replace(&mut command_context, fresh_context),
                     saved_current_command: current_command.take(),
+                    saved_current_command_receiver: current_command_receiver.take(),
                     saved_current_reference_exists: current_reference_exists,
                     saved_current_command_result_idx: current_command_result_idx.take(),
                     saved_current_args: std::mem::take(&mut current_args),
@@ -585,6 +604,40 @@ fn classify_tokens<'a>(
                 _,
             ) => false,
             (true, _, Token::File(_, _) | Token::QuotedFile(_, _), _) => true,
+            // Same two-arm shape again, for every other literal token
+            // (`QuotedString`/`Integer`/`Float`/`Duration`/`Glob`/`Regex`) a method
+            // call can be made directly on (`"{".format`, `(1h).seconds`,
+            // `5.__add__`): one right after a bareword command name is an ordinary
+            // argument, not a new command position (`new_command` becomes `false`);
+            // anywhere else (most commonly as the job's own head, as in `3.
+            // __add__ 1`), `new_command` stays `true` so the `MemberOperator` arm
+            // below actually gets a chance to run for the token right after it.
+            // Without this, none of these literal token kinds ever carried
+            // `new_command == true` forward at all -- the method name right after
+            // the `.` fell through to the catch-all `_ => false` below, exactly the
+            // same gap `File`/`QuotedFile` already had its own fix for above.
+            (
+                true,
+                Some(Token::String(_, _) | Token::Identifier(_, _)),
+                Token::QuotedString(_, _)
+                | Token::Integer(_, _)
+                | Token::Float(_, _)
+                | Token::Duration(_, _)
+                | Token::Glob(_, _)
+                | Token::Regex(_, _),
+                _,
+            ) => false,
+            (
+                true,
+                _,
+                Token::QuotedString(_, _)
+                | Token::Integer(_, _)
+                | Token::Float(_, _)
+                | Token::Duration(_, _)
+                | Token::Glob(_, _)
+                | Token::Regex(_, _),
+                _,
+            ) => true,
             (true, Some(Token::String(s, _)), Token::MemberOperator(_), _) => {
                 match &command_context {
                     CommandContext::Known(v) => match v.field(&s) {
@@ -605,6 +658,17 @@ fn classify_tokens<'a>(
                 }
                 true
             }
+            // A method call directly on a literal (`"{".format`, `(1h).seconds`,
+            // `5.to_string`-ish) -- unlike the two arms just above, which *narrow* an
+            // already-`Known` command_context by looking up a name in it (a namespace
+            // chain's own next segment), the literal itself *is* the value, so this
+            // *replaces* command_context outright with it. See `literal_token_value`'s
+            // own doc comment for why this is the fix for a method call on a literal
+            // never being recognized as a command at all before.
+            (true, Some(t), Token::MemberOperator(_), _) if literal_token_value(&t).is_some() => {
+                command_context = CommandContext::Known(literal_token_value(&t).unwrap());
+                true
+            }
             _ => false,
         };
 
@@ -620,6 +684,7 @@ fn classify_tokens<'a>(
             if let Some(frame) = bracket_stack.pop() {
                 let (next_input, error_category) = finalize_command(
                     &current_command,
+                    current_command_receiver.take(),
                     &current_args,
                     &pipe_input,
                     &literal_job_output,
@@ -630,6 +695,7 @@ fn classify_tokens<'a>(
 
                 command_context = frame.saved_command_context;
                 current_command = frame.saved_current_command;
+                current_command_receiver = frame.saved_current_command_receiver;
                 current_reference_exists = frame.saved_current_reference_exists;
                 current_command_result_idx = frame.saved_current_command_result_idx;
                 current_args = frame.saved_current_args;
@@ -703,6 +769,17 @@ fn classify_tokens<'a>(
                         None
                     }
                 });
+                // `command_context`'s own value right now (before it's narrowed by this
+                // field lookup) is the method call's receiver -- but only when it's a
+                // real value, not `Value::Scope`: a top-level or namespace-chain lookup
+                // (`format "x"`, `host.procs`) also goes through `command_context`, but
+                // that's a namespace walk, never a method-call receiver in the sense
+                // `dynamic_output` cares about.
+                current_command_receiver = match &command_context {
+                    CommandContext::Known(Value::Scope(_) | Value::Struct(_)) => None,
+                    CommandContext::Known(v) if current_command.is_some() => Some(v.clone()),
+                    _ => None,
+                };
                 current_command_result_idx = Some(idx);
             }
             (false, Token::String(name, _), Some(Token::Equals(_))) => {
@@ -821,8 +898,13 @@ fn classify_tokens<'a>(
 
     // The very last command in `code` has no trailing boundary token to trigger its
     // own `finalize_command` call, so it needs one explicitly here.
-    let (_, error_category) =
-        finalize_command(&current_command, &current_args, &pipe_input, &literal_job_output);
+    let (_, error_category) = finalize_command(
+        &current_command,
+        current_command_receiver,
+        &current_args,
+        &pipe_input,
+        &literal_job_output,
+    );
     if let (Some(cat), Some(i)) = (error_category, current_command_result_idx) {
         result[i].1 = Some(cat);
     }
@@ -1134,6 +1216,44 @@ fn allowed_named_argument(parameter_completion_data: &[Parameter], name: &str) -
         }
     }
     false
+}
+
+/// Parses a literal token's own real `Value`, the same way `Node::compile` does for
+/// the equivalent AST node -- `Token::QuotedString`/`unescape`, `Token::Integer`/
+/// `Token::Float`/plain `.parse()` (after stripping `_` digit separators),
+/// `Token::Duration`/`Node::parse_duration_literal`, `Token::Glob`/`unescape_raw`+
+/// `Glob::new`, `Token::Regex`/`regex::Regex::new` directly (the lexer already
+/// strips the outer `^(...)` delimiter syntax before the token's own text is
+/// stored, same as the real parser sees). Used to seed `command_context` with a
+/// literal receiver's own value so a method call directly on one (`"{".format`,
+/// `(1h).seconds`, ...) resolves the same way a namespace chain already did --
+/// without this, `command_context` was only ever seeded from `Value::Scope`, so a
+/// method call on any literal never updated it at all, and the method name right
+/// after the `.` was never recognized as a command position, let alone checked
+/// against its own `dynamic_output`. `None` for anything else, or if parsing the
+/// token's own text fails (e.g. mid-keystroke on a malformed literal) --
+/// `command_context` is simply left as it was, same "never worse than before, only
+/// sometimes better" rule every other best-effort fallback in this file follows.
+fn literal_token_value(token: &Token) -> Option<Value> {
+    match token {
+        Token::QuotedString(s, _) => unescape(s).ok().map(Value::from),
+        Token::Integer(s, _) => s
+            .replace('_', "")
+            .parse::<i128>()
+            .ok()
+            .map(Value::Integer),
+        Token::Float(s, _) => s.replace('_', "").parse::<f64>().ok().map(Value::Float),
+        Token::Duration(s, _) => crate::lang::ast::node::Node::parse_duration_literal(s)
+            .ok()
+            .map(Value::Duration),
+        Token::Glob(s, _) => unescape_raw(s)
+            .ok()
+            .map(|g| Value::Glob(Glob::new(&g).into())),
+        Token::Regex(s, _) => regex::Regex::new(s)
+            .ok()
+            .map(|r| Value::Regex(Arc::from((s.to_string(), r)))),
+        _ => None,
+    }
 }
 
 fn token_type(token: Token, scope: &Option<Scope>) -> Option<ValueType> {
@@ -1876,6 +1996,116 @@ mod tests {
         let scope = Some(scope_with_dynamic_output_commands());
         let classified = classify_tokens("takes_args good", &scope, LanguageMode::Command).0;
         assert_eq!(classified[0].1, Some("command"));
+    }
+
+    /// A real root scope with every real builtin declared -- unlike
+    /// `scope_with_dynamic_output_commands`'s fake, minimal test fixtures, this is
+    /// for exercising a real builtin's own `dynamic_output` (e.g. `string.format`)
+    /// through the highlighter exactly as a real session would see it.
+    fn root_with_real_builtins() -> Scope {
+        let root = Scope::create_root();
+        let (printer, _handle) = crate::lang::printer::noop();
+        let global_state = crate::lang::state::global_state::GlobalState::new(
+            printer,
+            crate::lang::state::global_state::RunMode::NonInteractive,
+        )
+        .unwrap();
+        crate::builtins::declare(&root, &global_state).unwrap();
+        root
+    }
+
+    /// The bug this whole fix is for: a method call directly on a literal (`"{".
+    /// format`) used to never even recognize `format` as a command at all --
+    /// `command_context` was only ever seeded from `Value::Scope`, so `.format`'s
+    /// own name fell through to being colored as a plain string, and
+    /// `string.format`'s own `dynamic_output` (which rejects `"{"` as an invalid
+    /// format string -- unbalanced `{`) never even ran. `string.format` is a real
+    /// builtin with a real `dynamic_output`, not a test fixture, so this exercises
+    /// the fix end to end exactly the way `"{".format 1` typed at a real prompt
+    /// would be colored.
+    #[test]
+    fn method_call_on_a_quoted_string_literal_is_recognized_as_a_command() {
+        let scope = Some(root_with_real_builtins());
+        // A *valid* format string here -- `"{".format` is also a command, but its own
+        // dynamic_output rejects it as an invalid format string (see
+        // `an_invalid_format_string_literal_is_flagged_as_an_error` below), which would
+        // make this assertion and that one contradict each other on the same input.
+        let classified = classify_tokens("\"{0}\".format 1", &scope, LanguageMode::Command).0;
+        // tokens: QuotedString("{0}") . format 1
+        assert_eq!(classified[2].1, Some("command"));
+    }
+
+    /// `string.format`'s own `dynamic_output` rejects an unbalanced `{` as an
+    /// invalid format string -- the validator already catches this (see
+    /// `tests/validate_format_string_checked.crush`); the highlighter now does too.
+    /// The error lands on `format` itself (the resolved command token), same place
+    /// `literal_argument_rejected_by_dynamic_output_is_an_error` checks it for a
+    /// top-level command.
+    #[test]
+    fn an_invalid_format_string_literal_is_flagged_as_an_error() {
+        let scope = Some(root_with_real_builtins());
+        let classified = classify_tokens("\"{\".format 1", &scope, LanguageMode::Command).0;
+        assert_eq!(classified[2].1, Some("error"));
+    }
+
+    /// A well-formed format string must not be flagged -- the counterpart to the
+    /// rejection case above.
+    #[test]
+    fn a_valid_format_string_literal_is_not_flagged() {
+        let scope = Some(root_with_real_builtins());
+        let classified = classify_tokens("\"{0}\".format 1", &scope, LanguageMode::Command).0;
+        for (tok, category) in &classified {
+            assert_ne!(*category, Some("error"), "{:?}", tok);
+        }
+    }
+
+    /// The same fix must work for a method call directly on an integer/duration
+    /// literal too (`5.format`-shaped, `(1h).seconds`-shaped), not just strings.
+    #[test]
+    fn method_call_on_an_integer_literal_is_recognized_as_a_command() {
+        let scope = Some(root_with_real_builtins());
+        let classified = classify_tokens("5.__add__ 1", &scope, LanguageMode::Command).0;
+        assert_eq!(classified[2].1, Some("command"));
+    }
+
+    /// A parenthesized duration literal (`(1h).seconds`, the only unambiguous way to
+    /// write one as a method-call receiver -- a bare `1h.seconds` tokenizes the same
+    /// way either way) resolves through `SubEnd`, not through `literal_token_value`
+    /// directly: the receiver after a closing bracket comes from the bracket's own
+    /// result-folding logic (`BracketKind::Sub`'s handling on `SubEnd`), a separate,
+    /// pre-existing mechanism this fix doesn't touch. `literal_token_value` itself is
+    /// exercised directly below instead, covering every kind it handles.
+    #[test]
+    fn literal_token_value_parses_every_literal_kind_it_claims_to_handle() {
+        match literal_token_value(&Token::QuotedString(AnyStr::from("\"hi\""), loc())) {
+            Some(Value::String(s)) if s.to_string() == "hi" => {}
+            other => panic!("expected String(\"hi\"), got {:?}", other.is_some()),
+        }
+        match literal_token_value(&Token::Integer(AnyStr::from("1_000"), loc())) {
+            Some(Value::Integer(1000)) => {}
+            other => panic!("expected Integer(1000), got {:?}", other.is_some()),
+        }
+        match literal_token_value(&Token::Float(AnyStr::from("1.5"), loc())) {
+            Some(Value::Float(f)) if f == 1.5 => {}
+            other => panic!("expected Float(1.5), got {:?}", other.is_some()),
+        }
+        assert!(literal_token_value(&Token::Duration(AnyStr::from("1h"), loc())).is_some());
+        assert!(literal_token_value(&Token::Glob(AnyStr::from("*.rs"), loc())).is_some());
+        assert!(literal_token_value(&Token::Regex(AnyStr::from("a.*b"), loc())).is_some());
+        assert!(literal_token_value(&Token::Pipe(loc())).is_none());
+    }
+
+    fn loc() -> crate::lang::ast::location::Location {
+        crate::lang::ast::location::Location { start: 0, end: 0 }
+    }
+
+    /// An unresolved method name on a literal still correctly flags as an error --
+    /// this fix must not suppress real errors, only add coverage for real ones.
+    #[test]
+    fn an_unknown_method_on_a_literal_is_still_an_error() {
+        let scope = Some(root_with_real_builtins());
+        let classified = classify_tokens("\"hello\".bogus_method_xyz", &scope, LanguageMode::Command).0;
+        assert_eq!(classified[2].1, Some("error"));
     }
 
     /// Regression test: a single-dash short flag (`sh -c ...`) used to panic
