@@ -271,6 +271,7 @@ struct BracketFrame {
     saved_current_args: Vec<ValidationArgument>,
     saved_pipe_input: PipeInputType,
     saved_literal_job_output: Option<ValueType>,
+    saved_literal_job_value: Option<Value>,
     saved_latest_named_argument_info: Option<(usize, String)>,
 }
 
@@ -304,6 +305,12 @@ fn classify_tokens<'a>(
 ) -> (Vec<(Token, Option<&'static str>)>, bool) {
     let mut new_command = true;
     let mut prev = None;
+    // One token further back than `prev` -- only tracked for the `(<literal>)`
+    // receiver fix below, which needs to see the *opening* bracket token
+    // (`ExprModeStart`/`SubStart`) two tokens before a `SubEnd`, with the literal
+    // itself in between as `prev`. Updated in lockstep with `prev` at the bottom of
+    // the loop, so it always holds exactly what `prev` held one iteration ago.
+    let mut prev2 = None;
 
     let mut tokens: Vec<Token> = Vec::new();
     let mut had_lexer_error = false;
@@ -359,6 +366,24 @@ fn classify_tokens<'a>(
     // bare literal `3` into `sort` -- so this tracks a literal job head's own type,
     // separately from `current_command`, for `finalize_command` to fall back on.
     let mut literal_job_output: Option<ValueType> = None;
+    // The literal job head's own real *value* (not just its type), when the job's
+    // head token was one `literal_token_value` can parse -- kept alongside
+    // `literal_job_output` so a bracket that closes with nothing but a bare literal
+    // inside (`(1h)`, `("x")`) can still seed a method call's receiver afterwards
+    // (`(1h).seconds`), the same way a bare, unparenthesized literal already can
+    // (`1h.seconds` isn't valid syntax on its own, but the fix is the same one).
+    // `None` for anything else -- a variable, a command's own output, an arithmetic
+    // expression -- where only the *type* is known, never the concrete value.
+    let mut literal_job_value: Option<Value> = None;
+    // Set for exactly one token -- the one right after a `)` that just closed over
+    // nothing but a bare literal job head -- carrying that literal's own value
+    // forward so the `MemberOperator` arm right below can seed `command_context`
+    // with it, exactly as `literal_token_value` already does for an unparenthesized
+    // literal. Always consumed (`.take()`) by that same arm or left unused; never
+    // read anywhere else, so a stale value can never resurface on some later,
+    // unrelated `SubEnd` -- the arm that reads it only ever fires on the same
+    // token that set it (see the long comment where it's set, below).
+    let mut pending_sub_result_value: Option<Value> = None;
     // One frame per currently-open `{...}`/`$(...)`, saving the outer job's state so it
     // can be restored (with the bracket's own resolved type folded in, as a new argument
     // or as the outer job's own `literal_job_output`) once the matching close is seen --
@@ -502,6 +527,35 @@ fn classify_tokens<'a>(
         }
 
         new_command = match (new_command, prev.clone(), tok.clone(), ntok) {
+            // A `)` closing over *exactly* `(<literal>)` or `$(<literal>)` -- nothing
+            // else inside the brackets -- carries that literal's own real value
+            // forward via `pending_sub_result_value`, so the very next token, if it's
+            // a `MemberOperator`, can seed `command_context` with it (the arm further
+            // down that does so), fixing `(1h).seconds` the same way a bare,
+            // unparenthesized literal already works.
+            //
+            // Checks the exact three-token window directly (`prev2` == the opening
+            // `ExprModeStart`/`SubStart`, `prev` == the one literal token, `tok` ==
+            // this `SubEnd`) rather than reusing `literal_job_value`/`bracket_stack`:
+            // neither is reliably scoped to "nothing but this one token happened in
+            // between" -- `(1h + 2)` would otherwise still have `literal_job_value ==
+            // Some(Duration(1h))` at the `)` (nothing resets it for the `+`/`2` in
+            // between, since neither looks like a job boundary on its own), which
+            // would wrongly resolve `.seconds` against `1h` alone instead of correctly
+            // giving up on the real (and different) value `1h + 2` evaluates to. A
+            // `{...}` is never in scope here at all: it only ever closes a `BlockEnd`
+            // and always evaluates to a `Command`, never one of `literal_token_value`'s
+            // own kinds, so there's no equivalent case for it to miss.
+            (_, Some(prev_tok), Token::SubEnd(_), _)
+                if literal_token_value(&prev_tok).is_some()
+                    && matches!(
+                        &prev2,
+                        Some(Token::ExprModeStart(_) | Token::SubStart(_))
+                    ) =>
+            {
+                pending_sub_result_value = literal_token_value(&prev_tok);
+                true
+            }
             // A `;`/newline or a pipe always opens a fresh job. Also resets
             // `command_context` back to the root scope: a `:` earlier in the previous
             // command (e.g. `$host.procs`) narrows it into that namespace so a chained
@@ -532,6 +586,7 @@ fn classify_tokens<'a>(
                 current_command_result_idx = None;
                 current_command = None;
                 literal_job_output = None;
+                literal_job_value = None;
                 command_context = match scope {
                     None => CommandContext::Unknown,
                     Some(s) => CommandContext::Known(Value::Scope(s.clone())),
@@ -578,6 +633,7 @@ fn classify_tokens<'a>(
                     saved_current_args: std::mem::take(&mut current_args),
                     saved_pipe_input: std::mem::replace(&mut pipe_input, PipeInputType::None),
                     saved_literal_job_output: literal_job_output.take(),
+                    saved_literal_job_value: literal_job_value.take(),
                     saved_latest_named_argument_info: latest_named_argument_info.take(),
                 });
                 current_reference_exists = false;
@@ -658,13 +714,25 @@ fn classify_tokens<'a>(
                 }
                 true
             }
-            // A method call directly on a literal (`"{".format`, `(1h).seconds`,
-            // `5.to_string`-ish) -- unlike the two arms just above, which *narrow* an
-            // already-`Known` command_context by looking up a name in it (a namespace
-            // chain's own next segment), the literal itself *is* the value, so this
-            // *replaces* command_context outright with it. See `literal_token_value`'s
-            // own doc comment for why this is the fix for a method call on a literal
-            // never being recognized as a command at all before.
+            // A method call on a *parenthesized* literal (`(1h).seconds`) -- the `)`
+            // right before this `.` already captured its own literal value into
+            // `pending_sub_result_value` (the `SubEnd` arm above), since the literal
+            // itself isn't `prev` here the way it is in the bare, unparenthesized case
+            // just below (`prev` is the closing `)`, i.e. `Token::SubEnd`). Consumes
+            // (`.take()`s) it so it can't be read again by anything else.
+            (true, Some(Token::SubEnd(_)), Token::MemberOperator(_), _)
+                if pending_sub_result_value.is_some() =>
+            {
+                command_context = CommandContext::Known(pending_sub_result_value.take().unwrap());
+                true
+            }
+            // A method call directly on a literal (`"{".format`, `5.to_string`-ish) --
+            // unlike the two arms just above, which *narrow* an already-`Known`
+            // command_context by looking up a name in it (a namespace chain's own next
+            // segment), the literal itself *is* the value, so this *replaces*
+            // command_context outright with it. See `literal_token_value`'s own doc
+            // comment for why this is the fix for a method call on a literal never
+            // being recognized as a command at all before.
             (true, Some(t), Token::MemberOperator(_), _) if literal_token_value(&t).is_some() => {
                 command_context = CommandContext::Known(literal_token_value(&t).unwrap());
                 true
@@ -701,6 +769,7 @@ fn classify_tokens<'a>(
                 current_args = frame.saved_current_args;
                 pipe_input = frame.saved_pipe_input;
                 literal_job_output = frame.saved_literal_job_output;
+                literal_job_value = frame.saved_literal_job_value;
                 latest_named_argument_info = frame.saved_latest_named_argument_info;
 
                 match (frame.kind, frame.is_argument) {
@@ -805,23 +874,11 @@ fn classify_tokens<'a>(
                 )
             )
         {
-            literal_job_output = match &tok {
-                Token::Integer(s, _) => s
-                    .replace('_', "")
-                    .parse::<i128>()
-                    .ok()
-                    .map(|_| ValueType::Integer),
-                Token::Float(s, _) => s
-                    .replace('_', "")
-                    .parse::<f64>()
-                    .ok()
-                    .map(|_| ValueType::Float),
-                Token::Duration(_, _) => Some(ValueType::Duration),
-                Token::QuotedString(_, _) => Some(ValueType::String),
-                Token::Glob(_, _) => Some(ValueType::Glob),
-                Token::Regex(_, _) => Some(ValueType::Regex),
-                _ => None,
-            };
+            // Reuses `literal_token_value` (rather than duplicating its per-token-kind
+            // parsing here) so the job head's real *value* is captured too, not just
+            // its type -- see `literal_job_value`'s own doc comment for why.
+            literal_job_value = literal_token_value(&tok);
+            literal_job_output = literal_job_value.as_ref().map(Value::value_type);
         }
 
         // Collect this token into the current command's argument list, for whatever
@@ -893,6 +950,7 @@ fn classify_tokens<'a>(
         );
         result.push((tok.clone(), category));
 
+        prev2 = prev;
         prev = Some(tok);
     }
 
@@ -2070,11 +2128,46 @@ mod tests {
 
     /// A parenthesized duration literal (`(1h).seconds`, the only unambiguous way to
     /// write one as a method-call receiver -- a bare `1h.seconds` tokenizes the same
-    /// way either way) resolves through `SubEnd`, not through `literal_token_value`
-    /// directly: the receiver after a closing bracket comes from the bracket's own
-    /// result-folding logic (`BracketKind::Sub`'s handling on `SubEnd`), a separate,
-    /// pre-existing mechanism this fix doesn't touch. `literal_token_value` itself is
-    /// exercised directly below instead, covering every kind it handles.
+    /// way either way) resolves through `SubEnd`'s own `pending_sub_result_value`
+    /// hand-off, not through `literal_token_value` directly on the token right before
+    /// the `.` (that's the closing `)`, not a literal at all) -- see the `SubEnd` arm
+    /// and its sibling `MemberOperator` arm right below it in `classify_tokens`.
+    #[test]
+    fn method_call_on_a_parenthesized_duration_literal_is_recognized_as_a_command() {
+        let scope = Some(root_with_real_builtins());
+        let classified = classify_tokens("(1h).seconds", &scope, LanguageMode::Command).0;
+        // tokens: ExprModeStart Duration("1h") SubEnd MemberOperator String("seconds")
+        assert_eq!(classified[4].1, Some("command"), "{:?}", classified);
+    }
+
+    /// A parenthesized expression with more than just one bare literal inside
+    /// (`1h + 2`, not just `1h`) must not resolve `.seconds` against the literal
+    /// alone -- the real value of `1h + 2` is different (and may not even be a
+    /// `Duration` at all), so treating it as if it were just `1h` risks a false
+    /// positive the other way: a method that doesn't exist on `Duration` but does
+    /// on whatever `1h + 2` really evaluates to would wrongly flag as an error.
+    #[test]
+    fn method_call_on_a_parenthesized_arithmetic_expression_is_unaffected() {
+        let scope = Some(root_with_real_builtins());
+        let classified = classify_tokens("(1h + 2).seconds", &scope, LanguageMode::Command).0;
+        assert_eq!(classified.last().unwrap().1, Some("string_literal"));
+    }
+
+    /// A parenthesized literal whose bracket held something other than a bare
+    /// literal (a variable reference here) must not spuriously pick up a stale
+    /// `pending_sub_result_value` from nowhere -- there's no fix for this broader
+    /// case (the real value isn't known statically), so this must keep behaving
+    /// exactly as it did before the `(1h).seconds` fix: `upper` colored as a plain
+    /// string, not promoted to "command" or flagged as an "error" either way.
+    #[test]
+    fn method_call_on_a_parenthesized_non_literal_is_unaffected() {
+        let scope = Some(root_with_real_builtins());
+        let classified = classify_tokens("($a).upper", &scope, LanguageMode::Command).0;
+        assert_eq!(classified.last().unwrap().1, Some("string_literal"));
+    }
+
+    /// `literal_token_value` itself, exercised directly, covering every kind it
+    /// handles.
     #[test]
     fn literal_token_value_parses_every_literal_kind_it_claims_to_handle() {
         match literal_token_value(&Token::QuotedString(AnyStr::from("\"hi\""), loc())) {
