@@ -528,7 +528,15 @@ fn edit_distance(a: &str, b: &str) -> usize {
 /// commands`'s candidate list. Uses the real `directory_lister()`, not an injectable
 /// one: unlike completion's own `complete_path_entries`, this only ever runs on the
 /// already-failed, real-process error path, with nothing to fake in a test.
-fn external_command_names() -> Vec<String> {
+/// Scans every `$PATH` directory on disk -- real filesystem I/O, one listing plus one
+/// `is_runnable_as_command` stat per entry per directory. Only ever called through
+/// `external_command_names`'s own cache below, never directly: a script with many
+/// unknown-command errors calls `suggest_similar_commands` once per error, and before
+/// that cache existed, re-running this full scan for every single one of them was the
+/// dominant cost of reporting several errors at once -- confirmed directly, a 25-error
+/// script (`tests/validate_multi_error_report.crush`) went from ~650ms to a few ms once
+/// this stopped re-scanning `$PATH` 25 times over.
+fn scan_external_command_names() -> Vec<String> {
     let mut seen = HashSet::new();
     let mut names = Vec::new();
     let Ok(path_env) = env::get("PATH") else {
@@ -555,6 +563,19 @@ fn external_command_names() -> Vec<String> {
     names
 }
 
+/// Cached for the lifetime of the process, same as a real shell's own command hash
+/// table (bash/zsh rebuild theirs on `hash -r`/`rehash`, not on every lookup) -- a
+/// `$PATH` executable installed mid-session simply won't show up in a suggestion until
+/// the process restarts. Acceptable: this only ever affects a "did you mean" nicety,
+/// never a correctness check (`tests/unknown_command_suggestions.crush`'s own comment
+/// already notes external suggestions are machine-dependent enough that nothing asserts
+/// on their exact contents), and the alternative -- rescanning `$PATH` on every unknown
+/// command -- is the actual, measured cost this exists to avoid.
+fn external_command_names() -> &'static Vec<String> {
+    static CACHE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(scan_external_command_names)
+}
+
 /// Up to 3 command names -- drawn from both everything currently callable by a bare
 /// word (every builtin and user-defined function visible from `context.scope`, the
 /// same set `help`/tab-completion already see) and every runnable `$PATH` entry (the
@@ -578,7 +599,7 @@ pub(crate) fn suggest_similar_commands(typed: &str, scope: &Scope) -> Vec<String
             }
         }
     }
-    candidates.extend(external_command_names());
+    candidates.extend(external_command_names().iter().cloned());
 
     let max_distance = ((typed.chars().count() / 3) + 1).min(3);
     let mut scored: Vec<(usize, String)> = candidates
