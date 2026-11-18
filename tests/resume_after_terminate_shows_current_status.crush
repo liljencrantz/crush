@@ -28,13 +28,14 @@
 # loop. `while`/`loop` now check their enclosing job's termination flag every iteration
 # (see `tests/terminate_stops_builtin_loops.crush`), so a loop no longer ignores it. A
 # pty session's `wait_for` still doesn't check for termination while it polls, so it now
-# plays the "marked Terminated, but still genuinely running" job. Its 5s timeout bounds
-# how long it keeps running, and so how long this script takes to exit; every assertion
-# below runs well within it. (The original loop version only ever let this script exit
+# plays the "marked Terminated, but still genuinely running" job. Its 300ms timeout
+# bounds how long it keeps running, and so how long this script takes to exit; every
+# assertion below runs well within it -- the exact duration isn't load-bearing, only
+# that it outlasts every assertion before it. (The original loop version only ever let this script exit
 # by accident: the old exit path *does* wait for every thread, and the loop only died
 # once the script's scope was torn down and its next lookup of `$true` failed -- an
 # accident the static validation pass's early binding of `$true` removed.)
-$job_id := $({$($pty.create cat).wait_for "NEVER_APPEARS" timeout=5s} &)
+$job_id := $({$($pty.create cat).wait_for "NEVER_APPEARS" timeout=300ms} &)
 terminate $job_id
 
 # First listing after terminate: reported once, Terminated.

@@ -10,7 +10,7 @@
 # own timeout fails the test -- same reasoning as the sibling
 # cmd_respects_job_control.crush.
 
-$job_id := $(cmd sleep 2 &)
+$job_id := $(cmd sleep 1 &)
 pause $job_id
 
 $status := $($(jobs | where {($id == $job_id)} | select status | $list.collect)[0])

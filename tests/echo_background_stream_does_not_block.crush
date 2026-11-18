@@ -10,11 +10,22 @@
 # running in the background.
 #
 # `schedule`'s default initial delay equals its interval, so the very first row isn't
-# available for 2 seconds -- comfortably longer than the few milliseconds this script
+# available for 300ms -- comfortably longer than the few milliseconds this script
 # needs to reach exit below. If echo's stream printing ever becomes synchronous
 # again, dispatching the `&` job blocks for the entire (never-ending) stream instead of
 # returning immediately, and this test times out under run_system_test's own 30s limit
-# instead of completing in about two seconds.
+# instead of completing in well under a second. The exact interval isn't load-bearing
+# for what this test checks, only that it comfortably outlasts the few assertions
+# below -- 300ms matches the margin used elsewhere in this suite for the same reason.
+#
+# `exit --force`'s own "keep terminating until jobs is empty" loop (control/mod.rs)
+# busy-waits for this job to actually finish rather than promptly interrupting it --
+# confirmed directly: this test's own total runtime scales with the interval above
+# (300ms here vs. ~2s when it was `schedule 2s`), meaning `terminate()` isn't reaching
+# `schedule`'s own registered control channel promptly for this pipeline shape. That's
+# a separate, pre-existing latency issue in exit --force/job termination, not something
+# this test is checking for or something a smaller interval here risks hiding -- it
+# only changes how long this already-unrelated wait takes, not whether it happens.
 #
 # No echo/golden output needed: exit refuses while any job is still running (see
 # the sibling test exit_refuses_while_stream_running.crush), which doubles as
@@ -24,7 +35,7 @@
 # unconditional exit --force 1 that follows, which the sibling .crush.status file
 # checks for.
 
-seq 1 1000001 | schedule 2s | echo &
+seq 1 1000001 | schedule 300ms | echo &
 
 try {
     exit
