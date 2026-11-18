@@ -221,6 +221,31 @@ impl dyn CrushCommand {
         Arc::from(Closure::block(job_definitions, env, source))
     }
 
+    /// `closure_command`'s side-effect-free sibling: resolves `signature`'s own
+    /// type/default expressions via `ValueDefinition::eval_pure` instead of running
+    /// them against a real `GlobalState`, so a caller with no `GlobalState` to give it
+    /// -- the static validation pass -- can still resolve a closure literal declared
+    /// with an explicit signature, not just the parameterless-block shape
+    /// `closure_block` already covers. `None`, not an error, the moment any one of
+    /// those expressions isn't provably pure (see `ValueDefinition::eval_pure`'s own
+    /// doc comment) -- the caller falls back to treating the closure as statically
+    /// unresolvable, same as before this existed.
+    pub fn closure_command_pure(
+        name: Option<Source>,
+        signature: Arc<[ParameterDefinition]>,
+        job_definitions: Arc<[Job]>,
+        env: &Scope,
+        source: Source,
+    ) -> Option<Command> {
+        Some(Arc::from(Closure::command_pure(
+            name,
+            signature,
+            job_definitions,
+            env,
+            source,
+        )?))
+    }
+
     pub fn command(
         call: fn(context: CommandContext) -> CrushResult<()>,
         can_block: bool,

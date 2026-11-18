@@ -125,6 +125,57 @@ impl ValueDefinition {
         }
     }
 
+    /// A restricted sibling of `eval`: resolves `self` to a concrete `Value` only
+    /// through shapes that are provably side-effect-free -- a literal, a scope lookup
+    /// (`Scope::get` is a plain, synchronous map read), a `.field` access on something
+    /// that isn't itself a command (so no invocation is needed to read it), or a
+    /// parameterless closure literal (`Closure::block` only computes its own return
+    /// type statically; it runs none of its body). `None` for anything whose
+    /// evaluation could run arbitrary code -- a job/command invocation anywhere in the
+    /// chain, a `.field` access on something that *is* a command (reading it would
+    /// mean invoking it first, per `eval`'s own `GetAttr` arm), or a closure declared
+    /// with an explicit signature (compiling it would mean evaluating that signature's
+    /// own type/default expressions, which is exactly this same problem one level
+    /// down) -- never evaluated speculatively to find out, since a caller reaches for
+    /// this specifically *because* it must not run anything.
+    ///
+    /// Exists for the static validation pass, which needs real `Value`s out of a
+    /// handful of provably-safe shapes (a closure parameter's own `value_type`/
+    /// `default` expression, most commonly) without ever executing part of the script
+    /// it's still only checking -- see `crate::lang::command::closure::
+    /// compile_signature_pure`, the signature-compiling counterpart to this that a
+    /// future caller besides validation could also use.
+    pub fn eval_pure(&self, env: &crate::lang::state::scope::Scope) -> Option<Value> {
+        match self {
+            ValueDefinition::Value(v, _) | ValueDefinition::Bound { value: v, .. } => {
+                Some(v.clone())
+            }
+            ValueDefinition::Identifier(name, _) => env.get(&name.text()).ok().flatten(),
+            ValueDefinition::GetAttr(parent, entry) => {
+                match parent.eval_pure(env)? {
+                    Value::Command(_) => None,
+                    parent_val => parent_val.field(&entry.text()).ok().flatten(),
+                }
+            }
+            ValueDefinition::ClosureDefinition {
+                signature: None,
+                jobs,
+                source,
+                ..
+            } => Some(Value::Command(<dyn CrushCommand>::closure_block(
+                jobs.clone(),
+                env,
+                source.clone(),
+            ))),
+            ValueDefinition::ClosureDefinition {
+                signature: Some(_),
+                ..
+            }
+            | ValueDefinition::JobDefinition(_)
+            | ValueDefinition::JobListDefinition(_, _) => None,
+        }
+    }
+
     pub fn eval_and_bind(&self, context: &mut EvalContext) -> CrushResult<Value> {
         let (t, v) = self.eval(context)?;
         Ok(t.map(|tt| v.clone().bind(tt)).unwrap_or(v))

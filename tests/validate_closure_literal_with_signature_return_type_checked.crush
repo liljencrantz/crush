@@ -1,0 +1,23 @@
+# The static pass rejects the whole job list before any of it runs -- "before" must
+# never be printed, proving this isn't just "the bad pipeline itself errors once it's
+# actually run." `timeout`'s own `dynamic_output` (`timeout_dynamic_output`) echoes its
+# `command` argument's own output type -- but only when that argument resolves to a
+# real `Value::Command` in the first place. A closure declared with an explicit
+# signature (`{|$x: $integer| ...}`, as opposed to the plain, parameterless `{...}`
+# tests/validate_closure_literal_return_type_checked.crush already covers) used to
+# never resolve at all: `value_def_to_argument_value` only handled the parameterless
+# case directly, falling back to `Unknown` for anything with a signature, since
+# resolving it the normal way (`Closure::command`) means evaluating the signature's
+# own type/default expressions -- arbitrary code a side-effect-free static pass must
+# never run.
+#
+# Fixed via `ValueDefinition::eval_pure` (src/lang/value/value_definition.rs) and
+# `Closure::command_pure`/`compile_signature_pure`
+# (src/lang/command/closure.rs): resolves a signature's type/default expressions only
+# through provably side-effect-free shapes (a literal, a plain scope lookup for a type
+# name like `$integer`, ...), giving up (falling back to `Unknown`, same as before)
+# the moment any of them isn't one. `$integer` here is exactly such a case, so
+# `timeout`'s own output type is now known to be `integer`, a knowable pipe-type
+# mismatch into `sort`, catchable before anything runs at all.
+echo "before"
+$(timeout 5s {|$x: $integer| 1}) | sort

@@ -129,13 +129,6 @@ pub(super) fn value_def_to_argument_value(
         // first -- a real, documented gap this closes for the common, parameterless
         // case.
         //
-        // Deliberately narrower than the full runtime path: a closure declared with an
-        // explicit signature (`{ |x: integer| ... }`, `ClosureDefinition`'s `signature:
-        // Some(...)`) needs `Closure::command`, which evaluates the signature's own
-        // type/default expressions -- arbitrary code, which this side-effect-free
-        // static pass must never run. That case still falls through to the generic
-        // `static_type_of` path below, same as before this fix (-> `Unknown`, since
-        // `static_type_of` doesn't special-case `ClosureDefinition` either).
         ValueDefinition::ClosureDefinition {
             signature: None,
             jobs,
@@ -146,6 +139,29 @@ pub(super) fn value_def_to_argument_value(
             env,
             source.clone(),
         ))),
+        // A closure declared with an explicit signature (`{ |x: integer| ... }`) --
+        // resolved via `closure_command_pure`, which only succeeds when every one of
+        // the signature's own type/default expressions is provably side-effect-free
+        // (`ValueDefinition::eval_pure`); falls through to the generic
+        // `static_type_of` path below (-> `Unknown`) the moment any of them isn't,
+        // same as this whole `ClosureDefinition` case behaved before `eval_pure`
+        // existed -- never partially resolved, and never executing anything to find
+        // out either way.
+        ValueDefinition::ClosureDefinition {
+            signature: Some(signature),
+            name,
+            jobs,
+            source,
+        } => match <dyn CrushCommand>::closure_command_pure(
+            name.clone(),
+            signature.clone(),
+            jobs.clone(),
+            env,
+            source.clone(),
+        ) {
+            Some(cmd) => ArgumentValue::Value(Value::Command(cmd)),
+            None => ArgumentValue::Unknown,
+        },
         other => match super::static_type_of(other, type_env, env) {
             Some(t) => ArgumentValue::Type(t),
             None => ArgumentValue::Unknown,

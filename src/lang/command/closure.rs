@@ -701,6 +701,70 @@ fn compile_signature(
     Ok(result)
 }
 
+/// `compile_signature`'s side-effect-free sibling, used by `Closure::command_pure`:
+/// resolves each `Normal` parameter's own `value_type`/`default` via
+/// `ValueDefinition::eval_pure` instead of a real, executing `.eval()` call. `None`
+/// for the whole signature the moment any one of them doesn't resolve purely -- never
+/// partial, since a `Closure` with some parameters' types known and others not isn't a
+/// shape anything downstream (`param_seeds`, `return_type_of`) is built to represent.
+/// A bad type expression (something that evaluates purely but isn't a `Value::Type`)
+/// is treated the same as "didn't resolve" here, not as `compile_signature`'s own
+/// `argument_error` -- this function only ever answers "do I know enough to type this
+/// closure statically", never "is this closure well-formed", which running it for
+/// real will always check regardless.
+fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Option<Vec<Parameter>> {
+    let mut result = Vec::new();
+    for p in signature {
+        match p {
+            ParameterDefinition::Normal(name, value_type, default, description) => {
+                let default = match default {
+                    None => None,
+                    Some(definition) => Some(definition.eval_pure(env)?),
+                };
+                let value_type = match value_type.eval_pure(env)? {
+                    Value::Type(vt) => (*vt).clone(),
+                    _ => return None,
+                };
+                result.push(Parameter {
+                    name: name.string.clone().into(),
+                    value_type,
+                    allowed: None,
+                    description: description.as_ref().map(|s| AnyStr::from(s.string.clone())),
+                    complete: None,
+                    named: false,
+                    unnamed: false,
+                    default,
+                    dirs_only: false,
+                })
+            }
+            ParameterDefinition::Named { name, description } => result.push(Parameter {
+                name: name.string.clone().into(),
+                value_type: ValueType::Any,
+                allowed: None,
+                description: description.as_ref().map(|s| AnyStr::from(s.string.clone())),
+                complete: None,
+                named: true,
+                unnamed: false,
+                default: None,
+                dirs_only: false,
+            }),
+            ParameterDefinition::Unnamed { name, description } => result.push(Parameter {
+                name: name.string.clone().into(),
+                value_type: ValueType::Any,
+                allowed: None,
+                description: description.as_ref().map(|s| AnyStr::from(s.string.clone())),
+                complete: None,
+                named: false,
+                unnamed: true,
+                default: None,
+                dirs_only: false,
+            }),
+            ParameterDefinition::Meta(_, _) => {}
+        }
+    }
+    Some(result)
+}
+
 fn format_default(default: &Option<ValueDefinition>) -> String {
     match default {
         None => "".to_string(),
@@ -829,11 +893,33 @@ impl Closure {
         state: &GlobalState,
         source: Source,
     ) -> CrushResult<Closure> {
-        let name = name.map(|n| n.text());
         let signature_data = compile_signature(&signature, parent_scope, state)?;
+        Ok(Self::from_compiled_signature(
+            name,
+            signature,
+            signature_data,
+            job_definitions,
+            parent_scope,
+            source,
+        ))
+    }
+
+    /// The common tail of `command` above and `command_pure` below -- everything that
+    /// happens once `signature`'s own type/default expressions have already been
+    /// turned into real `Parameter`s, by whichever means (a real `EvalContext`, or
+    /// `compile_signature_pure`'s side-effect-free subset of one).
+    pub(super) fn from_compiled_signature(
+        name: Option<Source>,
+        signature: Arc<[ParameterDefinition]>,
+        signature_data: Vec<Parameter>,
+        job_definitions: Arc<[Job]>,
+        parent_scope: &Scope,
+        source: Source,
+    ) -> Closure {
+        let name = name.map(|n| n.text());
         let seeds = param_seeds(&signature_data);
         let return_type = return_type_of(&job_definitions, parent_scope, &seeds, false);
-        Ok(Closure {
+        Closure {
             jobs: job_definitions,
             parent_scope: parent_scope.clone(),
             closure_type: ClosureType::Command {
@@ -845,7 +931,35 @@ impl Closure {
             },
             source,
             return_type,
-        })
+        }
+    }
+
+    /// `command`'s side-effect-free sibling: resolves `signature`'s own type/default
+    /// expressions via `ValueDefinition::eval_pure` instead of a real `EvalContext`,
+    /// succeeding only when every one of them is provably pure (see that method's own
+    /// doc comment) -- `None`, not an error, the moment any of them isn't, so a caller
+    /// can fall back to treating the whole closure as statically unresolvable instead
+    /// of either running part of the script early or hard-failing a validation pass
+    /// over something that would have run perfectly well. No `GlobalState` needed at
+    /// all, unlike `command` -- the whole point, since the validator doesn't have one
+    /// to give it (see `crate::lang::validate::checks::value_def_to_argument_value`,
+    /// the caller this exists for).
+    pub(super) fn command_pure(
+        name: Option<Source>,
+        signature: Arc<[ParameterDefinition]>,
+        job_definitions: Arc<[Job]>,
+        parent_scope: &Scope,
+        source: Source,
+    ) -> Option<Closure> {
+        let signature_data = compile_signature_pure(&signature, parent_scope)?;
+        Some(Self::from_compiled_signature(
+            name,
+            signature,
+            signature_data,
+            job_definitions,
+            parent_scope,
+            source,
+        ))
     }
 
     pub fn block(job_definitions: Arc<[Job]>, parent_scope: &Scope, source: Source) -> Closure {
