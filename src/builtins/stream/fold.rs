@@ -1,17 +1,107 @@
+use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::ast::source::Source;
 use crate::lang::command::Command;
+use crate::lang::command::OutputType;
 use crate::lang::command::OutputType::Unknown;
+use crate::lang::command::PipeInputType;
 use crate::lang::errors::CrushResult;
 use crate::lang::pipe::pipe;
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::value::ValueType;
 use crate::lang::{argument::Argument, data::table::ColumnType};
 use crate::lang::{data::table::Row, value::Value};
 use signature::signature;
+
+/// `fold`'s own `dynamic_output`: `body` is called once per row with the row's own
+/// columns plus `acc` as named arguments (see `accumulate` below), so its own output
+/// type -- which becomes `fold`'s own output, once the input is exhausted -- is
+/// `body.output_type(...)` called against the real input columns with a synthetic
+/// extra `acc` column (typed from `initial`'s own type) appended. Requires no changes
+/// to `Closure`/`column_seeds`/the trait itself: `column_seeds` already treats every
+/// column in whatever schema it's handed uniformly, so a column that isn't a *real*
+/// input column works exactly the same way a real one would.
+///
+/// `initial`/`body` are matched by name when named, and otherwise by which one's own
+/// value resolves to a `Command` -- not by declaration order (`initial` first, `body`
+/// second): `fold`'s own argument binding is type-directed for its unnamed arguments,
+/// confirmed directly (`fold {($acc + $value)} initial=0` and `fold 0 {($acc +
+/// $value)}` both bind identically), so a position-based `seen_unnamed` counter like
+/// `if`/`try`'s own would mis-assign `body`'s own closure literal to `initial`
+/// whenever it's written first, the common, example-documented order.
+fn fold_dynamic_output(
+    _receiver: Option<ArgumentValue>,
+    input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    let input_columns: &[ColumnType] = match &input {
+        PipeInputType::Known(
+            ValueType::TableInputStream(c) | ValueType::TableOutputStream(c) | ValueType::Table(c),
+        ) => c,
+        _ => return Ok(Unknown),
+    };
+
+    let mut initial_type: Option<ValueType> = None;
+    let mut body: Option<&Command> = None;
+    let mut unnamed: Vec<&ValidationArgument> = Vec::new();
+
+    for arg in arguments {
+        match &arg.argument_type {
+            Some(name) if name == "initial" => {
+                initial_type = match &arg.value {
+                    ArgumentValue::Value(v) => Some(v.value_type()),
+                    ArgumentValue::Type(t) => Some(t.clone()),
+                    ArgumentValue::Unknown => None,
+                };
+            }
+            Some(name) if name == "body" => {
+                if let ArgumentValue::Value(Value::Command(cmd)) = &arg.value {
+                    body = Some(cmd);
+                }
+            }
+            Some(_) => {}
+            None => unnamed.push(arg),
+        }
+    }
+
+    for arg in unnamed {
+        match &arg.value {
+            ArgumentValue::Value(Value::Command(cmd)) if body.is_none() => {
+                body = Some(cmd);
+            }
+            ArgumentValue::Value(v) if initial_type.is_none() => {
+                initial_type = Some(v.value_type());
+            }
+            ArgumentValue::Type(t) if initial_type.is_none() => {
+                initial_type = Some(t.clone());
+            }
+            _ => {}
+        }
+    }
+
+    let (Some(initial_type), Some(body)) = (initial_type, body) else {
+        return Ok(Unknown);
+    };
+
+    let mut row_columns = input_columns.to_vec();
+    row_columns.push(ColumnType::new(
+        "acc",
+        initial_type,
+        "the accumulator's value before this row.",
+    ));
+
+    Ok(
+        match body.output_type(&OutputType::Known(ValueType::TableInputStream(row_columns))) {
+            Some(t) => OutputType::Known(t),
+            None => Unknown,
+        },
+    )
+}
 
 #[signature(
     stream.fold,
     can_block = true,
     output = Unknown,
+    dynamic_output = fold_dynamic_output,
     short = "Accumulate a single result across all rows of input using a user-supplied closure.",
     long = "`body` is called once per input row, with the accumulator available as `acc`",
     long = "and the row's own columns exported by name, exactly like `where`/`each`. Its",

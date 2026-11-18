@@ -1,0 +1,10 @@
+# The static pass rejects the whole job list before any of it runs -- "before" must
+# never be printed, proving this isn't just "the bad pipeline itself errors once it's
+# actually run." `fold`'s own `dynamic_output` (`fold_dynamic_output`) resolves its
+# output type by calling its `body` closure's own `output_type` against the real
+# input columns plus a synthetic extra `acc` column (typed from `initial`'s own type)
+# -- `fold {($acc + $size)} initial=0` resolves to `integer` (`files`'s own `size`
+# column is an integer, and `initial=0` seeds `acc` the same way), a knowable
+# pipe-type mismatch into `sort`, catchable before anything runs at all.
+echo "before"
+$(files | fold {($acc + $size)} initial=0) | sort

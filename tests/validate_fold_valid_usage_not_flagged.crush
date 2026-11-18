@@ -1,0 +1,6 @@
+# Counterpart to tests/validate_fold_output_type_checked.crush: a `fold` whose body's
+# own resolved output type is actually streamable into what follows must not be
+# rejected -- `fold_dynamic_output` resolving a real, concrete output type must never
+# itself become a false positive for code that was always going to run fine.
+files | fold {($acc + $size)} initial=0
+files | fold 0 {($acc + $size)}
