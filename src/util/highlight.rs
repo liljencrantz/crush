@@ -1310,6 +1310,11 @@ fn literal_token_value(token: &Token) -> Option<Value> {
         Token::Regex(s, _) => regex::Regex::new(s)
             .ok()
             .map(|r| Value::Regex(Arc::from((s.to_string(), r)))),
+        Token::QuotedFile(s, _) => unescape_file(s).ok().map(Value::from),
+        Token::File(s, _) => expand_user(s)
+            .ok()
+            .and_then(|p| unescape_file_raw(&p).ok())
+            .map(Value::from),
         _ => None,
     }
 }
@@ -2185,11 +2190,27 @@ mod tests {
         assert!(literal_token_value(&Token::Duration(AnyStr::from("1h"), loc())).is_some());
         assert!(literal_token_value(&Token::Glob(AnyStr::from("*.rs"), loc())).is_some());
         assert!(literal_token_value(&Token::Regex(AnyStr::from("a.*b"), loc())).is_some());
+        assert!(
+            literal_token_value(&Token::QuotedFile(AnyStr::from("'a.txt'"), loc())).is_some()
+        );
+        assert!(literal_token_value(&Token::File(AnyStr::from("a.txt"), loc())).is_some());
         assert!(literal_token_value(&Token::Pipe(loc())).is_none());
     }
 
     fn loc() -> crate::lang::ast::location::Location {
         crate::lang::ast::location::Location { start: 0, end: 0 }
+    }
+
+    /// A method call directly on a quoted file literal (`'./build.rs'.exists`) is the
+    /// same gap as the other literal kinds, just for `File`/`QuotedFile` -- `file`
+    /// has real methods (`exists`, `chmod`, `read`, ...), so this is reachable in
+    /// practice, unlike some of the more exotic literal kinds.
+    #[test]
+    fn method_call_on_a_quoted_file_literal_is_recognized_as_a_command() {
+        let scope = Some(root_with_real_builtins());
+        let classified =
+            classify_tokens("'./build.rs'.exists", &scope, LanguageMode::Command).0;
+        assert_eq!(classified[2].1, Some("command"), "{:?}", classified);
     }
 
     /// An unresolved method name on a literal still correctly flags as an error --
