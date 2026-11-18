@@ -18,14 +18,21 @@
 # for what this test checks, only that it comfortably outlasts the few assertions
 # below -- 300ms matches the margin used elsewhere in this suite for the same reason.
 #
-# `exit --force`'s own "keep terminating until jobs is empty" loop (control/mod.rs)
-# busy-waits for this job to actually finish rather than promptly interrupting it --
-# confirmed directly: this test's own total runtime scales with the interval above
-# (300ms here vs. ~2s when it was `schedule 2s`), meaning `terminate()` isn't reaching
-# `schedule`'s own registered control channel promptly for this pipeline shape. That's
-# a separate, pre-existing latency issue in exit --force/job termination, not something
-# this test is checking for or something a smaller interval here risks hiding -- it
-# only changes how long this already-unrelated wait takes, not whether it happens.
+# This test's own total runtime used to scale with the interval above (300ms here vs.
+# ~2s with `schedule 2s`) for a real, separate reason, now fixed: `schedule` called
+# `context.initialize_output(...)` -- which sends this command's own output *stream
+# handle* downstream immediately, the thing `echo`'s own `context.input.recv()` blocks
+# on receiving -- only *after* its initial delay elapsed, not before. Since `echo` is
+# `can_block = false` (runs synchronously in the dispatching thread, not its own), that
+# synchronous recv blocked the dispatch of the whole `&` job for the entire initial
+# delay -- defeating backgrounding the same way a synchronous stream print would,
+# just one step earlier in the pipeline. `PrettyPrinter::print_value`'s own thread
+# (this test's actual subject) only ever covered draining *rows* off a stream it
+# already has in hand, never waiting for the stream handle itself to arrive. Fixed by
+# reordering `schedule` to initialize its output before sleeping, not after -- so this
+# test's own runtime no longer depends on the interval at all; it's kept at 300ms
+# anyway, matching the margin used elsewhere in this suite, since the interval still
+# needs to comfortably outlast the few assertions below.
 #
 # No echo/golden output needed: exit refuses while any job is still running (see
 # the sibling test exit_refuses_while_stream_running.crush), which doubles as

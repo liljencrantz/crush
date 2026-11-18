@@ -59,20 +59,33 @@ fn schedule(mut context: CommandContext) -> CrushResult<()> {
     context.command_handle().register(control);
 
     let initial_delay = if let Some(id) = &cfg.initial_delay {
-        id
+        *id
     } else {
-        &cfg.interval
+        cfg.interval
     };
-
-    interruptible_sleep(initial_delay, &control_receiver)?;
 
     let mut cmd = None;
     swap(&mut cmd, &mut cfg.command);
+    // `initialize_output` -- in every branch below -- sends this command's own output
+    // stream *handle* downstream immediately, which must happen before the initial
+    // delay, not after: a downstream `can_block = false` command reading from this
+    // pipeline (e.g. `echo`, see `PrettyPrinter::print_value`'s own doc comment) blocks
+    // *synchronously* receiving that handle, since `PrettyPrinter`'s own
+    // thread-per-stream design only covers draining *rows* off a stream it already has
+    // in hand -- not waiting for the stream itself to even arrive. Sending it late
+    // reintroduces exactly the "a backgrounded job blocks its own dispatching thread"
+    // problem this whole architecture exists to avoid -- confirmed directly:
+    // `seq | schedule 2s | echo &`'s own dispatch took ~2s to return control to the
+    // next statement, not the "few milliseconds" its own regression test
+    // (tests/echo_background_stream_does_not_block.crush) assumed, until this was
+    // reordered. The delay itself still has to happen somewhere, so each branch below
+    // sleeps immediately after initializing its own output, before producing anything.
     match cmd {
         None => {
             if context.input.is_pipeline() {
                 let mut input = context.input_stream()?;
                 let output = context.initialize_output(input.types())?;
+                interruptible_sleep(&initial_delay, &control_receiver)?;
                 run(cfg, &control_receiver, || match input.next_row()? {
                     Some(row) => {
                         output.send(row)?;
@@ -82,6 +95,7 @@ fn schedule(mut context: CommandContext) -> CrushResult<()> {
                 })
             } else {
                 let output = context.initialize_output(&[])?;
+                interruptible_sleep(&initial_delay, &control_receiver)?;
                 run(cfg, &control_receiver, || {
                     output.send(Row::new(vec![]))?;
                     Ok(true)
@@ -94,6 +108,7 @@ fn schedule(mut context: CommandContext) -> CrushResult<()> {
                 ValueType::Any,
                 "the output of invoking the command at this heartbeat.",
             )])?;
+            interruptible_sleep(&initial_delay, &control_receiver)?;
             let base_context = context.empty();
             let env = context.scope.clone();
             run(cfg, &control_receiver, || {
