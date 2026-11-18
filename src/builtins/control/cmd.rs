@@ -2,7 +2,7 @@ use crate::CrushResult;
 use crate::lang::argument::{Argument, SwitchStyle};
 use crate::lang::command::OutputType::Known;
 use crate::lang::command_invocation::resolve_external_command;
-use crate::lang::errors::{command_error, terminate};
+use crate::lang::errors::{CrushError, command_error, terminate};
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::ordered_string_map::OrderedStringMap;
 use crate::lang::value::Value;
@@ -486,7 +486,13 @@ fn cmd_internal(
                 for e in errors.split('\n') {
                     let err = e.trim();
                     if !err.is_empty() {
-                        my_context.global_state.printer().error(err);
+                        // A non-fatal side channel, not a command failure in its own
+                        // right (the command's actual success/failure is still its
+                        // exit status) -- reported as a warning rather than printed
+                        // as an error directly. This also means it now goes through
+                        // the warning log's own existing rules ($crush.warn.list,
+                        // $crush.warn.print) instead of always printing immediately.
+                        my_context.global_state.warn(&CrushError::from(err));
                     }
                 }
                 Ok(())

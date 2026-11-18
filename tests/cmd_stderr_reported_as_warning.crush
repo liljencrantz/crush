@@ -1,0 +1,10 @@
+# `cmd`'s own stderr is a non-fatal side channel, not a command failure in its own
+# right (the command's actual success/failure is still its exit status) -- reported
+# through the existing warning mechanism ($crush.warn.list) rather than printed
+# directly as an error. Only exercises the non-tty branch (piped output), since a bare,
+# unpiped `cmd` invocation hands stderr straight to the real terminal via
+# `Stdio::inherit()` instead -- `timeit`'s own `it` is always run that way, which is
+# the actual motivating case.
+timeit number=1 repeat=1 it={cmd sh -c "echo stderr_marker_test >&2"}
+$messages := $($crush.warn.list | select message | $list.collect message)
+assert ($messages == [stderr_marker_test]) "cmd's stderr should be reported as a warning"
