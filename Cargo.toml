@@ -9,6 +9,21 @@ readme = "README.md"
 repository = "https://github.com/liljencrantz/crush"
 rust-version = "1.88.0"
 
+[profile.release]
+# Shaves a meaningful chunk off the shipped binary for no behavior change: strip drops
+# debug symbols (not used at runtime at all), lto="fat" and codegen-units=1 let the
+# compiler optimize/dedupe across every crate instead of per-codegen-unit, which also
+# tends to shrink code size (fewer inlined copies of the same generic instantiation).
+# Deliberately not setting panic="abort" here, even though it's a common size lever
+# too: every spawned job/command thread's own panic is caught per-thread today
+# (ThreadStore::join_one turns std::thread::JoinHandle::join()'s own Err into an
+# ordinary, recoverable CrushResult::Err for just that one job) -- panic="abort" would
+# turn any single command's bug into the whole session going down instead, which is
+# not a tradeoff worth a few hundred KB.
+strip = true
+lto = true
+codegen-units = 1
+
 [build-dependencies.prost-build]
 version = "0.14.1"
 
