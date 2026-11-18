@@ -6,7 +6,8 @@ between threads inside of a single process. The most important use case is to se
 of the type TableInputStream.
  */
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use parking_lot::Mutex;
 use crate::lang::data::table::ColumnType;
 use crate::lang::data::table::Row;
 use crate::lang::errors::{CrushError, CrushResult, error, terminate};
@@ -337,7 +338,7 @@ impl TableInputStream {
     /// -- held here, protecting them from `ThreadStore::reap`'s unscoped sweep, for as
     /// long as this stream itself lives.
     pub fn with_producer_job(&self, job: JobHandle, threads: ThreadStore, handles: Vec<ThreadHandle>) {
-        *self.producer.lock().unwrap() = Some((job, threads, handles));
+        *self.producer.lock() = Some((job, threads, handles));
     }
 
     /// A disconnected channel looks identical whether the producer finished cleanly or
@@ -363,7 +364,7 @@ impl TableInputStream {
         if !err.is_disconnected() {
             return err;
         }
-        if let Some((job, threads, _handles)) = self.producer.lock().unwrap().take() {
+        if let Some((job, threads, _handles)) = self.producer.lock().take() {
             if let Err(real_err) = threads.join_job(job.id()) {
                 return real_err;
             }

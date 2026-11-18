@@ -576,11 +576,11 @@ fn scan_external_command_names() -> Vec<String> {
 /// A `Mutex<Option<_>>` rather than a `OnceLock` specifically so it can be evicted
 /// (stable `OnceLock` has no public way to clear an already-initialized value without
 /// `&mut` access to the `static`, which a shared global can't offer).
-static EXTERNAL_COMMAND_NAMES_CACHE: std::sync::Mutex<Option<Vec<String>>> =
-    std::sync::Mutex::new(None);
+static EXTERNAL_COMMAND_NAMES_CACHE: parking_lot::Mutex<Option<Vec<String>>> =
+    parking_lot::Mutex::new(None);
 
 fn external_command_names() -> Vec<String> {
-    let mut cache = EXTERNAL_COMMAND_NAMES_CACHE.lock().unwrap();
+    let mut cache = EXTERNAL_COMMAND_NAMES_CACHE.lock();
     if cache.is_none() {
         *cache = Some(scan_external_command_names());
     }
@@ -590,7 +590,7 @@ fn external_command_names() -> Vec<String> {
 /// Evicts the cache above, so the next unknown-command suggestion rescans `$PATH` from
 /// scratch -- the other half of `$crush.cmdcache.evict` (see `src/builtins/crush.rs`).
 pub fn evict_external_command_names_cache() {
-    *EXTERNAL_COMMAND_NAMES_CACHE.lock().unwrap() = None;
+    *EXTERNAL_COMMAND_NAMES_CACHE.lock() = None;
 }
 
 /// Up to 3 command names -- drawn from both everything currently callable by a bare

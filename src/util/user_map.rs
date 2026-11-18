@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::os::raw::c_char;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use parking_lot::Mutex;
 
 use crate::lang::errors::{CrushResult, data_error, error};
 use nix::libc::passwd;
@@ -45,7 +46,7 @@ pub struct UserData {
 }
 
 pub fn get_all_users() -> CrushResult<Vec<UserData>> {
-    let _user_lock = USER_MUTEX.lock().unwrap();
+    let _user_lock = USER_MUTEX.lock();
     let mut res = Vec::new();
     unsafe {
         nix::libc::setpwent();
@@ -130,7 +131,7 @@ pub fn get_user_by_uid(uid: nix::unistd::Uid) -> CrushResult<UserData> {
 /// iteration state, so no two callers -- on any thread, through either function --
 /// can safely interleave calls to any of them.
 pub fn home_dir_for_user(target_name: &str) -> CrushResult<PathBuf> {
-    let _user_lock = USER_MUTEX.lock().unwrap();
+    let _user_lock = USER_MUTEX.lock();
     unsafe {
         nix::libc::setpwent();
         let result = loop {

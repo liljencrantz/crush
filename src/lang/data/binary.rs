@@ -10,7 +10,8 @@ use std::fmt::{Debug, Formatter};
 use std::fs::File;
 use std::io::{Error, Read, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use parking_lot::Mutex;
 
 struct ChannelReader {
     receiver: Receiver<Box<[u8]>>,
@@ -71,7 +72,7 @@ impl BinaryReader for ChannelReader {
     }
 
     fn set_producer_job(&mut self, job: JobHandle, threads: ThreadStore, handles: Vec<ThreadHandle>) {
-        *self.producer.lock().unwrap() = Some((job, threads, handles));
+        *self.producer.lock() = Some((job, threads, handles));
     }
 
     fn register_control(&mut self, control: Receiver<StreamControlMessage>) {
@@ -141,7 +142,7 @@ impl Read for ChannelReader {
                 // unwraps it back out). The tag is taken (cleared), not just read, so
                 // every clone of this reader sees it resolved afterward too -- see the
                 // `producer` field's own doc comment for why that sharing is essential.
-                Err(RecvFailure::Disconnected) => match self.producer.lock().unwrap().take() {
+                Err(RecvFailure::Disconnected) => match self.producer.lock().take() {
                     Some((job, threads, _handles)) => match threads.join_job(job.id()) {
                         Ok(()) => Ok(0),
                         Err(real_err) => Err(Error::other(real_err)),

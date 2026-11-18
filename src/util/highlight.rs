@@ -1399,7 +1399,7 @@ mod tests {
     use crate::lang::state::contexts::CommandContext;
     use signature::signature;
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::Mutex;
+    use parking_lot::Mutex;
 
     fn my_cmd(_context: CommandContext) -> CrushResult<()> {
         Ok(())
@@ -1539,7 +1539,7 @@ mod tests {
     /// `resolve_external_command`'s plain `.exists()` check found it on `$PATH`.
     #[test]
     fn non_executable_plain_file_used_as_command_is_an_error() {
-        let _lock = PATH_TEST_LOCK.lock().unwrap();
+        let _lock = PATH_TEST_LOCK.lock();
         let dir = scratch_dir("non_executable_plain_file");
         let file = dir.join("just_a_data_file");
         std::fs::write(&file, b"not a program").unwrap();
@@ -1561,7 +1561,7 @@ mod tests {
     /// -- this already worked before the fix and must keep working after it.
     #[test]
     fn executable_file_used_as_command_is_still_a_command() {
-        let _lock = PATH_TEST_LOCK.lock().unwrap();
+        let _lock = PATH_TEST_LOCK.lock();
         let dir = scratch_dir("executable_file");
         let file = dir.join("a_real_program");
         std::fs::write(&file, b"#!/bin/sh\necho hi\n").unwrap();
@@ -1580,7 +1580,7 @@ mod tests {
     /// shouldn't be flagged as an error just because it isn't itself executable.
     #[test]
     fn directory_used_as_command_is_not_an_error() {
-        let _lock = PATH_TEST_LOCK.lock().unwrap();
+        let _lock = PATH_TEST_LOCK.lock();
         let dir = scratch_dir("directory_as_command");
         let sub_dir = dir.join("a_directory");
         std::fs::create_dir_all(&sub_dir).unwrap();

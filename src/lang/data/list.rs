@@ -18,7 +18,8 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::{Display, Formatter};
 use std::ops::Deref;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use parking_lot::Mutex;
 
 pub struct List {
     cell_type: ValueType,
@@ -56,7 +57,7 @@ macro_rules! dump_to {
             if self.element_type() != ValueType::$value_type {
                 error("Wrong list type")
             } else {
-                let cells = self.cells.lock().unwrap();
+                let cells = self.cells.lock();
                 for el in cells.iter() {
                     match el {
                         Value::$value_type(s) => destination.push($convert(s)),
@@ -93,12 +94,12 @@ impl List {
     }
 
     pub fn len(&self) -> usize {
-        let cells = self.cells.lock().unwrap();
+        let cells = self.cells.lock();
         cells.len()
     }
 
     pub fn get(&self, idx: usize) -> CrushResult<Value> {
-        let cells = self.cells.lock().unwrap();
+        let cells = self.cells.lock();
         Ok(cells
             .get(idx)
             .ok_or_else(|| {
@@ -115,7 +116,7 @@ impl List {
         if !self.cell_type.is(&value) {
             return command_error("Invalid argument type");
         }
-        let mut cells = self.cells.lock().unwrap();
+        let mut cells = self.cells.lock();
         if idx >= cells.len() {
             return error("Index out of range");
         }
@@ -127,13 +128,13 @@ impl List {
 
     pub fn iter(&self) -> Iter {
         Iter {
-            list: self.cells.lock().unwrap().to_vec(),
+            list: self.cells.lock().to_vec(),
             idx: 0,
         }
     }
 
     pub fn append(&self, new_cells: &mut Vec<Value>) -> CrushResult<()> {
-        let mut cells = self.cells.lock().unwrap();
+        let mut cells = self.cells.lock();
         for v in new_cells.iter() {
             if !self.cell_type.is(v) {
                 return command_error(format!(
@@ -148,17 +149,17 @@ impl List {
     }
 
     pub fn pop(&self) -> Option<Value> {
-        let mut cells = self.cells.lock().unwrap();
+        let mut cells = self.cells.lock();
         cells.pop()
     }
 
     pub fn clear(&self) {
-        let mut cells = self.cells.lock().unwrap();
+        let mut cells = self.cells.lock();
         cells.clear();
     }
 
     pub fn remove(&self, idx: usize) -> CrushResult<Value> {
-        let mut cells = self.cells.lock().unwrap();
+        let mut cells = self.cells.lock();
         if idx >= cells.len() {
             return command_error(format!(
                 "Index out of bounds. Tried to remove element {} in a list with {} elements.",
@@ -170,7 +171,7 @@ impl List {
     }
 
     pub fn insert(&self, idx: usize, value: Value) -> CrushResult<()> {
-        let mut cells = self.cells.lock().unwrap();
+        let mut cells = self.cells.lock();
         if !self.cell_type.is(&value) {
             return command_error(format!(
                 "Invalid argument type. Tried to insert a value of type `{}` into a list of type `{}`",
@@ -190,18 +191,18 @@ impl List {
     }
 
     pub fn slice(&self, from: usize, to: usize) -> CrushResult<List> {
-        let cells = self.cells.lock().unwrap();
+        let cells = self.cells.lock();
         let res = cells[from..to].to_vec();
         Ok(List::new(self.cell_type.clone(), res))
     }
 
     pub fn truncate(&self, idx: usize) {
-        let mut cells = self.cells.lock().unwrap();
+        let mut cells = self.cells.lock();
         cells.truncate(idx);
     }
 
     pub fn peek(&self) -> Option<Value> {
-        let cells = self.cells.lock().unwrap();
+        let cells = self.cells.lock();
         // Not `cells.get(cells.len() - 1)`: on an empty list, `cells.len() - 1`
         // underflows and panics instead of returning the `None` this function's own
         // signature already promises. `last()` handles the empty case correctly.
@@ -217,7 +218,7 @@ impl List {
     }
 
     pub fn materialize(&self) -> CrushResult<List> {
-        let cells = self.cells.lock().unwrap();
+        let cells = self.cells.lock();
         let vec: Vec<Value> = cells
             .iter()
             .map(|c| c.clone().materialize())
@@ -229,7 +230,7 @@ impl List {
     }
 
     pub fn copy(&self) -> List {
-        let cells = self.cells.lock().unwrap();
+        let cells = self.cells.lock();
         List {
             cell_type: self.cell_type.clone(),
             cells: Mutex::new(cells.clone()),
@@ -237,7 +238,7 @@ impl List {
     }
 
     pub fn dump_value(&self, destination: &mut Vec<Value>) -> CrushResult<()> {
-        let cells = self.cells.lock().unwrap();
+        let cells = self.cells.lock();
         for el in cells.iter() {
             destination.push(el.clone());
         }
@@ -252,7 +253,7 @@ impl List {
     }
 
     pub fn dump_dict(&self, destination: &mut Vec<Dict>) -> CrushResult<()> {
-        let cells = self.cells.lock().unwrap();
+        let cells = self.cells.lock();
         for el in cells.iter() {
             match el {
                 Value::Dict(s) => destination.push(s.copy()),
@@ -263,7 +264,7 @@ impl List {
     }
 
     pub fn dump_binary_input(&self, destination: &mut Vec<BinaryInput>) -> CrushResult<()> {
-        let cells = self.cells.lock().unwrap();
+        let cells = self.cells.lock();
         for el in cells.iter() {
             match el {
                 Value::File(s) => destination.push(BinaryInput::File(s.clone())),
@@ -281,7 +282,7 @@ impl List {
     }
 
     pub fn dump_files(&self, destination: &mut Vec<Files>) -> CrushResult<()> {
-        let cells = self.cells.lock().unwrap();
+        let cells = self.cells.lock();
         for el in cells.iter() {
             match el {
                 Value::File(s) => destination.push(Files::File(s.clone())),
@@ -294,7 +295,7 @@ impl List {
     }
 
     pub fn dump_scope(&self, destination: &mut Vec<Scope>) -> CrushResult<()> {
-        let cells = self.cells.lock().unwrap();
+        let cells = self.cells.lock();
         for el in cells.iter() {
             match el {
                 Value::Scope(s) => destination.push(s.clone()),
@@ -313,8 +314,8 @@ impl List {
     dump_to!(dump_struct, Struct, Struct, |s: &Struct| s.clone());
 
     pub fn param_partial_cmp(&self, other: &List, mode: ComparisonMode) -> Option<Ordering> {
-        let us = self.cells.lock().unwrap().clone();
-        let them = other.cells.lock().unwrap().clone();
+        let us = self.cells.lock().clone();
+        let them = other.cells.lock().clone();
         for (v1, v2) in us.iter().zip(them.iter()) {
             let d = v1.param_partial_cmp(v2, mode);
             match d.clone() {
@@ -341,7 +342,7 @@ impl DisplayNonRecursive for List {
 
         f.write_str("[")?;
         let mut first = true;
-        for cell in self.cells.lock().unwrap().iter() {
+        for cell in self.cells.lock().iter() {
             if first {
                 first = false;
             } else {
@@ -366,8 +367,8 @@ impl PartialEq for List {
         if self.id() == other.id() {
             return true;
         }
-        let us = self.cells.lock().unwrap().clone();
-        let them = other.cells.lock().unwrap().clone();
+        let us = self.cells.lock().clone();
+        let them = other.cells.lock().clone();
         if us.len() != them.len() {
             return false;
         }

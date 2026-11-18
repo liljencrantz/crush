@@ -10,7 +10,8 @@ use ordered_map::OrderedMap;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::{Display, Formatter};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use parking_lot::Mutex;
 
 thread_local! {
     // The ids of dicts currently being materialized on this thread, so a dict that
@@ -61,17 +62,17 @@ impl Dict {
     }
 
     pub fn len(&self) -> usize {
-        let entries = self.entries.lock().unwrap();
+        let entries = self.entries.lock();
         entries.len()
     }
 
     pub fn clear(&self) {
-        let mut entries = self.entries.lock().unwrap();
+        let mut entries = self.entries.lock();
         entries.clear()
     }
 
     pub fn copy(&self) -> Dict {
-        let entries = self.entries.lock().unwrap();
+        let entries = self.entries.lock();
         Dict {
             key_type: self.key_type.clone(),
             value_type: self.value_type.clone(),
@@ -80,22 +81,22 @@ impl Dict {
     }
 
     pub fn get(&self, key: &Value) -> Option<Value> {
-        let entries = self.entries.lock().unwrap();
+        let entries = self.entries.lock();
         entries.get(key).map(|c| c.clone())
     }
 
     pub fn contains(&self, key: &Value) -> bool {
-        let entries = self.entries.lock().unwrap();
+        let entries = self.entries.lock();
         entries.contains_key(key)
     }
 
     pub fn remove(&self, key: &Value) -> Option<Value> {
-        let mut entries = self.entries.lock().unwrap();
+        let mut entries = self.entries.lock();
         entries.remove(key)
     }
 
     pub fn insert(&self, key: Value, value: Value) -> CrushResult<()> {
-        let mut entries = self.entries.lock().unwrap();
+        let mut entries = self.entries.lock();
         if !self.key_type.is(&key) {
             return command_error(format!(
                 "Invalid key type, expected {}, got {}.",
@@ -129,7 +130,7 @@ impl Dict {
     }
 
     pub fn elements(&self) -> Vec<(Value, Value)> {
-        let entries = self.entries.lock().unwrap();
+        let entries = self.entries.lock();
         entries
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
@@ -154,7 +155,7 @@ impl Dict {
         // materializing it recurses back into this method, which would try to lock
         // the same Mutex again on the same thread and deadlock if the lock were
         // still held here.
-        let entries = self.entries.lock().unwrap().clone();
+        let entries = self.entries.lock().clone();
         let mut map = OrderedMap::with_capacity(entries.len());
         for (k, v) in entries.iter() {
             map.insert(k.clone().materialize()?, v.clone().materialize()?);
@@ -172,8 +173,8 @@ impl PartialEq for Dict {
         if self.id() == other.id() {
             return true;
         }
-        let us = self.entries.lock().unwrap().clone();
-        let them = other.entries.lock().unwrap().clone();
+        let us = self.entries.lock().clone();
+        let them = other.entries.lock().clone();
         if us.len() != them.len() {
             return false;
         }
@@ -204,7 +205,7 @@ impl DisplayNonRecursive for Dict {
         seen.insert(self.id());
 
         f.write_str("dict{")?;
-        let entries = self.entries.lock().unwrap();
+        let entries = self.entries.lock();
         let mut first = true;
         for (k, v) in &mut entries.iter() {
             if first {

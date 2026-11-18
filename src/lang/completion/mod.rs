@@ -551,7 +551,7 @@ mod tests {
     use crate::util::directory_lister::tests::FakeDirectoryLister;
     use signature::signature;
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::Mutex;
+    use parking_lot::Mutex;
 
     fn parser() -> Parser {
         Parser::new()
@@ -1403,7 +1403,7 @@ mod tests {
     /// should complete with external commands too").
     #[test]
     fn check_external_command_completion_end_to_end() {
-        let _lock = PATH_TEST_LOCK.lock().unwrap();
+        let _lock = PATH_TEST_LOCK.lock();
         let dir = scratch_dir("end_to_end");
         write_executable(&dir.join("which_gizmo"), b"#!/bin/sh\n");
         let _guard = PathGuard::set(&dir);
@@ -1422,7 +1422,7 @@ mod tests {
     /// only be offered once, not once per source that happened to suggest it.
     #[test]
     fn check_completion_deduplicates_across_sources() {
-        let _lock = PATH_TEST_LOCK.lock().unwrap();
+        let _lock = PATH_TEST_LOCK.lock();
         let dir = scratch_dir("dedup_across_sources");
         write_executable(&dir.join("which_gizmo"), b"#!/bin/sh\n");
         let _guard = PathGuard::set(&dir);

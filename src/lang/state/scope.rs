@@ -13,7 +13,8 @@ use crate::util::replace::Replace;
 use chrono::Duration;
 use ordered_map::OrderedMap;
 use std::fmt::{Display, Formatter};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
+use parking_lot::{Mutex, MutexGuard};
 
 /// Names `Scope::declare` (i.e. the `:=` operator, and its destructuring form) refuses to
 /// bind a new variable to -- either a bare-word control-flow keyword (`if`, `for`, ...;
@@ -622,14 +623,14 @@ impl Scope {
     }
 
     fn lock_for(&self, want: Option<&str>) -> CrushResult<MutexGuard<'_, ScopeData>> {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         if data.is_loaded {
             return Ok(data);
         }
 
         drop(data);
 
-        data = self.data.lock().unwrap();
+        data = self.data.lock();
         if data.is_loaded {
             return Ok(data);
         }
@@ -706,7 +707,7 @@ impl Scope {
     /// time the namespace is used. Useful for namespaces that mirror external state which may
     /// change over time.
     pub fn reload(&self) -> CrushResult<()> {
-        let mut data = self.data.lock()?;
+        let mut data = self.data.lock();
         if data.loader.is_none() {
             return error("Only lazily loaded namespaces can be reloaded");
         }
@@ -724,7 +725,7 @@ impl Scope {
     }
 
     pub fn full_path(&self) -> CrushResult<Vec<String>> {
-        let data = self.data.lock()?;
+        let data = self.data.lock();
         let Some(name) = data.name.clone() else {
             return error("Tried to get full path of anonymous scope");
         };

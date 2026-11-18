@@ -8,7 +8,7 @@ use std::os::raw::c_short;
 /**
 Read login records from utmp/utmpx database.
  */
-use std::sync::Mutex;
+use parking_lot::Mutex;
 
 static LOGIN_MUTEX: Mutex<()> = Mutex::new(());
 
@@ -83,7 +83,7 @@ impl TryFrom<c_short> for UtmpxType {
 
 pub fn list() -> LoginResult<Vec<Login>> {
     let mut res = Vec::new();
-    let _lock = LOGIN_MUTEX.lock().unwrap();
+    let _lock = LOGIN_MUTEX.lock();
     loop {
         let record_ptr = unsafe { getutxent() };
         if record_ptr.is_null() {

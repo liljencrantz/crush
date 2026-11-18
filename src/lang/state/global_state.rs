@@ -25,7 +25,8 @@ use rustyline::history::DefaultHistory;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::mem;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
+use parking_lot::{Mutex, MutexGuard};
 
 /// The default value for how many warnings GlobalState keeps around for later
 /// inspection (e.g. via `$crush.warn.list`) before evicting the oldest -- adjustable at
@@ -206,7 +207,7 @@ impl GlobalState {
         // clones first for `remove_finished_jobs`'s `strong_count()` check to see it.
         self.threads().reap(self.printer());
 
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         remove_finished_jobs(&mut data);
         let id = next_id(&data);
         let job = JobHandle::new(id);
@@ -225,7 +226,7 @@ impl GlobalState {
     }
 
     pub fn current_job(&self) -> Option<JobHandle> {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         for jd in data.jobs.iter().rev() {
             if jd.job_type == Background {
                 continue;
@@ -391,31 +392,31 @@ impl GlobalState {
     }
 
     pub fn format_data(&self) -> FormatData {
-        self.data.lock().unwrap().format_data.clone()
+        self.data.lock().format_data.clone()
     }
 
     pub fn set_exit_status(&self, status: i32) {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         data.exit_status = Some(status);
     }
 
     pub fn exit_status(&self) -> Option<i32> {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         data.exit_status
     }
 
     pub fn set_language_mode(&self, mode: LanguageMode) {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         data.language_mode = mode;
     }
 
     pub fn language_mode(&self) -> LanguageMode {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         data.language_mode
     }
 
     pub fn run_mode(&self) -> RunMode {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         data.run_mode
     }
 
@@ -426,7 +427,7 @@ impl GlobalState {
     pub fn warn(&self, err: &CrushError) {
         let warning = Warning::from_error(err);
         let (run_mode, warn_print) = {
-            let mut data = self.data.lock().unwrap();
+            let mut data = self.data.lock();
             data.warnings.push_back(warning.clone());
             while data.warnings.len() > data.warning_limit {
                 data.warnings.pop_front();
@@ -447,7 +448,7 @@ impl GlobalState {
     pub fn warn_always(&self, err: &CrushError) {
         let warning = Warning::from_error(err);
         {
-            let mut data = self.data.lock().unwrap();
+            let mut data = self.data.lock();
             data.warnings.push_back(warning.clone());
             while data.warnings.len() > data.warning_limit {
                 data.warnings.pop_front();
@@ -458,27 +459,27 @@ impl GlobalState {
 
     /// The current contents of the bounded warning log, oldest first.
     pub fn warnings(&self) -> Vec<Warning> {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         data.warnings.iter().cloned().collect()
     }
 
     /// How many warnings are kept before the oldest gets evicted.
     pub fn warning_limit(&self) -> usize {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         data.warning_limit
     }
 
     /// Whether a warning is also printed immediately (in interactive mode) as soon as
     /// it's reported, rather than only being visible later via `$crush.warn.list`.
     pub fn warn_print(&self) -> bool {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         data.warn_print
     }
 
     /// Change whether a warning is also printed immediately (in interactive mode) as
     /// soon as it's reported.
     pub fn set_warn_print(&self, value: bool) {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         data.warn_print = value;
     }
 
@@ -486,7 +487,7 @@ impl GlobalState {
     /// already holds more than the new limit, it's trimmed immediately rather than
     /// waiting for the next warning to catch up.
     pub fn set_warning_limit(&self, limit: usize) {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         data.warning_limit = limit;
         while data.warnings.len() > data.warning_limit {
             data.warnings.pop_front();
@@ -494,27 +495,27 @@ impl GlobalState {
     }
 
     pub fn set_locale(&self, new_locale: SystemLocale) {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         data.format_data.locale = new_locale;
     }
 
     pub fn set_prompt(&self, prompt: Option<Command>) {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         data.prompt = prompt;
     }
 
     pub fn prompt(&self) -> Option<Command> {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         data.prompt.as_ref().map(|a| a.clone())
     }
 
     pub fn title(&self) -> Option<Command> {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         data.title.as_ref().map(|a| a.clone())
     }
 
     pub fn set_title(&self, prompt: Option<Command>) {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         data.title = prompt;
     }
 
@@ -528,11 +529,11 @@ impl GlobalState {
     /// jobs.") long after a terminated job's process was actually gone, and handing one
     /// to `timeout`'s polling loop made it treat an already-dead job as still alive.
     pub fn jobs(&self) -> Vec<JobInfo> {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         let mut res = Vec::new();
         for jd in data.jobs.iter() {
             if let Some(arc) = jd.job_control_data.upgrade() {
-                let live_job = arc.lock().unwrap();
+                let live_job = arc.lock();
                 res.push(JobInfo {
                     id: jd.id,
                     job_type: jd.job_type,
@@ -588,7 +589,7 @@ impl GlobalState {
     /// `resume`d, in which case it should show up again as `Running`/`Paused`, not
     /// stay hidden just because it was once `Terminated`.
     pub fn jobs_for_listing(&self) -> Vec<JobInfo> {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         let mut res = Vec::new();
         let mut just_reported_terminated = Vec::new();
         let mut no_longer_terminated = Vec::new();
@@ -597,7 +598,7 @@ impl GlobalState {
                 .job_control_data
                 .upgrade()
                 .map(|arc| {
-                    let live_job = arc.lock().unwrap();
+                    let live_job = arc.lock();
                     (live_job.status(), live_job.definition.text().to_string())
                 });
 
@@ -667,7 +668,7 @@ impl GlobalState {
         if job.termination_requested() {
             return true;
         }
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         let mut next = data
             .jobs
             .iter()
@@ -706,17 +707,16 @@ impl GlobalState {
     pub fn terminate(&self, jid: JobId) -> CrushResult<()> {
         let mut to_notify: Vec<JobController> = Vec::new();
         let res = {
-            let mut data = self.data.lock().unwrap();
+            let mut data = self.data.lock();
             let res = terminate_and_snapshot(&mut data, jid);
             if let Ok(controllers) = &res {
                 to_notify.extend(controllers.iter().cloned());
             }
             for id in descendant_job_ids(&data, jid) {
                 if let Ok(job) = get_job(&mut data, id, false) {
-                    if let Ok(mut guard) = job.lock() {
-                        if let Ok(controllers) = guard.terminate() {
-                            to_notify.extend(controllers);
-                        }
+                    let mut guard = job.lock();
+                    if let Ok(controllers) = guard.terminate() {
+                        to_notify.extend(controllers);
                     }
                 }
             }
@@ -745,7 +745,7 @@ impl GlobalState {
     /// `terminated_snapshot` as `terminate` so `jobs` can still report it once, for the
     /// same reason.
     pub fn mark_terminated_by_signal(&self, jid: JobId) {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         let _ = mark_terminated_and_snapshot(&mut data, jid);
     }
 
@@ -759,21 +759,20 @@ impl GlobalState {
     pub fn pause(&self, jid: JobId) -> CrushResult<()> {
         let mut to_notify: Vec<JobController> = Vec::new();
         let res = {
-            let mut data = self.data.lock().unwrap();
+            let mut data = self.data.lock();
             let arc = get_job(&mut data, jid, true)?;
             // Before any controller hears about the pause, so nothing woken by it (e.g.
             // `Job::eval`'s pause branch) can observe the job as still foreground.
             set_backgrounded(&mut data, jid, true);
-            let res = arc.lock()?.pause();
+            let res = arc.lock().pause();
             if let Ok(controllers) = &res {
                 to_notify.extend(controllers.iter().cloned());
             }
             for id in descendant_job_ids(&data, jid) {
                 if let Ok(job) = get_job(&mut data, id, false) {
-                    if let Ok(mut guard) = job.lock() {
-                        if let Ok(controllers) = guard.pause() {
-                            to_notify.extend(controllers);
-                        }
+                    let mut guard = job.lock();
+                    if let Ok(controllers) = guard.pause() {
+                        to_notify.extend(controllers);
                     }
                 }
             }
@@ -789,17 +788,16 @@ impl GlobalState {
     pub fn resume(&self, jid: JobId) -> CrushResult<()> {
         let mut to_notify: Vec<JobController> = Vec::new();
         let res = {
-            let mut data = self.data.lock().unwrap();
-            let res = get_job(&mut data, jid, true)?.lock()?.resume();
+            let mut data = self.data.lock();
+            let res = get_job(&mut data, jid, true)?.lock().resume();
             if let Ok(controllers) = &res {
                 to_notify.extend(controllers.iter().cloned());
             }
             for id in descendant_job_ids(&data, jid) {
                 if let Ok(job) = get_job(&mut data, id, false) {
-                    if let Ok(mut guard) = job.lock() {
-                        if let Ok(controllers) = guard.resume() {
-                            to_notify.extend(controllers);
-                        }
+                    let mut guard = job.lock();
+                    if let Ok(controllers) = guard.resume() {
+                        to_notify.extend(controllers);
                     }
                 }
             }
@@ -817,17 +815,16 @@ impl GlobalState {
     pub fn resume_foreground(&self, jid: JobId) -> CrushResult<()> {
         let mut to_notify: Vec<JobController> = Vec::new();
         let res = {
-            let mut data = self.data.lock().unwrap();
-            let res = get_job(&mut data, jid, true)?.lock()?.resume_foreground();
+            let mut data = self.data.lock();
+            let res = get_job(&mut data, jid, true)?.lock().resume_foreground();
             if let Ok(controllers) = &res {
                 to_notify.extend(controllers.iter().cloned());
             }
             for id in descendant_job_ids(&data, jid) {
                 if let Ok(job) = get_job(&mut data, id, false) {
-                    if let Ok(mut guard) = job.lock() {
-                        if let Ok(controllers) = guard.resume_foreground() {
-                            to_notify.extend(controllers);
-                        }
+                    let mut guard = job.lock();
+                    if let Ok(controllers) = guard.resume_foreground() {
+                        to_notify.extend(controllers);
                     }
                 }
             }
@@ -852,7 +849,7 @@ impl GlobalState {
     /// same class of "interactive session can't get back to the prompt" bug `Job::eval`
     /// itself was fixed for.
     pub fn job_handle(&self, jid: JobId) -> CrushResult<JobHandle> {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         let arc = get_job(&mut data, jid, false)?;
         Ok(JobHandle::from(jid, arc))
     }
@@ -867,7 +864,7 @@ impl GlobalState {
     /// already been marked -- by `Job::eval`'s trailing-`&` check, or by `pause` -- and
     /// a paused job nested inside a foreground one is never registered here at all.
     pub fn add_background_job(&self, job_id: JobId, value: ValueReceiver) {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         data.background_jobs.push(BackgroundJob { job_id, value });
     }
 
@@ -879,7 +876,7 @@ impl GlobalState {
     /// foreground": a job nested inside a backgrounded one is never itself registered
     /// here. Use `is_backgrounded` for that.
     pub fn is_background_job(&self, job_id: JobId) -> bool {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         data.background_jobs.iter().any(|job| job.job_id == job_id)
     }
 
@@ -890,7 +887,7 @@ impl GlobalState {
     /// transition, and why it's stored per job rather than computed by walking
     /// `parent` links at query time.
     pub fn is_backgrounded(&self, job_id: JobId) -> bool {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         data.jobs
             .iter()
             .find(|jd| jd.id == job_id)
@@ -902,13 +899,13 @@ impl GlobalState {
     /// job, before any of its stages dispatch, and by `fg` with its own caller's value
     /// when handing a job the foreground back. (`pause` sets it too, internally.)
     pub fn set_backgrounded(&self, job_id: JobId, backgrounded: bool) {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         set_backgrounded(&mut data, job_id, backgrounded);
     }
 
     /// Remove and return the named background job's receiver, if one is registered.
     pub fn take_background_job(&self, job_id: JobId) -> Option<ValueReceiver> {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         let mut matching = data
             .background_jobs
             .extract_if(.., |job| job.job_id == job_id)
@@ -922,33 +919,33 @@ impl GlobalState {
     /// -- a job registered here because it was paused (e.g. via Ctrl-Z), rather than
     /// started with a trailing `&`, sits suspended until something resumes it.
     pub fn take_last_background_job(&self) -> Option<(JobId, ValueReceiver)> {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         data.background_jobs.pop().map(|job| (job.job_id, job.value))
     }
 
     pub fn set_editor(&self, editor: Option<Editor<RustylineHelper, DefaultHistory>>) {
-        let mut data = self.editor.lock().unwrap();
+        let mut data = self.editor.lock();
         *data = editor;
     }
 
     pub fn editor(&self) -> MutexGuard<'_, Option<Editor<RustylineHelper, DefaultHistory>>> {
-        self.editor.lock().unwrap()
+        self.editor.lock()
     }
 
     pub fn set_byte_unit(&self, b: ByteUnit) {
-        self.data.lock().unwrap().format_data.byte_unit = b;
+        self.data.lock().format_data.byte_unit = b;
     }
 
     pub fn set_float_precision(&self, p: u8) {
-        self.data.lock().unwrap().format_data.float_precision = p;
+        self.data.lock().format_data.float_precision = p;
     }
 
     pub fn set_percentage_precision(&self, p: u8) {
-        self.data.lock().unwrap().format_data.percentage_precision = p;
+        self.data.lock().format_data.percentage_precision = p;
     }
 
     pub fn set_temperature_precision(&self, p: u8) {
-        self.data.lock().unwrap().format_data.temperature_precision = p;
+        self.data.lock().format_data.temperature_precision = p;
     }
 }
 
@@ -1007,7 +1004,7 @@ fn terminate_and_snapshot(
 ) -> CrushResult<Vec<JobController>> {
     let arc = get_job(data, jid, false)?;
     let (definition, controllers) = {
-        let mut guard = arc.lock()?;
+        let mut guard = arc.lock();
         let definition = guard.definition.text().to_string();
         let controllers = guard.terminate()?;
         (definition, controllers)
@@ -1044,7 +1041,7 @@ fn terminate_and_snapshot(
 fn mark_terminated_and_snapshot(data: &mut MutexGuard<StateData>, jid: JobId) -> CrushResult<()> {
     let arc = get_job(data, jid, false)?;
     let snapshot_definition = {
-        let mut guard = arc.lock()?;
+        let mut guard = arc.lock();
         let already_terminated = guard.status() == JobStatus::Terminated;
         let definition = guard.definition.text().to_string();
         guard.mark_terminated();

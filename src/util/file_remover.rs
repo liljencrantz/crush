@@ -33,7 +33,7 @@ impl FileRemover for RealFileRemover {
 pub mod tests {
     use super::*;
     use std::path::PathBuf;
-    use std::sync::Mutex;
+    use parking_lot::Mutex;
 
     /// Records every path it was asked to remove, in order, instead of touching the real
     /// filesystem.
@@ -49,18 +49,18 @@ pub mod tests {
         }
 
         pub fn removed(&self) -> Vec<PathBuf> {
-            self.removed.lock().unwrap().clone()
+            self.removed.lock().clone()
         }
     }
 
     impl FileRemover for FakeFileRemover {
         fn remove_file(&self, path: &Path) -> CrushResult<()> {
-            self.removed.lock().unwrap().push(path.to_path_buf());
+            self.removed.lock().push(path.to_path_buf());
             Ok(())
         }
 
         fn remove_dir(&self, path: &Path) -> CrushResult<()> {
-            self.removed.lock().unwrap().push(path.to_path_buf());
+            self.removed.lock().push(path.to_path_buf());
             Ok(())
         }
     }

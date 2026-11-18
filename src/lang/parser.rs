@@ -9,7 +9,8 @@ use crate::lang::ast::{JobListNode, NodeContext, lexer::Lexer, token::Token};
 use crate::lang::errors::{CrushError, CrushResult};
 use crate::lang::job::Job;
 use crate::lang::state::scope::Scope;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use parking_lot::Mutex;
 /*
     The AST parser is written in `lalrpop`, and is located in the file `lalrparser.lalrpop`.
     There is a build rule that converts that into this file.
@@ -85,8 +86,8 @@ impl Parser {
     pub fn ast(&self, s: &str, initial_mode: LanguageMode) -> CrushResult<JobListNode> {
         let lex = Lexer::new(s, initial_mode, SkipComments);
         match initial_mode {
-            LanguageMode::Command => Ok(self.parser.lock().unwrap().parse(lex)?),
-            LanguageMode::Expression => Ok(self.expr_parser.lock().unwrap().parse(lex)?),
+            LanguageMode::Command => Ok(self.parser.lock().parse(lex)?),
+            LanguageMode::Expression => Ok(self.expr_parser.lock().parse(lex)?),
         }
     }
 

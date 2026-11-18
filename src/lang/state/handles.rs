@@ -6,7 +6,8 @@ use crate::lang::state::id::JobId;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fmt::Display;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
+use parking_lot::Mutex;
 
 #[derive(Clone)]
 pub struct JobHandle {
@@ -42,7 +43,7 @@ impl JobHandle {
     /// re-synthesized approximation of the source, not the source itself -- on every
     /// single evaluation.
     pub fn set_name(&self, source: Source) {
-        let mut live_job = self.live_job.lock().unwrap();
+        let mut live_job = self.live_job.lock();
         live_job.definition = source;
     }
 
@@ -54,7 +55,7 @@ impl JobHandle {
     }
 
     pub fn next_command_handle(&self) -> CommandHandle {
-        let mut live_job = self.live_job.lock().unwrap();
+        let mut live_job = self.live_job.lock();
         let id = live_job.next_command_id;
         live_job.next_command_id.next();
         CommandHandle {
@@ -64,7 +65,7 @@ impl JobHandle {
     }
 
     pub fn current_command_handle(&self) -> CommandHandle {
-        let live_job = self.live_job.lock().unwrap();
+        let live_job = self.live_job.lock();
         let id = live_job.next_command_id;
         CommandHandle {
             job_handle: self.clone(),
@@ -104,7 +105,7 @@ impl JobHandle {
     /// block lasts, which can be forever.
     pub fn register_command(&self, command_handle: &CommandHandle, controller: JobController) {
         let replay = {
-            let mut live_job = self.live_job.lock().unwrap();
+            let mut live_job = self.live_job.lock();
             match live_job.senders.entry(command_handle.id) {
                 Entry::Occupied(mut e) => e.get_mut().push(controller.clone()),
                 Entry::Vacant(e) => {
@@ -129,7 +130,7 @@ impl JobHandle {
     }
 
     pub fn unregister_command(&self, id: &CommandHandle) {
-        let mut live_job = self.live_job.lock().unwrap();
+        let mut live_job = self.live_job.lock();
         live_job.senders.remove(&id.id);
     }
 
@@ -142,7 +143,7 @@ impl JobHandle {
     }
 
     pub fn definition(&self) -> String {
-        let live_job = self.live_job.lock().unwrap();
+        let live_job = self.live_job.lock();
         live_job.definition.text().to_string()
     }
 
@@ -150,7 +151,7 @@ impl JobHandle {
     /// use of this: a command has no independent pause/terminate state of its own, so
     /// it just reports whatever its owning job's status currently is.
     pub fn status(&self) -> JobStatus {
-        let live_job = self.live_job.lock().unwrap();
+        let live_job = self.live_job.lock();
         live_job.status
     }
 
@@ -158,7 +159,7 @@ impl JobHandle {
     /// kind) for the `commands` builtin -- see `JobControlData::commands`'s own doc
     /// comment for why this never needs to be removed again.
     pub fn set_command_info(&self, command_id: CommandId, definition: Source, kind: &'static str) {
-        let mut live_job = self.live_job.lock().unwrap();
+        let mut live_job = self.live_job.lock();
         live_job
             .commands
             .insert(command_id, CommandInfo { definition, kind });
@@ -167,7 +168,7 @@ impl JobHandle {
     /// `command_id`'s recorded identity, if `set_command_info` has ever been called
     /// for it on this job.
     pub fn command_info(&self, command_id: CommandId) -> Option<CommandInfo> {
-        let live_job = self.live_job.lock().unwrap();
+        let live_job = self.live_job.lock();
         live_job.commands.get(&command_id).cloned()
     }
 
@@ -217,7 +218,7 @@ impl JobHandle {
     /// synchronously the moment that happens -- is race-free regardless of which of the
     /// two (or whether either) actually fired on any given run.
     pub fn termination_requested(&self) -> bool {
-        let live_job = self.live_job.lock().unwrap();
+        let live_job = self.live_job.lock();
         live_job.termination_requested()
     }
 }
@@ -615,7 +616,7 @@ mod tests {
         // machinery (locating the job, taking a snapshot) and, like here, notifies the
         // returned controllers only after dropping the lock (see `JobController`'s own
         // doc comment for why).
-        let controllers = handle.live_job.lock().unwrap().terminate().unwrap();
+        let controllers = handle.live_job.lock().terminate().unwrap();
         notify_terminate(&controllers);
         assert_eq!(
             early_terminate_calls.load(Ordering::SeqCst),
@@ -649,7 +650,7 @@ mod tests {
         let (early, _, early_pause_calls) = SpyController::new();
         command_handle.register(Arc::from(early));
 
-        let controllers = handle.live_job.lock().unwrap().pause().unwrap();
+        let controllers = handle.live_job.lock().pause().unwrap();
         notify_pause(&controllers);
         assert_eq!(early_pause_calls.load(Ordering::SeqCst), 1);
 
@@ -682,7 +683,7 @@ mod tests {
         let handle = JobHandle::new(JobId::from(1));
         let blocked_command = handle.next_command_handle();
 
-        handle.live_job.lock().unwrap().terminate().unwrap();
+        handle.live_job.lock().terminate().unwrap();
 
         // A one-slot channel, already full -- `ChannelBasedController::terminate`'s
         // send into it will block forever, since nothing in this test ever drains it.
@@ -729,7 +730,7 @@ mod tests {
         let command_handle = handle.next_command_handle();
 
         {
-            let mut live_job = handle.live_job.lock().unwrap();
+            let mut live_job = handle.live_job.lock();
             live_job.terminate().unwrap();
             live_job.resume().unwrap();
         }

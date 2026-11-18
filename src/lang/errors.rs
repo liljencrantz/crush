@@ -419,12 +419,6 @@ impl From<num_format::Error> for CrushError {
     }
 }
 
-impl<T> From<std::sync::PoisonError<T>> for CrushError {
-    fn from(e: std::sync::PoisonError<T>) -> Self {
-        PoisonError(e.to_string()).into()
-    }
-}
-
 impl From<std::num::TryFromIntError> for CrushError {
     fn from(e: std::num::TryFromIntError) -> Self {
         TryFromIntError(e).into()

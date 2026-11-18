@@ -16,7 +16,8 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::{Display, Formatter};
 use std::ops::Deref;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use parking_lot::Mutex;
 
 static STRUCT_STREAM_TYPE: [ColumnType; 2] = [
     ColumnType::new("name", ValueType::String, "the field's name."),
@@ -51,8 +52,8 @@ impl PartialEq for Struct {
         if self.id() == other.id() {
             return true;
         }
-        let us = self.data.lock().unwrap().clone();
-        let them = other.data.lock().unwrap().clone();
+        let us = self.data.lock().clone();
+        let them = other.data.lock().clone();
         if us.cells.len() != them.cells.len() {
             return false;
         }
@@ -122,7 +123,7 @@ impl Struct {
 
     pub fn local_signature(&self) -> Vec<ColumnType> {
         let mut res = Vec::new();
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         let mut reverse_lookup = OrderedMap::new();
         for (key, value) in &data.lookup {
             reverse_lookup.insert(value.clone(), key);
@@ -140,7 +141,7 @@ impl Struct {
 
     pub fn local_elements(&self) -> Vec<(AnyStr, Value)> {
         let mut reverse_lookup = OrderedMap::new();
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         for (key, value) in &data.lookup {
             reverse_lookup.insert(value.clone(), key);
         }
@@ -152,11 +153,11 @@ impl Struct {
     }
 
     pub fn to_row(&self) -> Row {
-        Row::new(self.data.lock().unwrap().cells.clone())
+        Row::new(self.data.lock().cells.clone())
     }
 
     pub fn get(&self, name: &str) -> Option<Value> {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         match data.lookup.get(name) {
             None => {
                 let p = data.parent.clone();
@@ -177,7 +178,7 @@ impl Struct {
     }
 
     fn fill_keys(&self, dest: &mut HashSet<AnyStr>) {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         data.lookup.keys().for_each(|name| {
             dest.insert(name.clone());
         });
@@ -195,7 +196,7 @@ impl Struct {
     }
 
     fn fill_map(&self, dest: &mut OrderedMap<AnyStr, Value>) {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         data.lookup.iter().for_each(|(name, idx)| {
             if !dest.contains_key(name) {
                 dest.insert(name.clone(), data.cells[*idx].clone());
@@ -209,7 +210,7 @@ impl Struct {
     }
 
     pub fn set(&self, name: &str, value: Value) -> Option<Value> {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         match data.lookup.get(name).cloned() {
             None => {
                 let idx = data.lookup.len();
@@ -222,7 +223,7 @@ impl Struct {
     }
 
     pub fn materialize(&self) -> CrushResult<Struct> {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         Ok(Struct {
             data: Arc::new(Mutex::new(StructData {
                 parent: data.parent.clone(),
@@ -237,11 +238,11 @@ impl Struct {
     }
 
     pub fn set_parent(&self, parent: Option<Struct>) {
-        self.data.lock().unwrap().parent = parent;
+        self.data.lock().parent = parent;
     }
 
     pub fn parent(&self) -> Option<Struct> {
-        self.data.lock().unwrap().parent.clone()
+        self.data.lock().parent.clone()
     }
 }
 
@@ -257,7 +258,7 @@ impl DisplayNonRecursive for Struct {
         seen.insert(self.id());
 
         let elements = self.local_elements();
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
 
         f.write_str("$struct.of")?;
         if let Some(parent) = data.parent.clone() {

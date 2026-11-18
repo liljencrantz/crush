@@ -10,7 +10,8 @@ use crossbeam::channel::unbounded;
 use crossbeam::channel::bounded;
 use itertools::Either;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
+use parking_lot::Mutex;
 use std::thread;
 
 /// A thread pool -- a worker here is a real OS thread that, instead of exiting
@@ -253,7 +254,7 @@ impl ThreadStore {
             }))
             .expect("thread pool worker queue unexpectedly disconnected");
         let handle2 = InterruptibleJoinHandle::new(id, Some(&name_owned), result_receiver, control_receiver);
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         data.threads.push(ThreadData {
             handle: handle2,
             creation_time: Utc::now(),
@@ -273,7 +274,7 @@ impl ThreadStore {
     /// (joined directly by id elsewhere, or already reaped): a `ThreadHandle` dropping
     /// after its thread was already joined isn't an error, just the common case.
     fn mark_orphaned(&self, id: TaskId) {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         if let Some(t) = data.threads.iter_mut().find(|t| t.handle.id() == id) {
             t.zombie = true;
         }
@@ -284,7 +285,7 @@ impl ThreadStore {
     */
     pub fn join(&self, printer: &Printer) {
         loop {
-            let mut data = self.data.lock().unwrap();
+            let mut data = self.data.lock();
             match data.threads.pop() {
                 None => break,
                 Some(h) => {
@@ -312,7 +313,7 @@ impl ThreadStore {
     */
     pub fn reap(&self, printer: &Printer) {
         let ids: Vec<TaskId> = {
-            let data = self.data.lock().unwrap();
+            let data = self.data.lock();
             data.threads
                 .iter()
                 .filter(|t| t.zombie)
@@ -332,7 +333,7 @@ impl ThreadStore {
     ever being printed and discarded here.
     */
     pub fn join_one(&self, id: TaskId) -> CrushResult<()> {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         let mut thread_idx = None;
         for idx in 0..data.threads.len() {
             if data.threads[idx].handle.id() == id {
@@ -349,7 +350,7 @@ impl ThreadStore {
                 Ok(Either::Right(m)) => match m {
                     StreamControlMessage::Terminate => {}
                     StreamControlMessage::Pause => {
-                        let mut data = self.data.lock().unwrap();
+                        let mut data = self.data.lock();
                         data.threads.push(h);
                     }
                     StreamControlMessage::Resume | StreamControlMessage::ResumeForeground => {}
@@ -369,7 +370,7 @@ impl ThreadStore {
     /// message away for a thread `reap` is only speculatively checking on, one that may
     /// never produce a real result at all).
     fn try_reap_one(&self, id: TaskId) -> Option<CrushResult<()>> {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         let idx = (0..data.threads.len()).find(|&idx| data.threads[idx].handle.id() == id)?;
         let result = data.threads[idx].handle.try_recv_result()?;
         data.threads.remove(idx);
@@ -382,7 +383,7 @@ impl ThreadStore {
     /// pause/resume machinery to find later) and, like anything still running, reported
     /// back as `None`. Never blocks and never touches any thread other than `id`.
     fn try_join_one(&self, id: TaskId) -> Option<CrushResult<()>> {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock();
         let idx = (0..data.threads.len()).find(|&idx| data.threads[idx].handle.id() == id)?;
         match data.threads[idx].handle.try_join() {
             None => None,
@@ -400,7 +401,7 @@ impl ThreadStore {
     }
 
     fn thread_ids_for_job(&self, job_id: JobId) -> Vec<TaskId> {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         data.threads
             .iter()
             .filter(|t| t.job_id == job_id)
@@ -461,7 +462,7 @@ impl ThreadStore {
     }
 
     pub fn current_threads(&self) -> CrushResult<Vec<ThreadDescription>> {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock();
         let res = Ok(data
             .threads
             .iter()

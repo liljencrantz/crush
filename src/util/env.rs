@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use parking_lot::Mutex;
 use crate::lang::errors::{command_error, CrushResult};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
