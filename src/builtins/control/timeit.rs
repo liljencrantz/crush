@@ -78,8 +78,30 @@ pub fn time_run(
         &context.next_command_handle(),
         move || {
             let res = reciever.recv()?;
-            if let Ok(mut stream) = res.stream(&handle) {
-                while let Some(_) = stream.next_row()? {}
+            match res {
+                // `cmd`'s own non-tty branch (the one `timeit` always exercises,
+                // since it redirects `it`'s output into this very pipe rather than
+                // the real terminal) sends its child process's stdout as exactly
+                // this, immediately after spawning it -- *before* waiting for the
+                // child to exit (see `cmd_internal`, src/builtins/control/cmd.rs).
+                // `Value::stream()` has no case for it (it's not row-shaped), so the
+                // `if let Ok(...)` below used to silently do nothing for it --
+                // meaning nothing ever read the real OS pipe behind it. Confirmed
+                // directly: `timeit {cargo build}` deadlocked the very first time one
+                // repeat's own build produced more output than the OS pipe's buffer
+                // (~64KB) -- the child blocked on its own `write()` to stdout with
+                // nothing draining it, `cmd_internal`'s own wait-for-exit never
+                // returned, and `timeit` hung on that repeat forever, leaving an
+                // orphaned, deadlocked `cargo` process behind (still holding its own
+                // build lock) once something eventually killed `timeit` itself.
+                Value::BinaryInputStream(mut reader) => {
+                    std::io::copy(&mut reader, &mut std::io::sink())?;
+                }
+                other => {
+                    if let Ok(mut stream) = other.stream(&handle) {
+                        while let Some(_) = stream.next_row()? {}
+                    }
+                }
             }
             Ok(())
         },

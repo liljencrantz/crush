@@ -1,0 +1,24 @@
+# Regression test: `timeit` used to deadlock the moment a timed external command
+# produced more output than the OS pipe buffer behind it (~64KB on this platform).
+#
+# Root cause: `cmd`'s own non-tty branch (the one `timeit` always exercises, since it
+# redirects the timed command's output into its own internal pipe rather than the real
+# terminal) sends the external process's stdout as a `Value::BinaryInputStream`
+# wrapping the raw OS pipe reader, *before* waiting for the child to actually exit (see
+# `cmd_internal`, src/builtins/control/cmd.rs). `timeit`'s own "output consumer" thread
+# (`time_run`, src/builtins/control/timeit.rs) received that value and tried to drain
+# it via `Value::stream()` -- which has no case for `BinaryInputStream` at all, so it
+# returned an error the `if let Ok(...) = ...` around it silently swallowed. With
+# nothing ever reading the real OS pipe, a command producing enough output filled its
+# buffer and blocked on its own `write()` to stdout, with nothing left to unblock it --
+# `cmd_internal`'s own wait-for-exit never returned, so `timeit` hung on that repeat
+# forever.
+#
+# `seq 1 50000` (the real, external `seq`, not crush's own `stream.seq` -- `cmd`
+# specifically, not a bare word, which `validate`'s own early binding would otherwise
+# resolve to the builtin instead) prints roughly 300KB, comfortably past the OS pipe's
+# buffer. If this regresses, this test hangs and fails under run_system_test's own
+# global timeout instead of completing quickly -- the same "a hang here means the bug
+# is back" shape as tests/echo_background_stream_does_not_block.crush.
+$d := $(timeit number=1 repeat=1 it={cmd seq 1 50000})
+assert (($(typeof $d)) == $duration) "timeit should return a duration after timing a command whose output exceeds the OS pipe buffer"
