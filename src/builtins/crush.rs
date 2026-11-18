@@ -518,6 +518,29 @@ mod locale {
     }
 }
 
+mod cmdcache {
+    use super::*;
+
+    #[signature(
+        crush.cmdcache.evict,
+        output = Known(ValueType::Empty),
+        short = "Forget the cached list of external $PATH commands used for \"did you mean\" suggestions.",
+        long = "The list of runnable $PATH entries used to suggest a close match for an unknown",
+        long = "command name is scanned from disk once and cached for the rest of this session,",
+        long = "the same way a real shell's own command hash table works -- so an executable",
+        long = "installed into $PATH after this session started won't be suggested until either",
+        long = "this is called or the process restarts. Only affects that suggestion list; has no",
+        long = "effect on how commands are actually resolved or run.",
+        example = "$crush.cmdcache.evict",
+    )]
+    pub struct Evict {}
+
+    fn evict(context: CommandContext) -> CrushResult<()> {
+        crate::lang::command_invocation::evict_external_command_names_cache();
+        context.output.send(Value::Empty)
+    }
+}
+
 mod byte_unit {
     use super::*;
     use crate::util::byte_unit::ByteUnit;
@@ -632,6 +655,10 @@ static ENV_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
     "unset" => Entry::Value(|| Ok(Value::Command(env::Unset::create_command()))),
 };
 
+static CMDCACHE_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
+    "evict" => Entry::Value(|| Ok(Value::Command(cmdcache::Evict::create_command()))),
+};
+
 static BYTE_UNIT_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
     "list" => Entry::Value(|| Ok(Value::Command(byte_unit::List::create_command()))),
     "get" => Entry::Value(|| Ok(Value::Command(byte_unit::Get::create_command()))),
@@ -676,6 +703,11 @@ static CRUSH_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
         description: "Formatting style for table columns containing byte sizes.",
         long_help: "",
         table: &BYTE_UNIT_COMMANDS,
+    },
+    "cmdcache" => Entry::Namespace {
+        description: "The cached list of external $PATH commands used for \"did you mean\" suggestions.",
+        long_help: "",
+        table: &CMDCACHE_COMMANDS,
     },
 };
 

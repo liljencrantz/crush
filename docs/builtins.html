@@ -510,6 +510,18 @@ footer {
     "kind": "command"
   },
   {
+    "path": "$crush.cmdcache",
+    "anchor": "crush-cmdcache",
+    "short": "The cached list of external $PATH commands used for \"did you mean\" suggestions.",
+    "kind": "namespace"
+  },
+  {
+    "path": "$crush.cmdcache.evict",
+    "anchor": "crush-cmdcache-evict",
+    "short": "Forget the cached list of external $PATH commands used for \"did you mean\" suggestions.",
+    "kind": "command"
+  },
+  {
     "path": "$crush.env",
     "anchor": "crush-env",
     "short": "Environment variables.",
@@ -2525,7 +2537,7 @@ document.addEventListener('DOMContentLoaded', function () {
 <input id="search-input" type="text" placeholder="Search commands and namespaces... (press /)" autocomplete="off">
 <ul id="search-results"></ul>
 </div>
-<div class="count">293 commands &middot; 44 namespaces</div>
+<div class="count">294 commands &middot; 45 namespaces</div>
 </header>
 <div class="layout">
 <nav class="sidebar"><ul><li><a href="#comp"><code>$comp</code></a></li><li><a href="#cond"><code>$cond</code></a></li><li><a href="#constants"><code>$constants</code></a></li><li><a href="#control"><code>$control</code></a></li><li><a href="#crush"><code>$crush</code></a></li><li><a href="#dns"><code>$dns</code></a></li><li><a href="#fs"><code>$fs</code></a></li><li><a href="#groups"><code>$groups</code></a></li><li><a href="#grpc"><code>$grpc</code></a></li><li><a href="#host"><code>$host</code></a></li><li><a href="#io"><code>$io</code></a></li><li><a href="#math"><code>$math</code></a></li><li><a href="#pty"><code>$pty</code></a></li><li><a href="#random"><code>$random</code></a></li><li><a href="#remote"><code>$remote</code></a></li><li><a href="#sockets"><code>$sockets</code></a></li><li><a href="#stream"><code>$stream</code></a></li><li><a href="#term"><code>$term</code></a></li><li><a href="#types"><code>$types</code></a></li><li><a href="#users"><code>$users</code></a></li><li><a href="#var"><code>$var</code></a></li></ul></nav>
@@ -2685,7 +2697,7 @@ document.addEventListener('DOMContentLoaded', function () {
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#cond-and"><code>$cond.and</code></a></li><li class="idx-cmd"><a href="#cond-or"><code>$cond.or</code></a></li></ul></nav>
 <article class="cmd" id="cond-and">
 <h3 class="cmd-title"><code>$cond.and</code></h3>
-<div class="cmd-doc"><pre><code><a href="#cond-and"><span class="tok-command">and</span></a> <span class="tok-string_literal">condition</span><span class="tok-operator">:</span><span class="tok-operator">(</span><span class="tok-string_literal">bool</span><span class="tok-operator">|</span><a href="#types-command"><span class="tok-command">command</span></a><span class="tok-operator">)</span><span class="tok-operator">.</span><span class="tok-file_literal">..</span> <span class="tok-named_argument">-</span><span class="tok-error">&gt; boolean</span></code></pre>
+<div class="cmd-doc"><pre><code><a href="#cond-and"><span class="tok-command">and</span></a> <span class="tok-string_literal">condition</span><span class="tok-operator">:</span><span class="tok-operator">(</span><span class="tok-string_literal">bool</span><span class="tok-operator">|</span><a href="#types-command"><span class="tok-command">command</span></a><span class="tok-operator">)</span><span class="tok-error">.</span><span class="tok-file_literal">..</span> <span class="tok-named_argument">-</span><span class="tok-error">&gt; boolean</span></code></pre>
 <p><code>$true</code> if all arguments are true.</p>
 <p>Every argument to and must be either a boolean or a command that returns a boolean.
 The and command will check all arguments in order, and if any of them are false, and
@@ -2703,7 +2715,7 @@ is found to be false, <a href="#cond-and"><code>and</code></a> will not evaluate
 </article>
 <article class="cmd" id="cond-or">
 <h3 class="cmd-title"><code>$cond.or</code></h3>
-<div class="cmd-doc"><pre><code><a href="#cond-or"><span class="tok-command">or</span></a> <span class="tok-string_literal">condition</span><span class="tok-operator">:</span><span class="tok-operator">(</span><span class="tok-string_literal">bool</span><span class="tok-operator">|</span><a href="#types-command"><span class="tok-command">command</span></a><span class="tok-operator">)</span><span class="tok-operator">.</span><span class="tok-file_literal">..</span> <span class="tok-named_argument">-</span><span class="tok-error">&gt; boolean</span></code></pre>
+<div class="cmd-doc"><pre><code><a href="#cond-or"><span class="tok-command">or</span></a> <span class="tok-string_literal">condition</span><span class="tok-operator">:</span><span class="tok-operator">(</span><span class="tok-string_literal">bool</span><span class="tok-operator">|</span><a href="#types-command"><span class="tok-command">command</span></a><span class="tok-operator">)</span><span class="tok-error">.</span><span class="tok-file_literal">..</span> <span class="tok-named_argument">-</span><span class="tok-error">&gt; boolean</span></code></pre>
 <p><code>$true</code> if any argument is true.</p>
 <p>Every argument to or must be either a <code>boolean</code> or a command that returns a <code>boolean</code>.
 The or command will check all arguments in order, and if any of them are <code>true</code>, or
@@ -2918,11 +2930,11 @@ eventual result for later retrieval; <a href="#control-fg"><code>fg</code></a> w
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Iterate over the processes on the host</span>
 <a href="#control-for"><span class="tok-command">for</span></a> <span class="tok-string_literal">i</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><span class="tok-command">$host.procs</span><span class="tok-operator">)</span> <span class="tok-operator">{</span>
-  <a href="#io-echo"><span class="tok-command">echo</span></a> <span class="tok-operator">$(</span><span class="tok-string_literal">&quot;Iterating over process {}&quot;</span><span class="tok-operator">.</span><span class="tok-string_literal">format</span> <span class="tok-identifier">$i</span><span class="tok-operator">.</span><span class="tok-string_literal">name</span><span class="tok-operator">)</span>
+  <a href="#io-echo"><span class="tok-command">echo</span></a> <span class="tok-operator">$(</span><span class="tok-string_literal">&quot;Iterating over process {}&quot;</span><span class="tok-operator">.</span><span class="tok-command">format</span> <span class="tok-identifier">$i</span><span class="tok-operator">.</span><span class="tok-string_literal">name</span><span class="tok-operator">)</span>
 <span class="tok-operator">}</span>
 <span class="tok-comment"># Print ten messages</span>
 <a href="#control-for"><span class="tok-command">for</span></a> <span class="tok-string_literal">i</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#stream-seq"><span class="tok-command">seq</span></a> <span class="tok-string_literal">to</span><span class="tok-operator">=</span><span class="tok-numeric_literal">10</span><span class="tok-operator">)</span> <span class="tok-operator">{</span>
-  <a href="#io-echo"><span class="tok-command">echo</span></a> <span class="tok-operator">$(</span><span class="tok-string_literal">&quot;Lap #{}&quot;</span><span class="tok-operator">.</span><span class="tok-string_literal">format</span> <span class="tok-identifier">$i</span><span class="tok-operator">)</span>
+  <a href="#io-echo"><span class="tok-command">echo</span></a> <span class="tok-operator">$(</span><span class="tok-string_literal">&quot;Lap #{}&quot;</span><span class="tok-operator">.</span><span class="tok-command">format</span> <span class="tok-identifier">$i</span><span class="tok-operator">)</span>
 <span class="tok-operator">}</span>
 <span class="tok-comment"># for looks the same in expression mode, thanks to some syntectic sugar</span>
 <span class="tok-operator">(</span>
@@ -2932,6 +2944,8 @@ eventual result for later retrieval; <a href="#control-fg"><code>fg</code></a> w
     <span class="tok-operator">}</span>
     <a href="#stream-sum"><span class="tok-identifier">$sum</span></a>
 <span class="tok-operator">)</span></code></pre>
+<h2>Output signature</h2>
+<pre><code><a href="#types-empty"><span class="tok-command">empty</span></a></code></pre>
 </div>
 </article>
 <article class="cmd" id="control-help">
@@ -3076,9 +3090,9 @@ skipped. If nothing matches, <a href="#control-match"><code>match</code></a> err
 <span class="tok-operator">}</span>
 <span class="tok-comment"># match is real grammar in expression mode too, with the exact same syntax</span>
 <a href="#control-assert"><span class="tok-command">assert</span></a> <span class="tok-operator">(</span><span class="tok-keyword">match</span> <span class="tok-identifier">$x</span> <span class="tok-operator">{</span>
-    <span class="tok-command">case</span> <span class="tok-numeric_literal">2</span> <span class="tok-operator">{</span><span class="tok-string_literal">&quot;two&quot;</span><span class="tok-operator">}</span>
-    <a href="#types-any"><span class="tok-command">any</span></a> <span class="tok-operator">$(</span><a href="#stream-seq"><span class="tok-command">seq</span></a> <span class="tok-numeric_literal">5</span> <span class="tok-numeric_literal">10</span><span class="tok-operator">)</span> <span class="tok-operator">{</span><span class="tok-string_literal">&quot;between 5 and 10&quot;</span><span class="tok-operator">}</span>
-    <span class="tok-command">is</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <span class="tok-operator">{</span><span class="tok-string_literal">&quot;a string&quot;</span><span class="tok-operator">}</span>
+    <span class="tok-command">case</span> <span class="tok-error">2</span> <span class="tok-operator">{</span><span class="tok-string_literal">&quot;two&quot;</span><span class="tok-operator">}</span>
+    <a href="#types-any"><span class="tok-command">any</span></a> <span class="tok-error">$(</span><a href="#stream-seq"><span class="tok-command">seq</span></a> <span class="tok-numeric_literal">5</span> <span class="tok-numeric_literal">10</span><span class="tok-operator">)</span> <span class="tok-operator">{</span><span class="tok-string_literal">&quot;between 5 and 10&quot;</span><span class="tok-operator">}</span>
+    <span class="tok-command">is</span> <span class="tok-error">$string</span> <span class="tok-operator">{</span><span class="tok-string_literal">&quot;a string&quot;</span><span class="tok-operator">}</span>
     <span class="tok-keyword">default</span> <span class="tok-operator">{</span><span class="tok-string_literal">&quot;something else&quot;</span><span class="tok-operator">}</span>
 <span class="tok-operator">}</span> <span class="tok-operator">==</span> <span class="tok-string_literal">&quot;two&quot;</span><span class="tok-operator">)</span></code></pre>
 </div>
@@ -3134,6 +3148,8 @@ skipped. If nothing matches, <a href="#control-match"><code>match</code></a> err
 <span class="tok-operator">}</span>
 <span class="tok-comment"># Call the command</span>
 <span class="tok-command">factorial</span> <span class="tok-numeric_literal">5</span></code></pre>
+<h2>Output signature</h2>
+<pre><code><a href="#types-empty"><span class="tok-command">empty</span></a></code></pre>
 </div>
 </article>
 <article class="cmd" id="control-schedule">
@@ -3188,7 +3204,7 @@ skipped. If nothing matches, <a href="#control-match"><code>match</code></a> err
 </article>
 <article class="cmd" id="control-source">
 <h3 class="cmd-title"><code>$control.source</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$control.source</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$control.source</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span></code></pre>
 <p>Evaluate one or more files into current crush session.</p>
 <p>The return value of <a href="#control-source"><code>source</code></a> is the value of the last command actually
 executed in the sourced file(s) -- either the last top-level statement, or an
@@ -3402,7 +3418,7 @@ after <a href="#control-try"><code>try</code></a>.</p>
 </li>
 </ul>
 <h1>Examples</h1>
-<pre><code><a href="#control-while"><span class="tok-command">while</span></a> <span class="tok-operator">{</span><span class="tok-file_literal">&#39;./some_file&#39;</span><span class="tok-operator">.</span><span class="tok-string_literal">exists</span><span class="tok-operator">}</span> <span class="tok-operator">{</span><a href="#io-echo"><span class="tok-command">echo</span></a> <span class="tok-string_literal">&quot;hello&quot;</span><span class="tok-operator">}</span>
+<pre><code><a href="#control-while"><span class="tok-command">while</span></a> <span class="tok-operator">{</span><span class="tok-file_literal">&#39;./some_file&#39;</span><span class="tok-operator">.</span><span class="tok-command">exists</span><span class="tok-operator">}</span> <span class="tok-operator">{</span><a href="#io-echo"><span class="tok-command">echo</span></a> <span class="tok-string_literal">&quot;hello&quot;</span><span class="tok-operator">}</span>
 <span class="tok-comment"># while is real grammar in expression mode too -- the condition is a bare</span>
 <span class="tok-comment"># expression there, not wrapped in its own {...} block like in command mode</span>
 <a href="#control-assert"><span class="tok-command">assert</span></a> <span class="tok-operator">(</span><span class="tok-operator">(</span>
@@ -3430,7 +3446,7 @@ where you emit or read warning, configure syntax highlighting, read and write OS
 variables, and inspect running threads. See <code>docs/config.md</code> for a guided tour of what&#39;s
 configurable here.</p>
 </div>
-<nav class="ns-index"><ul><li class="idx-ns"><a href="#crush-byte_unit"><code>$crush.byte_unit</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#crush-env"><code>$crush.env</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#crush-locale"><code>$crush.locale</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#crush-prompt"><code>$crush.prompt</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#crush-title"><code>$crush.title</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#crush-warn"><code>$crush.warn</code></a> <span class="idx-tag">namespace</span></li><li class="idx-cmd"><a href="#crush-history"><code>$crush.history</code></a></li><li class="idx-cmd"><a href="#crush-language_mode"><code>$crush.language_mode</code></a></li><li class="idx-cmd"><a href="#crush-run_mode"><code>$crush.run_mode</code></a></li><li class="idx-cmd"><a href="#crush-threads"><code>$crush.threads</code></a></li></ul></nav>
+<nav class="ns-index"><ul><li class="idx-ns"><a href="#crush-byte_unit"><code>$crush.byte_unit</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#crush-cmdcache"><code>$crush.cmdcache</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#crush-env"><code>$crush.env</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#crush-locale"><code>$crush.locale</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#crush-prompt"><code>$crush.prompt</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#crush-title"><code>$crush.title</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#crush-warn"><code>$crush.warn</code></a> <span class="idx-tag">namespace</span></li><li class="idx-cmd"><a href="#crush-history"><code>$crush.history</code></a></li><li class="idx-cmd"><a href="#crush-language_mode"><code>$crush.language_mode</code></a></li><li class="idx-cmd"><a href="#crush-run_mode"><code>$crush.run_mode</code></a></li><li class="idx-cmd"><a href="#crush-threads"><code>$crush.threads</code></a></li></ul></nav>
 <article class="cmd" id="crush-history">
 <h3 class="cmd-title"><code>$crush.history</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$crush.history</span></code></pre>
@@ -3520,6 +3536,29 @@ The run mode can not be changed while crush is running. It is decided by how cru
 <li><p><code>byte_unit</code> (string) the new byte unit.</p>
 </li>
 </ul>
+<h2>Output signature</h2>
+<pre><code><a href="#types-empty"><span class="tok-command">empty</span></a></code></pre>
+</div>
+</article>
+</section>
+<section class="ns" id="crush-cmdcache" data-depth="1">
+<h3 class="ns-title"><code>$crush.cmdcache</code></h3>
+<div class="ns-prose"><pre><code><span class="tok-command">$global.crush.cmdcache</span></code></pre>
+<p>The cached list of external $PATH commands used for &quot;did you mean&quot; suggestions.</p>
+</div>
+<nav class="ns-index"><ul><li class="idx-cmd"><a href="#crush-cmdcache-evict"><code>$crush.cmdcache.evict</code></a></li></ul></nav>
+<article class="cmd" id="crush-cmdcache-evict">
+<h4 class="cmd-title"><code>$crush.cmdcache.evict</code></h4>
+<div class="cmd-doc"><pre><code><span class="tok-command">$crush.cmdcache.evict</span></code></pre>
+<p>Forget the cached list of external $PATH commands used for &quot;did you mean&quot; suggestions.</p>
+<p>The list of runnable $PATH entries used to suggest a close match for an unknown
+command name is scanned from disk once and cached for the rest of this session,
+the same way a real shell&#39;s own command hash table works -- so an executable
+installed into $PATH after this session started won&#39;t be suggested until either
+this is called or the process restarts. Only affects that suggestion list; has no
+effect on how commands are actually resolved or run.</p>
+<h1>Examples</h1>
+<pre><code><span class="tok-command">$crush.cmdcache.evict</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-empty"><span class="tok-command">empty</span></a></code></pre>
 </div>
@@ -3906,7 +3945,7 @@ asked to resolve plain <a href="#host"><code>host</code></a>); <code>$dns.query<
 </article>
 <article class="cmd" id="fs-files">
 <h3 class="cmd-title"><code>$fs.files</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$fs.files</span> <span class="tok-operator">[</span><span class="tok-string_literal">directory</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--recurse</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">permissions</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--inode</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">links</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">user</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">group</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">size</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--blocks</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">modified</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--accessed</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">type</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">file</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$fs.files</span> <span class="tok-operator">[</span><span class="tok-string_literal">directory</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--recurse</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">permissions</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--inode</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">links</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">user</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">group</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">size</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--blocks</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">modified</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--accessed</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">type</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">file</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span></code></pre>
 <p>Show information about files and directories.</p>
 <p>If given no arguments, list the contents to the current working directory.
 If given any unnamed arguments, those will be the files and directories to list.</p>
@@ -3970,7 +4009,7 @@ the <code>--recurse</code> switch.</p>
 </article>
 <article class="cmd" id="fs-stat">
 <h3 class="cmd-title"><code>$fs.stat</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$fs.stat</span> <span class="tok-operator">[</span><span class="tok-string_literal">destination</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--symlink</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$fs.stat</span> <span class="tok-operator">[</span><span class="tok-string_literal">destination</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--symlink</span><span class="tok-operator">]</span></code></pre>
 <p>Return a row with information about each file.</p>
 <p>The return value contains the following columns:</p>
 <ul>
@@ -4061,7 +4100,7 @@ the <code>--recurse</code> switch.</p>
 </article>
 <article class="cmd" id="fs-usage">
 <h3 class="cmd-title"><code>$fs.usage</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$fs.usage</span> <span class="tok-operator">[</span><span class="tok-string_literal">directory</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--silent</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--all</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$fs.usage</span> <span class="tok-operator">[</span><span class="tok-string_literal">directory</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--silent</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--all</span><span class="tok-operator">]</span></code></pre>
 <p>Calculate the recursive directory space usage.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
@@ -4437,7 +4476,7 @@ https://www.iana.org/assignments/http-status-codes/http-status-codes.xhtml.</p>
 </li>
 </ul>
 <h1>Examples</h1>
-<pre><code><a href="#io-http"><span class="tok-command">http</span></a> <span class="tok-string_literal">&quot;https://example.com/&quot;</span> <span class="tok-string_literal">header</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><span class="tok-string_literal">&quot;Authorization: Bearer {}&quot;</span><span class="tok-operator">.</span><span class="tok-string_literal">format</span> <span class="tok-identifier">$token</span><span class="tok-operator">)</span></code></pre>
+<pre><code><a href="#io-http"><span class="tok-command">http</span></a> <span class="tok-string_literal">&quot;https://example.com/&quot;</span> <span class="tok-string_literal">header</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><span class="tok-string_literal">&quot;Authorization: Bearer {}&quot;</span><span class="tok-operator">.</span><span class="tok-command">format</span> <span class="tok-identifier">$token</span><span class="tok-operator">)</span></code></pre>
 </div>
 </article>
 <article class="cmd" id="io-readline">
@@ -4457,7 +4496,7 @@ https://www.iana.org/assignments/http-status-codes/http-status-codes.xhtml.</p>
 <pre><code><span class="tok-comment"># Ask the user for their name</span>
 <a href="#io-echo"><span class="tok-command">echo</span></a> <span class="tok-string_literal">&quot;What is your name?&quot;</span>
 <span class="tok-identifier">$name</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><a href="#io-readline"><span class="tok-command">readline</span></a> <span class="tok-string_literal">prompt</span><span class="tok-operator">=</span><span class="tok-string_literal">&quot;name: &quot;</span><span class="tok-operator">)</span>
-<a href="#io-echo"><span class="tok-command">echo</span></a> <span class="tok-operator">$(</span><span class="tok-string_literal">&quot;Hello, {}!&quot;</span><span class="tok-operator">.</span><span class="tok-string_literal">format</span> <span class="tok-identifier">$name</span><span class="tok-operator">)</span></code></pre>
+<a href="#io-echo"><span class="tok-command">echo</span></a> <span class="tok-operator">$(</span><span class="tok-string_literal">&quot;Hello, {}!&quot;</span><span class="tok-operator">.</span><span class="tok-command">format</span> <span class="tok-identifier">$name</span><span class="tok-operator">)</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-string"><span class="tok-command">string</span></a></code></pre>
 </div>
@@ -4472,7 +4511,7 @@ https://www.iana.org/assignments/http-status-codes/http-status-codes.xhtml.</p>
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#io-base64-from"><code>$io.base64.from</code></a></li><li class="idx-cmd"><a href="#io-base64-to"><code>$io.base64.to</code></a></li></ul></nav>
 <article class="cmd" id="io-base64-from">
 <h4 class="cmd-title"><code>$io.base64.from</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$io.base64.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">alphabet</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$io.base64.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">alphabet</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span></code></pre>
 <p>Read a Base64 value and decode it.</p>
 <p>If no file is specified, use the input, which must be a binary or a string.</p>
 <p>The standard alphabet follows RFC 4648, and uses <code>a</code>-<code>z</code>, <code>A</code>-<code>Z</code>, <code>0</code>-<code>9</code>, <code>+</code>, and <code>/</code>. The urlsafe alphabet uses <code>a-</code>z, <code>A</code>-<code>Z</code>, <code>0</code>-<code>9</code>, <code>-</code>, and <code>.</code>. Both use <code>=</code> for padding.</p>
@@ -4522,7 +4561,7 @@ https://www.iana.org/assignments/http-status-codes/http-status-codes.xhtml.</p>
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#io-bin-from"><code>$io.bin.from</code></a></li><li class="idx-cmd"><a href="#io-bin-to"><code>$io.bin.to</code></a></li></ul></nav>
 <article class="cmd" id="io-bin-from">
 <h4 class="cmd-title"><code>$io.bin.from</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$io.bin.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$io.bin.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span></code></pre>
 <p>Read specified files (or input) as a binary stream.</p>
 <p>If no file is specified, the input must be either binary or a string which will be converted to a binary using utf-8.</p>
 <h2>Input signature</h2>
@@ -4557,7 +4596,7 @@ https://www.iana.org/assignments/http-status-codes/http-status-codes.xhtml.</p>
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#io-csv-from"><code>$io.csv.from</code></a></li></ul></nav>
 <article class="cmd" id="io-csv-from">
 <h4 class="cmd-title"><code>$io.csv.from</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$io.csv.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-error">&lt;any&gt;=type...] [separator=string] [head=integer] [trim=string]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$io.csv.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-error">&lt;any&gt;=type...] [separator=string] [head=integer] [trim=string]</span></code></pre>
 <p>Parse specified files as CSV files.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
@@ -4587,7 +4626,7 @@ https://www.iana.org/assignments/http-status-codes/http-status-codes.xhtml.</p>
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#io-hex-from"><code>$io.hex.from</code></a></li><li class="idx-cmd"><a href="#io-hex-to"><code>$io.hex.to</code></a></li></ul></nav>
 <article class="cmd" id="io-hex-from">
 <h4 class="cmd-title"><code>$io.hex.from</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$io.hex.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$io.hex.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span></code></pre>
 <p>Read a hexadecimal value and decode it.</p>
 <p>If no file is specified, use the input, which must be a binary or a string.</p>
 <h2>Input signature</h2>
@@ -4629,7 +4668,7 @@ https://www.iana.org/assignments/http-status-codes/http-status-codes.xhtml.</p>
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#io-json-from"><code>$io.json.from</code></a></li><li class="idx-cmd"><a href="#io-json-to"><code>$io.json.to</code></a></li></ul></nav>
 <article class="cmd" id="io-json-from">
 <h4 class="cmd-title"><code>$io.json.from</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$io.json.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$io.json.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span></code></pre>
 <p>Parse json format.</p>
 <p>When deserializing a list, <code>$json.from</code> will try to infer the type of the list. If all of the elements of the list are of the same type, the list will be parametrized to the same type. If all elements are objects, and all objects have the same set of fields with the same types, the list will be turned into a table.</p>
 <h2>Input signature</h2>
@@ -4675,7 +4714,7 @@ https://www.iana.org/assignments/http-status-codes/http-status-codes.xhtml.</p>
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#io-lines-from"><code>$io.lines.from</code></a></li><li class="idx-cmd"><a href="#io-lines-to"><code>$io.lines.to</code></a></li></ul></nav>
 <article class="cmd" id="io-lines-from">
 <h4 class="cmd-title"><code>$io.lines.from</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$io.lines.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--skip_empty_lines</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--strip_whitespace</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$io.lines.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--skip_empty_lines</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--strip_whitespace</span><span class="tok-operator">]</span></code></pre>
 <p>Read specified files (or input) as a table with one line of text per row.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
@@ -4766,7 +4805,7 @@ to one component of one.</p>
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#io-pup-from"><code>$io.pup.from</code></a></li><li class="idx-cmd"><a href="#io-pup-to"><code>$io.pup.to</code></a></li></ul></nav>
 <article class="cmd" id="io-pup-from">
 <h4 class="cmd-title"><code>$io.pup.from</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$io.pup.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$io.pup.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span></code></pre>
 <p>Parse pup format.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
@@ -4804,7 +4843,7 @@ lambdas can be serialized to this format.</p>
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#io-split-from"><code>$io.split.from</code></a></li></ul></nav>
 <article class="cmd" id="io-split-from">
 <h4 class="cmd-title"><code>$io.split.from</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$io.split.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-string_literal">separator</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span> <span class="tok-operator">[</span><span class="tok-string_literal">trim</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--allow_empty</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$io.split.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-string_literal">separator</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span> <span class="tok-operator">[</span><span class="tok-string_literal">trim</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--allow_empty</span><span class="tok-operator">]</span></code></pre>
 <p>Read specified files (or input) as a table, split on the specified separator characters.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
@@ -4836,7 +4875,7 @@ lambdas can be serialized to this format.</p>
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#io-toml-from"><code>$io.toml.from</code></a></li><li class="idx-cmd"><a href="#io-toml-to"><code>$io.toml.to</code></a></li></ul></nav>
 <article class="cmd" id="io-toml-from">
 <h4 class="cmd-title"><code>$io.toml.from</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$io.toml.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$io.toml.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span></code></pre>
 <p>Parse toml format.</p>
 <p>Input can either be a binary stream or a file. All Toml types except datetime are supported. Datetime is not supported because the rust toml library currently doesn&#39;t support accessing the internal state of a datetime.</p>
 <p>When deserializing a list, <code>$toml.from</code> will try to infer the type of the list. If all of the elements of the list are of the same type, the list will be parametrized to the same type. If all elements are objects, and all objects have the same set of fields with the same types, the list will be turned into a table.</p>
@@ -4882,7 +4921,7 @@ lambdas can be serialized to this format.</p>
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#io-words-from"><code>$io.words.from</code></a></li></ul></nav>
 <article class="cmd" id="io-words-from">
 <h4 class="cmd-title"><code>$io.words.from</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$io.words.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$io.words.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span></code></pre>
 <p>Read input and split on word boundaries.</p>
 <p>Input can be files or the input pipe, which must be a binary input stream, split on word boundaries, trim away punctuation and discard empty &quot;words&quot;.</p>
 <h2>Input signature</h2>
@@ -4909,7 +4948,7 @@ lambdas can be serialized to this format.</p>
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#io-yaml-from"><code>$io.yaml.from</code></a></li><li class="idx-cmd"><a href="#io-yaml-to"><code>$io.yaml.to</code></a></li></ul></nav>
 <article class="cmd" id="io-yaml-from">
 <h4 class="cmd-title"><code>$io.yaml.from</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$io.yaml.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$io.yaml.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span></code></pre>
 <p>Parse yaml format.</p>
 <p>When deserializing a list, <code>$yaml.from</code> will try to infer the type of the list. If all of the elements of the list are of the same type, the list will be parametrized to the same type. If all elements are objects, and all objects have the same set of fields with the same types, the list will be turned into a table.</p>
 <h2>Input signature</h2>
@@ -4919,7 +4958,7 @@ lambdas can be serialized to this format.</p>
 </li>
 </ul>
 <h1>Examples</h1>
-<pre><code><span class="tok-operator">(</span><span class="tok-string_literal">http</span> <span class="tok-string_literal">&quot;https://jsonplaceholder.typicode.com/todos/3&quot;</span><span class="tok-operator">)</span><span class="tok-operator">.</span><span class="tok-string_literal">body</span> <span class="tok-operator">|</span> <span class="tok-command">$yaml.from</span></code></pre>
+<pre><code><span class="tok-operator">(</span><span class="tok-string_literal">http</span> <span class="tok-error">&quot;https://jsonplaceholder.typicode.com/todos/3&quot;</span><span class="tok-operator">)</span><span class="tok-operator">.</span><span class="tok-string_literal">body</span> <span class="tok-operator">|</span> <span class="tok-command">$yaml.from</span></code></pre>
 </div>
 </article>
 <article class="cmd" id="io-yaml-to">
@@ -6170,7 +6209,7 @@ whose names aren&#39;t known ahead of time.</p>
 <h1>Examples</h1>
 <pre><code><a href="#types-dir"><span class="tok-command">dir</span></a> <span class="tok-file_literal">.</span>
 <span class="tok-comment"># The full help text of every method float has</span>
-<a href="#types-dir"><span class="tok-command">dir</span></a> <a href="#types-float"><span class="tok-identifier">$float</span></a> <span class="tok-operator">|</span> <a href="#stream-each"><span class="tok-command">each</span></a> <span class="tok-operator">{</span><span class="tok-operator">|</span><span class="tok-identifier">$name</span><span class="tok-operator">|</span> <a href="#control-help"><span class="tok-command">help</span></a> <span class="tok-operator">(</span><a href="#types-float"><span class="tok-identifier">$float</span></a> <span class="tok-operator">|</span> <a href="#types-member"><span class="tok-command">member</span></a> <span class="tok-identifier">$name</span><span class="tok-operator">)</span><span class="tok-operator">}</span></code></pre>
+<a href="#types-dir"><span class="tok-command">dir</span></a> <a href="#types-float"><span class="tok-identifier">$float</span></a> <span class="tok-operator">|</span> <a href="#stream-each"><span class="tok-command">each</span></a> <span class="tok-operator">{</span><span class="tok-operator">|</span><span class="tok-identifier">$name</span><span class="tok-operator">|</span> <a href="#control-help"><span class="tok-command">help</span></a> <span class="tok-operator">(</span><a href="#types-float"><span class="tok-identifier">$float</span></a> <span class="tok-operator">|</span> <a href="#types-member"><span class="tok-command">member</span></a> <span class="tok-error">$name</span><span class="tok-operator">)</span><span class="tok-operator">}</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-list"><span class="tok-command">list</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a></code></pre>
 </div>
@@ -6242,7 +6281,7 @@ instead.</p>
 <a href="#types-member"><span class="tok-command">member</span></a> <span class="tok-string_literal">__neg__</span> <span class="tok-numeric_literal">5</span>
 <span class="tok-comment"># dir lists a value&#39;s member names; member fetches one by name -- together</span>
 <span class="tok-comment"># they let you enumerate members whose names aren&#39;t known ahead of time</span>
-<a href="#control-for"><span class="tok-command">for</span></a> <span class="tok-string_literal">name</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-dir"><span class="tok-command">dir</span></a> <span class="tok-numeric_literal">5</span><span class="tok-operator">)</span> <span class="tok-operator">{</span> <a href="#io-echo"><span class="tok-command">echo</span></a> <span class="tok-operator">(</span><span class="tok-string_literal">member</span> <span class="tok-identifier">$name</span> <span class="tok-numeric_literal">5</span><span class="tok-operator">)</span> <span class="tok-operator">}</span></code></pre>
+<a href="#control-for"><span class="tok-command">for</span></a> <span class="tok-string_literal">name</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-dir"><span class="tok-command">dir</span></a> <span class="tok-numeric_literal">5</span><span class="tok-operator">)</span> <span class="tok-operator">{</span> <a href="#io-echo"><span class="tok-command">echo</span></a> <span class="tok-operator">(</span><span class="tok-string_literal">member</span> <span class="tok-error">$name</span> <span class="tok-error">5</span><span class="tok-operator">)</span> <span class="tok-operator">}</span></code></pre>
 </div>
 </article>
 <article class="cmd" id="types-members">
@@ -6413,22 +6452,40 @@ to or subtracted from a <a href="#types-time"><code>time</code></a> instance.</p
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#types-duration-__add__"><code>$types.duration.__add__</code></a></li><li class="idx-cmd"><a href="#types-duration-__div__"><code>$types.duration.__div__</code></a></li><li class="idx-cmd"><a href="#types-duration-__mul__"><code>$types.duration.__mul__</code></a></li><li class="idx-cmd"><a href="#types-duration-__neg__"><code>$types.duration.__neg__</code></a></li><li class="idx-cmd"><a href="#types-duration-__sub__"><code>$types.duration.__sub__</code></a></li><li class="idx-cmd"><a href="#types-duration-days"><code>$types.duration.days</code></a></li><li class="idx-cmd"><a href="#types-duration-hours"><code>$types.duration.hours</code></a></li><li class="idx-cmd"><a href="#types-duration-milliseconds"><code>$types.duration.milliseconds</code></a></li><li class="idx-cmd"><a href="#types-duration-minutes"><code>$types.duration.minutes</code></a></li><li class="idx-cmd"><a href="#types-duration-nanoseconds_part"><code>$types.duration.nanoseconds_part</code></a></li><li class="idx-cmd"><a href="#types-duration-of"><code>$types.duration.of</code></a></li><li class="idx-cmd"><a href="#types-duration-seconds"><code>$types.duration.seconds</code></a></li></ul></nav>
 <article class="cmd" id="types-duration-__add__">
 <h4 class="cmd-title"><code>$types.duration.__add__</code></h4>
-<div class="cmd-doc"><pre><code><a href="#types-duration"><span class="tok-command">duration</span></a><span class="tok-error"> + ($delta.duration | $time.time)</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.duration.__add__</span><span class="tok-error"> + delta=$(one_of $duration $time) # Only available in expression mode</span></code></pre>
 <p>Add the specified delta or time to this duration.</p>
+<h2>Input signature</h2>
+<p>This command accepts the following arguments:</p>
+<ul>
+<li><p><code>delta</code> (one_of $duration $time) the delta or time to add.</p>
+</li>
+</ul>
 </div>
 </article>
 <article class="cmd" id="types-duration-__div__">
 <h4 class="cmd-title"><code>$types.duration.__div__</code></h4>
-<div class="cmd-doc"><pre><code><a href="#types-duration"><span class="tok-command">duration</span></a> <span class="tok-file_literal">/</span> <span class="tok-identifier">$divisor</span><span class="tok-operator">.</span><span class="tok-string_literal">integer</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.duration.__div__</span> <span class="tok-file_literal">/</span> <span class="tok-string_literal">divisor</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span> <span class="tok-comment"># Only available in expression mode</span></code></pre>
 <p>Divide this duration by the specified divisor.</p>
+<h2>Input signature</h2>
+<p>This command accepts the following arguments:</p>
+<ul>
+<li><p><code>divisor</code> (integer) the divisor to divide by.</p>
+</li>
+</ul>
 <h2>Output signature</h2>
 <pre><code><a href="#types-duration"><span class="tok-command">duration</span></a></code></pre>
 </div>
 </article>
 <article class="cmd" id="types-duration-__mul__">
 <h4 class="cmd-title"><code>$types.duration.__mul__</code></h4>
-<div class="cmd-doc"><pre><code><a href="#types-duration"><span class="tok-command">duration</span></a> <span class="tok-glob_literal">*</span> <span class="tok-identifier">$factor</span><span class="tok-operator">.</span><span class="tok-string_literal">integer</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.duration.__mul__</span> <span class="tok-glob_literal">*</span> <span class="tok-string_literal">factor</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span> <span class="tok-comment"># Only available in expression mode</span></code></pre>
 <p>Multiply this duration by the specified factor.</p>
+<h2>Input signature</h2>
+<p>This command accepts the following arguments:</p>
+<ul>
+<li><p><code>factor</code> (integer) the factor to multiply by.</p>
+</li>
+</ul>
 <h2>Output signature</h2>
 <pre><code><a href="#types-duration"><span class="tok-command">duration</span></a></code></pre>
 </div>
@@ -6443,8 +6500,14 @@ to or subtracted from a <a href="#types-time"><code>time</code></a> instance.</p
 </article>
 <article class="cmd" id="types-duration-__sub__">
 <h4 class="cmd-title"><code>$types.duration.__sub__</code></h4>
-<div class="cmd-doc"><pre><code><a href="#types-duration"><span class="tok-command">duration</span></a> <span class="tok-named_argument">-</span> <span class="tok-identifier">$delta</span><span class="tok-operator">.</span><span class="tok-string_literal">duration</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.duration.__sub__</span> <span class="tok-named_argument">-</span> <span class="tok-string_literal">delta</span><span class="tok-operator">=</span><span class="tok-string_literal">duration</span> <span class="tok-comment"># Only available in expression mode</span></code></pre>
 <p>Remove the specified delta from this duration.</p>
+<h2>Input signature</h2>
+<p>This command accepts the following arguments:</p>
+<ul>
+<li><p><code>delta</code> (duration) the delta to subtract.</p>
+</li>
+</ul>
 <h2>Output signature</h2>
 <pre><code><a href="#types-duration"><span class="tok-command">duration</span></a></code></pre>
 </div>
@@ -6590,7 +6653,7 @@ of paths rather than naming a single one.</p>
 </li>
 </ul>
 <h1>Examples</h1>
-<pre><code><span class="tok-file_literal">&#39;./foo&#39;</span><span class="tok-operator">.</span><span class="tok-string_literal">chmod</span> <span class="tok-string_literal">&quot;a=&quot;</span> <span class="tok-string_literal">&quot;u+r&quot;</span> <span class="tok-comment"># First strip all rights for all users, then re-add read rights for the owner</span></code></pre>
+<pre><code><span class="tok-file_literal">&#39;./foo&#39;</span><span class="tok-operator">.</span><span class="tok-command">chmod</span> <span class="tok-string_literal">&quot;a=&quot;</span> <span class="tok-string_literal">&quot;u+r&quot;</span> <span class="tok-comment"># First strip all rights for all users, then re-add read rights for the owner</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-empty"><span class="tok-command">empty</span></a></code></pre>
 </div>
@@ -6897,7 +6960,7 @@ patterns at the cost of more complex syntax.</p>
 </ul>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Recursively search current directory for all files containing four `a` characters in a row</span>
-<a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-named_argument">--recurse</span> <span class="tok-operator">|</span> <span class="tok-operator">$(</span><span class="tok-glob_literal">*aaaa*</span><span class="tok-operator">)</span><span class="tok-operator">.</span><span class="tok-string_literal">filter</span></code></pre>
+<a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-named_argument">--recurse</span> <span class="tok-operator">|</span> <span class="tok-operator">$(</span><span class="tok-glob_literal">*aaaa*</span><span class="tok-operator">)</span><span class="tok-operator">.</span><span class="tok-command">filter</span></code></pre>
 <h2>Output signature</h2>
 <p>A stream with the same columns as the input</p>
 </div>
@@ -7127,7 +7190,7 @@ simple wildcard patterns but with much simpler syntax.</p>
 </ul>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Recursively search current directory for all files containing four `a` characters in a row</span>
-<a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-named_argument">--recurse</span> <span class="tok-operator">|</span> <span class="tok-regex_literal">^(aaaa)</span><span class="tok-operator">.</span><span class="tok-string_literal">filter</span></code></pre>
+<a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-named_argument">--recurse</span> <span class="tok-operator">|</span> <span class="tok-regex_literal">^(aaaa)</span><span class="tok-operator">.</span><span class="tok-command">filter</span></code></pre>
 <h2>Output signature</h2>
 <p>A stream with the same columns as the input</p>
 </div>
@@ -7165,9 +7228,9 @@ group number or name.</p>
 </ul>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Replaces the first run of digits</span>
-<span class="tok-regex_literal">^([0-9]+)</span><span class="tok-operator">.</span><span class="tok-string_literal">replace</span> <span class="tok-string_literal">&quot;a123b456&quot;</span> <span class="tok-string_literal">&quot;X&quot;</span>
+<span class="tok-regex_literal">^([0-9]+)</span><span class="tok-operator">.</span><span class="tok-command">replace</span> <span class="tok-string_literal">&quot;a123b456&quot;</span> <span class="tok-string_literal">&quot;X&quot;</span>
 <span class="tok-comment"># Swap the two halves of a dash-separated pair, using capture groups</span>
-<span class="tok-regex_literal">^((.*)-(.*))</span><span class="tok-operator">.</span><span class="tok-string_literal">replace</span> <span class="tok-string_literal">&quot;123-456&quot;</span> <span class="tok-string_literal">&quot;$2-$1&quot;</span></code></pre>
+<span class="tok-regex_literal">^((.*)-(.*))</span><span class="tok-operator">.</span><span class="tok-command">replace</span> <span class="tok-string_literal">&quot;123-456&quot;</span> <span class="tok-string_literal">&quot;$2-$1&quot;</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-string"><span class="tok-command">string</span></a></code></pre>
 </div>
@@ -7191,9 +7254,9 @@ group number or name.</p>
 </ul>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Replaces every run of digits</span>
-<span class="tok-regex_literal">^([0-9]+)</span><span class="tok-operator">.</span><span class="tok-string_literal">replace_all</span> <span class="tok-string_literal">&quot;a123b456c789&quot;</span> <span class="tok-string_literal">&quot;X&quot;</span>
+<span class="tok-regex_literal">^([0-9]+)</span><span class="tok-operator">.</span><span class="tok-command">replace_all</span> <span class="tok-string_literal">&quot;a123b456c789&quot;</span> <span class="tok-string_literal">&quot;X&quot;</span>
 <span class="tok-comment"># Swap key and value in every space-separated pair</span>
-<span class="tok-regex_literal">^(([a-z]+)=([0-9]+))</span><span class="tok-operator">.</span><span class="tok-string_literal">replace_all</span> <span class="tok-string_literal">&quot;a=1 b=2 c=3&quot;</span> <span class="tok-string_literal">&quot;$2=$1&quot;</span></code></pre>
+<span class="tok-regex_literal">^(([a-z]+)=([0-9]+))</span><span class="tok-operator">.</span><span class="tok-command">replace_all</span> <span class="tok-string_literal">&quot;a=1 b=2 c=3&quot;</span> <span class="tok-string_literal">&quot;$2=$1&quot;</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-string"><span class="tok-command">string</span></a></code></pre>
 </div>
@@ -7222,7 +7285,7 @@ other match exactly as it was, which <code>replace_all</code> has no way to expr
 </ul>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Upper-case every run of letters</span>
-<span class="tok-regex_literal">^([a-z]+)</span><span class="tok-operator">.</span><span class="tok-string_literal">replace_all_with</span> <span class="tok-string_literal">&quot;ab12cd34&quot;</span> <span class="tok-operator">{</span><span class="tok-operator">|</span><span class="tok-identifier">$whole</span><span class="tok-operator">|</span> <span class="tok-command">$whole.upper</span><span class="tok-operator">}</span></code></pre>
+<span class="tok-regex_literal">^([a-z]+)</span><span class="tok-operator">.</span><span class="tok-command">replace_all_with</span> <span class="tok-string_literal">&quot;ab12cd34&quot;</span> <span class="tok-operator">{</span><span class="tok-operator">|</span><span class="tok-identifier">$whole</span><span class="tok-operator">|</span> <span class="tok-command">$whole.upper</span><span class="tok-operator">}</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-string"><span class="tok-command">string</span></a></code></pre>
 </div>
@@ -7280,6 +7343,8 @@ scope it&#39;s declared or resolved in.</p>
 <h4 class="cmd-title"><code>$types.scope.__name__</code></h4>
 <div class="cmd-doc"><pre><code><span class="tok-command">$types.scope.__name__</span></code></pre>
 <p>The name of this scope, or empty if unnamed.</p>
+<h2>Output signature</h2>
+<pre><code><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-empty"><span class="tok-identifier">$empty</span></a></code></pre>
 </div>
 </article>
 <article class="cmd" id="types-scope-__read_only__">
@@ -7408,9 +7473,9 @@ erroring, crush falls back to displaying it as the placeholder text
 <p>Note that there are often different ways to generate identical looking strings of different lengths, as in the example below.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Returns 2</span>
-<span class="tok-string_literal">&quot;é&quot;</span><span class="tok-operator">.</span><span class="tok-string_literal">bytes</span>
+<span class="tok-string_literal">&quot;é&quot;</span><span class="tok-operator">.</span><span class="tok-command">bytes</span>
 <span class="tok-comment"># Returns 3</span>
-<span class="tok-string_literal">&quot;é&quot;</span><span class="tok-operator">.</span><span class="tok-string_literal">bytes</span></code></pre>
+<span class="tok-string_literal">&quot;é&quot;</span><span class="tok-operator">.</span><span class="tok-command">bytes</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-integer"><span class="tok-command">integer</span></a></code></pre>
 </div>
@@ -7442,7 +7507,7 @@ erroring, crush falls back to displaying it as the placeholder text
 </li>
 </ul>
 <h1>Examples</h1>
-<pre><code><span class="tok-string_literal">&quot;Hello {name}&quot;</span><span class="tok-operator">.</span><span class="tok-string_literal">format</span> <span class="tok-string_literal">name</span><span class="tok-operator">=</span><span class="tok-identifier">$name</span></code></pre>
+<pre><code><span class="tok-string_literal">&quot;Hello {name}&quot;</span><span class="tok-operator">.</span><span class="tok-command">format</span> <span class="tok-named_argument">name</span><span class="tok-operator">=</span><span class="tok-identifier">$name</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-string"><span class="tok-command">string</span></a></code></pre>
 </div>
@@ -7530,7 +7595,7 @@ erroring, crush falls back to displaying it as the placeholder text
 </ul>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Returns &quot;1, 2, 3, 4&quot;</span>
-<span class="tok-string_literal">&quot;, &quot;</span><span class="tok-operator">.</span><span class="tok-string_literal">join</span> <span class="tok-numeric_literal">1</span> <span class="tok-numeric_literal">2</span> <span class="tok-numeric_literal">3</span> <span class="tok-numeric_literal">4</span></code></pre>
+<span class="tok-string_literal">&quot;, &quot;</span><span class="tok-operator">.</span><a href="#stream-join"><span class="tok-command">join</span></a> <span class="tok-numeric_literal">1</span> <span class="tok-numeric_literal">2</span> <span class="tok-numeric_literal">3</span> <span class="tok-numeric_literal">4</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-string"><span class="tok-command">string</span></a></code></pre>
 </div>
@@ -7542,9 +7607,9 @@ erroring, crush falls back to displaying it as the placeholder text
 <p>Note that a unicode character is not always what a human would consider a character, and there are often different ways to generate identical looking strings with different numbers of characters, as in the example below.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Returns 1</span>
-<span class="tok-string_literal">&quot;é&quot;</span><span class="tok-operator">.</span><span class="tok-string_literal">len</span>
+<span class="tok-string_literal">&quot;é&quot;</span><span class="tok-operator">.</span><span class="tok-command">len</span>
 <span class="tok-comment"># Returns 2</span>
-<span class="tok-string_literal">&quot;é&quot;</span><span class="tok-operator">.</span><span class="tok-string_literal">len</span></code></pre>
+<span class="tok-string_literal">&quot;é&quot;</span><span class="tok-operator">.</span><span class="tok-command">len</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-integer"><span class="tok-command">integer</span></a></code></pre>
 </div>
@@ -7571,9 +7636,9 @@ erroring, crush falls back to displaying it as the placeholder text
 </ul>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Returns &quot;     Hello&quot;</span>
-<span class="tok-string_literal">&quot;Hello&quot;</span><span class="tok-operator">.</span><span class="tok-string_literal">lpad</span> <span class="tok-numeric_literal">10</span>
+<span class="tok-string_literal">&quot;Hello&quot;</span><span class="tok-operator">.</span><span class="tok-command">lpad</span> <span class="tok-numeric_literal">10</span>
 <span class="tok-comment"># Returns &quot;He&quot;</span>
-<span class="tok-string_literal">&quot;Hello&quot;</span><span class="tok-operator">.</span><span class="tok-string_literal">lpad</span> <span class="tok-numeric_literal">2</span></code></pre>
+<span class="tok-string_literal">&quot;Hello&quot;</span><span class="tok-operator">.</span><span class="tok-command">lpad</span> <span class="tok-numeric_literal">2</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-string"><span class="tok-command">string</span></a></code></pre>
 </div>
@@ -7589,7 +7654,7 @@ erroring, crush falls back to displaying it as the placeholder text
 </li>
 </ul>
 <h1>Examples</h1>
-<pre><code><span class="tok-string_literal">&quot;Around the world\n&quot;</span><span class="tok-operator">.</span><span class="tok-string_literal">repeat</span> <span class="tok-numeric_literal">8</span></code></pre>
+<pre><code><span class="tok-string_literal">&quot;Around the world\n&quot;</span><span class="tok-operator">.</span><span class="tok-command">repeat</span> <span class="tok-numeric_literal">8</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-string"><span class="tok-command">string</span></a></code></pre>
 </div>
@@ -7608,9 +7673,9 @@ erroring, crush falls back to displaying it as the placeholder text
 </ul>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Returns &quot;Helloooooo&quot;</span>
-<span class="tok-string_literal">&quot;Hello&quot;</span><span class="tok-operator">.</span><span class="tok-string_literal">rpad</span> <span class="tok-string_literal">length</span><span class="tok-operator">=</span><span class="tok-numeric_literal">10</span> <span class="tok-string_literal">padding</span><span class="tok-operator">=</span><span class="tok-string_literal">o</span>
+<span class="tok-string_literal">&quot;Hello&quot;</span><span class="tok-operator">.</span><span class="tok-command">rpad</span> <span class="tok-named_argument">length</span><span class="tok-operator">=</span><span class="tok-numeric_literal">10</span> <span class="tok-named_argument">padding</span><span class="tok-operator">=</span><span class="tok-string_literal">o</span>
 <span class="tok-comment"># Returns &quot;He&quot;</span>
-<span class="tok-string_literal">&quot;Hello&quot;</span><span class="tok-operator">.</span><span class="tok-string_literal">rpad</span> <span class="tok-numeric_literal">2</span></code></pre>
+<span class="tok-string_literal">&quot;Hello&quot;</span><span class="tok-operator">.</span><span class="tok-command">rpad</span> <span class="tok-numeric_literal">2</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-string"><span class="tok-command">string</span></a></code></pre>
 </div>
@@ -7627,7 +7692,7 @@ erroring, crush falls back to displaying it as the placeholder text
 </ul>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Returns [&quot;Hello&quot;, &quot;World&quot;]</span>
-<span class="tok-string_literal">&quot;Hello World&quot;</span><span class="tok-operator">.</span><span class="tok-string_literal">split</span> <span class="tok-string_literal">&quot; &quot;</span></code></pre>
+<span class="tok-string_literal">&quot;Hello World&quot;</span><span class="tok-operator">.</span><a href="#io-split"><span class="tok-command">split</span></a> <span class="tok-string_literal">&quot; &quot;</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-list"><span class="tok-command">list</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a></code></pre>
 </div>
@@ -7711,7 +7776,7 @@ columns from more than one source, applied here to struct members instead.</p>
 </li>
 </ul>
 <h1>Examples</h1>
-<pre><code><span class="tok-command">$struct.join</span> <span class="tok-operator">(</span><a href="#types-struct"><span class="tok-identifier">$struct</span></a><span class="tok-operator">.</span><span class="tok-string_literal">of</span> <span class="tok-string_literal">a</span><span class="tok-operator">=</span><span class="tok-numeric_literal">1</span> <span class="tok-string_literal">b</span><span class="tok-operator">=</span><span class="tok-numeric_literal">2</span><span class="tok-operator">)</span> <span class="tok-operator">(</span><a href="#types-struct"><span class="tok-identifier">$struct</span></a><span class="tok-operator">.</span><span class="tok-string_literal">of</span> <span class="tok-string_literal">b</span><span class="tok-operator">=</span><span class="tok-numeric_literal">3</span> <span class="tok-string_literal">c</span><span class="tok-operator">=</span><span class="tok-numeric_literal">4</span><span class="tok-operator">)</span></code></pre>
+<pre><code><span class="tok-command">$struct.join</span> <span class="tok-operator">(</span><a href="#types-struct"><span class="tok-identifier">$struct</span></a><span class="tok-operator">.</span><span class="tok-string_literal">of</span> <span class="tok-error">a</span><span class="tok-operator">=</span><span class="tok-numeric_literal">1</span> <span class="tok-error">b</span><span class="tok-operator">=</span><span class="tok-numeric_literal">2</span><span class="tok-operator">)</span> <span class="tok-operator">(</span><a href="#types-struct"><span class="tok-identifier">$struct</span></a><span class="tok-operator">.</span><span class="tok-string_literal">of</span> <span class="tok-error">b</span><span class="tok-operator">=</span><span class="tok-numeric_literal">3</span> <span class="tok-error">c</span><span class="tok-operator">=</span><span class="tok-numeric_literal">4</span><span class="tok-operator">)</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-struct"><span class="tok-command">struct</span></a></code></pre>
 </div>
@@ -7931,7 +7996,7 @@ points in time.</p>
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#types-time-__add__"><code>$types.time.__add__</code></a></li><li class="idx-cmd"><a href="#types-time-__sub__"><code>$types.time.__sub__</code></a></li><li class="idx-cmd"><a href="#types-time-format"><code>$types.time.format</code></a></li><li class="idx-cmd"><a href="#types-time-now"><code>$types.time.now</code></a></li><li class="idx-cmd"><a href="#types-time-parse"><code>$types.time.parse</code></a></li></ul></nav>
 <article class="cmd" id="types-time-__add__">
 <h4 class="cmd-title"><code>$types.time.__add__</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.integer.__add__</span><span class="tok-error"> + term=duration # Only available in expression mode</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.time.__add__</span><span class="tok-error"> + term=duration # Only available in expression mode</span></code></pre>
 <p>Add the specified delta to this time.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
@@ -7945,8 +8010,14 @@ points in time.</p>
 </article>
 <article class="cmd" id="types-time-__sub__">
 <h4 class="cmd-title"><code>$types.time.__sub__</code></h4>
-<div class="cmd-doc"><pre><code><a href="#types-time"><span class="tok-command">time</span></a> <span class="tok-named_argument">-</span> <span class="tok-string_literal">duration</span> <span class="tok-operator">|</span> <a href="#types-time"><span class="tok-command">time</span></a></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.time.__sub__</span> <span class="tok-named_argument">-</span> <span class="tok-string_literal">term</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-duration"><span class="tok-identifier">$duration</span></a> <a href="#types-time"><span class="tok-identifier">$time</span></a><span class="tok-operator">)</span> <span class="tok-comment"># Only available in expression mode</span></code></pre>
 <p>Remove the specified duration from this time to produce an earlier time, or calculate the difference between two points in time.</p>
+<h2>Input signature</h2>
+<p>This command accepts the following arguments:</p>
+<ul>
+<li><p><code>term</code> (one_of $duration $time) the duration or time to subtract.</p>
+</li>
+</ul>
 </div>
 </article>
 <article class="cmd" id="types-time-format">

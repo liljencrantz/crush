@@ -563,17 +563,34 @@ fn scan_external_command_names() -> Vec<String> {
     names
 }
 
-/// Cached for the lifetime of the process, same as a real shell's own command hash
-/// table (bash/zsh rebuild theirs on `hash -r`/`rehash`, not on every lookup) -- a
-/// `$PATH` executable installed mid-session simply won't show up in a suggestion until
-/// the process restarts. Acceptable: this only ever affects a "did you mean" nicety,
-/// never a correctness check (`tests/unknown_command_suggestions.crush`'s own comment
-/// already notes external suggestions are machine-dependent enough that nothing asserts
-/// on their exact contents), and the alternative -- rescanning `$PATH` on every unknown
+/// Cached rather than rescanned on every lookup, same as a real shell's own command
+/// hash table (bash/zsh rebuild theirs on an explicit `hash -r`/`rehash`) -- without
+/// this, a `$PATH` executable installed mid-session wouldn't show up in a suggestion
+/// until the cache is evicted (`$crush.cmdcache.evict`) or the process restarts.
+/// Acceptable: this only ever affects a "did you mean" nicety, never a correctness
+/// check (`tests/unknown_command_suggestions.crush`'s own comment already notes
+/// external suggestions are machine-dependent enough that nothing asserts on their
+/// exact contents), and the alternative -- rescanning `$PATH` on every unknown
 /// command -- is the actual, measured cost this exists to avoid.
-fn external_command_names() -> &'static Vec<String> {
-    static CACHE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(scan_external_command_names)
+///
+/// A `Mutex<Option<_>>` rather than a `OnceLock` specifically so it can be evicted
+/// (stable `OnceLock` has no public way to clear an already-initialized value without
+/// `&mut` access to the `static`, which a shared global can't offer).
+static EXTERNAL_COMMAND_NAMES_CACHE: std::sync::Mutex<Option<Vec<String>>> =
+    std::sync::Mutex::new(None);
+
+fn external_command_names() -> Vec<String> {
+    let mut cache = EXTERNAL_COMMAND_NAMES_CACHE.lock().unwrap();
+    if cache.is_none() {
+        *cache = Some(scan_external_command_names());
+    }
+    cache.as_ref().unwrap().clone()
+}
+
+/// Evicts the cache above, so the next unknown-command suggestion rescans `$PATH` from
+/// scratch -- the other half of `$crush.cmdcache.evict` (see `src/builtins/crush.rs`).
+pub fn evict_external_command_names_cache() {
+    *EXTERNAL_COMMAND_NAMES_CACHE.lock().unwrap() = None;
 }
 
 /// Up to 3 command names -- drawn from both everything currently callable by a bare
@@ -599,7 +616,7 @@ pub(crate) fn suggest_similar_commands(typed: &str, scope: &Scope) -> Vec<String
             }
         }
     }
-    candidates.extend(external_command_names().iter().cloned());
+    candidates.extend(external_command_names());
 
     let max_distance = ((typed.chars().count() / 3) + 1).min(3);
     let mut scored: Vec<(usize, String)> = candidates
