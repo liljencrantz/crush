@@ -3,6 +3,7 @@ use crate::lang::errors::{CrushResult, terminate};
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::pipe::pipe;
 use crate::data::table::ColumnFormat;
+use crate::lang::pipe::TableStreamReader;
 use crate::lang::pretty::PrettyPrinter;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::value::Value;
@@ -103,27 +104,42 @@ pub fn time_run(
                     handle,
                 );
                 pretty.print_value(res, &ColumnFormat::None);
-            } else if let Value::BinaryInputStream(mut reader) = res {
-                // `cmd`'s own non-tty branch (the one `timeit` always exercises,
-                // since it redirects `it`'s output into this very pipe rather than
-                // the real terminal) sends its child process's stdout as exactly
-                // this, immediately after spawning it -- *before* waiting for the
-                // child to exit (see `cmd_internal`, src/builtins/control/cmd.rs).
-                // Unlike every other streamable value (a `TableInputStream`'s own
-                // channel, say), which simply disconnects -- failing the
-                // producer's own next `send()` outright -- once nothing is left
-                // reading it, this is backed by a real OS pipe with a bounded
-                // kernel buffer (~64KB): nothing reads it, nothing disconnects it,
-                // and the child just blocks on its own `write()` to stdout once
-                // that buffer fills, forever. Confirmed directly: `timeit {cargo
-                // build}` deadlocked the first time one repeat's own build
-                // produced more output than that buffer -- `cmd_internal`'s own
-                // wait-for-exit never returned, and `timeit` hung on that repeat
-                // forever, leaving an orphaned, deadlocked `cargo` process behind
-                // (still holding its own build lock) once something eventually
-                // killed `timeit` itself. So this is the one case that still
-                // needs draining even when nothing wants to print it.
-                std::io::copy(&mut reader, &mut std::io::sink())?;
+            } else {
+                match res {
+                    // `cmd`'s own non-tty branch (the one `timeit` always exercises,
+                    // since it redirects `it`'s output into this very pipe rather
+                    // than the real terminal) sends its child process's stdout as
+                    // exactly this, immediately after spawning it -- *before*
+                    // waiting for the child to exit (see `cmd_internal`,
+                    // src/builtins/control/cmd.rs). It's backed by a real OS pipe
+                    // with a bounded kernel buffer (~64KB): nothing reads it,
+                    // nothing disconnects it, and the child just blocks on its own
+                    // `write()` to stdout once that buffer fills, forever.
+                    // Confirmed directly: `timeit {cargo build}` deadlocked the
+                    // first time one repeat's own build produced more output than
+                    // that buffer -- `cmd_internal`'s own wait-for-exit never
+                    // returned, and `timeit` hung on that repeat forever, leaving
+                    // an orphaned, deadlocked `cargo` process behind (still holding
+                    // its own build lock) once something eventually killed
+                    // `timeit` itself.
+                    Value::BinaryInputStream(mut reader) => {
+                        std::io::copy(&mut reader, &mut std::io::sink())?;
+                    }
+                    // Its own producer -- the pipeline stage still running on its
+                    // own thread, not `it` itself if `it` is a multi-stage pipeline
+                    // -- can likewise be left blocked, waiting on this reader to
+                    // actually poll it (or register a controller the way
+                    // `Value::stream()`'s own `TableInputStream` arm does, which
+                    // nothing else here ever does for it), rather than cleanly
+                    // disconnecting the moment nothing wants its rows. A `List`/
+                    // `Table`/`Dict`/etc. is already a complete, in-memory value
+                    // with no live producer on the other end to ever block, so
+                    // those are the ones safe to just drop.
+                    Value::TableInputStream(mut stream) => {
+                        while stream.next_row()?.is_some() {}
+                    }
+                    _ => {}
+                }
             }
             Ok(())
         },
