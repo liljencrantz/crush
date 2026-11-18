@@ -106,17 +106,30 @@ pub fn load_init(env: &Scope, global_state: &GlobalState) -> CrushResult<()> {
     }
 }
 
-/// Real shells ignore SIGTTOU/SIGTTIN for themselves for exactly this reason: an
-/// interactive shell's own process group is essentially always "orphaned" in the
-/// POSIX sense (its parent -- typically a terminal emulator or multiplexer like tmux --
-/// isn't part of the shell's own session), and from an orphaned process group, any
-/// terminal operation that would normally just stop a background process instead fails
-/// outright with EIO. Without this, crush's own `tcsetpgrp` calls (see cmd.rs) to hand
-/// the terminal to a foreground external command and reclaim it afterwards -- and any
-/// of crush's own tty reads/writes while it's momentarily not the terminal's foreground
-/// group -- would fail with EIO instead of working, observed directly as crush itself
-/// exiting right after a foreground `cmd` like `emacs` exits normally.
-fn ignore_terminal_control_signals() {
+/// Real shells ignore SIGTTOU/SIGTTIN for themselves for exactly this reason: a
+/// process that calls `tcsetpgrp()` to hand the controlling terminal to a *different*
+/// process group -- exactly what `cmd`'s own foreground dispatch does (see cmd.rs) to
+/// give a foreground external command the terminal and reclaim it afterwards -- gets
+/// SIGTTOU'd for that call itself unless it ignores the signal first, regardless of
+/// whether the caller happens to already be the terminal's current foreground group.
+/// An interactive shell's own process group is also essentially always "orphaned" in
+/// the POSIX sense (its parent -- typically a terminal emulator or multiplexer like
+/// tmux -- isn't part of the shell's own session), and from an orphaned process group,
+/// any terminal operation that would normally just stop a background process instead
+/// fails outright with EIO -- so without this, any of crush's own tty reads/writes
+/// while it's momentarily not the terminal's foreground group would fail with EIO
+/// instead of working, observed directly as crush itself exiting right after a
+/// foreground `cmd` like `emacs` exits normally.
+///
+/// Called unconditionally for every run mode, not just interactive sessions (see its
+/// call site in `main.rs`): a `.crush` *script* that calls a bare, unpiped `cmd` is
+/// just as capable of trying this same terminal handoff as a prompt is, and would get
+/// SIGTTOU'd and stopped the exact same way if this were skipped -- confirmed directly
+/// via a minimal repro, `crush script.crush | wc -l` where the script is nothing but
+/// `cmd printf "hi\n"`, which stops the whole pipeline's shared process group
+/// (reported by bash/zsh as "Stopped"/"suspended (tty output)") the moment that one
+/// `cmd` call tries to claim the terminal for itself.
+pub fn ignore_terminal_control_signals() {
     unsafe {
         let _ = nix::sys::signal::signal(
             nix::sys::signal::Signal::SIGTTOU,
@@ -130,7 +143,9 @@ fn ignore_terminal_control_signals() {
 }
 
 pub fn handle_signals(global_state: &GlobalState) -> CrushResult<Handle> {
-    ignore_terminal_control_signals();
+    // `ignore_terminal_control_signals()` itself is called unconditionally in
+    // `main.rs`, for every run mode -- not here, since SIGINT/SIGTSTP handling below
+    // is interactive-only (there's no prompt for a script to return control to).
     let mut signals = Signals::new([SIGINT, SIGTSTP])?;
     let handle = signals.handle();
     let local_global_state = global_state.clone();

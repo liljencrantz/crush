@@ -90,6 +90,14 @@ fn print_help(printer: &Printer) {
 }
 
 fn run() -> CrushResult<i32> {
+    // Every run mode can dispatch a foreground external command (`cmd`'s own
+    // use_tty branch, see cmd.rs), which hands the terminal to that command's own
+    // process group via `tcsetpgrp()` -- a call that gets the caller SIGTTOU'd unless
+    // it ignores that signal first, regardless of whether a real human is at a
+    // prompt. See `ignore_terminal_control_signals`'s own doc comment for the full
+    // explanation and a minimal repro.
+    interactive::ignore_terminal_control_signals();
+
     let config = parse_args()?;
 
     let root_scope = state::scope::Scope::create_root();
