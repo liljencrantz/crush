@@ -2,6 +2,8 @@ use crate::lang::command::Command;
 use crate::lang::errors::{CrushResult, terminate};
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::pipe::pipe;
+use crate::data::table::ColumnFormat;
+use crate::lang::pretty::PrettyPrinter;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::value::Value;
 use chrono::{Duration, Local};
@@ -12,7 +14,13 @@ use std::sync::Arc;
 #[signature(
     control.timeit,
     short = "Execute a command many times and estimate the execution time.",
+    long = "Every run's own output is discarded by default -- it's the timing that",
+    long = "matters, and printing (or even draining) it once per run, possibly",
+    long = "thousands of times over, would either flood the terminal or cost real time",
+    long = "of its own. Pass `--verbose` to print every run's output instead, the same",
+    long = "way `echo` would.",
     example = "timeit {files|sort size}",
+    example = "timeit --verbose {ls}",
 )]
 pub struct TimeIt {
     #[description("the command to time.")]
@@ -26,6 +34,10 @@ pub struct TimeIt {
     #[description("repeat count. The average speed in the fastest repeat will be returned.")]
     #[default(5usize)]
     repeat: usize,
+
+    #[description("print every run's own output instead of silently discarding it.")]
+    #[default(false)]
+    verbose: bool,
 }
 
 /// Blocks until `done` produces the timed run's own result, while still reacting to
@@ -69,39 +81,49 @@ pub fn time_run(
     it: &Command,
     context: &CommandContext,
     control: &Receiver<StreamControlMessage>,
+    verbose: bool,
 ) -> CrushResult<Duration> {
     let (sender, reciever) = pipe();
 
     let handle = context.command_handle().clone();
+    let global_state = context.global_state.clone();
     let c = context.global_state.threads().spawn(
         "output consumer",
         &context.next_command_handle(),
         move || {
             let res = reciever.recv()?;
-            match res {
+            if verbose {
+                // Same mechanism `echo` itself uses: handles every value type
+                // correctly, including a `BinaryInputStream` (see below), by
+                // printing it on its own tracked thread rather than here directly.
+                let pretty = PrettyPrinter::new_tracked(
+                    global_state.printer().clone(),
+                    global_state.format_data(),
+                    global_state.threads().clone(),
+                    handle,
+                );
+                pretty.print_value(res, &ColumnFormat::None);
+            } else if let Value::BinaryInputStream(mut reader) = res {
                 // `cmd`'s own non-tty branch (the one `timeit` always exercises,
                 // since it redirects `it`'s output into this very pipe rather than
                 // the real terminal) sends its child process's stdout as exactly
                 // this, immediately after spawning it -- *before* waiting for the
                 // child to exit (see `cmd_internal`, src/builtins/control/cmd.rs).
-                // `Value::stream()` has no case for it (it's not row-shaped), so the
-                // `if let Ok(...)` below used to silently do nothing for it --
-                // meaning nothing ever read the real OS pipe behind it. Confirmed
-                // directly: `timeit {cargo build}` deadlocked the very first time one
-                // repeat's own build produced more output than the OS pipe's buffer
-                // (~64KB) -- the child blocked on its own `write()` to stdout with
-                // nothing draining it, `cmd_internal`'s own wait-for-exit never
-                // returned, and `timeit` hung on that repeat forever, leaving an
-                // orphaned, deadlocked `cargo` process behind (still holding its own
-                // build lock) once something eventually killed `timeit` itself.
-                Value::BinaryInputStream(mut reader) => {
-                    std::io::copy(&mut reader, &mut std::io::sink())?;
-                }
-                other => {
-                    if let Ok(mut stream) = other.stream(&handle) {
-                        while let Some(_) = stream.next_row()? {}
-                    }
-                }
+                // Unlike every other streamable value (a `TableInputStream`'s own
+                // channel, say), which simply disconnects -- failing the
+                // producer's own next `send()` outright -- once nothing is left
+                // reading it, this is backed by a real OS pipe with a bounded
+                // kernel buffer (~64KB): nothing reads it, nothing disconnects it,
+                // and the child just blocks on its own `write()` to stdout once
+                // that buffer fills, forever. Confirmed directly: `timeit {cargo
+                // build}` deadlocked the first time one repeat's own build
+                // produced more output than that buffer -- `cmd_internal`'s own
+                // wait-for-exit never returned, and `timeit` hung on that repeat
+                // forever, leaving an orphaned, deadlocked `cargo` process behind
+                // (still holding its own build lock) once something eventually
+                // killed `timeit` itself. So this is the one case that still
+                // needs draining even when nothing wants to print it.
+                std::io::copy(&mut reader, &mut std::io::sink())?;
             }
             Ok(())
         },
@@ -152,10 +174,11 @@ fn repeatn(
     context: &CommandContext,
     n: usize,
     control: &Receiver<StreamControlMessage>,
+    verbose: bool,
 ) -> CrushResult<Duration> {
     let mut times = Vec::new();
     for _ in 0..n {
-        times.push(time_run(it, context, control)?);
+        times.push(time_run(it, context, control, verbose)?);
     }
     let sum: Duration = times.iter().fold(Duration::seconds(0), |a, b| a + *b);
     Ok(sum / (times.len() as i32))
@@ -173,8 +196,12 @@ fn timeit(mut context: CommandContext) -> CrushResult<()> {
     let number = match cfg.number {
         Some(n) => n,
         None => {
+            // Never verbose, regardless of `--verbose`: calibration exists purely to
+            // find a batch size, not to show the user anything, and doubling means
+            // it can run many more times than `cfg.repeat` ever would -- printing
+            // all of that would be noise, not the output `--verbose` is for.
             let mut n = 1usize;
-            while repeatn(&cfg.it, &context, n, &control_receiver)? * (n as i32)
+            while repeatn(&cfg.it, &context, n, &control_receiver, false)? * (n as i32)
                 < Duration::milliseconds(400)
             {
                 n *= 2;
@@ -183,7 +210,13 @@ fn timeit(mut context: CommandContext) -> CrushResult<()> {
         }
     };
     for _ in 0..cfg.repeat {
-        repeat_times.push(repeatn(&cfg.it, &context, number, &control_receiver)?);
+        repeat_times.push(repeatn(
+            &cfg.it,
+            &context,
+            number,
+            &control_receiver,
+            cfg.verbose,
+        )?);
     }
     let tm = repeat_times
         .into_iter()

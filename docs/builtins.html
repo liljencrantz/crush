@@ -3276,8 +3276,13 @@ catch its own error categories.</p>
 </article>
 <article class="cmd" id="control-timeit">
 <h3 class="cmd-title"><code>$control.timeit</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$control.timeit</span> <span class="tok-string_literal">it</span><span class="tok-operator">=</span><span class="tok-string_literal">command</span> <span class="tok-operator">[</span><span class="tok-string_literal">number</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">repeat</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$control.timeit</span> <span class="tok-string_literal">it</span><span class="tok-operator">=</span><span class="tok-string_literal">command</span> <span class="tok-operator">[</span><span class="tok-string_literal">number</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">repeat</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--verbose</span><span class="tok-operator">]</span></code></pre>
 <p>Execute a command many times and estimate the execution time.</p>
+<p>Every run&#39;s own output is discarded by default -- it&#39;s the timing that
+matters, and printing (or even draining) it once per run, possibly
+thousands of times over, would either flood the terminal or cost real time
+of its own. Pass <code>--verbose</code> to print every run&#39;s output instead, the same
+way <a href="#io-echo"><code>echo</code></a> would.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -3287,9 +3292,12 @@ catch its own error categories.</p>
 </li>
 <li><p><code>repeat</code> (default: <code>5</code>) repeat count. The average speed in the fastest repeat will be returned.</p>
 </li>
+<li><p><code>verbose</code> (default: <code>false</code>) print every run&#39;s own output instead of silently discarding it.</p>
+</li>
 </ul>
 <h1>Examples</h1>
-<pre><code><a href="#control-timeit"><span class="tok-command">timeit</span></a> <span class="tok-operator">{</span><a href="#fs-files"><span class="tok-command">files</span></a><span class="tok-operator">|</span><a href="#stream-sort"><span class="tok-command">sort</span></a> <span class="tok-string_literal">size</span><span class="tok-operator">}</span></code></pre>
+<pre><code><a href="#control-timeit"><span class="tok-command">timeit</span></a> <span class="tok-operator">{</span><a href="#fs-files"><span class="tok-command">files</span></a><span class="tok-operator">|</span><a href="#stream-sort"><span class="tok-command">sort</span></a> <span class="tok-string_literal">size</span><span class="tok-operator">}</span>
+<a href="#control-timeit"><span class="tok-command">timeit</span></a> <span class="tok-named_argument">--verbose</span> <span class="tok-operator">{</span><span class="tok-command">ls</span><span class="tok-operator">}</span></code></pre>
 </div>
 </article>
 <article class="cmd" id="control-timeout">
@@ -3321,12 +3329,16 @@ exiting cleanly, even though <a href="#control-timeout"><code>timeout</code></a>
 </article>
 <article class="cmd" id="control-timer">
 <h3 class="cmd-title"><code>$control.timer</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$control.timer</span> <span class="tok-string_literal">it</span><span class="tok-operator">=</span><span class="tok-string_literal">command</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$control.timer</span> <span class="tok-string_literal">it</span><span class="tok-operator">=</span><span class="tok-string_literal">command</span> <span class="tok-operator">[</span><span class="tok-named_argument">--verbose</span><span class="tok-operator">]</span></code></pre>
 <p>Execute a command once and return the execution time.</p>
+<p>The command&#39;s own output is discarded by default, the same way and for
+the same reason <a href="#control-timeit"><code>timeit</code></a>&#39;s own is -- pass <code>--verbose</code> to print it instead.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
 <li><p><code>it</code> (command) the command to time.</p>
+</li>
+<li><p><code>verbose</code> (default: <code>false</code>) print the command&#39;s own output instead of silently discarding it.</p>
 </li>
 </ul>
 <h1>Examples</h1>

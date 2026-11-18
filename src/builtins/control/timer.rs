@@ -13,11 +13,17 @@ use std::sync::Arc;
     control.timer,
     output = Known(ValueType::Duration),
     short = "Execute a command once and return the execution time.",
+    long = "The command's own output is discarded by default, the same way and for",
+    long = "the same reason `timeit`'s own is -- pass `--verbose` to print it instead.",
     example = "timer {files|sort size}",
 )]
 pub struct Timer {
     #[description("the command to time.")]
     it: Command,
+
+    #[description("print the command's own output instead of silently discarding it.")]
+    #[default(false)]
+    verbose: bool,
 }
 
 fn timer(mut context: CommandContext) -> CrushResult<()> {
@@ -25,7 +31,10 @@ fn timer(mut context: CommandContext) -> CrushResult<()> {
     let (control_sender, control_receiver) = bounded(1);
     let control = Arc::from(ChannelBasedController::new(control_sender));
     context.command_handle().register(control);
-    context
-        .output
-        .send(Value::Duration(time_run(&cfg.it, &context, &control_receiver)?))
+    context.output.send(Value::Duration(time_run(
+        &cfg.it,
+        &context,
+        &control_receiver,
+        cfg.verbose,
+    )?))
 }

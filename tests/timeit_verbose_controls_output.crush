@@ -1,0 +1,22 @@
+# timeit/timer discard the timed command's own output by default -- it's the timing
+# that matters, and printing (or even draining) it once per run, possibly thousands of
+# times over for timeit's own auto-calibration, would either flood the terminal or cost
+# real time of its own. --verbose prints it instead, the same way echo would.
+#
+# Uses a real external command (cmd printf), not a crush builtin like echo: a builtin
+# like echo prints directly to the printer regardless of where its own caller's output
+# is pointed, so it wouldn't actually exercise timeit's own output handling at all --
+# only an external command's stdout, piped through cmd's own non-tty branch, actually
+# flows through the value timeit's "output consumer" thread receives and decides
+# whether to drain silently or print.
+$silent := $(timeit number=1 repeat=1 it={cmd printf "silent marker\n"})
+assert (($(typeof $silent)) == $duration) "timeit should still return a duration when silent"
+
+$verbose := $(timeit number=1 repeat=1 verbose=$true it={cmd printf "verbose marker\n"})
+assert (($(typeof $verbose)) == $duration) "timeit should still return a duration when verbose"
+
+$timer_silent := $(timer it={cmd printf "timer silent marker\n"})
+assert (($(typeof $timer_silent)) == $duration) "timer should still return a duration when silent"
+
+$timer_verbose := $(timer verbose=$true it={cmd printf "timer verbose marker\n"})
+assert (($(typeof $timer_verbose)) == $duration) "timer should still return a duration when verbose"
