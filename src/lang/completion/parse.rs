@@ -278,6 +278,27 @@ fn fetch_value(node: &Node, scope: &Scope, is_command: bool) -> CrushResult<Opti
             Regex::new(&r.string)?,
         ))))),
 
+        // A parenthesized expression used as a `GetAttr`'s own receiver (`(1h).seconds`)
+        // desugars to exactly the same synthetic `$global.types.val` wrapper
+        // `is_synthetic_val_wrapper` already unwraps at the top level -- just reached
+        // through `Node::Substitution` here instead of sitting at `cmd.expressions[0]`
+        // directly, since a `GetAttr`'s parent is one bare `Node`, not a whole
+        // `CommandNode`. Mirrors `Node::unwrap_val` in `ast/node.rs` (private to that
+        // module, so not reusable directly) rather than actually running the inner
+        // job: evaluating an arbitrary substitution for completion purposes would mean
+        // executing arbitrary code just to offer a completion list, which nothing else
+        // in this file does either. Without this, `fetch_value` fell through to the
+        // catch-all below for every parenthesized literal receiver, and completion on
+        // `(1h).s` failed outright with "Unknown value".
+        Node::Substitution(jl) if jl.jobs.len() == 1 && jl.jobs[0].commands.len() == 1 => {
+            let exprs = &jl.jobs[0].commands[0].expressions;
+            if exprs.len() == 2 && is_synthetic_val_wrapper(&exprs[0]) {
+                fetch_value(&exprs[1], scope, is_command)
+            } else {
+                Ok(None)
+            }
+        }
+
         _ => Ok(None),
     }
 }

@@ -1276,6 +1276,22 @@ mod tests {
         assert_eq!(&completions[0].complete(line), "\"\".format ");
     }
 
+    /// `(1h).s` -- a method completion on a parenthesized literal receiver, the same
+    /// shape `check_method_completion` above exercises unparenthesized -- used to fail
+    /// outright with "Unknown value": `(1h)` desugars to a `Node::Substitution`
+    /// wrapping the synthetic `$global.types.val` call `fetch_value` didn't know to
+    /// unwrap, unlike every other literal kind it already handles directly.
+    #[test]
+    fn check_method_completion_on_parenthesized_literal() {
+        let line = "(1h).s";
+        let cursor = line.len();
+
+        let s = Scope::create_root();
+        let completions = complete(line, cursor, &s, &parser(), &empty_lister()).unwrap();
+        assert_eq!(completions.len(), 1);
+        assert_eq!(&completions[0].complete(line), "(1h).seconds ");
+    }
+
     // The interactive REPL never completes directly against the scope commands are
     // declared into -- `main.rs` declares every builtin into a root scope, then hands
     // completion a *child* of that scope (`root_scope.create_child(&root_scope,
