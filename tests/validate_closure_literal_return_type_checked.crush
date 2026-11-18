@@ -1,0 +1,14 @@
+# The static pass rejects the whole job list before any of it runs -- "before" must
+# never be printed, proving this isn't just "the bad pipeline itself errors once it's
+# actually run." `if`'s own `dynamic_output` (`if_dynamic_output`) resolves its output
+# type from its true_clause/false_clause arguments' own output types -- but only when
+# each resolves to a real `Value::Command` in the first place. Before this, a closure
+# literal (`{...}`) written directly, rather than through a bound variable first, never
+# resolved at all (`value_def_to_argument_value` only converted a bound
+# `ValueDefinition::Value`, never a raw `ClosureDefinition`) -- so `if`'s own output
+# type here was `Unknown`, and `sort`'s own `dynamic_output` (`sort_dynamic_output`,
+# which rejects anything that isn't stream-shaped) never got a chance to reject it
+# statically at all. `if $true {1} else {2}` resolves to `integer` now, a knowable
+# pipe-type mismatch into `sort`, catchable before anything runs.
+echo "before"
+if $true {1} else {2} | sort

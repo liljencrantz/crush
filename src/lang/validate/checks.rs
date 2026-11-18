@@ -27,7 +27,7 @@ condition closure's column bindings only when that type is statically known).
 use super::ValidationError;
 use super::env::TypeEnv;
 use crate::lang::argument::{ArgumentDefinition, ArgumentType, ArgumentValue, ValidationArgument};
-use crate::lang::command::{Command, OutputType, Parameter, PipeInputType};
+use crate::lang::command::{Command, CrushCommand, OutputType, Parameter, PipeInputType};
 use crate::lang::command_invocation::resolve_through_namespace;
 use crate::lang::job::Job;
 use crate::lang::state::scope::Scope;
@@ -115,6 +115,37 @@ pub(super) fn value_def_to_argument_value(
 ) -> ArgumentValue {
     match value_def {
         ValueDefinition::Value(v, _) | ValueDefinition::Bound { value: v, .. } => ArgumentValue::Value(v.clone()),
+        // A closure literal (`{...}`) written directly as an argument -- the
+        // overwhelmingly common shape for a `Command`-typed argument (`if`/`try`'s own
+        // true_clause/false_clause, `timeout`'s command, a future `fold`'s body) --
+        // compiles the exact same `Value::Command` `ValueDefinition::eval`'s own
+        // `ClosureDefinition` arm would produce at runtime, via the same
+        // `closure_block` constructor, without running any of the closure's own body:
+        // `Closure::block` only computes its return type statically
+        // (`return_type_of`), the same mechanism `help` on a closure already relies on.
+        // Before this, a `dynamic_output` function taking a `Command` argument (e.g.
+        // `if_dynamic_output`) only ever saw `ArgumentValue::Unknown` for a closure
+        // literal, never resolving unless it was written through a bound variable
+        // first -- a real, documented gap this closes for the common, parameterless
+        // case.
+        //
+        // Deliberately narrower than the full runtime path: a closure declared with an
+        // explicit signature (`{ |x: integer| ... }`, `ClosureDefinition`'s `signature:
+        // Some(...)`) needs `Closure::command`, which evaluates the signature's own
+        // type/default expressions -- arbitrary code, which this side-effect-free
+        // static pass must never run. That case still falls through to the generic
+        // `static_type_of` path below, same as before this fix (-> `Unknown`, since
+        // `static_type_of` doesn't special-case `ClosureDefinition` either).
+        ValueDefinition::ClosureDefinition {
+            signature: None,
+            jobs,
+            source,
+            ..
+        } => ArgumentValue::Value(Value::Command(<dyn CrushCommand>::closure_block(
+            jobs.clone(),
+            env,
+            source.clone(),
+        ))),
         other => match super::static_type_of(other, type_env, env) {
             Some(t) => ArgumentValue::Type(t),
             None => ArgumentValue::Unknown,

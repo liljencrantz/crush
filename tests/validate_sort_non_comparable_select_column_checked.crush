@@ -1,0 +1,29 @@
+# Was tests/sort_any_typed_column_panics.crush, pinning a KNOWN, UNFIXED bug: a column
+# whose statically-declared type is `Any` is treated as comparable by `ValueType::
+# is_comparable()`'s own type-level default (it just defers to `is_hashable()`, whose
+# `_ => true` fallthrough covers `Any`), even though the column's real, per-row values
+# might not be comparable at all. `select`'s own new-column type used to be `Any`
+# whenever its source closure's own output type wasn't statically resolvable -- which,
+# before closure literals written directly (rather than through a bound variable
+# first) got real static-type resolution, was *every* inline, unannotated closure, the
+# common case -- so a `select`-computed column holding a genuinely non-comparable value
+# (here, a `TableInputStream`, since `$fs.files` is invoked and returns one) sailed
+# through both the validation-time check and sort's own *runtime* `is_comparable()`
+# gate, only failing deep inside the actual comparison as a panic in a worker thread
+# instead of a clean, catchable error.
+#
+# Now caught statically instead: `{$fs.files}` is a parameterless closure literal,
+# which resolves to a real `Value::Command` at validation time (see
+# `value_def_to_argument_value`'s own `ClosureDefinition` arm in
+# src/lang/validate/checks.rs), so `select`'s own column type is correctly inferred as
+# `table_input_stream`, not `Any` -- a type `sort`'s own `dynamic_output`
+# (`sort_dynamic_output`) can now see is never comparable, rejecting it before
+# anything runs at all, with the exact same message the old runtime panic used to
+# produce.
+#
+# The underlying `Any`-typed-column gap this test used to pin is NOT fixed by this --
+# it's still real for a closure whose return type genuinely isn't statically
+# resolvable (one taking an explicit parameter, say, or one calling something whose
+# own output type isn't known) -- just no longer reachable through *this* exact,
+# parameterless-closure shape.
+files | select cmd={$fs.files} | sort cmd | count
