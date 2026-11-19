@@ -1,0 +1,25 @@
+$d := $($dict.of a=1 b=2)
+assert (!$($d.empty)) "a dict with mappings should not be empty"
+
+$removed := $($d.remove "a")
+assert ($removed == 1) "remove should return the value that was removed"
+assert (!$($d.empty)) "removing one of several mappings should leave the dict non-empty"
+
+assert $($($dict $string $integer).new.empty) "a freshly created, empty dict should report itself as empty"
+
+assert ($($d.key_type) == $string) "key_type should be the dict's key type"
+assert ($($d.value_type) == $integer) "value_type should be the dict's value type"
+
+$clone := $($d.clone)
+$d.clear
+assert (!$($clone.empty)) "clone should be an independent copy, unaffected by clearing the original"
+assert ($($clone.len) == 1) "clone should keep the exact mappings the original had at the time it was cloned"
+
+$joined := $($($dict.of x=1).join $($dict.of y=2))
+assert ($($joined.len) == 2) "join should merge the mappings of every dict given"
+assert ($joined["x"] == 1) "join should keep the first dict's own mappings"
+assert ($joined["y"] == 2) "join should also bring in the other dict's mappings"
+
+$collected := $(seq 1 3 | select id={$value} name={"item-{}".format ($value)} | $dict.collect key_column=id value_column=name)
+assert ($collected[1] == "item-1") "collect should build a dict from the given key/value columns of a table stream"
+assert ($collected[2] == "item-2") "collect should produce one mapping per row"

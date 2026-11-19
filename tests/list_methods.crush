@@ -1,0 +1,23 @@
+$l := $($list.of 1 2 3)
+
+$l.insert 1 99
+assert ($l == [1, 99, 2, 3]) "insert should add the value at the given index, shifting the rest forward"
+
+$l.truncate 2
+assert ($l == [1, 99]) "truncate should drop every element past the given index"
+
+$clone := $($l.clone)
+$l.clear
+assert ($clone == [1, 99]) "clone should be an independent copy, unaffected by clearing the original"
+
+assert ($($clone.slice from=1) == [99]) "slice's from should return everything from that index onward"
+assert ($($clone.slice to=1) == [1]) "slice's to should return everything up to (exclusive) that index"
+
+$removed := $($clone.remove 0)
+assert ($removed == 1) "remove should return the value that was removed"
+assert ($clone == [99]) "remove should also drop that value from the list itself"
+
+$clone[0] = 42
+assert ($clone == [42]) "x[idx] = value should replace the element at that index (__setitem__)"
+
+assert ($($list.repeat item="x" times=3) == [x, x, x]) "list.repeat should build a list containing the given value the given number of times"
