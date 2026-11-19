@@ -801,8 +801,6 @@ impl Value {
                 ),
             },
             (Value::Table(val1), Value::Table(val2)) => val1.partial_cmp(val2),
-            (Value::Struct(val1), Value::Struct(val2)) => val1.partial_cmp(val2),
-            (Value::List(val1), Value::List(val2)) => val1.param_partial_cmp(val2, mode),
             (Value::Dict(val1), Value::Dict(val2)) => val1.partial_cmp(val2),
             (Value::Bool(val1), Value::Bool(val2)) => Some(val1.cmp(val2)),
             (Value::Binary(val1), Value::Binary(val2)) => Some(val1.cmp(val2)),

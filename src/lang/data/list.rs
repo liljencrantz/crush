@@ -7,14 +7,12 @@ use crate::lang::pipe::Stream;
 use crate::lang::signature::binary_input::BinaryInput;
 use crate::lang::signature::files::Files;
 use crate::lang::state::scope::Scope;
-use crate::lang::value::ComparisonMode;
 use crate::lang::vec_reader::VecReader;
 use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::{value::Value, value::ValueType};
 use crate::util::display_non_recursive::DisplayNonRecursive;
 use crate::util::identity_arc::Identity;
 use crate::util::replace::Replace;
-use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::{Display, Formatter};
 use std::ops::Deref;
@@ -312,22 +310,6 @@ impl List {
     dump_to!(dump_float, f64, Float, |v: &f64| *v);
     dump_to!(dump_command, Command, Command, |c: &Command| c.clone());
     dump_to!(dump_struct, Struct, Struct, |s: &Struct| s.clone());
-
-    pub fn param_partial_cmp(&self, other: &List, mode: ComparisonMode) -> Option<Ordering> {
-        let us = self.cells.lock().clone();
-        let them = other.cells.lock().clone();
-        for (v1, v2) in us.iter().zip(them.iter()) {
-            let d = v1.param_partial_cmp(v2, mode);
-            match d.clone() {
-                Some(Ordering::Equal) => {}
-                _ => return d,
-            }
-        }
-        if us.len() != them.len() {
-            return us.len().partial_cmp(&them.len());
-        }
-        Some(Ordering::Equal)
-    }
 }
 impl DisplayNonRecursive for List {
     fn fmt_non_recursive(
@@ -378,12 +360,6 @@ impl PartialEq for List {
             }
         }
         true
-    }
-}
-
-impl PartialOrd for List {
-    fn partial_cmp(&self, other: &List) -> Option<Ordering> {
-        self.param_partial_cmp(other, ComparisonMode::Regular)
     }
 }
 

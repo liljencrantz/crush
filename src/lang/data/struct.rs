@@ -12,7 +12,6 @@ use crate::util::identity_arc::Identity;
 use crate::util::replace::Replace;
 use chrono::Duration;
 use ordered_map::OrderedMap;
-use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::{Display, Formatter};
 use std::ops::Deref;
@@ -73,12 +72,6 @@ impl PartialEq for Struct {
             }
         }
         true
-    }
-}
-
-impl PartialOrd for Struct {
-    fn partial_cmp(&self, _other: &Self) -> Option<Ordering> {
-        None
     }
 }
 
