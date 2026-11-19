@@ -1,0 +1,7 @@
+# Same check as validate_redeclare_destructure_is_rejected.crush, written in
+# expression mode (`(...)`) instead of a plain command-mode statement -- moved out of
+# tests/destructure.crush, which used to exercise this via try/catch before the
+# redeclaration check moved from runtime-only to static.
+echo "before"
+$already := 1
+([$already, $new_one] := $($list.of 1 2))

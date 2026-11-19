@@ -1,0 +1,7 @@
+# `:=` desugars to `var.let`, whose own runtime check (`Scope::declare`) already
+# rejects redeclaring a name that already exists in the local scope -- this closes the
+# matching static-validation gap, so the "nothing runs if anything is wrong" guarantee
+# applies here too, not just at runtime.
+echo "before"
+$x := 1
+$x := 2

@@ -47,6 +47,8 @@ pub enum DeclarationKind {
     /// `var.use`: no names/values to extract -- the only thing that matters here is
     /// that the invocation's identity matched, so it's a legal module-root statement.
     Use,
+    /// `var.unset`: the names being removed from scope.
+    Unset(Vec<AnyStr>),
 }
 
 /// The five real `var.*` commands, resolved once per `as_declaration` call and reused
@@ -58,6 +60,7 @@ struct DeclarationCommands {
     let_destructure: Command,
     set_destructure: Command,
     r#use: Command,
+    unset: Command,
 }
 
 fn var_path(name: &'static str) -> AnySequence<AnyStr> {
@@ -75,6 +78,7 @@ fn declaration_commands(env: &Scope) -> Option<DeclarationCommands> {
         let_destructure: env.global_static_cmd(var_path("let_destructure")).ok()?,
         set_destructure: env.global_static_cmd(var_path("set_destructure")).ok()?,
         r#use: env.global_static_cmd(var_path("use")).ok()?,
+        unset: env.global_static_cmd(var_path("unset")).ok()?,
     })
 }
 
@@ -119,6 +123,22 @@ fn destructure_names_and_value(
     Some((names, value?))
 }
 
+/// Collects the names a `var.unset` call removes: every *unnamed* argument, each a
+/// plain string literal (`#[unnamed()] name: Vec<String>` -- see `Unset` in
+/// `src/builtins/var.rs`). Returns `None` if an unnamed argument isn't a string
+/// literal, the same "shouldn't happen for a real call, but don't panic over it"
+/// reasoning as `destructure_names_and_value`.
+fn unset_names(arguments: &[ArgumentDefinition]) -> Option<Vec<AnyStr>> {
+    arguments
+        .iter()
+        .filter(|arg| matches!(arg.argument_type, ArgumentType::Unnamed))
+        .map(|arg| match &arg.value {
+            ValueDefinition::Value(Value::String(s), _) => Some(AnyStr::from(s.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Resolves `invocation.command()` to a real, concrete `Command`, whether it's
 /// already baked in (the `:=`/`=` sugar) or only resolves through a read-only
 /// namespace chain (a directly-written `$var.let`/`$var.use`/... call).
@@ -150,6 +170,8 @@ pub fn as_declaration(invocation: &CommandInvocation, env: &Scope) -> Option<Dec
         Some(DeclarationKind::SetDestructure(names, value))
     } else if Arc::ptr_eq(&resolved, &known.r#use) {
         Some(DeclarationKind::Use)
+    } else if Arc::ptr_eq(&resolved, &known.unset) {
+        Some(DeclarationKind::Unset(unset_names(invocation.arguments())?))
     } else {
         None
     }
@@ -272,6 +294,21 @@ mod tests {
         match as_declaration(invocation, &env) {
             Some(DeclarationKind::Use) => {}
             _ => panic!("expected Some(Use)"),
+        }
+    }
+
+    #[test]
+    fn directly_written_unset_is_recognized() {
+        let env = root_with_builtins();
+        let job_list = jobs("$var.unset x y", &env);
+        assert_eq!(job_list.len(), 1);
+        let invocation = &job_list[0].commands()[0];
+
+        match as_declaration(invocation, &env) {
+            Some(DeclarationKind::Unset(names)) => {
+                assert_eq!(names, vec![AnyStr::from("x"), AnyStr::from("y")]);
+            }
+            _ => panic!("expected Some(Unset(_)) with two names"),
         }
     }
 

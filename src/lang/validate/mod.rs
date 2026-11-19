@@ -1678,6 +1678,25 @@ fn walk_jobs(
                 Some(DeclarationKind::Let(pairs)) => {
                     new_command = bake_declaration_command(invocation, type_env, env, mode, *past_dynamic_scope_mutation);
                     for (name, value_def) in &pairs {
+                        // In a suppressed body, `name` may be one of the body's own
+                        // invisible bindings rather than the outer variable `type_env`
+                        // knows about -- same reasoning as `Set`'s own presence check
+                        // below. `declared_in_current_frame`, not `lookup`: redeclaring
+                        // a name that only shadows an *enclosing* frame is a new, inner
+                        // scope and legal at runtime (`Scope::declare`'s own check is
+                        // local-only) -- only the exact same frame matters here. A
+                        // `$var.unset` of this name earlier in this same frame already
+                        // cleared it via `TypeEnv::undeclare`, so declare/unset/declare
+                        // again is not flagged.
+                        if !mode.suppress_resolution && type_env.declared_in_current_frame(name.as_ref()) {
+                            errors.push(ValidationError::new(
+                                format!(
+                                    "Tried to declare variable {}, but it already exists. Use `$var.unset \"{}\"` first if you want to redeclare it.",
+                                    name, name
+                                ),
+                                value_def.source(),
+                            ));
+                        }
                         let ty = static_type_of(value_def, type_env, env);
                         type_env.declare(name.clone(), ty);
                     }
@@ -1738,6 +1757,17 @@ fn walk_jobs(
                     // correctly prevents a later, same-named reference from being
                     // wrongly early-bound to an enclosing/global name instead.
                     for name in names {
+                        // Same reasoning (and same suppress_resolution/current-frame-only
+                        // gating) as `Let`'s own check above -- see its comment.
+                        if !mode.suppress_resolution && type_env.declared_in_current_frame(name.as_ref()) {
+                            errors.push(ValidationError::new(
+                                format!(
+                                    "Tried to declare variable {}, but it already exists. Use `$var.unset \"{}\"` first if you want to redeclare it.",
+                                    name, name
+                                ),
+                                value.source(),
+                            ));
+                        }
                         type_env.declare(name, None);
                     }
                     let new_value = recurse_into_argument_value(
@@ -1807,6 +1837,30 @@ fn walk_jobs(
                     // same per-job-list extent (see
                     // `tests/validate_use_is_dynamic_scope_mutation.crush`).
                     *past_dynamic_scope_mutation = true;
+                }
+                Some(DeclarationKind::Unset(names)) => {
+                    new_command = bake_declaration_command(invocation, type_env, env, mode, *past_dynamic_scope_mutation);
+                    for (arg_idx, arg) in invocation.arguments().iter().enumerate() {
+                        new_arguments[arg_idx] = recurse_into_argument_value(
+                            &arg.value,
+                            Caller::Unknown,
+                            scope_chain,
+                            type_env,
+                            env,
+                            ctx,
+                            mode.inherited(),
+                            past_dynamic_scope_mutation,
+                            errors,
+                        );
+                    }
+                    // Lets a later declaration of the same name start from a clean
+                    // slate instead of being wrongly flagged by `Let`'s own
+                    // `declared_in_current_frame` check below -- see `TypeEnv::undeclare`'s
+                    // own doc comment for why this searches outward, not just the
+                    // current frame, and tests/validate_declare_unset_redeclare.crush.
+                    for name in &names {
+                        type_env.undeclare(name.as_ref());
+                    }
                 }
                 None => {
                     if !is_arm_keyword_position && !mode.suppress_resolution {

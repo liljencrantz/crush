@@ -18,7 +18,25 @@ purposes.
 
 use crate::lang::any_str::AnyStr;
 use crate::lang::value::ValueType;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+/// One lexical frame: `bindings` is everything `lookup` can see there (seeded dynamic
+/// bindings -- a `for` loop variable, a collected sibling closure's own declarations --
+/// as well as real declarations), while `declared_here` is the narrower subset actually
+/// put there by `TypeEnv::declare` itself, as opposed to one of the `enter_*_with`/
+/// `enter_collected_child` seeding calls. The distinction matters only for
+/// `declared_in_current_frame`: a closure that is the value of a `:=` gets a frame
+/// pre-seeded with every sibling declaration so its body can reference them regardless
+/// of text order (see `enter_collected_child`) -- but those names were never actually
+/// declared *by* that closure's own body, so the closure redeclaring one of them (a
+/// legitimate, fresh local in its own real runtime scope, shadowing the outer one) must
+/// not be flagged as redeclaring something already there. Same reasoning for a `for`
+/// loop variable or a `where` column binding seeded via `enter_strict_child_with`.
+#[derive(Default)]
+struct Frame {
+    bindings: HashMap<AnyStr, Option<ValueType>>,
+    declared_here: HashSet<AnyStr>,
+}
 
 /// A stack of lexical frames, each mapping a locally-declared name to its statically known
 /// type (or `None` if the name is locally bound but no static type can be said, e.g. a
@@ -27,7 +45,7 @@ use std::collections::HashMap;
 /// `lookup` walks the stack top-down (innermost frame first), mirroring ordinary lexical
 /// scoping: an inner declaration shadows an outer one with the same name.
 pub struct TypeEnv {
-    frames: Vec<HashMap<AnyStr, Option<ValueType>>>,
+    frames: Vec<Frame>,
     /// Set by the validator's walker (`crate::lang::validate::walk_jobs`) whenever the
     /// code it's currently looking at may run after a dynamic scope mutation
     /// (`source`/`eval`/`var.use`/a spread declaration -- see `walk_jobs`'s own doc
@@ -42,7 +60,7 @@ impl TypeEnv {
     /// Creates a new, empty tracker with a single (root) frame.
     pub fn new() -> TypeEnv {
         TypeEnv {
-            frames: vec![HashMap::new()],
+            frames: vec![Frame::default()],
             globals_untrusted: false,
         }
     }
@@ -60,14 +78,19 @@ impl TypeEnv {
         self.globals_untrusted
     }
 
-    /// Records `name` in the current (innermost) frame. `ty: None` means "known to be
-    /// locally bound, but no static type can be said" -- used e.g. for a `for` loop's
-    /// loop variable, whose type depends on the (not statically known) stream it iterates.
+    /// Records `name` in the current (innermost) frame, both for `lookup` and as a
+    /// real local declaration for `declared_in_current_frame`. `ty: None` means "known
+    /// to be locally bound, but no static type can be said" -- used e.g. for a `for`
+    /// loop's loop variable, whose type depends on the (not statically known) stream it
+    /// iterates.
     pub fn declare(&mut self, name: impl Into<AnyStr>, ty: Option<ValueType>) {
-        self.frames
+        let name = name.into();
+        let frame = self
+            .frames
             .last_mut()
-            .expect("TypeEnv always has at least one frame")
-            .insert(name.into(), ty);
+            .expect("TypeEnv always has at least one frame");
+        frame.declared_here.insert(name.clone());
+        frame.bindings.insert(name, ty);
     }
 
     /// Searches frames top-down (innermost first) for `name`.
@@ -78,11 +101,47 @@ impl TypeEnv {
     /// - `Some(Some(t))`: locally bound with known type `t`.
     pub fn lookup(&self, name: &str) -> Option<Option<&ValueType>> {
         for frame in self.frames.iter().rev() {
-            if let Some(ty) = frame.get(name) {
+            if let Some(ty) = frame.bindings.get(name) {
                 return Some(ty.as_ref());
             }
         }
         None
+    }
+
+    /// Whether `name` was itself declared (via `declare`) into the current (innermost)
+    /// frame specifically, as opposed to an enclosing one *or* merely seeded there for
+    /// lookup purposes (see `Frame`'s own doc comment -- a dynamic binding like a `for`
+    /// loop variable, or a sibling name a stored closure's frame was pre-populated
+    /// with, was never actually declared *by* this frame's own body). Unlike `lookup`,
+    /// this does not walk outward either way: `Scope::declare`'s own runtime check
+    /// (`data.mapping.contains_key`) only ever looks at the scope being declared into,
+    /// never a parent, so redeclaring a name that merely *shadows* an outer binding is
+    /// legal (a new, inner scope), while redeclaring one already bound in this exact
+    /// frame is the real runtime error this is meant to catch ahead of time.
+    pub fn declared_in_current_frame(&self, name: &str) -> bool {
+        self.frames
+            .last()
+            .expect("TypeEnv always has at least one frame")
+            .declared_here
+            .contains(name)
+    }
+
+    /// Removes `name` from the innermost frame that has it, searching outward the same
+    /// way `lookup` does -- mirroring `Scope::remove_here`'s own runtime search order
+    /// (checked locally first, then recursively in the parent scope). Used for
+    /// `$var.unset`, so that a name declared, unset, and declared again -- even across
+    /// a frame boundary unset legitimately reaches through, like a module-level name a
+    /// nested block unsets -- is not wrongly flagged as still bound by
+    /// `declared_in_current_frame` on the second declaration. A no-op if `name` isn't
+    /// bound in any frame (unsetting a name this tracker never saw declared, e.g. a
+    /// real global).
+    pub fn undeclare(&mut self, name: &str) {
+        for frame in self.frames.iter_mut().rev() {
+            if frame.bindings.remove(name).is_some() {
+                frame.declared_here.remove(name);
+                return;
+            }
+        }
     }
 
     /// Pushes a fresh, empty frame. Used for an inline `if`/`while`/`for`/`match`/`try`
@@ -90,30 +149,42 @@ impl TypeEnv {
     /// must not be visible once the frame is popped, and which starts with no bindings of
     /// its own beyond what the enclosing frames already had.
     pub fn enter_strict_child(&mut self) {
-        self.frames.push(HashMap::new());
+        self.frames.push(Frame::default());
     }
 
     /// Like `enter_strict_child`, but additionally seeds the new frame with `extra`
     /// bindings up front. Used to inject a dynamic binding a construct introduces for its
     /// own body -- e.g. `for`'s loop variable or `where`'s column bindings -- without that
-    /// binding leaking into the enclosing frame once the body is done.
+    /// binding leaking into the enclosing frame once the body is done. These are seeded
+    /// bindings, not real declarations (see `Frame`'s own doc comment): the body
+    /// redeclaring the same name (shadowing it with a genuine local) is not flagged by
+    /// `declared_in_current_frame`.
     pub fn enter_strict_child_with(
         &mut self,
         extra: impl IntoIterator<Item = (AnyStr, Option<ValueType>)>,
     ) {
-        self.frames.push(extra.into_iter().collect());
+        self.frames.push(Frame {
+            bindings: extra.into_iter().collect(),
+            declared_here: HashSet::new(),
+        });
     }
 
     /// Pushes a fresh frame pre-populated with every name in `declared`. Used only for a
     /// closure that is itself the value of a `:=`/`=` declaration, so that the closure body
     /// can see sibling declarations regardless of their text order -- the caller is
     /// expected to have already collected the full set of names the closure's scope should
-    /// know about before calling this.
+    /// know about before calling this. Like `enter_strict_child_with`, these are seeded
+    /// bindings, not real declarations (see `Frame`'s own doc comment) -- the closure's
+    /// own body redeclaring one of them is a fresh local in its own real runtime scope,
+    /// not a redeclaration of anything that frame itself ever declared.
     pub fn enter_collected_child(
         &mut self,
         declared: impl IntoIterator<Item = (AnyStr, Option<ValueType>)>,
     ) {
-        self.frames.push(declared.into_iter().collect());
+        self.frames.push(Frame {
+            bindings: declared.into_iter().collect(),
+            declared_here: HashSet::new(),
+        });
     }
 
     /// Pops the current (innermost) frame.
@@ -238,5 +309,85 @@ mod tests {
         env.exit_child(); // balanced -- back down to just the root frame
         env.exit_child(); // unbalanced -- one more exit_child than enter_* -- must panic,
         // not silently leave TypeEnv with zero frames.
+    }
+
+    #[test]
+    fn declared_in_current_frame_is_true_for_a_name_declared_here() {
+        let mut env = TypeEnv::new();
+        env.declare("x", Some(ValueType::String));
+        assert!(env.declared_in_current_frame("x"));
+    }
+
+    #[test]
+    fn declared_in_current_frame_is_false_for_a_name_only_declared_in_an_enclosing_frame() {
+        let mut env = TypeEnv::new();
+        env.declare("x", Some(ValueType::String));
+        env.enter_strict_child();
+        // Visible via lookup (shadowing is legal -- a new, inner scope), but not "in
+        // the current frame" -- that's the distinction this method exists for.
+        assert_eq!(env.lookup("x"), Some(Some(&ValueType::String)));
+        assert!(!env.declared_in_current_frame("x"));
+    }
+
+    #[test]
+    fn undeclare_removes_a_name_from_the_current_frame() {
+        let mut env = TypeEnv::new();
+        env.declare("x", Some(ValueType::String));
+        env.undeclare("x");
+        assert_eq!(env.lookup("x"), None);
+        assert!(!env.declared_in_current_frame("x"));
+    }
+
+    #[test]
+    fn undeclare_reaches_through_to_an_enclosing_frame_when_not_locally_bound() {
+        let mut env = TypeEnv::new();
+        env.declare("x", Some(ValueType::String));
+        env.enter_strict_child();
+        env.undeclare("x");
+        assert_eq!(env.lookup("x"), None);
+    }
+
+    #[test]
+    fn undeclare_of_an_unknown_name_is_a_no_op() {
+        let mut env = TypeEnv::new();
+        env.declare("x", Some(ValueType::String));
+        env.undeclare("y");
+        assert_eq!(env.lookup("x"), Some(Some(&ValueType::String)));
+    }
+
+    #[test]
+    fn declare_after_undeclare_sees_a_clean_slate() {
+        let mut env = TypeEnv::new();
+        env.declare("x", Some(ValueType::String));
+        env.undeclare("x");
+        env.declare("x", Some(ValueType::Integer));
+        assert_eq!(env.lookup("x"), Some(Some(&ValueType::Integer)));
+    }
+
+    /// Pins the regression `declared_in_current_frame` originally caused: a closure
+    /// that is the value of a `:=` gets its own frame pre-seeded (via
+    /// `enter_collected_child`) with every sibling declared anywhere in the same
+    /// enclosing job list, purely so the closure body can reference them regardless of
+    /// text order. The closure's own body then redeclaring one of those names is a
+    /// fresh local in its own real runtime scope (shadowing the outer one), not a
+    /// redeclaration of anything the closure's own frame ever actually declared --
+    /// `lookup` must still see the seeded name, but `declared_in_current_frame` must
+    /// not.
+    #[test]
+    fn declared_in_current_frame_is_false_for_a_name_only_seeded_via_enter_collected_child() {
+        let mut env = TypeEnv::new();
+        env.enter_collected_child(vec![(AnyStr::from("x"), Some(ValueType::String))]);
+        assert_eq!(env.lookup("x"), Some(Some(&ValueType::String)));
+        assert!(!env.declared_in_current_frame("x"));
+    }
+
+    /// Same reasoning as the `enter_collected_child` case above, for a `for` loop
+    /// variable or a `where` column binding seeded via `enter_strict_child_with`.
+    #[test]
+    fn declared_in_current_frame_is_false_for_a_name_only_seeded_via_enter_strict_child_with() {
+        let mut env = TypeEnv::new();
+        env.enter_strict_child_with(vec![(AnyStr::from("line"), Some(ValueType::String))]);
+        assert_eq!(env.lookup("line"), Some(Some(&ValueType::String)));
+        assert!(!env.declared_in_current_frame("line"));
     }
 }

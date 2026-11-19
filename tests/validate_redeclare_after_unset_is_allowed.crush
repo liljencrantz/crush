@@ -1,0 +1,10 @@
+# The new redeclaration check (see validate_redeclare_is_rejected.crush) must not
+# break the legitimate declare/unset/declare-again pattern: $var.unset clears the name
+# from the validator's own tracker (TypeEnv::undeclare), exactly mirroring what
+# Scope::remove actually does at runtime, so a second declaration of the same name --
+# even with a different type -- is not wrongly flagged as redeclaring something still
+# in scope.
+$x := 1
+$var.unset x
+$x := "hello"
+assert ($x == "hello") "declaring x again after unsetting it should succeed with its new value and type"

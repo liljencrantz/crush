@@ -1,0 +1,10 @@
+# The new redeclaration check (see validate_redeclare_is_rejected.crush) only looks at
+# the current frame, not every enclosing one -- declaring a name that merely shadows an
+# outer binding, from a genuinely new runtime scope (an inline `if` body here), is legal
+# at runtime (Scope::declare's own check is local-only) and must not be flagged.
+$x := 1
+if ($true) {
+    $x := 2
+    assert ($x == 2) "the inner, shadowing declaration should have its own value"
+}
+assert ($x == 1) "the outer x should be unaffected by the inner shadowing declaration"

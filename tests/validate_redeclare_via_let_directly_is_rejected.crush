@@ -1,0 +1,7 @@
+# Same check as validate_redeclare_is_rejected.crush, but through the directly-written
+# `$var.let` call rather than the `:=` sugar -- `as_declaration` resolves both shapes
+# uniformly (see src/lang/validate/declare.rs's own doc comment), but they reach the
+# validator's walker through different AST shapes, so both are worth covering.
+echo "before"
+$var.let x=1
+$var.let x=2

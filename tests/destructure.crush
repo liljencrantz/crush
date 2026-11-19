@@ -78,18 +78,11 @@ try {
 assert $errored4 "= destructuring on undeclared variables should error, like set does"
 
 # := requires every name to not already exist in the local scope, exactly like plain let
-# does. Both the initial declaration and the redeclaration happen inside the same
-# try/catch body (rather than one outside, one inside) so they share one local scope --
-# try/catch introduces its own child scope, and declaring a variable in an *enclosing*
-# scope wouldn't count as a local redeclaration.
-$errored5 := $false
-try {
-    $already := 1
-    [$already $new_one] := $($list.of 1 2)
-} catch {|$e|
-    $errored5 = $true
-}
-assert $errored5 ":= destructuring should error when a name already exists in the local scope, like let does"
+# does -- now caught statically (see tests/validate_redeclare_destructure_is_rejected.crush),
+# not just at runtime, so it can no longer be exercised here via try/catch: a
+# statically detectable mistake inside try is rejected before the whole unit runs,
+# never reaching catch (see docs/static_validation_limitations.md's "Deliberate
+# behavior changes").
 
 ## Expression mode
 
@@ -158,11 +151,8 @@ try {
 }
 assert $eerrored4 "expression mode: = destructuring on undeclared variables should error, like set does"
 
-$eerrored5 := $false
-try {
-    $ealready := 1
-    ([$ealready, $enew_one] := $($list.of 1 2))
-} catch {|$e|
-    $eerrored5 = $true
-}
-assert $eerrored5 "expression mode: := destructuring should error when a name already exists in the local scope, like let does"
+# expression mode: := destructuring should error when a name already exists in the
+# local scope, like let does -- now caught statically (see
+# tests/validate_redeclare_destructure_expression_mode_is_rejected.crush), not just at
+# runtime, so it can no longer be exercised here via try/catch -- same reasoning as the
+# command-mode case above.

@@ -190,11 +190,11 @@ Crush checks each unit of code -- a script file, a `source`d file, an `eval`d st
 module file, or one line typed at the interactive prompt -- as a whole, after parsing
 it and before running any of it. The check looks for mistakes that would otherwise
 only show up once execution reached them: a command name that doesn't resolve to
-anything (with suggestions for similarly-spelled ones), a variable reassigned with `=`
-to a value of a different type, an unknown named argument, an argument of the wrong
-type, the wrong number of arguments, and a pipeline stage that can't accept what the
-previous stage produces. It looks inside closure bodies too, whether or not they're
-ever called.
+anything (with suggestions for similarly-spelled ones), a variable declared with `:=`
+that already exists in the local scope, a variable reassigned with `=` to a value of
+a different type, an unknown named argument, an argument of the wrong type, the wrong
+number of arguments, and a pipeline stage that can't accept what the previous stage
+produces. It looks inside closure bodies too, whether or not they're ever called.
 
 If anything is found, *nothing* in that unit runs -- not even the statements before
 the mistake -- and every problem found is reported together, each with its own

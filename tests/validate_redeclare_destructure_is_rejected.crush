@@ -1,0 +1,6 @@
+# `[$a $b] := ...` desugars to `var.let_destructure`, which shares `var.let`'s own
+# runtime "already exists in the local scope" check -- the static validation pass now
+# catches this ahead of time for the destructuring form too, not just plain `:=`.
+echo "before"
+[$a $b] := $($list.of 1 2)
+[$a $b] := $($list.of 3 4)
