@@ -1,0 +1,15 @@
+# A struct piped into a stream command (anything that calls context.input_stream(),
+# which dispatches through Value::stream()) becomes a two-column table -- "name"
+# (string) and "value" (any), one row per field -- see StructReader in
+# src/lang/data/struct.rs. A list becomes a one-column table -- "value", one row per
+# element -- see VecReader in src/lang/vec_reader.rs. `val` (not `echo`) is required to
+# send the struct/list itself through the pipe rather than printing or invoking it.
+$s := $($struct.of a=1 b=2 c=3)
+assert ($(val $s | count) == 3) "a struct piped as a stream should have one row per field"
+assert ($(val $s | select name | $list.collect name) == [a, b, c]) "each row's name column should be the field's name"
+assert ($(val $s | where {($value > 1)} | select name | $list.collect name) == [b, c]) "each row's value column should be the field's value, usable like any other stream column"
+
+$l := $($list.of 10 20 30)
+assert ($(val $l | count) == 3) "a list piped as a stream should have one row per element"
+assert ($(val $l | select value | $list.collect value) == [10, 20, 30]) "each row's value column should be the element itself"
+assert ($(val $l | where {($value > 10)} | select value | $list.collect value) == [20, 30]) "a list stream's value column should be usable like any other stream column"

@@ -12,3 +12,19 @@ assert ($a == $b) "two equal file values should compare equal"
 $c := $(echo "x")
 $d := $(echo "y")
 assert ($c == $d) "two Empty values should compare equal"
+
+$s1 := $($struct.of a=1 b=2)
+$s2 := $($struct.of a=1 b=2)
+$s3 := $($struct.of b=2 a=1)
+$s4 := $($struct.of a=1 b=99)
+assert ($s1 == $s2) "two structs with the same fields in the same order should compare equal"
+assert (!($s1 == $s3)) "structs are compared positionally -- the same fields in a different order should not compare equal"
+assert (!($s1 == $s4)) "structs with a differing field value should not compare equal"
+
+$l1 := $($list.of 1 2 3)
+$l2 := $($list.of 1 2 3)
+$l3 := $($list.of 3 2 1)
+$l4 := $($list.of 1 2 4)
+assert ($l1 == $l2) "two lists with the same elements in the same order should compare equal"
+assert (!($l1 == $l3)) "the same elements in a different order should not compare equal"
+assert (!($l1 == $l4)) "lists with a differing element should not compare equal"
