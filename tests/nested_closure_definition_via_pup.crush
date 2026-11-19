@@ -1,0 +1,38 @@
+# closure_with_signature_via_pup.crush round-trips an already-*evaluated* closure
+# value -- that only ever exercises ClosureSerializer/Deserializer's own `closure`
+# method (model::Closure's `command` variant, carrying an already-resolved
+# `signature_data: Vec<Parameter>`). A closure *literal* written inside another
+# closure's own body, as an argument to some other command, is a different thing
+# entirely while the outer closure is merely being passed around as a value (not yet
+# called): it's still unevaluated AST at that point -- a
+# `ValueDefinition::ClosureDefinition` node, serialized through a wholly separate
+# model::ClosureDefinition/SignatureDefinition/ParameterDefinition path (see
+# ClosureSerializer::signature_definition/parameter_definition/doc and their
+# ClosureDeserializer counterparts in src/lang/command/closure.rs) that the other test
+# never touches at all. Exercises every ParameterDefinition variant that path handles
+# -- Normal (typed, defaulted, documented), Named/Unnamed collectors (`@`/`@@`, each
+# documented), and Meta (short_help/long_help) -- by round-tripping an *outer* closure
+# whose body constructs such an inner one, through $pup.to/$pup.from, then calling the
+# restored outer closure to get a genuinely-deserialized inner closure back out.
+$outer := {
+    |$x: $integer "the outer param"|
+    $list.of {
+        |$y: $integer = 5 "the inner param"
+         @ $rest "inner unnamed collector doc"
+         @@ $opts "inner named collector doc"
+         short_help="inner closure summary"
+         long_help="inner closure long description"|
+        ($x + $y)
+    }
+}
+
+$original_inner := $($($outer 10)[0])
+$restored_outer := $(val $outer | $pup.to | $pup.from)
+$restored_inner := $($($restored_outer 10)[0])
+
+assert ($($restored_inner) == 15) "a closure literal nested inside a round-tripped outer closure should still run correctly, including its own default"
+assert ($($restored_inner y=1) == 11) "the nested closure's own typed parameter should still work after the round trip"
+
+$original_help := $(help topic=$original_inner format="markdown")
+$restored_help := $(help topic=$restored_inner format="markdown")
+assert ($restored_help == $original_help) "help should describe the restored nested closure identically to the original -- its type, default, parameter docs, collector docs and short_help/long_help all intact"
