@@ -111,7 +111,8 @@ fn stat(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Stat = Stat::parse(context.remove_arguments(), &context.global_state.printer())?;
     let output = context.initialize_output(&STAT_OUTPUT_TYPE)?;
 
-    let v = crate::lang::signature::files::into_paths(cfg.destination)?;
+    let destination = crate::lang::signature::files::resolve_files(&context, cfg.destination)?;
+    let v = crate::lang::signature::files::into_paths(destination)?;
 
     for file in v {
         let metadata = if cfg.symlink {

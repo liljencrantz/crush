@@ -5,7 +5,7 @@ use crate::lang::data::table::Row;
 use crate::lang::errors::CrushResult;
 use crate::lang::pipe::TableOutputStream;
 use crate::lang::signature::files;
-use crate::lang::signature::files::Files;
+use crate::lang::signature::files::{Files, resolve_files};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::value::Value;
 use crate::lang::value::ValueType;
@@ -88,8 +88,9 @@ fn usage(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Usage = Usage::parse(context.remove_arguments(), &context.global_state.printer())?;
     let output = context.initialize_output(&OUTPUT_TYPE)?;
 
-    let dirs = if !cfg.directory.is_empty() {
-        files::into_paths(cfg.directory)?
+    let resolved = resolve_files(&context, cfg.directory)?;
+    let dirs = if !resolved.is_empty() {
+        files::into_paths(resolved)?
     } else {
         vec![PathBuf::from(".")]
     };

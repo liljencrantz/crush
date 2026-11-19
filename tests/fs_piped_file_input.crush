@@ -1,0 +1,24 @@
+# files, stat and usage all accept files not just as direct arguments, but also as a
+# piped stream whose only column is one of `file`, `glob`, `re` or `string` -- same
+# mechanism chmod/chown/touch/mkdir/rm already use (see src/lang/signature/files.rs's
+# own `files_from_input`/`resolve_files`).
+$dir := $(convert $file $("/tmp/.fs_piped_file_input_test_{}".format $($random.integer 1000000000)))
+mkdir $dir
+$a := $dir["a.txt"]
+touch $a
+$b := $dir["b.txt"]
+touch $b
+
+# A fresh `$(files $dir | select file)` call per check -- each one is a one-shot
+# stream, consumed as soon as its own pipeline runs, so it can't be captured once and
+# reused across all three checks below.
+$files_result := $($(files $dir | select file) | files | select file | sort file | $list.collect file)
+assert ($files_result == [$a, $b]) "files should accept files via a piped single-column stream"
+
+$stat_result := $($(files $dir | select file) | $fs.stat | select file | sort file | $list.collect file)
+assert ($stat_result == [$a, $b]) "stat should accept files via a piped single-column stream"
+
+$usage_result := $($(files $dir | select file) | $fs.usage | select file | sort file | $list.collect file)
+assert ($usage_result == [$a, $b]) "usage should accept files via a piped single-column stream"
+
+rm $dir --recursive

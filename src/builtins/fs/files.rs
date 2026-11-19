@@ -6,7 +6,7 @@ use crate::lang::command::{OutputType, PipeInputType};
 use crate::lang::errors::{CrushResult, CrushResultExtra, data_error};
 use crate::lang::pipe::TableOutputStream;
 use crate::lang::signature::files;
-use crate::lang::signature::files::Files;
+use crate::lang::signature::files::{Files, resolve_files};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::{data::table::ColumnType, data::table::Row, value::Value, value::ValueType};
@@ -485,8 +485,9 @@ fn files(mut context: CommandContext) -> CrushResult<()> {
 
     let mut output = context.initialize_output(&types)?;
 
-    let mut dir = if !config.directory.is_empty() {
-        files::into_paths(config.directory)?
+    let resolved = resolve_files(&context, config.directory)?;
+    let mut dir = if !resolved.is_empty() {
+        files::into_paths(resolved)?
     } else {
         vec![PathBuf::from(".")]
     };
