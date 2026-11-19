@@ -89,7 +89,31 @@ fn print_help(printer: &Printer) {
     printer.line("  closures in a different process.");
 }
 
+/// The OS default disposition for SIGTERM already terminates the process -- this
+/// doesn't change that outcome, only *how* it happens: routes it through
+/// `std::process::exit` (which runs Rust's normal atexit machinery, including an
+/// instrumented binary's own LLVM coverage-profile writer) instead of the kernel's raw
+/// termination path, which runs none of that. Same pattern as `install_graceful_shutdown`
+/// in dns-service/grpc-service/ssh-service's own `main.rs` -- needed here too because
+/// `tests/pty_test_helpers.crush`-driven tests spawn real nested `crush` sessions and
+/// tear them down by killing the whole process tree (see `kill_process_tree` in
+/// src/builtins/pty/session.rs); a session that only ever receives SIGKILL there, never
+/// SIGTERM, can never flush its own coverage data no matter what it ran, regardless of
+/// anything this function does. Installed unconditionally, not just for interactive
+/// sessions: a bare SIGTERM should just mean "stop", here exactly as it already did
+/// before this existed.
+fn install_graceful_shutdown() {
+    std::thread::spawn(|| {
+        let mut signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM])
+            .expect("failed to register SIGTERM handler");
+        signals.forever().next();
+        std::process::exit(0);
+    });
+}
+
 fn run() -> CrushResult<i32> {
+    install_graceful_shutdown();
+
     // Every run mode can dispatch a foreground external command (`cmd`'s own
     // use_tty branch, see cmd.rs), which hands the terminal to that command's own
     // process group via `tcsetpgrp()` -- a call that gets the caller SIGTTOU'd unless

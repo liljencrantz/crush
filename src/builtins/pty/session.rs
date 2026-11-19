@@ -249,6 +249,17 @@ impl Drop for PtySession {
 /// one touching the terminal doesn't take the session's own shell down with it -- which
 /// also means a plain "kill this one pid" would miss any such child entirely. Walking the
 /// real parent/child process tree is what actually reaches all of them.
+///
+/// `root_pid` itself -- the real `crush` session this `PtySession` was created for --
+/// gets SIGTERM first, with a short bounded wait for it to exit on its own, rather than
+/// the immediate SIGKILL every other descendant still gets: an instrumented binary's own
+/// LLVM coverage-profile writer only runs on a graceful exit (see
+/// `install_graceful_shutdown` in src/main.rs), so SIGKILL-ing it outright -- fast and
+/// simple, but unconditional -- silently discarded coverage for every pty-driven test,
+/// no matter what it actually exercised. Everything else found in the tree (a
+/// backgrounded `cmd` child, say) still gets an immediate SIGKILL: those are never the
+/// thing a pty test's own coverage is about, and waiting on each of them individually
+/// isn't worth what it would cost every test's teardown.
 fn kill_process_tree(root_pid: u32) {
     let mut sys = sysinfo::System::new_all();
     sys.refresh_all();
@@ -265,7 +276,23 @@ fn kill_process_tree(root_pid: u32) {
             }
         }
     }
-    for pid in targets {
-        let _ = kill(NixPid::from_raw(pid as i32), Signal::SIGKILL);
+    for pid in &targets {
+        if *pid != root_pid {
+            let _ = kill(NixPid::from_raw(*pid as i32), Signal::SIGKILL);
+        }
     }
+    let _ = kill(NixPid::from_raw(root_pid as i32), Signal::SIGTERM);
+
+    let deadline = Instant::now() + StdDuration::from_secs(2);
+    while Instant::now() < deadline {
+        // `kill(pid, None)` is a pure existence probe (signal 0) -- it sends nothing,
+        // just reports whether the pid is still around to receive one.
+        if kill(NixPid::from_raw(root_pid as i32), None).is_err() {
+            return;
+        }
+        std::thread::sleep(StdDuration::from_millis(20));
+    }
+    // Still alive after a generous 2s -- fall back to the same unconditional SIGKILL
+    // this always used, rather than leaving it running indefinitely.
+    let _ = kill(NixPid::from_raw(root_pid as i32), Signal::SIGKILL);
 }
