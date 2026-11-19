@@ -1,0 +1,5 @@
+$encoded := $("hello" | $hex.to | convert $string)
+assert ($encoded == "68656c6c6f") "hex.to should encode a string to lowercase hex"
+
+$decoded := $("68656c6c6f" | $hex.from | convert $string)
+assert ($decoded == "hello") "hex.from should decode hex back to the original string"

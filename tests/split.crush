@@ -1,0 +1,8 @@
+$tokens := $("a,b,,c" | $split.from separator="," | select token | $list.collect token)
+assert ($tokens == [a, b, c]) "split.from should drop empty tokens by default"
+
+$with_empty := $("a,b,,c" | $split.from separator="," allow_empty=$true | select token | $list.collect token)
+assert ($with_empty == [a, b, "", c]) "split.from with allow_empty=true should keep empty tokens"
+
+$trimmed := $(" a , b " | $split.from separator="," trim=" " | select token | $list.collect token)
+assert ($trimmed == [a, b]) "split.from's trim option should strip the given characters from each token"

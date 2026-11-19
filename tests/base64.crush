@@ -1,0 +1,8 @@
+$encoded := $("hello, world!" | $base64.to | convert $string)
+assert ($encoded == "aGVsbG8sIHdvcmxkIQ==") "base64.to should encode using the standard alphabet by default"
+
+$decoded := $("aGVsbG8sIHdvcmxkIQ==" | $base64.from | convert $string)
+assert ($decoded == "hello, world!") "base64.from should decode back to the original string"
+
+$urlsafe := $("hello, world!" | $base64.to alphabet="urlsafe" | convert $string)
+assert ($urlsafe == $encoded) "the urlsafe alphabet should agree with the standard one when no +/- characters are involved"

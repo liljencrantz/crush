@@ -1,0 +1,2 @@
+$tokens := $("hello, world! foo-bar" | $words.from | select word | $list.collect word)
+assert ($tokens == [hello, world, "foo-bar"]) "words.from should split on whitespace and trim leading/trailing punctuation from each word"
