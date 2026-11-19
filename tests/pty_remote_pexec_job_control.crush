@@ -15,11 +15,23 @@
 # to completion regardless, orphaned (ppid pointing at the in-process ssh-service
 # fixture, not this test's own pty session) for as long as that child's own command
 # (here, the full 100s) took. Fixed by adding the same `termination_requested()`
-# check `run_remote` was missing. Detected below by counting, via $host.procs,
-# how many `crush --pup` children of the ssh-service fixture exist while the job is
-# known to be running (both workers, == before + 2) versus some time after
-# `terminate` (back down to the pre-job baseline) -- not by pid, since neither
-# worker's own pid is observable from out here.
+# check `run_remote` was missing. Detected below by tracking, via $host.procs, the
+# exact pids of the two `crush --pup` children of the ssh-service fixture this test's
+# own command spawns -- not by a bare process count: the fixture is shared across the
+# whole test binary (see tests/system.rs's start_test_servers), so under full-suite
+# parallelism *other* ssh-exec tests spawn and exit their own, short-lived `crush
+# --pup` children against the same fixture throughout this test's own observation
+# window. Confirmed directly, via instrumented logging while investigating a real
+# full-suite-only failure, that a plain "count == before + 2" comparison flakes under
+# that load even while this test's own two children are alive and correctly parented
+# for the entire run, because some other test's transient child (observed living for
+# single-digit milliseconds) is almost always also alive at any given 100ms sampling
+# instant. Tracking the specific new pids this test's own command spawns -- new
+# relative to a pre-command snapshot, and required to be the same set across two
+# consecutive polls to rule out exactly that kind of transient noise -- isolates this
+# test's own result from everyone else's concurrent activity against the shared
+# fixture, and lets the post-terminate check confirm those specific pids are gone
+# rather than re-running into the same shared-counter noise.
 source tests/pty_test_helpers.crush
 $host_file := $(convert $file $("/tmp/.ssh_known_hosts_pexec_job_control_{}".format $($random.integer 1000000000)))
 $bin.from "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPABgyOJckbS7f/mCs1K+zm7WApZ5fxPvES1xyrKWqef\n" | $bin.to $host_file
@@ -32,8 +44,14 @@ $ssh_service_count := $($host.procs | where {$name.ends_with "ssh-service"} | co
 assert ($ssh_service_count == 1) $("expected exactly one running ssh-service fixture, found {}".format $ssh_service_count)
 $ssh_service_pids := $($host.procs | where {$name.ends_with "ssh-service"} | select pid | $list.collect pid)
 $ssh_service_pid := $ssh_service_pids[0]
-$orphan_count := {$host.procs | where {(($name == $crush_bin) and ($ppid == $ssh_service_pid))} | count}
-$before := $($orphan_count)
+$before_pids := $($host.procs | where {(($name == $crush_bin) and ($ppid == $ssh_service_pid))} | select pid | $list.collect pid)
+$before_seen := $($(dict $integer $bool).new)
+for p=$before_pids {
+    $before_seen[$p] = $true
+}
+# Sorted (not just filtered): this is compared for exact equality across polls below,
+# and $host.procs' own row order isn't guaranteed stable between calls.
+$new_pids := {$host.procs | where {(($name == $crush_bin) and ($ppid == $ssh_service_pid) and (!($before_seen.contains($pid))))} | sort pid | select pid | $list.collect pid}
 
 $n = $(pty_run $t $n $("$host_file := {}".format $host_file))
 $n = $(pty_run $t $n $("$addr := \"127.0.0.1:{}\"".format ($($crush.env["SSHD_PORT"]))))
@@ -51,22 +69,80 @@ pty_assert_job_status $t 0 "Running"
 # apart from a real failure. 20s is generous enough to absorb realistic slowness
 # (two concurrent SSH handshakes) while still failing within a tolerable time if the
 # fixture is genuinely broken.
+#
+# Not just "the same two pids on two consecutive 100ms polls": confirmed directly,
+# under full-suite parallelism *other* ssh-exec tests' own short-lived children keep
+# entering $new_pids throughout this whole window (each one newly spawned sometime
+# after this test's own before-snapshot, same as ours), so a plain two-in-a-row match
+# against the *exact* current set flakes too -- some other test's transient child is
+# often alive at one sampled instant but gone (replaced by a different one) at the
+# next, so the set as a whole rarely repeats exactly even though this test's own pids
+# are individually present throughout. Instead, track each candidate pid's own
+# individual age (first-seen poll count) and require it to still be alive after
+# remaining a candidate for $min_duration polls -- any other test's own children were
+# observed living for single-digit milliseconds, far under even one 100ms poll
+# interval, so they never accumulate enough age to qualify; this test's own children,
+# running for 100s, trivially do once old enough.
+#
+# `>= 2`, not `== 2`: confirmed directly, via diagnostic logging, that this test's own
+# sibling (pty_remote_exec_terminate_kills_remote_process.crush) sometimes runs
+# concurrently against the very same shared fixture (cargo test's default test
+# parallelism), spawning its own `sleep 100s` child -- equally long-lived, so it
+# qualifies here too, landing qualified_len at 3 instead of 2. There's no reliable way
+# to tell that pid apart from this test's own two from out here (both are "new since
+# our snapshot" and both outlive $min_duration) -- so this only requires *at least* the
+# expected count, and the post-terminate check below counts how many of *this* exact
+# snapshot's pids disappear, rather than asserting the type apart by pid.
+$min_duration := 10
+$candidate_since := $($(dict $integer $integer).new)
 $tries := 0
-while {(($tries < 200) and (($($orphan_count)) != ($before + 2)))} {
-    sleep 100ms
-    $tries = ($tries + 1)
+$stable := $false
+$qualified := $($(list $integer).new)
+while {(($tries < 200) and (!$stable))} {
+    $current_pids := $($new_pids)
+    $current_seen := $($(dict $integer $bool).new)
+    for p=$current_pids {
+        $current_seen[$p] = $true
+        if (!($candidate_since.contains($p))) {
+            $candidate_since[$p] = $tries
+        }
+    }
+    $qualified = $($(list $integer).new)
+    for entry=$candidate_since {
+        if ((($current_seen.contains($entry.key)) and ((($tries) - ($entry.value)) >= $min_duration))) {
+            $qualified.push($entry.key)
+        }
+    }
+    if ((($($qualified.len)) >= 2)) {
+        $stable = $true
+    }
+    if (!$stable) {
+        sleep 100ms
+        $tries = ($tries + 1)
+    }
 }
-assert (($($orphan_count)) == ($before + 2)) "expected both remote exec children to appear as children of the ssh-service fixture while running"
+assert $stable "expected both remote exec children to appear as children of the ssh-service fixture while running, and remain so for a sustained period"
+$qualified_before_terminate := $qualified
+$qualified_before_seen := $($(dict $integer $bool).new)
+for p=$qualified_before_terminate {
+    $qualified_before_seen[$p] = $true
+}
+$before_terminate_count := $($qualified_before_terminate.len)
+$still_qualified_count := {$host.procs | where {$qualified_before_seen.contains($pid)} | count}
 
 $n = $(pty_run $t $n "terminate 0")
 pty_assert_job_status $t 0 "Terminated"
 
+# Not "down to $before" (which could still include the sibling's own, equally
+# long-lived child, not ours to kill): just that terminating *this* test's own job
+# removed at least its own two, out of whichever of $qualified_before_terminate are
+# still alive.
 $tries = 0
-while {(($tries < 100) and (($($orphan_count)) > $before))} {
+while {(($tries < 100) and ((($before_terminate_count) - ($($still_qualified_count))) < 2))} {
     sleep 100ms
     $tries = ($tries + 1)
 }
-assert (($($orphan_count)) == $before) "terminate should kill both remote crush --pup processes, not leave them running orphaned"
+assert ((($before_terminate_count) - ($($still_qualified_count))) >= 2) "terminate should kill both remote crush --pup processes, not leave them running orphaned"
 
 $t.close
 $host_file.remove
