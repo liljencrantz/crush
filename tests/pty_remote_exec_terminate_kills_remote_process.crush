@@ -90,7 +90,8 @@ pty_assert_job_status $t 0 "Running"
 # next. Instead, track each candidate pid's own individual age (first-seen poll
 # count) and require it to still be alive after remaining a candidate for
 # $min_duration polls -- any other test's own children were observed living for
-# single-digit milliseconds, far under even one 100ms poll interval, so they never
+# single-digit milliseconds (confirmed directly via timestamped logging while first
+# diagnosing this), 50-100x under even this reduced 500ms margin, so they never
 # accumulate enough age to qualify; this test's own child, running for 100s, trivially
 # does once old enough.
 #
@@ -103,7 +104,7 @@ pty_assert_job_status $t 0 "Running"
 # requires *at least* the expected count, and the post-terminate check below counts
 # how many of *this* exact snapshot's pids disappear, rather than asserting the type
 # apart by pid.
-$min_duration := 10
+$min_duration := 5
 $candidate_since := $($(dict $integer $integer).new)
 $tries := 0
 $stable := $false
