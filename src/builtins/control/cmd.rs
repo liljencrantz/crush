@@ -539,7 +539,7 @@ fn cmd_internal(
         let input = context.input.recv()?;
 
         let (stdout_reader, stdout_writer) = os_pipe::pipe()?;
-        let (mut stderr_reader, stderr_writer) = os_pipe::pipe()?;
+        let (stderr_reader, stderr_writer) = os_pipe::pipe()?;
 
         cmd.stdin(Stdio::piped());
         cmd.stdout(stdout_writer);
@@ -599,6 +599,7 @@ fn cmd_internal(
         context.output.send(BinaryInputStream(Box::new(
             OrphanAwareReader::new(stdout_reader, child_exited.clone())?,
         )))?;
+        let mut stderr_reader = OrphanAwareReader::new(stderr_reader, child_exited.clone())?;
         let my_context = context.clone();
         let stderr_thread = context.global_state.threads().spawn(
             "cmd:stderr",
@@ -638,24 +639,21 @@ fn cmd_internal(
         child_exited.store(true, Ordering::SeqCst);
         wait_result?;
 
-        // By now the direct child has already exited (`wait_for_child` just confirmed
-        // it), so in the common case this stderr thread -- which has had the whole
-        // lifetime of the child to drain a real pipe no slower than any other reader
-        // -- has already finished too, or is about to within a brief scheduling delay
-        // (see `join_one_briefly`'s own doc comment). A short, bounded wait first
-        // (same as `timeit`'s own stdout-draining thread, see time_run in timeit.rs)
-        // still reports its real result/error in that case, exactly as it always
-        // did. Only falls back to `detach` if it genuinely hasn't finished even after
-        // that: some *other*, unrelated, longer-lived process -- not the child this
-        // `cmd` actually spawned -- can still be holding the same pipe's write end
-        // open (confirmed directly: this is exactly what `cargo test`'s own
-        // dns-service/grpc-service/ssh-service test fixtures do, for the whole ~90s
-        // life of the test binary, to any `cmd` invocation piped through it), and
-        // nothing here should block waiting for that to eventually close either.
-        match context.global_state.threads().join_one_briefly(stderr_thread.id()) {
-            Some(result) => result?,
-            None => context.global_state.threads().detach(stderr_thread.id()),
-        }
+        // A plain, blocking join -- not a bounded `join_one_briefly` wait falling back
+        // to `detach`, like an earlier version of this had: stderr now reads through
+        // the same `OrphanAwareReader` stdout does, so this thread's own `read_to_end`
+        // call already stops polling and returns EOF the moment `child_exited` (just
+        // set above) is true, regardless of whether some other, unrelated, longer-lived
+        // process is still holding the same pipe's write end open (confirmed directly:
+        // this is exactly what `cargo test`'s own dns-service/grpc-service/ssh-service
+        // test fixtures do, for the whole ~90s life of the test binary, to any `cmd`
+        // invocation piped through it) -- it no longer depends on how promptly the OS
+        // happens to schedule this thread to notice that, the way a bounded wall-clock
+        // wait did, which was observed to flake under heavy full-suite parallel load
+        // (confirmed directly: tests/cmd_stderr_reported_as_warning.crush failing
+        // because this thread hadn't been scheduled yet when a 2-second bound gave up
+        // and detached it, well before the warning it reports was ever written).
+        context.global_state.threads().join_one(stderr_thread.id())?;
 
         Ok(())
     }

@@ -177,13 +177,12 @@ fn run() -> CrushResult<i32> {
     drop(local_scope);
     root_scope.clear()?;
     drop(root_scope);
-    // Explicit, not just the drops above: a detached thread (`ThreadStore::detach`,
-    // see `threads().join()` above) can still be running at this point -- draining an
-    // external command's stdout that an orphaned descendant is still holding open,
-    // say -- and it keeps its own `Printer` clone (via its own `GlobalState` clone)
-    // alive for as long as it does, however long that turns out to be. Without this,
-    // `print_handle.join()` below would wait for that same, indefinite amount of time
-    // instead of actually exiting promptly. See `Printer::shutdown`'s own doc comment.
+    // Explicit, not just the drops above: `create_pretty_printer`'s own detached
+    // output-formatting thread (see pretty.rs) has no `JoinHandle` to wait on here,
+    // and can still be mid-`print_value` at this point -- keeping its own `Printer`
+    // clone alive for as long as that takes. Without this, `print_handle.join()`
+    // below would wait for that same, unbounded amount of time instead of actually
+    // exiting promptly. See `Printer::shutdown`'s own doc comment.
     shutdown_printer.shutdown();
     let _ = print_handle.join();
     Ok(status)

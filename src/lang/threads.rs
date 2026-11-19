@@ -184,14 +184,6 @@ struct ThreadData {
     /// Set once this thread's `ThreadHandle` has been dropped (see that type's own doc
     /// comment). `reap`'s global sweep only ever touches a thread once this is true.
     zombie: bool,
-    /// Set by `detach` (see its own doc comment): excludes this thread from
-    /// `thread_ids_for_job`'s own lookup (so `join_job`/`try_join_job` -- and so
-    /// `Job::eval`'s "join every thread registered under this job" step -- no longer
-    /// wait on it) and from the full, shell-exit-time `join` sweep below. Implies
-    /// `zombie` is also set, the same as dropping its `ThreadHandle` would, so `reap`
-    /// still reports it -- whenever it actually finishes -- the same way an abandoned
-    /// background job's thread already is.
-    detached: bool,
 }
 
 struct ThreadStoreInternal {
@@ -270,7 +262,6 @@ impl ThreadStore {
             job_id: command.job_handle.id(),
             command_id: command.id,
             zombie: false,
-            detached: false,
         });
         Ok(ThreadHandle {
             id,
@@ -295,45 +286,16 @@ impl ThreadStore {
     /// waiting on it), and the full, shell-exit-time `join` sweep leaves it alone too.
     /// A no-op if `id` is no longer tracked at all (already joined or reaped).
     ///
-    /// For a thread whose own result nothing downstream ever actually needs (`cmd`'s
-    /// own stderr-reading thread, which only ever calls `warn()` as a side effect --
-    /// see cmd.rs), the caller can detach it immediately after spawning and never look
-    /// at it again. For one whose result *does* matter in the common case (`timeit`'s
-    /// own stdout-draining "output consumer" thread -- see timeit.rs), the caller
-    /// should still prefer a normal `join_one`/`try_join_one`, falling back to this
-    /// only once it's known that waiting any further isn't worth it -- e.g. the real
-    /// external process the thread is reading from has already exited, but the read
-    /// itself is still blocked because something *else* (an orphaned descendant that
-    /// inherited the same pipe) is still holding it open. Exactly like backgrounding a
-    /// stuck foreground job (Ctrl-Z, or a trailing `&`): the thread keeps running,
-    /// unsupervised, for as long as it takes to actually finish (`reap`'s own sweep
-    /// picks up its eventual result -- see the `detached` field's own doc comment --
-    /// the same way it already does for an abandoned background job), and nothing here
-    /// ever blocks waiting for that.
-    pub fn detach(&self, id: TaskId) {
-        let mut data = self.data.lock();
-        if let Some(t) = data.threads.iter_mut().find(|t| t.handle.id() == id) {
-            t.detached = true;
-            t.zombie = true;
-        }
-    }
-
     /**
-    Block calling thread until all other threads have exited. Detached threads (see
-    `detach`) are deliberately left out of this sweep -- the whole point of detaching
-    one is that nothing should ever block waiting for it again, including this, the
-    last such wait before the process itself exits. Process exit reclaims it (and
-    whatever OS-level work it's still blocked on) regardless of what it's doing; that's
-    what actually "kills" it, not a graceful join this function could perform instead.
+    Block calling thread until all other threads have exited.
     */
     pub fn join(&self, printer: &Printer) {
         loop {
             let mut data = self.data.lock();
-            let idx = match data.threads.iter().position(|t| !t.detached) {
-                None => break,
-                Some(idx) => idx,
-            };
-            let h = data.threads.remove(idx);
+            if data.threads.is_empty() {
+                break;
+            }
+            let h = data.threads.remove(0);
             drop(data);
             printer.handle_error(h.handle.join());
         }
@@ -443,41 +405,11 @@ impl ThreadStore {
         }
     }
 
-    /// Like `try_join_one`, but polls for a bounded time (in short, fixed steps)
-    /// before giving up and reporting `None` -- for a caller that wants to `detach`
-    /// (see that method) rather than block indefinitely once it knows there's no
-    /// point waiting any longer, but where a single, immediate `try_join_one` check
-    /// is too eager: confirmed directly that checking right after the real external
-    /// process a thread like this is draining has already exited isn't enough of a
-    /// margin on its own -- the thread doing the draining (a pool worker, see
-    /// `ThreadPool`'s own doc comment) may not have even been scheduled to pick up
-    /// its task yet, well under normal, healthy conditions with nothing stuck at
-    /// all. Confirmed directly again at 200ms: that margin, while generous under
-    /// light load, was not generous enough under this test suite's own full, ~260-way
-    /// parallelism (real pool-worker scheduling delay, not a stuck/orphaned case,
-    /// intermittently exceeded it) -- 2s is still imperceptible next to any real
-    /// external command `timeit` would ever meaningfully measure, while leaving far
-    /// more headroom for scheduling contention, and is still nothing next to the
-    /// genuinely stuck case (an orphaned descendant holding a pipe open indefinitely)
-    /// this exists to not wait out.
-    pub fn join_one_briefly(&self, id: TaskId) -> Option<CrushResult<()>> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            if let Some(result) = self.try_join_one(id) {
-                return Some(result);
-            }
-            if std::time::Instant::now() >= deadline {
-                return None;
-            }
-            thread::sleep(std::time::Duration::from_millis(5));
-        }
-    }
-
     fn thread_ids_for_job(&self, job_id: JobId) -> Vec<TaskId> {
         let data = self.data.lock();
         data.threads
             .iter()
-            .filter(|t| !t.detached && t.job_id == job_id)
+            .filter(|t| t.job_id == job_id)
             .map(|t| t.handle.id())
             .collect()
     }

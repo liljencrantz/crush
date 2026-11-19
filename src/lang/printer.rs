@@ -54,14 +54,16 @@ const TERMINAL_FALLBACK_HEIGHT: usize = 30;
     Create a print thread and a printer that sends messages to it.
     Create additional printer instances by cloning it. Dropping every `Printer`
     connected to it also makes the thread exit (the loop below reads `None` once
-    every sender is gone) -- but a detached thread (see `ThreadStore::detach`) that's
-    still blocked on something unrelated (e.g. draining an external command's stdout
-    that an orphaned descendant is still holding open) keeps its own clone, and so the
-    channel, alive for as long as it runs, which could be indefinitely. `Printer::
-    shutdown` exists for exactly that case: unlike dropping every clone, it breaks the
-    loop immediately regardless of how many are still outstanding. To wait until the
-    print thread has exited, call join on the JoinHandle -- after calling `shutdown`,
-    not just after dropping every `Printer`, if any detached thread might still be
+    every sender is gone) -- but `create_pretty_printer`'s own output-formatting
+    thread (see pretty.rs) is a plain, detached `std::thread::spawn` with no
+    `JoinHandle` ever retained, holding its own `Printer` clone for as long as it
+    takes to finish formatting whatever value it was mid-`print_value`-ing when its
+    input channel disconnected -- `main.rs` has no way to wait for that specifically,
+    only to drop its own sender half and move on. `Printer::shutdown` exists for
+    exactly that case: unlike dropping every clone, it breaks the loop immediately
+    regardless of how many are still outstanding. To wait until the print thread has
+    exited, call join on the JoinHandle -- after calling `shutdown`, not just after
+    dropping every `Printer`, since that detached formatting thread might still be
     running.
 */
 pub fn init(scope: Option<Scope>) -> (Printer, JoinHandle<()>) {
