@@ -327,9 +327,15 @@ ExprParameter: ParameterNode = {
     <start: @L> <l: Identifier> <end: @R> TypeAnnotationColon <t: ExprItem> <d: Default>  <doc: QuotedString?> =>
         ParameterNode::parameter(l, Some(t), d, doc),
 
-    Unnamed <start: @L> <l: Identifier> <end: @R> <doc: QuotedString?> => ParameterNode::unnamed(l, doc),
+    Unnamed <start: @L> <l: Identifier> <end: @R> <doc: QuotedString?> => ParameterNode::unnamed(l, None, doc),
 
-    Named <start: @L> <l: Identifier> <end: @R>  <doc: QuotedString?> => ParameterNode::named(l, doc),
+    Unnamed <start: @L> <l: Identifier> <end: @R> TypeAnnotationColon <t: ExprItem> <doc: QuotedString?> =>
+        ParameterNode::unnamed(l, Some(t), doc),
+
+    Named <start: @L> <l: Identifier> <end: @R>  <doc: QuotedString?> => ParameterNode::named(l, None, doc),
+
+    Named <start: @L> <l: Identifier> <end: @R> TypeAnnotationColon <t: ExprItem> <doc: QuotedString?> =>
+        ParameterNode::named(l, Some(t), doc),
 }
 
 ExprDefault: Option<Node> = {
@@ -399,9 +405,15 @@ Parameter: ParameterNode = {
     <start: @L> <l: Identifier> <end: @R> TypeAnnotationColon <t: Item> <d: Default> <doc: QuotedString?> =>
         ParameterNode::parameter(l, Some(t), d, doc),
 
-    Unnamed <start: @L> <l: Identifier> <doc: QuotedString?> <end: @R> => ParameterNode::unnamed(l, doc),
+    Unnamed <start: @L> <l: Identifier> <end: @R> <doc: QuotedString?> => ParameterNode::unnamed(l, None, doc),
 
-    Named <start: @L> <l: Identifier> <doc: QuotedString?> <end: @R> => ParameterNode::named(l, doc),
+    Unnamed <start: @L> <l: Identifier> <end: @R> TypeAnnotationColon <t: Item> <doc: QuotedString?> =>
+        ParameterNode::unnamed(l, Some(t), doc),
+
+    Named <start: @L> <l: Identifier> <end: @R> <doc: QuotedString?> => ParameterNode::named(l, None, doc),
+
+    Named <start: @L> <l: Identifier> <end: @R> TypeAnnotationColon <t: Item> <doc: QuotedString?> =>
+        ParameterNode::named(l, Some(t), doc),
 }
 
 Default: Option<Node> = {

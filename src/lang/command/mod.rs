@@ -540,22 +540,27 @@ pub struct Parameter {
     pub dirs_only: bool,
 }
 
+fn fmt_value_type_annotation(value_type: &ValueType, f: &mut Formatter<'_>) -> std::fmt::Result {
+    if *value_type != ValueType::Any {
+        if value_type.is_parametrized() {
+            f.write_str(": $(")?;
+            value_type.fmt(f)?;
+            f.write_str(")")?;
+        } else {
+            f.write_str(": $")?;
+            value_type.fmt(f)?;
+        }
+    }
+    Ok(())
+}
+
 impl Display for Parameter {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match (self.named, self.unnamed) {
             (false, false) => {
                 f.write_str("$")?;
                 self.name.fmt(f)?;
-                if self.value_type != ValueType::Any {
-                    if self.value_type.is_parametrized() {
-                        f.write_str(": $(")?;
-                        self.value_type.fmt(f)?;
-                        f.write_str(")")?;
-                    } else {
-                        f.write_str(": $")?;
-                        self.value_type.fmt(f)?;
-                    }
-                }
+                fmt_value_type_annotation(&self.value_type, f)?;
                 if let Some(default) = &self.default {
                     f.write_str(" = ")?;
                     default.fmt(f)?;
@@ -565,11 +570,13 @@ impl Display for Parameter {
             (true, false) => {
                 f.write_str("@@ $")?;
                 self.name.fmt(f)?;
+                fmt_value_type_annotation(&self.value_type, f)?;
                 Ok(())
             }
             (false, true) => {
                 f.write_str("@ $")?;
                 self.name.fmt(f)?;
+                fmt_value_type_annotation(&self.value_type, f)?;
                 Ok(())
             }
             (true, true) => Ok(()), // This is an error, but per the API docs, formatting should be considered an infallible operation, so we do nothing.
@@ -587,10 +594,12 @@ pub enum ParameterDefinition {
     ),
     Named {
         name: TrackedString,
+        value_type: ValueDefinition,
         description: Option<TrackedString>,
     },
     Unnamed {
         name: TrackedString,
+        value_type: ValueDefinition,
         description: Option<TrackedString>,
     },
     Meta(TrackedString, TrackedString),
@@ -610,14 +619,18 @@ impl Display for ParameterDefinition {
                 }
                 Ok(())
             }
-            ParameterDefinition::Named { name, .. } => {
+            ParameterDefinition::Named { name, value_type, .. } => {
                 f.write_str("@@ $")?;
                 name.fmt(f)?;
+                f.write_str(": $")?;
+                value_type.fmt(f)?;
                 Ok(())
             }
-            ParameterDefinition::Unnamed { name, .. } => {
+            ParameterDefinition::Unnamed { name, value_type, .. } => {
                 f.write_str("@ $")?;
                 name.fmt(f)?;
+                f.write_str(": $")?;
+                value_type.fmt(f)?;
                 Ok(())
             }
             ParameterDefinition::Meta(_key, _value) => Ok(()),

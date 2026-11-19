@@ -40,4 +40,11 @@ assert($count_unnamed(1, 2, 3) == 3, "@ in a signature should collect stray unna
 $count_named := {|@@ $named| $named.len()}
 assert($count_named(x=1, y=2) == 2, "@@ in a signature should collect stray named arguments")
 
+# a type constraint on a collector (same `: $type` syntax as a regular parameter)
+$typed_unnamed := {|@ $rest: $integer| $rest.len()}
+assert($typed_unnamed(1, 2, 3) == 3, "@ in a signature should accept a type constraint, same syntax as a regular parameter")
+
+$typed_named := {|@@ $opts: $integer| $opts.len()}
+assert($typed_named(a=1, b=2) == 2, "@@ in a signature should accept a type constraint, same syntax as a regular parameter")
+
 )

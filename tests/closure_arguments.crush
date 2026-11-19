@@ -141,3 +141,52 @@ $before := $($complex 1 2 3 4 x=10 y=20)
 $after := $($restored_complex 1 2 3 4 x=10 y=20)
 assert ($before == $after) "a closure re-parsed from its own `definition` text should behave the same as the original"
 
+## A collector (`@`/`@@`) can declare its own element type, same syntax as a regular
+## parameter (`: $type`). `@`'s type constrains every collected unnamed argument;
+## `@@`'s constrains every collected named argument's *value* (its keys are always
+## strings). Untyped collectors (above) default to `$any`, same as an untyped regular
+## parameter.
+
+$typed_unnamed := {|@ $rest: $integer| $rest}
+assert ($($typed_unnamed 1 2 3) == $($list.of 1 2 3)) \
+    "a typed unnamed collector should still collect every value of the matching type"
+
+$wrong_unnamed_collected := ""
+try { $typed_unnamed 1 "two" 3 } catch { |$e| $wrong_unnamed_collected = $e.message }
+assert ($wrong_unnamed_collected == "`typed_unnamed`: Wrong type `string` for unnamed argument `rest`, expected `integer`.") \
+    "a typed unnamed collector should reject a collected value of the wrong type"
+
+$typed_named := {|@@ $opts: $integer| $opts}
+assert ($($typed_named a=1 b=2) == $($dict.of a=1 b=2)) \
+    "a typed named collector should still collect every value of the matching type"
+
+$wrong_named_collected := ""
+try { $typed_named a="not an integer" } catch { |$e| $wrong_named_collected = $e.message }
+assert ($wrong_named_collected == "`typed_named`: Wrong type `string` for named argument `a`, expected `integer`.") \
+    "a typed named collector should reject a collected value of the wrong type"
+
+## The signature line shows a collector's declared type the same way it shows a
+## regular parameter's -- `: $type` -- and omits it when untyped (`$any`), exactly
+## like a regular parameter.
+
+assert $(like $(definition $typed_unnamed) ^(.*@ \$rest: \$integer.*)) "signature should show a typed unnamed collector's type"
+assert $(like $(definition $typed_named) ^(.*@@ \$opts: \$integer.*)) "signature should show a typed named collector's type"
+assert (!$(like $(definition $collect) ^(.*: \$any.*))) "an untyped collector's signature should not show `$any` the way a typed one shows its real type"
+
+## Same `definition`-text re-parse check as above, but for typed collectors
+## specifically -- this is exactly the combination (a collector's own type, shown via
+## Display and then re-parsed) that a real, pre-existing bug was found in while adding
+## collector types: `ValueDefinition::Identifier`'s `Display` silently fell back to
+## printing a raw pointer address instead of the identifier's text, because `Source`
+## (the type it delegates to) had no `Display` impl of its own and `Pointer` happened
+## to be imported in that file, satisfying `.fmt()` by accident. Only reachable when a
+## *still-unevaluated* type expression gets displayed directly, which nothing did
+## before collectors could carry a type of their own. Fixed by giving `Source` a real
+## `Display` impl (src/lang/ast/source.rs).
+
+$typed_collect_def_text := $(definition $typed_unnamed)
+$typed_collect_src := $("$restored_typed_unnamed := {}".format $typed_collect_def_text)
+eval $typed_collect_src
+assert ($($restored_typed_unnamed 4 5 6) == $($typed_unnamed 4 5 6)) \
+    "a closure with a typed collector, re-parsed from its own `definition` text, should behave the same as the original"
+

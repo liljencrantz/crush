@@ -163,6 +163,7 @@ message VarArgDefinition {
     bool has_doc = 2;
     uint64 doc_value = 3;
   }
+  ValueDefinition type = 4;
 }
 
 message NormalParameterDefinition {

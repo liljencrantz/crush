@@ -138,11 +138,11 @@ impl ClosureType {
                 for param in signature_data {
                     if param.named {
                         named = Some(OrderedMap::new());
-                        named_remainder = Some(param.name.clone());
+                        named_remainder = Some((param.name.clone(), param.value_type.clone()));
                         continue;
                     }
                     if param.unnamed {
-                        unnamed_remainder = Some(param.name.clone());
+                        unnamed_remainder = Some((param.name.clone(), param.value_type.clone()));
                         continue;
                     }
                     arg_data.insert(
@@ -161,7 +161,21 @@ impl ClosureType {
                         {
                             Entry::Vacant(_) => {
                                 if let Some(nn) = &mut named {
-                                    nn.insert(Value::from(argument_name.clone()), arg.value);
+                                    let (_, value_type) = named_remainder.as_ref().unwrap();
+                                    if value_type.is(&arg.value) {
+                                        nn.insert(Value::from(argument_name.clone()), arg.value);
+                                    } else {
+                                        return argument_error(
+                                            format!(
+                                                "`{}`: Wrong type `{}` for named argument `{}`, expected `{}`.",
+                                                closure_name,
+                                                arg.value.value_type(),
+                                                argument_name,
+                                                value_type,
+                                            ),
+                                            &arg.source,
+                                        );
+                                    }
                                 } else {
                                     return argument_error(
                                         format!(
@@ -304,15 +318,25 @@ impl ClosureType {
                             );
                         }
                     }
-                    Some(name) => {
-                        context.env.redeclare(
-                            name,
-                            List::new(
-                                ValueType::Any,
-                                unnamed.drain(..).map(|a| a.value).collect::<Vec<_>>(),
-                            )
-                            .into(),
-                        )?;
+                    Some((name, value_type)) => {
+                        let mut values = Vec::with_capacity(unnamed.len());
+                        for a in unnamed.drain(..) {
+                            if value_type.is(&a.value) {
+                                values.push(a.value);
+                            } else {
+                                return argument_error(
+                                    format!(
+                                        "`{}`: Wrong type `{}` for unnamed argument `{}`, expected `{}`.",
+                                        closure_name,
+                                        a.value.value_type(),
+                                        name,
+                                        value_type,
+                                    ),
+                                    &a.source,
+                                );
+                            }
+                        }
+                        context.env.redeclare(name, List::new(value_type, values).into())?;
                     }
                 }
 
@@ -324,16 +348,16 @@ impl ClosureType {
                             source,
                         )?;
                     }
-                    (None, Some(name)) => {
+                    (None, Some((name, value_type))) => {
                         context.env.redeclare(
                             name,
-                            Dict::new(ValueType::String, ValueType::Any)?.into(),
+                            Dict::new(ValueType::String, value_type)?.into(),
                         )?;
                     }
-                    (Some(map), Some(name)) => {
+                    (Some(map), Some((name, value_type))) => {
                         context.env.redeclare(
                             name,
-                            Dict::new_with_data(ValueType::String, ValueType::Any, map)?.into(),
+                            Dict::new_with_data(ValueType::String, value_type, map)?.into(),
                         )?;
                     }
                 }
@@ -673,28 +697,56 @@ fn compile_signature(
                     dirs_only: false,
                 })
             }
-            ParameterDefinition::Named { name, description } => result.push(Parameter {
-                name: name.string.clone().into(),
-                value_type: ValueType::Any,
-                allowed: None,
-                description: description.as_ref().map(|s| AnyStr::from(s.string.clone())),
-                complete: None,
-                named: true,
-                unnamed: false,
-                default: None,
-                dirs_only: false,
-            }),
-            ParameterDefinition::Unnamed { name, description } => result.push(Parameter {
-                name: name.string.clone().into(),
-                value_type: ValueType::Any,
-                allowed: None,
-                description: description.as_ref().map(|s| AnyStr::from(s.string.clone())),
-                complete: None,
-                named: false,
-                unnamed: true,
-                default: None,
-                dirs_only: false,
-            }),
+            ParameterDefinition::Named { name, value_type, description } => {
+                let value_type = match value_type
+                    .eval(&mut EvalContext::new(env.clone(), state.clone(), None))?
+                    .1
+                {
+                    Value::Type(vt) => (*vt).clone(),
+                    _ => {
+                        return argument_error(
+                            format!("Invalid type for argument `{}`.", &name.string),
+                            value_type.source(),
+                        );
+                    }
+                };
+                result.push(Parameter {
+                    name: name.string.clone().into(),
+                    value_type,
+                    allowed: None,
+                    description: description.as_ref().map(|s| AnyStr::from(s.string.clone())),
+                    complete: None,
+                    named: true,
+                    unnamed: false,
+                    default: None,
+                    dirs_only: false,
+                })
+            }
+            ParameterDefinition::Unnamed { name, value_type, description } => {
+                let value_type = match value_type
+                    .eval(&mut EvalContext::new(env.clone(), state.clone(), None))?
+                    .1
+                {
+                    Value::Type(vt) => (*vt).clone(),
+                    _ => {
+                        return argument_error(
+                            format!("Invalid type for argument `{}`.", &name.string),
+                            value_type.source(),
+                        );
+                    }
+                };
+                result.push(Parameter {
+                    name: name.string.clone().into(),
+                    value_type,
+                    allowed: None,
+                    description: description.as_ref().map(|s| AnyStr::from(s.string.clone())),
+                    complete: None,
+                    named: false,
+                    unnamed: true,
+                    default: None,
+                    dirs_only: false,
+                })
+            }
             ParameterDefinition::Meta(_, _) => {}
         }
     }
@@ -737,28 +789,40 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
                     dirs_only: false,
                 })
             }
-            ParameterDefinition::Named { name, description } => result.push(Parameter {
-                name: name.string.clone().into(),
-                value_type: ValueType::Any,
-                allowed: None,
-                description: description.as_ref().map(|s| AnyStr::from(s.string.clone())),
-                complete: None,
-                named: true,
-                unnamed: false,
-                default: None,
-                dirs_only: false,
-            }),
-            ParameterDefinition::Unnamed { name, description } => result.push(Parameter {
-                name: name.string.clone().into(),
-                value_type: ValueType::Any,
-                allowed: None,
-                description: description.as_ref().map(|s| AnyStr::from(s.string.clone())),
-                complete: None,
-                named: false,
-                unnamed: true,
-                default: None,
-                dirs_only: false,
-            }),
+            ParameterDefinition::Named { name, value_type, description } => {
+                let value_type = match value_type.eval_pure(env)? {
+                    Value::Type(vt) => (*vt).clone(),
+                    _ => return None,
+                };
+                result.push(Parameter {
+                    name: name.string.clone().into(),
+                    value_type,
+                    allowed: None,
+                    description: description.as_ref().map(|s| AnyStr::from(s.string.clone())),
+                    complete: None,
+                    named: true,
+                    unnamed: false,
+                    default: None,
+                    dirs_only: false,
+                })
+            }
+            ParameterDefinition::Unnamed { name, value_type, description } => {
+                let value_type = match value_type.eval_pure(env)? {
+                    Value::Type(vt) => (*vt).clone(),
+                    _ => return None,
+                };
+                result.push(Parameter {
+                    name: name.string.clone().into(),
+                    value_type,
+                    allowed: None,
+                    description: description.as_ref().map(|s| AnyStr::from(s.string.clone())),
+                    complete: None,
+                    named: false,
+                    unnamed: true,
+                    default: None,
+                    dirs_only: false,
+                })
+            }
             ParameterDefinition::Meta(_, _) => {}
         }
     }
@@ -822,7 +886,7 @@ fn create_long_help(signature: &[ParameterDefinition]) -> String {
             // like a #[unnamed()] `Vec<T>` field on a regular command (e.g. `files`'s
             // `directory`) -- both have one fixed name of their own, so showing that
             // name plainly (the same as a Normal parameter) isn't misleading.
-            ParameterDefinition::Unnamed { name, description } => {
+            ParameterDefinition::Unnamed { name, value_type: _, description } => {
                 param_help.push(format!(
                     " * `{}` {}",
                     &name.string,
@@ -838,10 +902,13 @@ fn create_long_help(signature: &[ParameterDefinition]) -> String {
             // $csv.from's `columns`). Unlike `@` above, showing `name` here would be
             // actively misleading -- `name=value` isn't how you set this, any key not
             // otherwise bound is -- so it's rendered `<any>=$any` instead, the same
-            // placeholder a regular command's own `<any>=$type` uses (always `$any`
-            // rather than a declared type, since a closure has no way to restrict the
-            // type of values `@@` collects).
-            ParameterDefinition::Named { name: _, description } => {
+            // placeholder a regular command's own `<any>=$type` uses. This bullet
+            // doesn't have access to the collected value's declared type (that's
+            // `value_type`'s *unevaluated* expression, not the resolved `ValueType` --
+            // only the signature line, built from the resolved `Parameter`, has that)
+            // so it says `$any` here regardless; the real type is on the signature
+            // line above.
+            ParameterDefinition::Named { name: _, value_type: _, description } => {
                 param_help.push(format!(
                     " * `<any>=$any` {}",
                     description
@@ -1304,7 +1371,7 @@ impl<'a> ClosureSerializer<'a> {
                         },
                     )
                 }
-                ParameterDefinition::Named { name, description } => {
+                ParameterDefinition::Named { name, value_type, description } => {
                     model::parameter_definition::Parameter::Named(model::VarArgDefinition {
                         name: name.serialize(self.elements, self.state)? as u64,
                         doc: match description {
@@ -1313,9 +1380,10 @@ impl<'a> ClosureSerializer<'a> {
                                 d.serialize(self.elements, self.state)? as u64,
                             )),
                         },
+                        r#type: Some(self.value_definition(value_type)?),
                     })
                 }
-                ParameterDefinition::Unnamed { name, description } => {
+                ParameterDefinition::Unnamed { name, value_type, description } => {
                     model::parameter_definition::Parameter::Unnamed(model::VarArgDefinition {
                         name: name.serialize(self.elements, self.state)? as u64,
                         doc: match description {
@@ -1324,6 +1392,7 @@ impl<'a> ClosureSerializer<'a> {
                                 d.serialize(self.elements, self.state)? as u64,
                             )),
                         },
+                        r#type: Some(self.value_definition(value_type)?),
                     })
                 }
                 ParameterDefinition::Meta(key, value) => {
@@ -1653,6 +1722,7 @@ impl<'a> ClosureDeserializer<'a> {
                         self.elements,
                         self.state,
                     )?,
+                    value_type: self.value_definition(param.r#type.as_ref().ok_or("Invalid parameter")?)?,
                     description: self.doc(&param.doc)?,
                 })
             }
@@ -1663,6 +1733,7 @@ impl<'a> ClosureDeserializer<'a> {
                         self.elements,
                         self.state,
                     )?,
+                    value_type: self.value_definition(param.r#type.as_ref().ok_or("Invalid parameter")?)?,
                     description: self.doc(&param.doc)?,
                 })
             }

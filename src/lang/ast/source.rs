@@ -32,6 +32,12 @@ pub struct Source {
     replacement: Option<ArcStr>,
 }
 
+impl Display for Source {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        Display::fmt(&self.text(), f)
+    }
+}
+
 impl Display for SourceType {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {

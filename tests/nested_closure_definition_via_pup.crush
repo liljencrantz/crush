@@ -11,15 +11,17 @@
 # ClosureDeserializer counterparts in src/lang/command/closure.rs) that the other test
 # never touches at all. Exercises every ParameterDefinition variant that path handles
 # -- Normal (typed, defaulted, documented), Named/Unnamed collectors (`@`/`@@`, each
-# documented), and Meta (short_help/long_help) -- by round-tripping an *outer* closure
-# whose body constructs such an inner one, through $pup.to/$pup.from, then calling the
-# restored outer closure to get a genuinely-deserialized inner closure back out.
+# typed and documented), and Meta (short_help/long_help) -- by round-tripping an
+# *outer* closure whose body constructs such an inner one, through $pup.to/$pup.from,
+# then calling the restored outer closure to get a genuinely-deserialized inner
+# closure back out. The collectors' own `: $type` annotations exercise
+# VarArgDefinition's `type` field specifically (added alongside `name`/`doc`).
 $outer := {
     |$x: $integer "the outer param"|
     $list.of {
         |$y: $integer = 5 "the inner param"
-         @ $rest "inner unnamed collector doc"
-         @@ $opts "inner named collector doc"
+         @ $rest: $integer "inner unnamed collector doc"
+         @@ $opts: $string "inner named collector doc"
          short_help="inner closure summary"
          long_help="inner closure long description"|
         ($x + $y)

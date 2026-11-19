@@ -9,7 +9,7 @@ use crate::util::repr::Repr;
 use crate::{
     lang::errors::CrushResult, lang::pipe::empty_channel, lang::pipe::pipe, lang::value::Value,
 };
-use std::fmt::{Display, Formatter, Pointer};
+use std::fmt::{Display, Formatter};
 use std::sync::Arc;
 
 /// The definition of a value, as found in a Job.

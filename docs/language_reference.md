@@ -1985,6 +1985,18 @@ $print_everything 1 2 x=3 y=4
 $ls := {|@ $args @@ $kwargs| files @ $args @@ $kwargs | select file}
 ```
 
+A collector in a closure's own parameter list can declare the type its collected
+values must match, same `: $type` syntax as a regular parameter -- `@`'s type
+constrains every collected unnamed argument, `@@`'s constrains every collected named
+argument's *value* (its keys are always strings). An untyped collector still defaults
+to `$any`, same as an untyped regular parameter:
+
+```shell script
+$sum_ints := {|@ $numbers: $integer| $numbers}
+$sum_ints 1 2 3        # fine
+$sum_ints 1 "two" 3    # error: wrong type `string` for unnamed argument `numbers`, expected `integer`
+```
+
 ## Calling external commands
 
 If no internal command of a given name exists, Crush looks for an external command and
