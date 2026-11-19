@@ -1,0 +1,29 @@
+# Existing pup tests cover a plain value (duration_via_pup.crush) and a *native*
+# command reference (command_value_via_pup.crush), but not a user-written closure with
+# a real parameter signature -- typed/defaulted parameters, named/unnamed collectors,
+# per-parameter descriptions, and short_help/long_help -- which is a structurally
+# different wire shape (model::Closure's `command` variant, not `block`; see
+# src/crush.proto and src/lang/command/closure.rs's ClosureSerializer/
+# ClosureDeserializer). Round-trips one with every one of those features at once,
+# through $pup.to/$pup.from in-process (no sudo/network needed -- see
+# duration_via_pup.crush for why this already exercises the same serialize/
+# deserialize machinery sudo and $remote.exec use), and checks both that it still
+# runs correctly afterwards and that `help` still describes it identically.
+$greet := {
+    |$name: $string "the name to greet"
+     $greeting: $string = "Hello" "the greeting to use"
+     @ $extra "any further unnamed arguments -- ignored"
+     @@ $options "any further named arguments -- ignored"
+     short_help="Greets a person by name"
+     long_help="Prints a greeting message to standard output."|
+    "{}, {}!".format $greeting $name
+}
+
+$restored := $(val $greet | $pup.to | $pup.from)
+
+assert ($($restored "world") == "Hello, world!") "a restored closure should still run correctly using its own default"
+assert ($($restored "world" greeting="Hi") == "Hi, world!") "a restored closure's named/typed parameters should still work"
+
+$original_help := $(help topic=$greet format="markdown")
+$restored_help := $(help topic=$restored format="markdown")
+assert ($restored_help == $original_help) "help should describe a restored closure identically to the original -- signature, types, defaults, collectors, parameter descriptions and short_help/long_help all intact"
