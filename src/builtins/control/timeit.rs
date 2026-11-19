@@ -177,6 +177,17 @@ pub fn time_run(
         .global_state
         .printer()
         .handle_error(context.global_state.threads().join_one(run_handle.id()));
+    // NOT a signal that the real external process `it` spawned has exited: `cmd`'s own
+    // non-tty branch (see cmd.rs) sends its stdout value *immediately* after spawning,
+    // before it ever waits for that process -- and a closure's own last-statement
+    // dispatch (`Closure::eval_inner`) forwards a streamed value onward the same way,
+    // without waiting for the job behind it to finish either. So `run_handle` finishing
+    // here says nothing about how long the real process underneath has left to run --
+    // confirmed directly: detaching `c` (the thread draining that stdout) on the same
+    // reasoning as `cmd`'s own stderr thread (see cmd_internal) made `timeit` report a
+    // few hundred ms for a command that genuinely took tens of seconds, every time,
+    // not just for an orphan-held pipe. A plain, blocking join is the only correct
+    // thing here: however long `it` actually takes is `c`'s own drain time too.
     context
         .global_state
         .printer()

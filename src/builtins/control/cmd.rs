@@ -2,9 +2,11 @@ use crate::CrushResult;
 use crate::lang::argument::{Argument, SwitchStyle};
 use crate::lang::command::OutputType::Known;
 use crate::lang::command_invocation::resolve_external_command;
+use crate::lang::data::binary::BinaryReader;
 use crate::lang::errors::{CrushError, command_error, terminate};
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::ordered_string_map::OrderedStringMap;
+use crate::lang::state::global_state::RunMode;
 use crate::lang::value::Value;
 use crate::lang::value::Value::{Binary, BinaryInputStream};
 use crate::lang::value::ValueType;
@@ -17,7 +19,9 @@ use nix::unistd::{Pid, getpgrp, tcsetpgrp};
 use signature::signature;
 use std::borrow::BorrowMut;
 use std::io::{Read, Write};
+use std::os::fd::AsFd;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
@@ -65,6 +69,90 @@ enum ChildEvent {
     Stopped,
     /// The child has exited or been killed; the waiter thread is finished.
     Done(CrushResult<()>),
+}
+
+/// Wraps a pipe reader so that, once `child_exited` is set (by `cmd_internal`'s own
+/// non-tty branch, right after `wait_for_child` actually confirms the real direct
+/// child process has exited), reads stop blocking on data that might never come --
+/// from some *other*, unrelated, longer-lived process that happened to inherit the
+/// same pipe's write end (confirmed directly: this is exactly what `cargo test`'s own
+/// dns-service/grpc-service/ssh-service test fixtures do, for the whole ~90s life of
+/// the test binary, to any `cmd` invocation piped through it) -- and report a clean
+/// EOF instead, the moment no more data is immediately available.
+///
+/// The underlying fd is non-blocking from construction, not switched lazily: a single
+/// `read()` syscall, once actually blocked waiting for data, can't be "interrupted" by
+/// `child_exited` becoming true on some other thread afterward -- confirmed directly
+/// as a real, not just theoretical, race (the very first read, issued the instant
+/// `cmd_internal` hands this value off, routinely starts before `wait_for_child` ever
+/// gets a chance to set the flag at all). `read` instead polls in a short, bounded
+/// loop: on real data or a real error, return immediately, same as any ordinary
+/// reader; on "nothing available right now", give up and report EOF only once
+/// `child_exited` is also true, otherwise sleep briefly and retry -- the real child
+/// might still write more. Still no relay thread and no extra copying of the actual
+/// bytes: this polls the exact same fd and buffer the caller asked for, just possibly
+/// more than once per call.
+#[derive(Debug)]
+struct OrphanAwareReader {
+    inner: os_pipe::PipeReader,
+    child_exited: Arc<AtomicBool>,
+}
+
+impl OrphanAwareReader {
+    fn new(inner: os_pipe::PipeReader, child_exited: Arc<AtomicBool>) -> std::io::Result<Self> {
+        let fd = inner.as_fd();
+        let flags = nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_GETFL)
+            .map_err(std::io::Error::from)?;
+        let flags = nix::fcntl::OFlag::from_bits_truncate(flags) | nix::fcntl::OFlag::O_NONBLOCK;
+        nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_SETFL(flags)).map_err(std::io::Error::from)?;
+        Ok(OrphanAwareReader { inner, child_exited })
+    }
+}
+
+impl std::io::Read for OrphanAwareReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            match self.inner.read(buf) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if self.child_exited.load(Ordering::SeqCst) {
+                        // The real child we actually care about has already exited
+                        // (confirmed by `wait_for_child`, which is what set this flag
+                        // in the first place), and there's nothing immediately
+                        // available to read -- whatever's still holding the write end
+                        // open isn't something this is waiting for.
+                        return Ok(0);
+                    }
+                    // Not a fixed sleep-and-retry: that added a real, measured
+                    // latency floor to *every* read that ever saw a momentary gap in
+                    // the child's own output, not just a stuck, orphan-held one --
+                    // confirmed directly as a large, systemic slowdown across the
+                    // whole test suite (ordinary, fast, healthy commands included),
+                    // not just the orphan case this exists for. `poll` instead blocks
+                    // efficiently until data is actually available -- no latency
+                    // added over a plain blocking read in the common case -- using
+                    // its own timeout purely to re-check `child_exited` periodically
+                    // for the one case that's actually waiting on it.
+                    let fd = self.inner.as_fd();
+                    let mut fds = [nix::poll::PollFd::new(fd, nix::poll::PollFlags::POLLIN)];
+                    let _ = nix::poll::poll(&mut fds, 100u16);
+                }
+                other => return other,
+            }
+        }
+    }
+}
+
+impl BinaryReader for OrphanAwareReader {
+    fn clone(&self) -> Box<dyn BinaryReader + Send + Sync> {
+        // `try_clone` dups the fd, which shares the same underlying open file
+        // description on Unix -- the non-blocking flag `OrphanAwareReader::new`
+        // already set is a property of that shared description, so the clone
+        // inherits it for free; no need to set it again.
+        Box::new(OrphanAwareReader {
+            inner: self.inner.try_clone().unwrap(),
+            child_exited: self.child_exited.clone(),
+        })
+    }
 }
 
 /// Waits for `child` (identified by `pid`, already spawned onto its own tracked
@@ -427,7 +515,23 @@ fn cmd_internal(
         // since it was never handed away. `tcsetpgrp` failing (e.g. crush's own stdin
         // isn't actually a terminal right now) just means there's nothing to hand off
         // or reclaim.
-        let holds_terminal = context.foreground && tcsetpgrp(&std::io::stdin(), pid).is_ok();
+        //
+        // Also gated on actually being an interactive session: a file-mode script has
+        // no business doing real terminal job control at all, regardless of whether
+        // its own stdin happens to be a real tty (e.g. inherited transitively from an
+        // interactive shell several forks up, the way every nested `.crush` system
+        // test run under `cargo test` is). `ignore_terminal_control_signals` (see
+        // main.rs) makes this call itself safe -- it no longer gets *this* process
+        // SIGTTOU'd -- but doesn't make it correct: confirmed directly that without
+        // this gate, dozens of concurrently-running, unrelated file-mode scripts each
+        // doing their own ordinary `cmd` call would each successfully steal the real
+        // controlling terminal's foreground process group for their own, entirely
+        // unrelated child -- so a later Ctrl-C/Ctrl-Z from the actual interactive
+        // session reaches whichever one of them happened to grab it last, not the job
+        // the user actually meant to signal.
+        let holds_terminal = context.foreground
+            && matches!(context.global_state.run_mode(), RunMode::Interactive)
+            && tcsetpgrp(&std::io::stdin(), pid).is_ok();
         let events = spawn_child_wait(&context, child)?;
         wait_for_child(pid, &events, &control_receiver, &context, holds_terminal)?;
         context.output.send(Value::Empty)
@@ -442,6 +546,19 @@ fn cmd_internal(
         cmd.stderr(stderr_writer);
 
         let mut child = cmd.spawn()?;
+        // `Command::spawn` takes `&mut self`, not `self` -- `cmd` itself (and so its
+        // own internal copy of the `Stdio` built from `stdout_writer`/`stderr_writer`)
+        // would otherwise stay alive, still holding crush's own copy of both pipes'
+        // write ends open, for as long as `cmd` itself remains in scope -- i.e. for
+        // this whole function's remaining body, not just until the child exits.
+        // Confirmed directly as a real, reproducible bug once this function started
+        // actually waiting on anything before returning (see the stderr/stdout
+        // drain-thread handling below): the dependency became circular -- draining
+        // waits for EOF, EOF waits for every write-end holder to close, and one of
+        // those holders was this function itself, waiting on the drain. Dropping
+        // `cmd` here, right after it's no longer needed, breaks that regardless of
+        // anything this function does afterward.
+        drop(cmd);
         let mut stdin = child.stdin.take().ok_or("Expected stdin stream")?;
 
         match input {
@@ -471,11 +588,19 @@ fn cmd_internal(
             _ => return command_error("Invalid input: Expected binary data"),
         }
 
-        context
-            .output
-            .send(BinaryInputStream(Box::from(stdout_reader)))?;
+        // Wrapped rather than handed off directly: whoever ends up reading this value
+        // (`timeit`'s own stdout-draining thread, `$lines.from`, anything) just sees a
+        // plain `Read`, with no way to know when the real child this `cmd` spawned has
+        // actually exited versus some other, unrelated, longer-lived process still
+        // holding the same pipe's write end open -- see `OrphanAwareReader`'s own doc
+        // comment. `child_exited` is flipped below, once `wait_for_child` has actually
+        // confirmed that.
+        let child_exited = Arc::new(AtomicBool::new(false));
+        context.output.send(BinaryInputStream(Box::new(
+            OrphanAwareReader::new(stdout_reader, child_exited.clone())?,
+        )))?;
         let my_context = context.clone();
-        context.global_state.threads().spawn(
+        let stderr_thread = context.global_state.threads().spawn(
             "cmd:stderr",
             &context.next_command_handle(),
             move || {
@@ -501,7 +626,36 @@ fn cmd_internal(
 
         let pid = Pid::from_raw(child.id() as i32);
         let events = spawn_child_wait(&context, child)?;
-        wait_for_child(pid, &events, &control_receiver, &context, false)?;
+        let wait_result = wait_for_child(pid, &events, &control_receiver, &context, false);
+        // Unconditionally, before propagating any error from `wait_for_child` (e.g. a
+        // real `Terminate`, which several job-control tests exercise directly): the
+        // real child this `cmd` spawned is gone either way once that call returns at
+        // all, and `OrphanAwareReader`'s own read loop (see its doc comment) has no
+        // other way to find that out. Skipping this on the error path left it polling
+        // forever instead -- confirmed directly as a real hang, not just a slow test,
+        // once anything terminated a `cmd` job while its own stdout was still being
+        // read.
+        child_exited.store(true, Ordering::SeqCst);
+        wait_result?;
+
+        // By now the direct child has already exited (`wait_for_child` just confirmed
+        // it), so in the common case this stderr thread -- which has had the whole
+        // lifetime of the child to drain a real pipe no slower than any other reader
+        // -- has already finished too, or is about to within a brief scheduling delay
+        // (see `join_one_briefly`'s own doc comment). A short, bounded wait first
+        // (same as `timeit`'s own stdout-draining thread, see time_run in timeit.rs)
+        // still reports its real result/error in that case, exactly as it always
+        // did. Only falls back to `detach` if it genuinely hasn't finished even after
+        // that: some *other*, unrelated, longer-lived process -- not the child this
+        // `cmd` actually spawned -- can still be holding the same pipe's write end
+        // open (confirmed directly: this is exactly what `cargo test`'s own
+        // dns-service/grpc-service/ssh-service test fixtures do, for the whole ~90s
+        // life of the test binary, to any `cmd` invocation piped through it), and
+        // nothing here should block waiting for that to eventually close either.
+        match context.global_state.threads().join_one_briefly(stderr_thread.id()) {
+            Some(result) => result?,
+            None => context.global_state.threads().detach(stderr_thread.id()),
+        }
 
         Ok(())
     }

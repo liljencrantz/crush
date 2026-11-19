@@ -25,6 +25,10 @@ pub enum PrinterMessage {
     Warning(Warning),
     Error(String),
     Line(String),
+    /// Breaks the print thread's own loop immediately, regardless of how many
+    /// `Printer` clones (and so senders) are still alive elsewhere -- see
+    /// `Printer::shutdown`'s own doc comment for why that distinction matters.
+    Shutdown,
 }
 
 /**
@@ -48,9 +52,17 @@ const TERMINAL_FALLBACK_HEIGHT: usize = 30;
 
 /**
     Create a print thread and a printer that sends messages to it.
-    Create additional printer instances by cloning it. To exit the print thread,
-    simply drop all Printer instances connected to it, and the thread will exit.
-    To wait until the print thread has exited, call join on the JoinHandle.
+    Create additional printer instances by cloning it. Dropping every `Printer`
+    connected to it also makes the thread exit (the loop below reads `None` once
+    every sender is gone) -- but a detached thread (see `ThreadStore::detach`) that's
+    still blocked on something unrelated (e.g. draining an external command's stdout
+    that an orphaned descendant is still holding open) keeps its own clone, and so the
+    channel, alive for as long as it runs, which could be indefinitely. `Printer::
+    shutdown` exists for exactly that case: unlike dropping every clone, it breaks the
+    loop immediately regardless of how many are still outstanding. To wait until the
+    print thread has exited, call join on the JoinHandle -- after calling `shutdown`,
+    not just after dropping every `Printer`, if any detached thread might still be
+    running.
 */
 pub fn init(scope: Option<Scope>) -> (Printer, JoinHandle<()>) {
     let (sender, receiver) = bounded(128);
@@ -130,6 +142,7 @@ pub fn init(scope: Option<Scope>) -> (Printer, JoinHandle<()>) {
                         }
                         Line(line) => println!("{}", line),
                         //                        Lines(lines) => for line in lines {println!("{}", line)},
+                        Shutdown => break,
                     }
                 }
             })
@@ -161,6 +174,7 @@ pub fn noop() -> (Printer, JoinHandle<()>) {
                         Ping => {
                             let _ = pong_sender.send(());
                         }
+                        Shutdown => break,
                         _ => {}
                     }
                 }
@@ -220,6 +234,17 @@ impl Printer {
     */
     pub fn warning(&self, w: Warning) {
         let _ = self.sender.send(PrinterMessage::Warning(w));
+    }
+
+    /// Breaks the print thread's own loop immediately -- see `PrinterMessage::
+    /// Shutdown`'s own doc comment for why this exists alongside simply dropping
+    /// every `Printer` clone: a detached thread (`ThreadStore::detach`) still running
+    /// at process-exit time keeps its own clone -- and so the channel -- alive for as
+    /// long as it runs, which this doesn't wait on at all. Called once, at the very
+    /// end of the process's own shutdown sequence (see main.rs), right before the one
+    /// `print_handle.join()` that waits for the thread this stops.
+    pub fn shutdown(&self) {
+        let _ = self.sender.send(PrinterMessage::Shutdown);
     }
 
     /**

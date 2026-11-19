@@ -108,6 +108,11 @@ fn run() -> CrushResult<i32> {
     } else {
         printer::init(Some(root_scope.clone()))
     };
+    // Kept separate from `printer` itself (moved into `GlobalState::new` below,
+    // without a clone) specifically so `shutdown()` can still be called on it at the
+    // very end of this function, after `global_state` -- the only other thing that
+    // could otherwise reach the same printer -- has already been dropped.
+    let shutdown_printer = printer.clone();
 
     let run_mode = match config.mode {
         Mode::Interactive => RunMode::Interactive,
@@ -172,6 +177,14 @@ fn run() -> CrushResult<i32> {
     drop(local_scope);
     root_scope.clear()?;
     drop(root_scope);
+    // Explicit, not just the drops above: a detached thread (`ThreadStore::detach`,
+    // see `threads().join()` above) can still be running at this point -- draining an
+    // external command's stdout that an orphaned descendant is still holding open,
+    // say -- and it keeps its own `Printer` clone (via its own `GlobalState` clone)
+    // alive for as long as it does, however long that turns out to be. Without this,
+    // `print_handle.join()` below would wait for that same, indefinite amount of time
+    // instead of actually exiting promptly. See `Printer::shutdown`'s own doc comment.
+    shutdown_printer.shutdown();
     let _ = print_handle.join();
     Ok(status)
 }
