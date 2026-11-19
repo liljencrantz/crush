@@ -19,3 +19,19 @@ $r9 := $("Hello, {}!".format "world")
 assert ($r9 == "Hello, world!")
 $r10 := $("Hello, {name}!".format name="world")
 assert ($r10 == "Hello, world!")
+
+assert ($("é".bytes) == 2) "bytes should count UTF-8 bytes, not unicode characters"
+assert ($(", ".join 1 2 3 4) == "1, 2, 3, 4") "join should join its arguments using this string as the separator"
+assert ($("ab".repeat 3) == "ababab") "repeat should repeat this string the given number of times"
+
+assert $("abc123".is_alphanumeric) "is_alphanumeric should be true when every character is alphabetic or numeric"
+assert $("abc".is_alphabetic) "is_alphabetic should be true when every character is alphabetic"
+assert (!$("abc123!".is_alphabetic)) "is_alphabetic should be false if any character isn't alphabetic"
+assert $("abc".is_ascii) "is_ascii should be true when every character is ASCII"
+assert (!$("é".is_ascii)) "is_ascii should be false if any character isn't ASCII"
+assert $("abc".is_lowercase) "is_lowercase should be true when every character is lower case"
+assert $("ABC".is_uppercase) "is_uppercase should be true when every character is upper case"
+assert $(" \t\n".is_whitespace) "is_whitespace should be true when every character is whitespace"
+assert (!$("abc".is_control)) "is_control should be false when no character is a control character"
+assert $("123".is_digit) "is_digit should default to base 10"
+assert $("ff".is_digit radix=16) "is_digit's radix should accept digits in other bases, like hex"
