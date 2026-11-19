@@ -498,8 +498,45 @@ fn glob_match(pattern: &[Tile], value: &str) -> GlobResult {
                 prefix: true,
             },
         },
+        // `Tile::Parent` is only ever a literal component here -- `glob_match` matches
+        // against a plain string, not a real filesystem path, so there's no directory
+        // to actually walk up to (that's `glob_file_match`'s own job, where this same
+        // tile is handled structurally and genuinely can't appear by the time it gets
+        // there -- see that function's own `(Some(Tile::Parent), _)` arm). Ambiguous in
+        // one specific way worth spelling out: `compile`'s own `WasDotDot` state folds
+        // a following separator straight into this same tile (`'/' => { push(Parent);
+        // ... }`, no separate `Tile::Separator` pushed) rather than emitting one
+        // afterwards the way every other tile's own trailing separator does -- so a
+        // bare ".." and a "../" with more pattern after it compile to the exact same
+        // single `Tile::Parent` when it's the pattern's last tile (`compile("..")` and
+        // `compile("../")` are indistinguishable Vec<Tile>s), but a `Tile::Parent`
+        // anywhere *before* the last position can only have come from "../" (more
+        // pattern follows it in the source, which only happens when a real separator
+        // was there to continue past). Accept either shape of value when this is the
+        // last tile; require the separator otherwise.
         Some(Tile::Parent) => {
-            panic!("FIXME");
+            let mut chars = value.chars();
+            match (chars.next(), chars.next()) {
+                (Some('.'), Some('.')) => {
+                    let rest = &value[2..];
+                    match rest.strip_prefix('/') {
+                        Some(after_slash) => glob_match(&pattern[1..], after_slash),
+                        None if pattern.len() == 1 => glob_match(&pattern[1..], rest),
+                        None => GlobResult {
+                            matches: false,
+                            prefix: rest.is_empty(),
+                        },
+                    }
+                }
+                (Some('.'), None) | (None, _) => GlobResult {
+                    matches: false,
+                    prefix: true,
+                },
+                _ => GlobResult {
+                    matches: false,
+                    prefix: false,
+                },
+            }
         }
         Some(Tile::Home) => match value.chars().next() {
             Some('~') => glob_match(&pattern[1..], &value[1..]),
@@ -689,6 +726,81 @@ mod tests {
             GlobResult {
                 matches: true,
                 prefix: false,
+            }
+        );
+    }
+
+    // Regression test: `glob_match` used to unconditionally panic on a `..` component
+    // (`Tile::Parent`) instead of matching it. `..` is only ever a literal two-character
+    // component here -- `glob_match` matches a plain string, not a real filesystem path
+    // (that's `glob_file_match`'s own job, which handles `..` structurally and never
+    // reaches this case) -- so it's matched literally, the same way `Tile::Home`'s
+    // single-char `~` is.
+    #[test]
+    fn test_glob_match_parent() {
+        assert_eq!(
+            glob_match(&compile(".."), ".."),
+            GlobResult {
+                matches: true,
+                prefix: false,
+            }
+        );
+        assert_eq!(
+            glob_match(&compile(".."), "../foo"),
+            GlobResult {
+                matches: false,
+                prefix: false,
+            }
+        );
+        assert_eq!(
+            glob_match(&compile("../foo"), "../foo"),
+            GlobResult {
+                matches: true,
+                prefix: false,
+            }
+        );
+        // A strict prefix of ".." (one dot, or nothing yet) is itself a prefix match --
+        // could still be extended to match, same as any other tile running out of value.
+        assert_eq!(
+            glob_match(&compile(".."), "."),
+            GlobResult {
+                matches: false,
+                prefix: true,
+            }
+        );
+        assert_eq!(
+            glob_match(&compile(".."), ""),
+            GlobResult {
+                matches: false,
+                prefix: true,
+            }
+        );
+        // Anything that isn't ".." or a prefix of it is a flat non-match.
+        assert_eq!(
+            glob_match(&compile(".."), "a"),
+            GlobResult {
+                matches: false,
+                prefix: false,
+            }
+        );
+        // "../foo"'s own Tile::Parent is *not* the pattern's last tile, so (unlike the
+        // bare ".." cases above) it can only have come from "../" -- a value missing
+        // the separator is a flat non-match, not a prefix, once there's a wrong
+        // character to point at.
+        assert_eq!(
+            glob_match(&compile("../foo"), "..foo"),
+            GlobResult {
+                matches: false,
+                prefix: false,
+            }
+        );
+        // Value ran out right after the two dots, before the required separator --
+        // still extendable to a match, so this is a prefix.
+        assert_eq!(
+            glob_match(&compile("../foo"), ".."),
+            GlobResult {
+                matches: false,
+                prefix: true,
             }
         );
     }

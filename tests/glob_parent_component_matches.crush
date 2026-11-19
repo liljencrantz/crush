@@ -1,0 +1,13 @@
+# Regression test: a glob pattern containing a ".." component used to unconditionally
+# panic (`Tile::Parent => panic!("FIXME")` in src/util/glob.rs) instead of actually
+# matching it, the moment `like`/`=~` tried to use it. Fixed to match ".." literally,
+# the same way a glob's leading "~" is matched against a literal "~" rather than
+# expanded -- see glob.rs's own unit tests for the finer-grained cases (bare ".." vs
+# "../" ambiguity, partial-match prefixes).
+$g := $($glob.new "../*.txt")
+assert $(like "../foo.txt" $g) "a glob with a ../ component should match a value with a literal ../ prefix"
+assert (!$(like "foo.txt" $g)) "the same glob should not match a value missing the ../ prefix"
+
+$bare := $($glob.new "..")
+assert $(like ".." $bare) "a bare .. glob should match the literal string .."
+assert (!$(like "..x" $bare)) "a bare .. glob should not match a longer string"
