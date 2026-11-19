@@ -247,7 +247,7 @@ fn run_for_single_directory_or_file(
     long = "If given any unnamed arguments, those will be the files and directories to list.",
     long = "",
     long = "By default, `files` will not recurse into subdirectories. You can override this using",
-    long = "the `--recurse` switch.",
+    long = "the `--recursive` switch.",
     output = Unknown,
     dynamic_output = files_dynamic_output)]
 pub struct FilesSignature {
@@ -256,7 +256,7 @@ pub struct FilesSignature {
     directory: Vec<Files>,
     #[description("recurse into subdirectories.")]
     #[default(false)]
-    recurse: bool,
+    recursive: bool,
     #[description("show permissions.")]
     #[default(true)]
     permissions: bool,
@@ -438,7 +438,7 @@ fn column_data(config: &FilesSignature) -> (Vec<ColumnType>, Vec<Column>) {
 /// Computes `files`'s real output type: a `table_input_stream` whose columns are exactly
 /// the ones that will actually be shown, which depends on every one of its boolean
 /// arguments (`permissions=`, `size=`, ...) -- each defaulting the same way
-/// `FilesSignature`'s own fields do when not given at all. `directory`/`recurse` don't
+/// `FilesSignature`'s own fields do when not given at all. `directory`/`recursive` don't
 /// affect which columns are shown, so they're simply ignored here.
 fn files_dynamic_output(
     _receiver: Option<crate::lang::argument::ArgumentValue>,
@@ -501,7 +501,7 @@ fn files(mut context: CommandContext) -> CrushResult<()> {
                 dir,
                 &users,
                 &groups,
-                config.recurse,
+                config.recursive,
                 &cols,
                 &mut q,
                 &mut output,
@@ -561,7 +561,7 @@ mod tests {
 
     #[test]
     fn unrelated_arguments_are_ignored() {
-        let names = column_names(&[bool_arg("recurse", ArgumentValue::Value(Value::Bool(true)))]);
+        let names = column_names(&[bool_arg("recursive", ArgumentValue::Value(Value::Bool(true)))]);
         assert_eq!(
             names,
             vec!["permissions", "links", "user", "group", "size", "modified", "type", "file"]

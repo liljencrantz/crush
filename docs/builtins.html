@@ -714,9 +714,15 @@ footer {
     "kind": "command"
   },
   {
-    "path": "$fs.cwd",
-    "anchor": "fs-cwd",
-    "short": "Return the current working directory.",
+    "path": "$fs.chmod",
+    "anchor": "fs-chmod",
+    "short": "Change permissions of one or more files.",
+    "kind": "command"
+  },
+  {
+    "path": "$fs.chown",
+    "anchor": "fs-chown",
+    "short": "Change owner of one or more files.",
     "kind": "command"
   },
   {
@@ -726,15 +732,39 @@ footer {
     "kind": "command"
   },
   {
+    "path": "$fs.mkdir",
+    "anchor": "fs-mkdir",
+    "short": "Create one or more directories.",
+    "kind": "command"
+  },
+  {
     "path": "$fs.mounts",
     "anchor": "fs-mounts",
     "short": "List filesystem mount points.",
     "kind": "command"
   },
   {
+    "path": "$fs.pwd",
+    "anchor": "fs-pwd",
+    "short": "Return the current working directory.",
+    "kind": "command"
+  },
+  {
+    "path": "$fs.rm",
+    "anchor": "fs-rm",
+    "short": "Delete one or more files.",
+    "kind": "command"
+  },
+  {
     "path": "$fs.stat",
     "anchor": "fs-stat",
     "short": "Return a row with information about each file.",
+    "kind": "command"
+  },
+  {
+    "path": "$fs.touch",
+    "anchor": "fs-touch",
+    "short": "Set the modification and access times of one or more files.",
     "kind": "command"
   },
   {
@@ -1650,27 +1680,9 @@ footer {
     "kind": "command"
   },
   {
-    "path": "$types.file.chmod",
-    "anchor": "types-file-chmod",
-    "short": "Change permissions of this file.",
-    "kind": "command"
-  },
-  {
-    "path": "$types.file.chown",
-    "anchor": "types-file-chown",
-    "short": "Change owner of this file.",
-    "kind": "command"
-  },
-  {
     "path": "$types.file.exists",
     "anchor": "types-file-exists",
     "short": "True if the file exists.",
-    "kind": "command"
-  },
-  {
-    "path": "$types.file.mkdir",
-    "anchor": "types-file-mkdir",
-    "short": "Create directory.",
     "kind": "command"
   },
   {
@@ -1689,18 +1701,6 @@ footer {
     "path": "$types.file.read",
     "anchor": "types-file-read",
     "short": "A read source for binary_stream values.",
-    "kind": "command"
-  },
-  {
-    "path": "$types.file.remove",
-    "anchor": "types-file-remove",
-    "short": "Delete this file.",
-    "kind": "command"
-  },
-  {
-    "path": "$types.file.touch",
-    "anchor": "types-file-touch",
-    "short": "Set the modification and access times of file.",
     "kind": "command"
   },
   {
@@ -3181,7 +3181,7 @@ skipped. If nothing matches, <a href="#control-match"><code>match</code></a> err
 </ul>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Show one row of the pipeline output every second</span>
-<a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-file_literal">/</span> <span class="tok-named_argument">--recurse</span> <span class="tok-operator">|</span> <a href="#control-schedule"><span class="tok-command">schedule</span></a> <span class="tok-numeric_literal">1s</span>
+<a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-file_literal">/</span> <span class="tok-named_argument">--recursive</span> <span class="tok-operator">|</span> <a href="#control-schedule"><span class="tok-command">schedule</span></a> <span class="tok-numeric_literal">1s</span>
 <span class="tok-comment"># Wait for a second and then print hello once</span>
 <a href="#control-schedule"><span class="tok-command">schedule</span></a> <span class="tok-numeric_literal">1s</span> <span class="tok-string_literal">command</span><span class="tok-operator">=</span><span class="tok-operator">{</span> <a href="#io-echo"><span class="tok-command">echo</span></a> <span class="tok-string_literal">hello</span> <span class="tok-operator">}</span> <span class="tok-named_argument">--once</span></code></pre>
 </div>
@@ -3239,7 +3239,7 @@ last argument given.</p>
 </ul>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Create a job that produces a lot of output</span>
-<span class="tok-identifier">$all_files</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-named_argument">--recurse</span> <span class="tok-file_literal">/</span><span class="tok-operator">)</span>
+<span class="tok-identifier">$all_files</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-named_argument">--recursive</span> <span class="tok-file_literal">/</span><span class="tok-operator">)</span>
 <span class="tok-comment"># Read a few lines of output</span>
 <span class="tok-identifier">$all_files</span> <span class="tok-operator">|</span> <a href="#stream-head"><span class="tok-command">head</span></a>
 <span class="tok-comment"># Find the job id of the job we want to terminate</span>
@@ -3932,7 +3932,7 @@ asked to resolve plain <a href="#host"><code>host</code></a>); <code>$dns.query<
 <p>File system functionality.</p>
 <p>Commands for working with the filesystem: listing and stat-ing files (<a href="#fs-files"><code>files</code></a>, <a href="#fs-stat"><code>stat</code></a>), changing directory (<a href="#fs-cd"><code>cd</code></a>), computing disk usage (<a href="#fs-usage"><code>usage</code></a>), listing mount points (<a href="#fs-mounts"><code>mounts</code></a>), and watching a path for changes (<a href="#fs-watch"><code>watch</code></a>). Imported into the global scope, so e.g. <code>$fs.cd</code> and bare <a href="#fs-cd"><code>cd</code></a> are the same command.</p>
 </div>
-<nav class="ns-index"><ul><li class="idx-cmd"><a href="#fs-cd"><code>$fs.cd</code></a></li><li class="idx-cmd"><a href="#fs-cwd"><code>$fs.cwd</code></a></li><li class="idx-cmd"><a href="#fs-files"><code>$fs.files</code></a></li><li class="idx-cmd"><a href="#fs-mounts"><code>$fs.mounts</code></a></li><li class="idx-cmd"><a href="#fs-stat"><code>$fs.stat</code></a></li><li class="idx-cmd"><a href="#fs-usage"><code>$fs.usage</code></a></li><li class="idx-cmd"><a href="#fs-watch"><code>$fs.watch</code></a></li></ul></nav>
+<nav class="ns-index"><ul><li class="idx-cmd"><a href="#fs-cd"><code>$fs.cd</code></a></li><li class="idx-cmd"><a href="#fs-chmod"><code>$fs.chmod</code></a></li><li class="idx-cmd"><a href="#fs-chown"><code>$fs.chown</code></a></li><li class="idx-cmd"><a href="#fs-files"><code>$fs.files</code></a></li><li class="idx-cmd"><a href="#fs-mkdir"><code>$fs.mkdir</code></a></li><li class="idx-cmd"><a href="#fs-mounts"><code>$fs.mounts</code></a></li><li class="idx-cmd"><a href="#fs-pwd"><code>$fs.pwd</code></a></li><li class="idx-cmd"><a href="#fs-rm"><code>$fs.rm</code></a></li><li class="idx-cmd"><a href="#fs-stat"><code>$fs.stat</code></a></li><li class="idx-cmd"><a href="#fs-touch"><code>$fs.touch</code></a></li><li class="idx-cmd"><a href="#fs-usage"><code>$fs.usage</code></a></li><li class="idx-cmd"><a href="#fs-watch"><code>$fs.watch</code></a></li></ul></nav>
 <article class="cmd" id="fs-cd">
 <h3 class="cmd-title"><code>$fs.cd</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$fs.cd</span> <span class="tok-string_literal">destination</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a></code></pre>
@@ -3947,28 +3947,77 @@ asked to resolve plain <a href="#host"><code>host</code></a>); <code>$dns.query<
 <pre><code><a href="#types-empty"><span class="tok-command">empty</span></a></code></pre>
 </div>
 </article>
-<article class="cmd" id="fs-cwd">
-<h3 class="cmd-title"><code>$fs.cwd</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$fs.cwd</span></code></pre>
-<p>Return the current working directory.</p>
+<article class="cmd" id="fs-chmod">
+<h3 class="cmd-title"><code>$fs.chmod</code></h3>
+<div class="cmd-doc"><pre><code><span class="tok-command">$fs.chmod</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">permissions</span><span class="tok-operator">=</span><span class="tok-file_literal">string...</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">follow_symlinks</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--recursive</span><span class="tok-operator">]</span></code></pre>
+<p>Change permissions of one or more files.</p>
+<p>Permissions are strings of the form [classes...][adjustment][modes..].</p>
+<ul>
+<li><p>A class is one of u, g, o, a, signifying file owner, file group, other users and all users, respectively.</p>
+</li>
+<li><p>The adjustment must be one of +, -, and =, signifying added permissions, removed permissions and set permissions, respectively.</p>
+</li>
+<li><p>A mode is one of r w, x, signifying read, write and execute permissions.</p>
+</li>
+</ul>
+<h2>Input signature</h2>
+<p>This command accepts the following arguments:</p>
+<ul>
+<li><p><code>files</code> (one_of $string $file $glob $re) the files to change the permissions of.</p>
+</li>
+<li><p><code>permissions</code> (list $string) the set of permission adjustments to apply, in order.</p>
+</li>
+<li><p><code>follow_symlinks</code> (default: <code>true</code>) if a target is a symlink, affect what it points to instead of the symlink itself.</p>
+</li>
+<li><p><code>recursive</code> (default: <code>false</code>) if a target is a directory, recursively change permissions of its contents as well.</p>
+</li>
+</ul>
+<h1>Examples</h1>
+<pre><code><a href="#fs-chmod"><span class="tok-command">chmod</span></a> <span class="tok-file_literal">foo.txt</span> <span class="tok-string_literal">permissions</span><span class="tok-operator">=</span><span class="tok-string_literal">&quot;a=&quot;</span> <span class="tok-string_literal">permissions</span><span class="tok-operator">=</span><span class="tok-string_literal">&quot;u+r&quot;</span> <span class="tok-comment"># First strip all rights for all users, then re-add read rights for the owner</span>
+<a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-named_argument">--recursive</span> <span class="tok-operator">|</span> <a href="#stream-select"><span class="tok-command">select</span></a> <span class="tok-string_literal">file</span> <span class="tok-operator">|</span> <a href="#fs-chmod"><span class="tok-command">chmod</span></a> <span class="tok-string_literal">permissions</span><span class="tok-operator">=</span><span class="tok-string_literal">&quot;a+r&quot;</span> <span class="tok-comment"># Make everything in the current directory world-readable</span></code></pre>
 <h2>Output signature</h2>
-<pre><code><a href="#types-file"><span class="tok-command">file</span></a></code></pre>
+<pre><code><a href="#types-empty"><span class="tok-command">empty</span></a></code></pre>
+</div>
+</article>
+<article class="cmd" id="fs-chown">
+<h3 class="cmd-title"><code>$fs.chown</code></h3>
+<div class="cmd-doc"><pre><code><span class="tok-command">$fs.chown</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">user</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">group</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">follow_symlinks</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--recursive</span><span class="tok-operator">]</span></code></pre>
+<p>Change owner of one or more files.</p>
+<h2>Input signature</h2>
+<p>This command accepts the following arguments:</p>
+<ul>
+<li><p><code>files</code> (one_of $string $file $glob $re) the files to change the owner of.</p>
+</li>
+<li><p><code>user</code> (string) the owning user for the files.</p>
+</li>
+<li><p><code>group</code> (string) the owning group for the files.</p>
+</li>
+<li><p><code>follow_symlinks</code> (default: <code>true</code>) if a target is a symlink, affect what it points to instead of the symlink itself.</p>
+</li>
+<li><p><code>recursive</code> (default: <code>false</code>) if a target is a directory, recursively change the owner of its contents as well.</p>
+</li>
+</ul>
+<h1>Examples</h1>
+<pre><code><a href="#fs-chown"><span class="tok-command">chown</span></a> <span class="tok-file_literal">foo.txt</span> <span class="tok-string_literal">user</span><span class="tok-operator">=</span><span class="tok-string_literal">&quot;root&quot;</span> <span class="tok-string_literal">group</span><span class="tok-operator">=</span><span class="tok-string_literal">&quot;wheel&quot;</span>
+<a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-named_argument">--recursive</span> <span class="tok-operator">|</span> <a href="#stream-select"><span class="tok-command">select</span></a> <span class="tok-string_literal">file</span> <span class="tok-operator">|</span> <a href="#fs-chown"><span class="tok-command">chown</span></a> <span class="tok-string_literal">user</span><span class="tok-operator">=</span><span class="tok-string_literal">&quot;root&quot;</span></code></pre>
+<h2>Output signature</h2>
+<pre><code><a href="#types-empty"><span class="tok-command">empty</span></a></code></pre>
 </div>
 </article>
 <article class="cmd" id="fs-files">
 <h3 class="cmd-title"><code>$fs.files</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$fs.files</span> <span class="tok-operator">[</span><span class="tok-string_literal">directory</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--recurse</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">permissions</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--inode</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">links</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">user</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">group</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">size</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--blocks</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">modified</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--accessed</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">type</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">file</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$fs.files</span> <span class="tok-operator">[</span><span class="tok-string_literal">directory</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--recursive</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">permissions</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--inode</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">links</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">user</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">group</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">size</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--blocks</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">modified</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--accessed</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">type</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">file</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span></code></pre>
 <p>Show information about files and directories.</p>
 <p>If given no arguments, list the contents to the current working directory.
 If given any unnamed arguments, those will be the files and directories to list.</p>
 <p>By default, <a href="#fs-files"><code>files</code></a> will not recurse into subdirectories. You can override this using
-the <code>--recurse</code> switch.</p>
+the <code>--recursive</code> switch.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
 <li><p><code>directory</code> (one_of $string $file $glob $re) directories and files to list.</p>
 </li>
-<li><p><code>recurse</code> (default: <code>false</code>) recurse into subdirectories.</p>
+<li><p><code>recursive</code> (default: <code>false</code>) recurse into subdirectories.</p>
 </li>
 <li><p><code>permissions</code> (default: <code>true</code>) show permissions.</p>
 </li>
@@ -3995,6 +4044,25 @@ the <code>--recurse</code> switch.</p>
 </ul>
 </div>
 </article>
+<article class="cmd" id="fs-mkdir">
+<h3 class="cmd-title"><code>$fs.mkdir</code></h3>
+<div class="cmd-doc"><pre><code><span class="tok-command">$fs.mkdir</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--ignore_existing</span><span class="tok-operator">]</span></code></pre>
+<p>Create one or more directories.</p>
+<h2>Input signature</h2>
+<p>This command accepts the following arguments:</p>
+<ul>
+<li><p><code>files</code> (one_of $string $file $glob $re) the directories to create.</p>
+</li>
+<li><p><code>ignore_existing</code> (default: <code>false</code>) do not throw an error if a directory already exists.</p>
+</li>
+</ul>
+<h1>Examples</h1>
+<pre><code><a href="#fs-mkdir"><span class="tok-command">mkdir</span></a> <span class="tok-string_literal">foo</span>
+<a href="#fs-mkdir"><span class="tok-command">mkdir</span></a> <span class="tok-string_literal">foo</span> <span class="tok-string_literal">bar</span> <span class="tok-string_literal">baz</span></code></pre>
+<h2>Output signature</h2>
+<pre><code><a href="#types-empty"><span class="tok-command">empty</span></a></code></pre>
+</div>
+</article>
 <article class="cmd" id="fs-mounts">
 <h3 class="cmd-title"><code>$fs.mounts</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$fs.mounts</span></code></pre>
@@ -4015,6 +4083,44 @@ the <code>--recurse</code> switch.</p>
 <li><p><code>name</code> (one_of $string $empty) name assigned to this mountpoint, if any.</p>
 </li>
 <li><p><code>path</code> (file) the mount location.</p>
+</li>
+</ul>
+</div>
+</article>
+<article class="cmd" id="fs-pwd">
+<h3 class="cmd-title"><code>$fs.pwd</code></h3>
+<div class="cmd-doc"><pre><code><span class="tok-command">$fs.pwd</span></code></pre>
+<p>Return the current working directory.</p>
+<h2>Output signature</h2>
+<pre><code><a href="#types-file"><span class="tok-command">file</span></a></code></pre>
+</div>
+</article>
+<article class="cmd" id="fs-rm">
+<h3 class="cmd-title"><code>$fs.rm</code></h3>
+<div class="cmd-doc"><pre><code><span class="tok-command">$fs.rm</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--recursive</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--verbose</span><span class="tok-operator">]</span></code></pre>
+<p>Delete one or more files.</p>
+<p>Returns a stream of deletion failures (or, with <code>--verbose</code>, successes too).</p>
+<h2>Input signature</h2>
+<p>This command accepts the following arguments:</p>
+<ul>
+<li><p><code>files</code> (one_of $string $file $glob $re) the files to delete.</p>
+</li>
+<li><p><code>recursive</code> (default: <code>false</code>) if a target is a directory, recursively delete files and subdirectories.</p>
+</li>
+<li><p><code>verbose</code> (default: <code>false</code>) if true, emit status updates for deleted files, not just errors.</p>
+</li>
+</ul>
+<h1>Examples</h1>
+<pre><code><a href="#fs-rm"><span class="tok-command">rm</span></a> <span class="tok-file_literal">foo.txt</span>
+<a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-named_argument">--recursive</span> <span class="tok-operator">|</span> <a href="#stream-select"><span class="tok-command">select</span></a> <span class="tok-string_literal">file</span> <span class="tok-operator">|</span> <a href="#fs-rm"><span class="tok-command">rm</span></a> <span class="tok-named_argument">--verbose</span></code></pre>
+<h2>Output signature</h2>
+<p>A table input stream with the following columns</p>
+<ul>
+<li><p><a href="#types-file"><code>file</code></a> (file) the file this row describes.</p>
+</li>
+<li><p><code>deleted</code> (bool) true if the file was successfully deleted.</p>
+</li>
+<li><p><code>status</code> (string) &quot;Deleted&quot;, or the error that prevented deletion.</p>
 </li>
 </ul>
 </div>
@@ -4110,6 +4216,30 @@ the <code>--recurse</code> switch.</p>
 </ul>
 </div>
 </article>
+<article class="cmd" id="fs-touch">
+<h3 class="cmd-title"><code>$fs.touch</code></h3>
+<div class="cmd-doc"><pre><code><span class="tok-command">$fs.touch</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--no_create</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">follow_symlinks</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--recursive</span><span class="tok-operator">]</span></code></pre>
+<p>Set the modification and access times of one or more files.</p>
+<p>If a file doesn&#39;t exist, it is created.</p>
+<h2>Input signature</h2>
+<p>This command accepts the following arguments:</p>
+<ul>
+<li><p><code>files</code> (one_of $string $file $glob $re) the files to touch.</p>
+</li>
+<li><p><code>no_create</code> (default: <code>false</code>) do not create a file if it doesn&#39;t exist.</p>
+</li>
+<li><p><code>follow_symlinks</code> (default: <code>true</code>) if a target is a symlink, affect what it points to instead of the symlink itself.</p>
+</li>
+<li><p><code>recursive</code> (default: <code>false</code>) if a target is a directory, recursively touch its contents as well.</p>
+</li>
+</ul>
+<h1>Examples</h1>
+<pre><code><a href="#fs-touch"><span class="tok-command">touch</span></a> <span class="tok-file_literal">foo.txt</span>
+<a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-named_argument">--recursive</span> <span class="tok-operator">|</span> <a href="#stream-select"><span class="tok-command">select</span></a> <span class="tok-string_literal">file</span> <span class="tok-operator">|</span> <a href="#fs-touch"><span class="tok-command">touch</span></a></code></pre>
+<h2>Output signature</h2>
+<pre><code><a href="#types-empty"><span class="tok-command">empty</span></a></code></pre>
+</div>
+</article>
 <article class="cmd" id="fs-usage">
 <h3 class="cmd-title"><code>$fs.usage</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$fs.usage</span> <span class="tok-operator">[</span><span class="tok-string_literal">directory</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--silent</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--all</span><span class="tok-operator">]</span></code></pre>
@@ -4138,7 +4268,7 @@ the <code>--recurse</code> switch.</p>
 </article>
 <article class="cmd" id="fs-watch">
 <h3 class="cmd-title"><code>$fs.watch</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$fs.watch</span> <span class="tok-string_literal">path</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a> <span class="tok-operator">[</span><span class="tok-named_argument">--recurse</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$fs.watch</span> <span class="tok-string_literal">path</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a> <span class="tok-operator">[</span><span class="tok-named_argument">--recursive</span><span class="tok-operator">]</span></code></pre>
 <p>Watch a path for filesystem changes and stream them as rows.</p>
 <p>Uses the operating system&#39;s native filesystem notification API (inotify on
 Linux, FSEvents on macOS, ReadDirectoryChangesW on Windows), so what counts as a
@@ -4150,11 +4280,11 @@ granularity differs by platform.</p>
 <ul>
 <li><p><code>path</code> (one_of $string $file $glob $re) the path to watch.</p>
 </li>
-<li><p><code>recurse</code> (default: <code>false</code>) also watch subdirectories.</p>
+<li><p><code>recursive</code> (default: <code>false</code>) also watch subdirectories.</p>
 </li>
 </ul>
 <h1>Examples</h1>
-<pre><code><span class="tok-command">$fs.watch</span> <span class="tok-file_literal">.</span> <span class="tok-named_argument">--recurse</span> <span class="tok-operator">|</span> <a href="#stream-where"><span class="tok-command">where</span></a> <span class="tok-operator">{</span><span class="tok-command">kind</span> <span class="tok-operator">=</span><span class="tok-operator">=</span> <span class="tok-string_literal">&quot;Create(File)&quot;</span><span class="tok-operator">}</span></code></pre>
+<pre><code><span class="tok-command">$fs.watch</span> <span class="tok-file_literal">.</span> <span class="tok-named_argument">--recursive</span> <span class="tok-operator">|</span> <a href="#stream-where"><span class="tok-command">where</span></a> <span class="tok-operator">{</span><span class="tok-command">kind</span> <span class="tok-operator">=</span><span class="tok-operator">=</span> <span class="tok-string_literal">&quot;Create(File)&quot;</span><span class="tok-operator">}</span></code></pre>
 <h2>Output signature</h2>
 <p>A table input stream with the following columns</p>
 <ul>
@@ -5742,7 +5872,7 @@ dedicated command like <a href="#stream-sum"><code>sum</code></a> or <a href="#s
 <pre><code><span class="tok-comment"># Group files in current tree by the number of hardlinks pointing to them, show</span>
 <span class="tok-comment"># the number of files and the sum total file size for each link count. Sort results</span>
 <span class="tok-comment"># by size.</span>
-<a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-named_argument">--recurse</span> <span class="tok-operator">|</span> <a href="#stream-group"><span class="tok-command">group</span></a> <span class="tok-string_literal">links</span> <span class="tok-string_literal">file_count</span><span class="tok-operator">=</span><a href="#stream-count"><span class="tok-identifier">$count</span></a> <span class="tok-string_literal">size</span><span class="tok-operator">=</span><span class="tok-operator">{</span><a href="#stream-sum"><span class="tok-command">sum</span></a> <span class="tok-string_literal">size</span><span class="tok-operator">}</span> <span class="tok-operator">|</span> <a href="#stream-sort"><span class="tok-command">sort</span></a> <span class="tok-string_literal">size</span></code></pre>
+<a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-named_argument">--recursive</span> <span class="tok-operator">|</span> <a href="#stream-group"><span class="tok-command">group</span></a> <span class="tok-string_literal">links</span> <span class="tok-string_literal">file_count</span><span class="tok-operator">=</span><a href="#stream-count"><span class="tok-identifier">$count</span></a> <span class="tok-string_literal">size</span><span class="tok-operator">=</span><span class="tok-operator">{</span><a href="#stream-sum"><span class="tok-command">sum</span></a> <span class="tok-string_literal">size</span><span class="tok-operator">}</span> <span class="tok-operator">|</span> <a href="#stream-sort"><span class="tok-command">sort</span></a> <span class="tok-string_literal">size</span></code></pre>
 </div>
 </article>
 <article class="cmd" id="stream-head">
@@ -6626,7 +6756,7 @@ methods like <code>remove</code> or commands like <code>$fs.mkdir</code>. See <c
 of data rather than a single scalar value; <a href="#types-glob"><code>glob</code></a> is also related, matching a whole set
 of paths rather than naming a single one.</p>
 </div>
-<nav class="ns-index"><ul><li class="idx-cmd"><a href="#types-file-__getitem__"><code>$types.file.__getitem__</code></a></li><li class="idx-cmd"><a href="#types-file-chmod"><code>$types.file.chmod</code></a></li><li class="idx-cmd"><a href="#types-file-chown"><code>$types.file.chown</code></a></li><li class="idx-cmd"><a href="#types-file-exists"><code>$types.file.exists</code></a></li><li class="idx-cmd"><a href="#types-file-mkdir"><code>$types.file.mkdir</code></a></li><li class="idx-cmd"><a href="#types-file-name"><code>$types.file.name</code></a></li><li class="idx-cmd"><a href="#types-file-parent"><code>$types.file.parent</code></a></li><li class="idx-cmd"><a href="#types-file-read"><code>$types.file.read</code></a></li><li class="idx-cmd"><a href="#types-file-remove"><code>$types.file.remove</code></a></li><li class="idx-cmd"><a href="#types-file-touch"><code>$types.file.touch</code></a></li><li class="idx-cmd"><a href="#types-file-write"><code>$types.file.write</code></a></li></ul></nav>
+<nav class="ns-index"><ul><li class="idx-cmd"><a href="#types-file-__getitem__"><code>$types.file.__getitem__</code></a></li><li class="idx-cmd"><a href="#types-file-exists"><code>$types.file.exists</code></a></li><li class="idx-cmd"><a href="#types-file-name"><code>$types.file.name</code></a></li><li class="idx-cmd"><a href="#types-file-parent"><code>$types.file.parent</code></a></li><li class="idx-cmd"><a href="#types-file-read"><code>$types.file.read</code></a></li><li class="idx-cmd"><a href="#types-file-write"><code>$types.file.write</code></a></li></ul></nav>
 <article class="cmd" id="types-file-__getitem__">
 <h4 class="cmd-title"><code>$types.file.__getitem__</code></h4>
 <div class="cmd-doc"><pre><code><span class="tok-command">$types.file.__getitem__</span><span class="tok-operator">[</span><span class="tok-string_literal">name</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span></code></pre>
@@ -6645,67 +6775,12 @@ of paths rather than naming a single one.</p>
 <pre><code><a href="#types-file"><span class="tok-command">file</span></a></code></pre>
 </div>
 </article>
-<article class="cmd" id="types-file-chmod">
-<h4 class="cmd-title"><code>$types.file.chmod</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.file.chmod</span> <span class="tok-operator">[</span><span class="tok-string_literal">permissions</span><span class="tok-operator">=</span><span class="tok-file_literal">string...</span><span class="tok-operator">]</span></code></pre>
-<p>Change permissions of this file.</p>
-<p>Permissions are strings of the form [classes...][adjustment][modes..].</p>
-<ul>
-<li><p>A class is one of u, g, o, a, signifying file owner, file group, other users and all users, respectively.</p>
-</li>
-<li><p>The adjustment must be one of +, -, and =, signifying added permissions, removed permissions and set permissions, respectively.</p>
-</li>
-<li><p>A mode is one of r w, x, signifying read, write and execute permissions.</p>
-</li>
-</ul>
-<h2>Input signature</h2>
-<p>This command accepts the following arguments:</p>
-<ul>
-<li><p><code>permissions</code> (string) the set of permissions to add.</p>
-</li>
-</ul>
-<h1>Examples</h1>
-<pre><code><span class="tok-file_literal">&#39;./foo&#39;</span><span class="tok-operator">.</span><span class="tok-command">chmod</span> <span class="tok-string_literal">&quot;a=&quot;</span> <span class="tok-string_literal">&quot;u+r&quot;</span> <span class="tok-comment"># First strip all rights for all users, then re-add read rights for the owner</span></code></pre>
-<h2>Output signature</h2>
-<pre><code><a href="#types-empty"><span class="tok-command">empty</span></a></code></pre>
-</div>
-</article>
-<article class="cmd" id="types-file-chown">
-<h4 class="cmd-title"><code>$types.file.chown</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.file.chown</span> <span class="tok-operator">[</span><span class="tok-string_literal">user</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">group</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span></code></pre>
-<p>Change owner of this file.</p>
-<h2>Input signature</h2>
-<p>This command accepts the following arguments:</p>
-<ul>
-<li><p><code>user</code> (string) the owning user for the file.</p>
-</li>
-<li><p><code>group</code> (string) the owning group for the file.</p>
-</li>
-</ul>
-<h2>Output signature</h2>
-<pre><code><a href="#types-empty"><span class="tok-command">empty</span></a></code></pre>
-</div>
-</article>
 <article class="cmd" id="types-file-exists">
 <h4 class="cmd-title"><code>$types.file.exists</code></h4>
 <div class="cmd-doc"><pre><code><span class="tok-command">$types.file.exists</span></code></pre>
 <p>True if the file exists.</p>
 <h2>Output signature</h2>
 <pre><code><a href="#types-bool"><span class="tok-command">bool</span></a></code></pre>
-</div>
-</article>
-<article class="cmd" id="types-file-mkdir">
-<h4 class="cmd-title"><code>$types.file.mkdir</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.file.mkdir</span> <span class="tok-operator">[</span><span class="tok-named_argument">--ignore_existing</span><span class="tok-operator">]</span></code></pre>
-<p>Create directory.</p>
-<h2>Input signature</h2>
-<p>This command accepts the following arguments:</p>
-<ul>
-<li><p><code>ignore_existing</code> (default: <code>false</code>) do not throw and error if this directory already exists.</p>
-</li>
-</ul>
-<h2>Output signature</h2>
-<pre><code><a href="#types-empty"><span class="tok-command">empty</span></a></code></pre>
 </div>
 </article>
 <article class="cmd" id="types-file-name">
@@ -6730,46 +6805,6 @@ of paths rather than naming a single one.</p>
 <p>A read source for binary_stream values.</p>
 <h2>Output signature</h2>
 <pre><code><a href="#types-binary_stream"><span class="tok-command">binary_stream</span></a></code></pre>
-</div>
-</article>
-<article class="cmd" id="types-file-remove">
-<h4 class="cmd-title"><code>$types.file.remove</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.file.remove</span> <span class="tok-operator">[</span><span class="tok-named_argument">--recursive</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--verbose</span><span class="tok-operator">]</span></code></pre>
-<p>Delete this file.</p>
-<p>Returns a stream of deletion failures.</p>
-<h2>Input signature</h2>
-<p>This command accepts the following arguments:</p>
-<ul>
-<li><p><code>recursive</code> (default: <code>false</code>) if this file is a directory, recursively delete files and subdirectories.</p>
-</li>
-<li><p><code>verbose</code> (default: <code>false</code>) if true, emit status updates for deleted files, not just errors.</p>
-</li>
-</ul>
-<h2>Output signature</h2>
-<p>A table input stream with the following columns</p>
-<ul>
-<li><p><a href="#types-file"><code>file</code></a> (file) the file this row describes.</p>
-</li>
-<li><p><code>deleted</code> (bool) true if the file was successfully deleted.</p>
-</li>
-<li><p><code>status</code> (string) &quot;Deleted&quot;, or the error that prevented deletion.</p>
-</li>
-</ul>
-</div>
-</article>
-<article class="cmd" id="types-file-touch">
-<h4 class="cmd-title"><code>$types.file.touch</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.file.touch</span> <span class="tok-operator">[</span><span class="tok-named_argument">--no_create</span><span class="tok-operator">]</span></code></pre>
-<p>Set the modification and access times of file.</p>
-<p>If the file doesn&#39;t exist, it is created.</p>
-<h2>Input signature</h2>
-<p>This command accepts the following arguments:</p>
-<ul>
-<li><p><code>no_create</code> (default: <code>false</code>) do not create the file if it doesn&#39;t exist.</p>
-</li>
-</ul>
-<h2>Output signature</h2>
-<pre><code><a href="#types-empty"><span class="tok-command">empty</span></a></code></pre>
 </div>
 </article>
 <article class="cmd" id="types-file-write">
@@ -6972,7 +7007,7 @@ patterns at the cost of more complex syntax.</p>
 </ul>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Recursively search current directory for all files containing four `a` characters in a row</span>
-<a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-named_argument">--recurse</span> <span class="tok-operator">|</span> <span class="tok-operator">$(</span><span class="tok-glob_literal">*aaaa*</span><span class="tok-operator">)</span><span class="tok-operator">.</span><span class="tok-command">filter</span></code></pre>
+<a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-named_argument">--recursive</span> <span class="tok-operator">|</span> <span class="tok-operator">$(</span><span class="tok-glob_literal">*aaaa*</span><span class="tok-operator">)</span><span class="tok-operator">.</span><span class="tok-command">filter</span></code></pre>
 <h2>Output signature</h2>
 <p>A stream with the same columns as the input</p>
 </div>
@@ -7202,7 +7237,7 @@ simple wildcard patterns but with much simpler syntax.</p>
 </ul>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Recursively search current directory for all files containing four `a` characters in a row</span>
-<a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-named_argument">--recurse</span> <span class="tok-operator">|</span> <span class="tok-regex_literal">^(aaaa)</span><span class="tok-operator">.</span><span class="tok-command">filter</span></code></pre>
+<a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-named_argument">--recursive</span> <span class="tok-operator">|</span> <span class="tok-regex_literal">^(aaaa)</span><span class="tok-operator">.</span><span class="tok-command">filter</span></code></pre>
 <h2>Output signature</h2>
 <p>A stream with the same columns as the input</p>
 </div>
@@ -8521,7 +8556,7 @@ the provided scopes through the entire chain.</p>
 </main>
 </div>
 <footer>
-Auto-generated by <code>generate_docs.crush</code> by introspecting the running binary's own namespace. 166 members skipped.
+Auto-generated by <code>generate_docs.crush</code> by introspecting the running binary's own namespace. 171 members skipped.
 </footer>
 </body>
 </html>

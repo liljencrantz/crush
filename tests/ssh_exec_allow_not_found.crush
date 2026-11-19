@@ -15,4 +15,4 @@ $pinned := $($bin.from $host_file | materialize | convert $string)
 assert $($pinned.starts_with "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPABgyOJckbS7f/mCs1K+zm7WApZ5fxPvES1xyrKWqef") \
     ("allow_not_found should have pinned the server's actual key into the known_hosts file, got: {}".format($pinned))
 
-$host_file.remove
+rm $host_file

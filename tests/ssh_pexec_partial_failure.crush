@@ -26,4 +26,4 @@ assert ($warning_count == 1) "the unreachable host's failure should be reported 
 $messages := $($warnings | select message | $list.collect)
 assert ($($($messages[0]).starts_with "Failed to run command on host 127.0.0.1:1.")) "the warning should name the host that failed"
 
-$host_file.remove
+rm $host_file

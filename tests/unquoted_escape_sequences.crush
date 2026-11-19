@@ -27,10 +27,10 @@ assert ($backslash_word == "backslash\\here") "\\\\ should produce a single lite
 
 # File literals: an unquoted file can contain an escaped space and still resolve to
 # the real file with a literal space in its name.
-'./.unquoted_escape_test_dir'.mkdir --ignore_existing
-'./.unquoted_escape_test_dir/my file.txt'.touch
+mkdir './.unquoted_escape_test_dir' --ignore_existing
+touch './.unquoted_escape_test_dir/my file.txt'
 
-$cwd := $($fs.cwd)
+$pwd := $($fs.pwd)
 $fs.cd ./.unquoted_escape_test_dir
 $f := my\ file.txt
 assert ($f.exists()) "an unquoted file literal with an escaped space should resolve to the real file"
@@ -40,8 +40,8 @@ assert ($f.exists()) "an unquoted file literal with an escaped space should reso
 $matches := $(my\ *.txt | count)
 assert ($matches == 1) "an unquoted glob with an escaped space should still expand as a glob"
 
-$fs.cd $cwd
-'./.unquoted_escape_test_dir'.remove --recursive
+$fs.cd $pwd
+rm './.unquoted_escape_test_dir' --recursive
 
 # Quoted strings and files are completely unaffected by any of the above -- escaping
 # was already supported there, and still works exactly as before.

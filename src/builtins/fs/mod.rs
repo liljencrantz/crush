@@ -13,9 +13,15 @@ use signature::signature;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod chmod;
+mod chown;
 mod files;
+mod mkdir;
 mod mounts;
+mod rm;
+mod touch;
 mod usage;
+mod walk;
 mod watch;
 
 #[signature(
@@ -151,14 +157,14 @@ fn stat(mut context: CommandContext) -> CrushResult<()> {
 }
 
 #[signature(
-    fs.cwd,
+    fs.pwd,
     can_block = false,
     output = Known(ValueType::File),
     short = "Return the current working directory.",
 )]
-struct Cwd {}
+struct Pwd {}
 
-fn cwd(context: CommandContext) -> CrushResult<()> {
+fn pwd(context: CommandContext) -> CrushResult<()> {
     context.output.send(Value::from(crate::util::file::cwd()?))
 }
 
@@ -171,8 +177,13 @@ fn cwd(context: CommandContext) -> CrushResult<()> {
 static FS_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
     "files" => Entry::Value(|| Ok(Value::Command(files::FilesSignature::create_command()))),
     "cd" => Entry::Value(|| Ok(Value::Command(Cd::create_command()))),
+    "chmod" => Entry::Value(|| Ok(Value::Command(chmod::Chmod::create_command()))),
+    "chown" => Entry::Value(|| Ok(Value::Command(chown::Chown::create_command()))),
+    "mkdir" => Entry::Value(|| Ok(Value::Command(mkdir::MkDir::create_command()))),
     "mounts" => Entry::Value(|| Ok(Value::Command(mounts::Mounts::create_command()))),
-    "cwd" => Entry::Value(|| Ok(Value::Command(Cwd::create_command()))),
+    "rm" => Entry::Value(|| Ok(Value::Command(rm::Rm::create_command()))),
+    "touch" => Entry::Value(|| Ok(Value::Command(touch::Touch::create_command()))),
+    "pwd" => Entry::Value(|| Ok(Value::Command(Pwd::create_command()))),
     "stat" => Entry::Value(|| Ok(Value::Command(Stat::create_command()))),
     "usage" => Entry::Value(|| Ok(Value::Command(usage::Usage::create_command()))),
     "watch" => Entry::Value(|| Ok(Value::Command(watch::Watch::create_command()))),

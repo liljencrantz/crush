@@ -1,5 +1,5 @@
-'./foo'.touch
-'./foo'.chmod "a=" "o+xr" "u+w" "g-r"
-echo $(files ./foo | select permissions | materialize) 
+touch './foo'
+chmod './foo' permissions="a=" permissions="o+xr" permissions="u+w" permissions="g-r"
+echo $(files ./foo | select permissions | materialize)
 # Cleanup
 rm ./foo

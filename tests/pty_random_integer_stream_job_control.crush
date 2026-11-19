@@ -7,7 +7,7 @@
 # against that controller's channel on every single call (src/lang/pipe.rs) --
 # Terminate/Pause are handled right there, every iteration, with no extra code
 # needed. Corrected after Task 4 found the same `initialize_output`/`poll_control`
-# mechanism while fixing `$fs.usage` and `types.file.remove`'s *different* gap (those
+# mechanism while fixing `$fs.usage` and `$fs.rm`'s *different* gap (those
 # two don't call `send` for every entry, so they needed an explicit extra check
 # between entries -- this command calls `send` every iteration already).
 #

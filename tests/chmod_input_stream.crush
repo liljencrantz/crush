@@ -1,0 +1,17 @@
+# chmod (and chown) accept files not just as direct arguments, but also as a piped
+# stream whose only column is one of `file`, `glob`, `re` or `string` -- one entry per
+# row, same as the direct-argument `Files` type.
+$dir := $(convert $file $("/tmp/.chmod_input_stream_test_{}".format $($random.integer 1000000000)))
+mkdir $dir
+$a := $dir["a"]
+touch $a
+$b := $dir["b"]
+touch $b
+
+$(files $dir | select file) | chmod permissions="a=" permissions="g+w"
+
+$perm_of := {|$target| $($(files $dir | where {($file == $target)} | select permissions | $list.collect permissions)[0])}
+assert ($($perm_of $a) == "----w----") "chmod should affect a file named via a piped single-column stream"
+assert ($($perm_of $b) == "----w----") "chmod should affect every row of a piped single-column stream"
+
+cmd rm "-rf" $dir

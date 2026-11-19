@@ -37,4 +37,4 @@ $adder := {($captured_value + 1)}
 $r2 := $($remote.exec $adder $addr username=$user password=$pass host_file=$host_file)
 assert ($r2 == 42) "$remote.exec should run a closure that captures a variable from an enclosing anonymous scope, serializing that scope's bindings through pup"
 
-$host_file.remove
+rm $host_file

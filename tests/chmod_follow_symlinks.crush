@@ -1,0 +1,23 @@
+# `follow_symlinks` controls whether chmod affects a symlink's target (the default,
+# matching chmod's own traditional behavior, since most platforms don't give a symlink
+# itself meaningful permission bits to change in the first place) or is a no-op against
+# the target when given a symlink and told not to follow it.
+$dir := $(convert $file $("/tmp/.chmod_follow_symlinks_test_{}".format $($random.integer 1000000000)))
+mkdir $dir
+$target := $dir["target"]
+touch $target
+chmod $target permissions="a=" permissions="u+rw"
+$link := $dir["link"]
+cmd ln "-s" $target $link
+
+$perm_of := {|$target| $($(files $dir | where {($file == $target)} | select permissions | $list.collect permissions)[0])}
+$before := $($perm_of $target)
+
+chmod $link permissions="a=" permissions="u+rwx" follow_symlinks=$false
+
+assert ($($perm_of $target) == $before) "chmod on a symlink with follow_symlinks=false should not affect its target"
+
+chmod $link permissions="a=" permissions="u+rwx" follow_symlinks=$true
+assert ($($perm_of $target) == "rwx------") "chmod on a symlink with follow_symlinks=true should affect its target"
+
+cmd rm "-rf" $dir

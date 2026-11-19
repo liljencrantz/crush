@@ -156,4 +156,4 @@ while {(($tries < 100) and ((($before_terminate_count) - ($($still_qualified_cou
 assert ((($before_terminate_count) - ($($still_qualified_count))) >= 1) "terminate should kill the remote crush --pup process, not leave it running orphaned"
 
 $t.close
-$host_file.remove
+rm $host_file

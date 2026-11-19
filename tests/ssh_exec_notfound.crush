@@ -13,4 +13,4 @@ try {
 assert ($($msg.len) > 0) "a missing known_hosts entry should be a caught, non-empty error"
 assert $(like $msg *known*host*) ("expected a missing-from-known-hosts error, got: {}".format($msg))
 
-$host_file.remove
+rm $host_file

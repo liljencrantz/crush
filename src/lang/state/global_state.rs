@@ -297,7 +297,7 @@ impl GlobalState {
     /// announcing it is sent, so by the time it's been received here the registration is
     /// already visible. A *streaming* result is the other case that keeps this
     /// non-blocking, since its producer can legitimately still be doing real, unbounded
-    /// work (e.g. `files / --recurse` still walking a large tree) well after handing back
+    /// work (e.g. `files / --recursive` still walking a large tree) well after handing back
     /// its stream handle -- exactly the case where a caller like `exit` must keep
     /// seeing it as live for as long as that's true, same as a background job.
     ///

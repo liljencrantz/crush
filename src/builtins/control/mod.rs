@@ -608,7 +608,7 @@ fn commands(context: CommandContext) -> CrushResult<()> {
     short = "Terminate the given job.",
     long = "A job may continue running for some time after receiving a termination notification. Output pipelines produced by the job will still be readable and will contain any buffered IO already sent to the job before it received the termination notification.",
     example = "# Create a job that produces a lot of output",
-    example = "$all_files := $(files --recurse /)",
+    example = "$all_files := $(files --recursive /)",
     example = "# Read a few lines of output",
     example = "$all_files | head",
     example = "# Find the job id of the job we want to terminate",

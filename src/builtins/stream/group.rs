@@ -83,7 +83,7 @@ fn group_dynamic_output(
     example = "# Group files in current tree by the number of hardlinks pointing to them, show",
     example = "# the number of files and the sum total file size for each link count. Sort results",
     example = "# by size.",
-    example = "files --recurse | group links file_count=$count size={sum size} | sort size",
+    example = "files --recursive | group links file_count=$count size={sum size} | sort size",
     dynamic_output = group_dynamic_output,
 )]
 pub struct Group {

@@ -296,8 +296,8 @@ This signature means that the only argument `cd` accepts is `destination`, and t
 
 Boolean arguments are very common, so Crush has a shorthand for them: Adding one or
 two leading dashes to an argument name sets that boolean argument to true. So the
-following invocations are all equivalent: `files --recurse`, `files -recurse`, and 
-`files recurse=$true`.
+following invocations are all equivalent: `files --recursive`, `files -recursive`, and 
+`files recursive=$true`.
 
 #### Passing arguments from a list or dict
 
@@ -313,14 +313,14 @@ in the same call:
 
 ```shell script
 $paths := $($list.of "src" "docs")
-$flags := $($dict.of recurse=$true inode=$true)
+$flags := $($dict.of recursive=$true inode=$true)
 files @ $paths @@ $flags permissions=$false
 ```
 
 is exactly the same call as writing out:
 
 ```shell script
-files "src" "docs" recurse=$true inode=$true permissions=$false
+files "src" "docs" recursive=$true inode=$true permissions=$false
 ```
 
 `@`/`@@` can appear anywhere in the argument list, any number of times, mixed freely
@@ -331,9 +331,9 @@ arguments, two spreads that both set the same key, or one of each -- there's no 
 whichever one comes *last* in the written call is the one that takes effect.
 
 ```shell script
-# recurse ends up $false: the @@ spread comes after the literal recurse=$true, so
+# recursive ends up $false: the @@ spread comes after the literal recursive=$true, so
 # it's the one that wins.
-files . recurse=$true @@ $($dict.of recurse=$false)
+files . recursive=$true @@ $($dict.of recursive=$false)
 ```
 
 `$csv.from`'s `columns` argument -- one named argument per column, mapping its name to
@@ -576,7 +576,7 @@ Assigning the output of a streaming command to a variable stores a `table_input_
 not the data itself:
 
 ```shell script
-crush# $all_the_files := $(files --recurse /)
+crush# $all_the_files := $(files --recursive /)
 ```
 
 The command finishes and control returns to the shell immediately. The `files` command 
@@ -626,7 +626,7 @@ variable without consuming it -- the `files` command blocks once its output buff
 since nothing is reading from it yet:
 
 ```shell script
-$all_the_files := $(files --recurse /)
+$all_the_files := $(files --recursive /)
 $all_the_files | head 1
 ```
 
@@ -1608,7 +1608,7 @@ most of the language's everyday vocabulary needs no namespace prefix at all:
 | `types` | Crush's built-in types and type-related builtins |
 | `stream` | Stream commands: `where`, `sort`, `group`, `join`, `uniq`, ... |
 | `io` | I/O and serialization: `echo`, `readline`, `json`, `yaml`, `csv`, ... |
-| `fs` | File system commands: `files`, `cwd`, `watch`, ... |
+| `fs` | File system commands: `files`, `pwd`, `watch`, ... |
 
 Every other namespace (`math`, `host`, `users`, `dns`, ...) must be referenced with its
 full qualifier, or explicitly `use`d first.
@@ -1736,7 +1736,7 @@ A few of the built-in namespaces:
 
 * `crush`, runtime information about the current shell and how to reconfigure it,
 * `users`, information about the users of this system,
-* `fs`, the file system (`$fs.files`, `$fs.cwd`, `$fs.watch`, ...),
+* `fs`, the file system (`$fs.files`, `$fs.pwd`, `$fs.watch`, ...),
 * `host`, information about the current host: hostname, CPU, memory, OS.
 
 Most types have useful methods too. Files, for instance, have `exists`:

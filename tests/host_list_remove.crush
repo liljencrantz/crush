@@ -40,4 +40,4 @@ $final := $($remote.host.list host_file=$host_file | materialize)
 $final_count := $($final | count)
 assert ($final_count == 0) "the known_hosts file should now be empty"
 
-$host_file.remove
+rm $host_file

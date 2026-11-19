@@ -3,10 +3,10 @@
 # - inside a closure stored *before* the change but called after it;
 # - after a change made inside some other closure that already ran.
 $dir := $(convert $file $("/tmp/.validate_env_test_{}".format $($random.integer 1000000000)))
-$dir.mkdir
+mkdir $dir
 $script := $(convert $file $("{}/validate_env_test_cmd".format $dir))
 $bin.from "#!/bin/sh\necho ran external\n" | $bin.to $script
-$script.chmod "u+x"
+chmod $script permissions="u+x"
 $old_path := $($crush.env["PATH"])
 
 $stored := {|| validate_env_test_cmd}

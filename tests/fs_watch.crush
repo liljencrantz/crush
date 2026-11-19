@@ -23,7 +23,7 @@
 # make direct File-valued field access on a struct behave incorrectly), just not reverted
 # since it's unrelated to what this test is actually meant to cover.
 
-'./.fs_watch_test_dir'.mkdir --ignore_existing
+mkdir './.fs_watch_test_dir' --ignore_existing
 
 $schema_job := $($fs.watch ./.fs_watch_test_dir | members | materialize &)
 $schema := $(fg $schema_job)
@@ -41,8 +41,8 @@ $event_job := $($fs.watch ./.fs_watch_test_dir | head 1 | materialize &)
 # instead. Confirmed directly: removing this wait makes `fg $event_job` below hang
 # waiting for an event that already happened and was missed, until something kills it.
 sleep 300ms
-'./.fs_watch_test_dir/created.txt'.touch
-'./.fs_watch_test_dir/created2.txt'.touch
+touch './.fs_watch_test_dir/created.txt'
+touch './.fs_watch_test_dir/created2.txt'
 $row := $(fg $event_job)
 $row_count := $($row | count)
 assert ($row_count == 1) "watch should capture exactly one row before head stops reading"
@@ -52,4 +52,4 @@ $first_kind := $($kinds[0])
 $kind_len := $($first_kind.len)
 assert ($kind_len > 0) "the kind column should describe the change"
 
-'./.fs_watch_test_dir'.remove --recursive
+rm './.fs_watch_test_dir' --recursive

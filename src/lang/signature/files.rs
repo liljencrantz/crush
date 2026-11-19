@@ -4,6 +4,7 @@ use crate::lang::data::binary::{BinaryWriter, binary_channel};
 use crate::lang::errors::{CrushError, CrushResult, command_error};
 use crate::lang::job_control::ChannelBasedController;
 use crate::lang::pipe::ValueSender;
+use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::handles::CommandHandle;
 use crate::lang::value::{Value, ValueType};
 use crate::util::file::cwd;
@@ -72,6 +73,53 @@ pub fn into_paths(files: Vec<Files>) -> CrushResult<Vec<PathBuf>> {
         res.append(&mut <Files as TryInto<Vec<PathBuf>>>::try_into(i)?);
     }
     Ok(res)
+}
+
+fn is_file_like_column(t: &ValueType) -> bool {
+    matches!(
+        t,
+        ValueType::File | ValueType::Glob | ValueType::Regex | ValueType::String
+    )
+}
+
+/// Reads files piped into `context`, for a command that accepts files either as direct
+/// `Files` arguments or as a stream whose only column is one of `file`, `glob`, `re` or
+/// `string` -- one `Files` value per row. Returns an empty vec, not an error, if nothing
+/// was piped at all (`context.input` yields a plain `Value::Empty` in that case).
+pub fn files_from_input(context: &CommandContext) -> CrushResult<Vec<Files>> {
+    let input = context.input.recv()?;
+    if matches!(input, Value::Empty) {
+        return Ok(Vec::new());
+    }
+    let input_type = input.value_type();
+    let mut stream = input.stream(context.command_handle())?;
+    match stream.types() {
+        [col] if is_file_like_column(&col.cell_type) => {}
+        _ => {
+            return command_error(format!(
+                "Expected a stream with a single column of type `file`, `glob`, `re` or \
+                 `string` as input, got `{}`.",
+                input_type
+            ));
+        }
+    }
+    let mut res = Vec::new();
+    while let Some(row) = stream.next_row()? {
+        let cell = row
+            .into_cells()
+            .into_iter()
+            .next()
+            .ok_or("Missing cell in input stream row.")?;
+        res.push(Files::try_from(cell)?);
+    }
+    Ok(res)
+}
+
+/// Combines files given directly as (unnamed) `Files` arguments with any given via a
+/// piped stream (see `files_from_input`), for a command that accepts both together.
+pub fn resolve_files(context: &CommandContext, mut files: Vec<Files>) -> CrushResult<Vec<Files>> {
+    files.append(&mut files_from_input(context)?);
+    Ok(files)
 }
 
 impl TryInto<Box<dyn BinaryWriter>> for Files {

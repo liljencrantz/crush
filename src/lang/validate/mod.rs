@@ -488,7 +488,7 @@ fn chain_root_is_local(value_def: &ValueDefinition, type_env: &TypeEnv) -> bool 
 ///
 /// A `GetAttr(parent, name)` is resolved up to three different ways, tried in order,
 /// depending on what it actually is:
-/// 1. A namespace member access (`$fs.cwd`, `$bin.from`, ...), resolved by
+/// 1. A namespace member access (`$fs.pwd`, `$bin.from`, ...), resolved by
 ///    `resolve_through_namespace` -- the same stable, read-only-namespace-chain
 ///    resolution `as_declaration` itself is built on -- since a namespace's own real
 ///    members are never present in `ValueType::Scope`'s generic method table.
@@ -580,7 +580,7 @@ fn resolve_command(
         }
         ValueDefinition::GetAttr(parent, entry) => {
             if resolve_through_namespace(command, env).is_some() {
-                // A namespace member access (`$fs.cwd`, `$bin.from`, ...) -- already
+                // A namespace member access (`$fs.pwd`, `$bin.from`, ...) -- already
                 // fully resolved.
                 return;
             }

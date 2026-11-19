@@ -1,0 +1,21 @@
+# chmod, as a standalone fs command (not a file type method), accepts a set of files
+# (globs/files/strings/regexes, via the Files type) and a `recursive` option: when a
+# target is a directory, its contents are changed too, all the way down.
+$dir := $(convert $file $("/tmp/.chmod_recursive_test_{}".format $($random.integer 1000000000)))
+mkdir $dir
+$sub := $dir["sub"]
+mkdir $sub
+$a := $dir["a"]
+touch $a
+$b := $sub["b"]
+touch $b
+
+chmod $dir permissions="a=" permissions="u+rwx" permissions="g+rx" permissions="o+rx" recursive=$true
+
+$perm_of := {|$target| $($(files --recursive $dir | where {($file == $target)} | select permissions | $list.collect permissions)[0])}
+
+assert ($($perm_of $a) == "rwxr-xr-x") "chmod --recursive should affect every plain file found"
+assert ($($perm_of $sub) == "rwxr-xr-x") "chmod --recursive should affect every subdirectory found"
+assert ($($perm_of $b) == "rwxr-xr-x") "chmod --recursive should affect files nested inside subdirectories too"
+
+cmd rm "-rf" $dir

@@ -595,7 +595,7 @@ fn classify_tokens<'a>(
             }
             // `{...}` and `$(...)` always open a fresh job too -- the token right after
             // either is a command start, not a continuation of whatever came before the
-            // bracket. Without this, something like `$(files --recurse /)` colored
+            // bracket. Without this, something like `$(files --recursive /)` colored
             // `files` as a plain string, since the state machine only reset on
             // Separator/Pipe.
             //

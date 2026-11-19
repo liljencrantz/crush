@@ -9,10 +9,10 @@
 # *not* a builtin or a bound variable, and put it on $PATH for the duration of this
 # script only.
 $dir := $(convert $file $("/tmp/.pwd_sigil_test_{}".format $($random.integer 1000000000)))
-$dir.mkdir
+mkdir $dir
 $script := $(convert $file $("{}/shadowtest".format $dir))
 $bin.from "#!/bin/sh\necho ran external shadowtest\n" | $bin.to $script
-$script.chmod "u+x"
+chmod $script permissions="u+x"
 $old_path := $($crush.env["PATH"])
 $crush.env["PATH"] = $("{}:{}".format $dir $old_path)
 
@@ -38,7 +38,7 @@ assert $explicit_errored "an explicit \$-sigil reference to an unbound name must
 # builtin's name, to make sure).
 $echo_script := $(convert $file $("{}/echo".format $dir))
 $bin.from "#!/bin/sh\necho FAKE EXTERNAL ECHO\n" | $bin.to $echo_script
-$echo_script.chmod "u+x"
+chmod $echo_script permissions="u+x"
 $echo_output := $($(echo "real builtin") | materialize | convert $string)
 assert (!($echo_output.starts_with("FAKE EXTERNAL"))) "a bare name that's a real builtin should prefer the builtin over a same-named external program"
 
@@ -47,4 +47,4 @@ $cmd_output := $($(cmd shadowtest) | materialize | convert $string)
 assert ($cmd_output.starts_with("ran external shadowtest")) "cmd should still force external-only resolution"
 
 $crush.env["PATH"] = $old_path
-$dir.remove --recursive
+rm $dir --recursive
