@@ -1,0 +1,11 @@
+$x := 5m
+$y := 1m
+assert (($x - $y) == 4m) "subtracting a duration from another should give the difference"
+
+$d := $($duration.of days=1 hours=2 minutes=3 seconds=4 milliseconds=5 nanoseconds=6)
+assert ($($d.seconds) == 93784) "seconds should be the whole duration expressed in seconds, rounded towards zero"
+assert ($($d.minutes) == 1563) "minutes should be the whole duration expressed in minutes, rounded towards zero"
+assert ($($d.hours) == 26) "hours should be the whole duration expressed in hours, rounded towards zero"
+assert ($($d.days) == 1) "days should be the whole duration expressed in days, rounded towards zero"
+assert ($($d.milliseconds) == 93784005) "milliseconds should be the whole duration expressed in milliseconds, rounded towards zero"
+assert ($($d.nanoseconds_part) == 5000006) "nanoseconds_part should be just the sub-second remainder, in nanoseconds"
