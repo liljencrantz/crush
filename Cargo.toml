@@ -7,7 +7,7 @@ license-file = "LICENSE"
 description = "A command line shell that is also a powerful and modern programming language"
 readme = "README.md"
 repository = "https://github.com/liljencrantz/crush"
-rust-version = "1.88.0"
+rust-version = "1.95.0"
 
 [profile.release]
 # Shaves a meaningful chunk off the shipped binary for no behavior change: strip drops
