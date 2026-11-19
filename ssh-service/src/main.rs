@@ -21,11 +21,10 @@ const HOST_KEY_SEED: [u8; 32] = [
     0x69, 0x35, 0x0c, 0xfa, 0x32, 0xcc, 0xfd, 0xa1, 0x7d, 0x91, 0x9a, 0x29, 0x84, 0xd9, 0x34, 0x85,
 ];
 
-use async_trait::async_trait;
 use ed25519_dalek::SigningKey;
-use russh::keys::key;
-use russh::server::{Auth, Config, Handler, Msg, Server as _, Session};
-use russh::{Channel, ChannelId, CryptoVec};
+use russh::keys::ssh_key::private::KeypairData;
+use russh::server::{Auth, ChannelOpenHandle, Config, Handler, Msg, Server as _, Session};
+use russh::{Channel, ChannelId};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::process::Stdio;
@@ -62,7 +61,9 @@ async fn main() {
         .nth(1)
         .unwrap_or_else(|| "./target/debug/crush".to_string());
 
-    let key_pair = key::KeyPair::Ed25519(SigningKey::from_bytes(&HOST_KEY_SEED));
+    let signing_key = SigningKey::from_bytes(&HOST_KEY_SEED);
+    let key_pair = russh::keys::PrivateKey::new(KeypairData::Ed25519(signing_key.into()), "")
+        .expect("failed to construct host key");
 
     let config = Arc::new(Config {
         keys: vec![key_pair],
@@ -123,7 +124,6 @@ struct ClientHandler {
     children: Arc<Mutex<HashMap<ChannelId, tokio::process::Child>>>,
 }
 
-#[async_trait]
 impl Handler for ClientHandler {
     type Error = anyhow::Error;
 
@@ -131,18 +131,18 @@ impl Handler for ClientHandler {
         if user == TEST_USER && password == TEST_PASSWORD {
             Ok(Auth::Accept)
         } else {
-            Ok(Auth::Reject {
-                proceed_with_methods: None,
-            })
+            Ok(Auth::reject())
         }
     }
 
     async fn channel_open_session(
         &mut self,
         _channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
         _session: &mut Session,
-    ) -> Result<bool, Self::Error> {
-        Ok(true)
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
     }
 
     async fn exec_request(
@@ -154,7 +154,7 @@ impl Handler for ClientHandler {
         // The crush client only ever sends exactly this; reject anything else outright
         // rather than silently running it.
         if data != b"crush --pup" {
-            session.channel_failure(channel);
+            let _ = session.channel_failure(channel);
             return Ok(());
         }
 
@@ -167,7 +167,7 @@ impl Handler for ClientHandler {
         {
             Ok(child) => child,
             Err(_) => {
-                session.channel_failure(channel);
+                let _ = session.channel_failure(channel);
                 return Ok(());
             }
         };
@@ -185,7 +185,7 @@ impl Handler for ClientHandler {
                 match stdout.read(&mut buf).await {
                     Ok(0) => break,
                     Ok(n) => {
-                        if handle.data(channel, CryptoVec::from_slice(&buf[..n])).await.is_err() {
+                        if handle.data(channel, buf[..n].to_vec()).await.is_err() {
                             break;
                         }
                     }
@@ -203,7 +203,7 @@ impl Handler for ClientHandler {
             let _ = handle.close(channel).await;
         });
 
-        session.channel_success(channel);
+        let _ = session.channel_success(channel);
         Ok(())
     }
 
