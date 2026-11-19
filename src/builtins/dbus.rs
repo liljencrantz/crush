@@ -1033,11 +1033,11 @@ fn method_value(
         .iter()
         .zip(&inputs)
         .map(|(name, a)| Parameter {
-            name: name.clone(),
+            name: name.clone().into(),
             value_type: value_type_for_signature(&a.signature),
             default: None,
             allowed: None,
-            description: Some(format!("D-Bus type `{}`", a.signature)),
+            description: Some(format!("D-Bus type `{}`", a.signature).into()),
             complete: None,
             named: false,
             unnamed: false,
@@ -1063,12 +1063,17 @@ fn method_value(
                 Value::Command(<dyn CrushCommand>::command(
                     call_method,
                     true,
-                    ["global", "dbus", "__method__"],
+                    AnySequence::Borrowed(&[
+                        AnyStr::Borrowed("global"),
+                        AnyStr::Borrowed("dbus"),
+                        AnyStr::Borrowed("__method__"),
+                    ]),
                     signature,
                     format!("Call the D-Bus method {}.{}", interface, method.name),
                     Some(long_help),
                     Unknown,
                     parameters,
+                    None,
                 )),
             ),
         ],
@@ -1175,12 +1180,17 @@ fn property_value(
                 Value::Command(<dyn CrushCommand>::command(
                     call_property,
                     true,
-                    ["global", "dbus", "__property__"],
+                    AnySequence::Borrowed(&[
+                        AnyStr::Borrowed("global"),
+                        AnyStr::Borrowed("dbus"),
+                        AnyStr::Borrowed("__property__"),
+                    ]),
                     format!("{} [value]", member_name),
                     format!("The D-Bus property {}.{}", interface, property.name),
                     Some(long_help),
                     Unknown,
-                    [],
+                    AnySequence::Borrowed(&[]),
+                    None,
                 )),
             ),
         ],
@@ -1292,12 +1302,17 @@ fn signal_value(
                 Value::Command(<dyn CrushCommand>::command(
                     call_signal,
                     true,
-                    ["global", "dbus", "__signal__"],
+                    AnySequence::Borrowed(&[
+                        AnyStr::Borrowed("global"),
+                        AnyStr::Borrowed("dbus"),
+                        AnyStr::Borrowed("__signal__"),
+                    ]),
                     member_name.to_string(),
                     format!("Subscribe to the D-Bus signal {}.{}", interface, signal.name),
                     Some(long_help),
                     Known(ValueType::TableInputStream(columns)),
-                    [],
+                    AnySequence::Borrowed(&[]),
+                    None,
                 )),
             ),
         ],
@@ -1449,7 +1464,7 @@ fn load_object(
             let name = member_name(interface, &method.name, declared);
             if declared.insert(name.clone()) {
                 env.declare(
-                    &name,
+                    name.clone(),
                     method_value(bus, service, path, &interface.name, &name, method),
                 )?;
             }
@@ -1458,7 +1473,7 @@ fn load_object(
             let name = member_name(interface, &property.name, declared);
             if declared.insert(name.clone()) {
                 env.declare(
-                    &name,
+                    name.clone(),
                     property_value(bus, service, path, &interface.name, &name, property),
                 )?;
             }
@@ -1467,7 +1482,7 @@ fn load_object(
             let name = member_name(interface, &signal.name, declared);
             if declared.insert(name.clone()) {
                 env.declare(
-                    &name,
+                    name.clone(),
                     signal_value(bus, service, path, &interface.name, &name, signal),
                 )?;
             }
@@ -1539,12 +1554,15 @@ fn declare_bus(dbus: &mut ScopeLoader, bus: Bus) -> CrushResult<()> {
     dbus.create_namespace(
         bus.name(),
         format!("The services on the D-Bus {} bus.", bus.name()),
-        Some(format!(
-            "Every service on the {bus} bus, with its name split on periods, e.g. \
-             `$dbus.{bus}.org.freedesktop.DBus`. See `help $dbus` for how to find and call services, \
-             the services commonly found on each bus, and examples.",
-            bus = bus.name()
-        )),
+        Some(
+            format!(
+                "Every service on the {bus} bus, with its name split on periods, e.g. \
+                 `$dbus.{bus}.org.freedesktop.DBus`. See `help $dbus` for how to find and call \
+                 services, the services commonly found on each bus, and examples.",
+                bus = bus.name()
+            )
+            .into(),
+        ),
         Box::new(move |env| load_service_level(env, bus, &[], &Arc::new(bus.list_services()?))),
     )?;
     Ok(())
@@ -1574,7 +1592,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
     root.create_namespace(
         "dbus",
         "D-Bus services.",
-        Some(DBUS_LONG_HELP.to_string()),
+        Some(DBUS_LONG_HELP.into()),
         Box::new(move |dbus| {
             declare_bus(dbus, Bus::System)?;
             declare_bus(dbus, Bus::Session)?;
@@ -1587,7 +1605,11 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                 Value::Command(<dyn CrushCommand>::command(
                     call_method,
                     true,
-                    ["global", "dbus", "__method__"],
+                    AnySequence::Borrowed(&[
+                        AnyStr::Borrowed("global"),
+                        AnyStr::Borrowed("dbus"),
+                        AnyStr::Borrowed("__method__"),
+                    ]),
                     "__method__",
                     "Call a D-Bus method.",
                     Some(
@@ -1596,7 +1618,8 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                          `this`.",
                     ),
                     Unknown,
-                    [],
+                    AnySequence::Borrowed(&[]),
+                    None,
                 )),
             )?;
             dbus.declare(
@@ -1604,7 +1627,11 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                 Value::Command(<dyn CrushCommand>::command(
                     call_property,
                     true,
-                    ["global", "dbus", "__property__"],
+                    AnySequence::Borrowed(&[
+                        AnyStr::Borrowed("global"),
+                        AnyStr::Borrowed("dbus"),
+                        AnyStr::Borrowed("__property__"),
+                    ]),
                     "__property__",
                     "Read or write a D-Bus property.",
                     Some(
@@ -1613,7 +1640,8 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                          which call it with themselves as `this`.",
                     ),
                     Unknown,
-                    [],
+                    AnySequence::Borrowed(&[]),
+                    None,
                 )),
             )?;
             dbus.declare(
@@ -1621,7 +1649,11 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                 Value::Command(<dyn CrushCommand>::command(
                     call_signal,
                     true,
-                    ["global", "dbus", "__signal__"],
+                    AnySequence::Borrowed(&[
+                        AnyStr::Borrowed("global"),
+                        AnyStr::Borrowed("dbus"),
+                        AnyStr::Borrowed("__signal__"),
+                    ]),
                     "__signal__",
                     "Subscribe to a D-Bus signal.",
                     Some(
@@ -1630,7 +1662,8 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                          themselves as `this`.",
                     ),
                     Unknown,
-                    [],
+                    AnySequence::Borrowed(&[]),
+                    None,
                 )),
             )?;
             Ok(())

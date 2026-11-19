@@ -123,7 +123,7 @@ fn journal(mut context: CommandContext) -> CrushResult<()> {
             Some(row) => {
                 let data = Value::Struct(Struct::new(
                     row.iter()
-                        .map(|(k, v)| (k, Value::from(v.clone())))
+                        .map(|(k, v)| (k.clone(), Value::from(v.clone())))
                         .collect(),
                     None,
                 ));
@@ -148,7 +148,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
         Some(
             "Linux-only. `$systemd.journal` reads the systemd journal, the structured log \
              every systemd-managed service writes to -- the same data `journalctl` reads."
-                .to_string(),
+                .into(),
         ),
         &SYSTEMD_COMMANDS,
     )?;
