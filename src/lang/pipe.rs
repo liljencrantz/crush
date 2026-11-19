@@ -125,7 +125,47 @@ impl ValueReceiver {
             select! {
                 recv(receiver) -> v => return Ok(Some(v?)),
                 recv(control) -> msg => match msg? {
-                    StreamControlMessage::Pause => return Ok(None),
+                    // A `Pause` seen here can already be stale: `fg` registers a fresh
+                    // controller against a job that's still `Paused` from before, and
+                    // that registration itself replays the job's already-settled state
+                    // to catch it up (see `JobHandle::register_command`) -- but `fg`
+                    // immediately calls `resume_foreground` right after registering,
+                    // which broadcasts a real `ResumeForeground` to every registered
+                    // controller, including this brand new one. Both land in this same
+                    // channel, in that order, before this call ever looks at either --
+                    // reacting to the replayed `Pause` alone, without checking what's
+                    // already queued right behind it, would wrongly treat an
+                    // already-resumed job as still paused (confirmed directly via
+                    // tests/fg_handles_second_pause.crush intermittently failing: a
+                    // second, *genuine* pause landing on the very next heartbeat of a
+                    // scheduled job could never distinguish itself from this one, since
+                    // both looked identical from here). Drain whatever's already
+                    // queued, without blocking, before committing to `Pause`'s own
+                    // meaning -- a `Resume`/`ResumeForeground` already behind it means
+                    // the job isn't paused anymore as of right now, which is the
+                    // question this call is actually answering. Tracked in arrival
+                    // order, not just "was a Resume seen at all": a Pause can be
+                    // followed by a Resume *and then another, later, genuine Pause*
+                    // already queued too, whose net effect is still "paused" -- only
+                    // the last message in the drained batch decides.
+                    StreamControlMessage::Pause => {
+                        let mut still_paused = true;
+                        while let Ok(next) = control.try_recv() {
+                            match next {
+                                StreamControlMessage::Resume
+                                | StreamControlMessage::ResumeForeground => {
+                                    still_paused = false;
+                                }
+                                StreamControlMessage::Pause => {
+                                    still_paused = true;
+                                }
+                                StreamControlMessage::Terminate => {}
+                            }
+                        }
+                        if still_paused {
+                            return Ok(None);
+                        }
+                    }
                     StreamControlMessage::Resume
                     | StreamControlMessage::ResumeForeground
                     | StreamControlMessage::Terminate => {}
@@ -782,6 +822,62 @@ mod tests {
 
             let result = receiver.recv_or_pause(&control_receiver).unwrap();
             assert!(matches!(result, Some(Value::Integer(9))));
+        }
+
+        // Regression tests for tests/fg_handles_second_pause.crush's own intermittent
+        // failure: `fg` registers a fresh controller against a job that's still
+        // `Paused` from an earlier pause, which replays that already-stale state to
+        // the new controller (`JobHandle::register_command`), then immediately calls
+        // `resume_foreground`, which broadcasts a real `ResumeForeground` to that same
+        // controller right behind it -- both already queued before this call ever
+        // looks at either. Reacting to the replayed `Pause` alone, without draining
+        // what's already queued behind it, wrongly treated an already-resumed job as
+        // still paused.
+        #[test]
+        fn a_resume_already_queued_behind_a_pause_cancels_it_and_waiting_continues() {
+            let (sender, receiver) = pipe();
+            let (control_sender, control_receiver) = unbounded();
+            control_sender.send(StreamControlMessage::Pause).unwrap();
+            control_sender.send(StreamControlMessage::ResumeForeground).unwrap();
+            sender.send(Value::from(11)).unwrap();
+
+            let result = receiver.recv_or_pause(&control_receiver).unwrap();
+            assert!(matches!(result, Some(Value::Integer(11))));
+        }
+
+        #[test]
+        fn a_pause_with_nothing_queued_behind_it_still_returns_none() {
+            let (_sender, receiver) = pipe();
+            let (control_sender, control_receiver) = unbounded();
+            control_sender.send(StreamControlMessage::Pause).unwrap();
+
+            let result = receiver.recv_or_pause(&control_receiver).unwrap();
+            assert!(result.is_none());
+        }
+
+        #[test]
+        fn a_pause_followed_by_another_pause_is_still_paused() {
+            let (_sender, receiver) = pipe();
+            let (control_sender, control_receiver) = unbounded();
+            control_sender.send(StreamControlMessage::Pause).unwrap();
+            control_sender.send(StreamControlMessage::Pause).unwrap();
+
+            let result = receiver.recv_or_pause(&control_receiver).unwrap();
+            assert!(result.is_none());
+        }
+
+        #[test]
+        fn a_pause_resumed_then_paused_again_is_paused() {
+            let (_sender, receiver) = pipe();
+            let (control_sender, control_receiver) = unbounded();
+            // Resumed, then genuinely paused again -- the net effect of everything
+            // already queued is "paused", same as a single real Pause would be.
+            control_sender.send(StreamControlMessage::Pause).unwrap();
+            control_sender.send(StreamControlMessage::Resume).unwrap();
+            control_sender.send(StreamControlMessage::Pause).unwrap();
+
+            let result = receiver.recv_or_pause(&control_receiver).unwrap();
+            assert!(result.is_none());
         }
     }
 }
