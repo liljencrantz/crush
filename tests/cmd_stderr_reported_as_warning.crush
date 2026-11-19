@@ -5,6 +5,17 @@
 # unpiped `cmd` invocation hands stderr straight to the real terminal via
 # `Stdio::inherit()` instead -- `timeit`'s own `it` is always run that way, which is
 # the actual motivating case.
+#
+# No sleep/retry needed before the assert below, even though `cmd`'s own stderr
+# reporting happens on a separate thread: `timeit`'s own "time_run" (timeit.rs) waits
+# for every thread registered under `it`'s own nested job, not just for `it`'s return
+# value -- confirmed directly as necessary, not just a nicety, after this exact test
+# intermittently failed under full-suite load. The warning was always written
+# correctly; `timeit` used to return as soon as `it`'s own result value arrived
+# (forwarded before `cmd`'s own stderr thread had necessarily finished -- the same
+# "closure's last statement doesn't wait for the job behind it" behavior `timeit`'s own
+# stdout handling already accounts for), racing this test's very next statement
+# against that thread's own completion.
 timeit number=1 repeat=1 it={cmd sh -c "echo stderr_marker_test >&2"}
 $messages := $($crush.warn.list | select message | $list.collect message)
 assert ($messages == [stderr_marker_test]) "cmd's stderr should be reported as a warning"

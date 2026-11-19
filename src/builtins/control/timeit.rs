@@ -192,6 +192,29 @@ pub fn time_run(
         .global_state
         .printer()
         .handle_error(context.global_state.threads().join_one(c.id()));
+    // Draining `it`'s own result value (just above) only covers `it`'s own *result* --
+    // not every thread its own job spawned along the way. `local_it.eval` runs `it` as
+    // a fresh, nested job (a child of this `timeit` invocation's own job -- confirmed
+    // directly, via instrumented logging, that `cmd`'s own stderr-reporting thread
+    // (cmd_internal, see cmd.rs) is registered under a *different* job id than this
+    // one), and that job's own result value can be forwarded, same as above, before
+    // every thread registered under it has actually finished -- `cmd`'s own stderr
+    // thread writes its warning to $crush.warn.list *after* sending stdout, so by the
+    // time this function returns, that write may not have happened yet. Confirmed
+    // directly as the cause of tests/cmd_stderr_reported_as_warning.crush's own
+    // intermittent failure under full-suite load: the warning was always written
+    // correctly, just not always before the test's own very next statement checked for
+    // it. `jobs()` (live jobs only, not `jobs_for_listing`'s one-time-report snapshot)
+    // finds any such child job by its own `parent` field and waits for it the same way
+    // `exit`'s "are there other jobs" check would notice one still running.
+    for child in context.global_state.jobs() {
+        if child.parent == Some(context.command_handle().job_handle.id()) {
+            context
+                .global_state
+                .printer()
+                .handle_error(context.global_state.threads().join_job(child.id));
+        }
+    }
     let end_time = Local::now();
     Ok(end_time - start_time)
 }
