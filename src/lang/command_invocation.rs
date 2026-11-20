@@ -465,7 +465,26 @@ pub fn resolve_external_command(name: &str) -> CrushResult<Option<PathBuf>> {
         let path = PathBuf::from(name);
         return Ok(if path.exists() { Some(path) } else { None });
     }
-    Ok(with_external_command_cache(|cache| cache.get(name).cloned()))
+    Ok(with_external_command_cache(|path_value, by_name| {
+        by_name
+            .get(name)
+            .map(|&dir_index| dir_for_index(path_value, dir_index).join(name))
+    }))
+}
+
+/// The `$PATH` directory `dir_index` (as assigned by `scan_external_commands`, which
+/// enumerates the exact same `path_value.split(':')` sequence) refers to. Kept in
+/// one place since both `resolve_external_command` and `cached_external_commands`
+/// need to turn an index back into a real directory to reconstruct a full path --
+/// `by_name`'s own entries only ever store the index (see `ExternalCommandCache`'s
+/// own doc comment for why), never a path of their own.
+fn dir_for_index(path_value: &str, dir_index: u32) -> &std::path::Path {
+    std::path::Path::new(
+        path_value
+            .split(':')
+            .nth(dir_index as usize)
+            .unwrap_or(""),
+    )
 }
 
 /// Whether a `$PATH` entry is actually something a bare word in command position could
@@ -535,28 +554,30 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// Every runnable `$PATH` entry's own name, mapped to its full resolved path
-/// (deduplicated, same "first match on `$PATH` wins" rule a real lookup would use) --
-/// backs both `resolve_external_command` (resolving a name to actually run) and
-/// `suggest_similar_commands`'s external candidate list (the names alone, via
-/// `external_command_names`). Uses the real `directory_lister()`, not an injectable
-/// one: unlike completion's own `complete_path_entries`, this only ever runs lazily,
-/// the first time either consumer needs it, with nothing to fake in a test.
-/// Scans every `$PATH` directory on disk -- real filesystem I/O, one listing plus one
-/// `is_runnable_as_command` stat per entry per directory. Only ever called through
-/// `with_external_command_cache` below, never directly: re-running this full scan on
-/// every single external command invocation (or, before this cache existed at all,
-/// on every unknown-command error) was the dominant cost in both cases -- confirmed
-/// directly for the latter, a 25-error script
-/// (`tests/validate_multi_error_report.crush`) went from ~650ms to a few ms once that
-/// stopped re-scanning `$PATH` 25 times over.
-fn scan_external_commands() -> HashMap<String, PathBuf> {
+/// Every runnable `$PATH` entry's own name, mapped to the index of the `$PATH`
+/// directory it was found in -- not its full resolved path, which `dir_for_index`
+/// reconstructs on demand (`path_value.split(':').nth(dir_index)`, joined with the
+/// name) instead of this cache storing one. The index alone is enough to find it
+/// again, there's no need to *also* keep a second, redundant copy of the directory
+/// string per entry, and it's a plain `u32` -- no heap allocation of its own, unlike
+/// a `PathBuf` would be. Deduplicated, same "first match on `$PATH` wins" rule a
+/// real lookup would use. Backs both `resolve_external_command` (resolving a name
+/// to actually run) and `suggest_similar_commands`'s external candidate list (the
+/// names alone, via `external_command_names`). Uses the real `directory_lister()`,
+/// not an injectable one: unlike completion's own `complete_path_entries`, this only
+/// ever runs lazily, the first time either consumer needs it, with nothing to fake
+/// in a test. Scans every `$PATH` directory on disk -- real filesystem I/O, one
+/// listing plus one `is_runnable_as_command` stat per entry per directory. Only
+/// ever called through `with_external_command_cache` below, never directly:
+/// re-running this full scan on every single external command invocation (or,
+/// before this cache existed at all, on every unknown-command error) was the
+/// dominant cost in both cases -- confirmed directly for the latter, a 25-error
+/// script (`tests/validate_multi_error_report.crush`) went from ~650ms to a few ms
+/// once that stopped re-scanning `$PATH` 25 times over.
+fn scan_external_commands(path_value: &str) -> HashMap<String, u32> {
     let mut by_name = HashMap::new();
-    let Ok(path_env) = env::get("PATH") else {
-        return by_name;
-    };
     let lister = directory_lister();
-    for dir in path_env.split(':') {
+    for (dir_index, dir) in path_value.split(':').enumerate() {
         if dir.is_empty() {
             continue;
         }
@@ -570,7 +591,7 @@ fn scan_external_commands() -> HashMap<String, PathBuf> {
             if !is_runnable_as_command(&entry.full_path) || by_name.contains_key(name) {
                 continue;
             }
-            by_name.insert(name.to_string(), entry.full_path);
+            by_name.insert(name.to_string(), dir_index as u32);
         }
     }
     by_name
@@ -598,9 +619,11 @@ fn scan_external_commands() -> HashMap<String, PathBuf> {
 /// like `hash -r`/`rehash` would.
 struct ExternalCommandCache {
     /// The exact `$PATH` string this was built from, so a later change to it (not
-    /// just an explicit `evict`) is also enough to trigger a rebuild.
+    /// just an explicit `evict`) is also enough to trigger a rebuild. Also the only
+    /// place any of this cache's own directory strings live -- `by_name`'s values
+    /// are indices into `path.split(':')`, not copies of its entries.
     path: String,
-    by_name: HashMap<String, PathBuf>,
+    by_name: HashMap<String, u32>,
 }
 
 /// A `Mutex<Option<_>>` rather than a `OnceLock` specifically so it can be evicted
@@ -611,10 +634,12 @@ static EXTERNAL_COMMAND_CACHE: parking_lot::Mutex<Option<ExternalCommandCache>> 
 
 /// Rebuilds the cache first if it's missing or stale (see `ExternalCommandCache`'s own
 /// doc comment for what counts as stale), then runs `f` against it while still holding
-/// the lock -- `f` gets `&HashMap<String, PathBuf>`, not an owned clone of the whole
-/// thing, so a caller that only needs one entry (`resolve_external_command`) isn't
-/// forced to pay for cloning every other one just to look it up.
-fn with_external_command_cache<T>(f: impl FnOnce(&HashMap<String, PathBuf>) -> T) -> T {
+/// the lock -- `f` gets the cached `$PATH` string alongside `&HashMap<String, u32>`,
+/// not an owned clone of either, so a caller that only needs one entry
+/// (`resolve_external_command`) isn't forced to pay for cloning every other one just
+/// to look it up; the path string is what turns one entry's own `u32` back into a
+/// real directory (see `dir_for_index`).
+fn with_external_command_cache<T>(f: impl FnOnce(&str, &HashMap<String, u32>) -> T) -> T {
     let current_path = env::get("PATH").unwrap_or_default();
     let mut cache = EXTERNAL_COMMAND_CACHE.lock();
     let stale = match &*cache {
@@ -622,29 +647,33 @@ fn with_external_command_cache<T>(f: impl FnOnce(&HashMap<String, PathBuf>) -> T
         Some(c) => c.path != current_path,
     };
     if stale {
+        let by_name = scan_external_commands(&current_path);
         *cache = Some(ExternalCommandCache {
             path: current_path,
-            by_name: scan_external_commands(),
+            by_name,
         });
     }
-    f(&cache.as_ref().unwrap().by_name)
+    let c = cache.as_ref().unwrap();
+    f(&c.path, &c.by_name)
 }
 
 fn external_command_names() -> Vec<String> {
-    with_external_command_cache(|by_name| by_name.keys().cloned().collect())
+    with_external_command_cache(|_path, by_name| by_name.keys().cloned().collect())
 }
 
 /// The other half of `$crush.cmdcache.list` (see `src/builtins/crush.rs`): every
-/// cached `(name, full_path)` pair, (re)scanning from disk first if the cache is
-/// currently missing or stale -- same cache, same population logic, as
+/// cached `(name, full_path)` pair, reconstructing each one's full path from its
+/// own `dir_index` the same way `resolve_external_command` does (see
+/// `dir_for_index`) -- (re)scanning from disk first if the cache is currently
+/// missing or stale, same cache, same population logic, as
 /// `resolve_external_command`/`external_command_names` above, just exposed publicly
 /// for that command to read without also triggering a `suggest_similar_commands`
 /// call.
 pub fn cached_external_commands() -> Vec<(String, PathBuf)> {
-    with_external_command_cache(|by_name| {
+    with_external_command_cache(|path_value, by_name| {
         by_name
             .iter()
-            .map(|(name, path)| (name.clone(), path.clone()))
+            .map(|(name, &dir_index)| (name.clone(), dir_for_index(path_value, dir_index).join(name)))
             .collect()
     })
 }
