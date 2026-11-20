@@ -524,13 +524,16 @@ mod cmdcache {
     #[signature(
         crush.cmdcache.evict,
         output = Known(ValueType::Empty),
-        short = "Forget the cached list of external $PATH commands used for \"did you mean\" suggestions.",
-        long = "The list of runnable $PATH entries used to suggest a close match for an unknown",
-        long = "command name is scanned from disk once and cached for the rest of this session,",
-        long = "the same way a real shell's own command hash table works -- so an executable",
-        long = "installed into $PATH after this session started won't be suggested until either",
-        long = "this is called or the process restarts. Only affects that suggestion list; has no",
-        long = "effect on how commands are actually resolved or run.",
+        short = "Forget the cached list of runnable external $PATH commands.",
+        long = "The list of runnable $PATH entries is scanned from disk once and cached for the",
+        long = "rest of this session, the same way a real shell's own command hash table works --",
+        long = "avoiding a full $PATH rescan (real filesystem I/O) every time it's needed is the",
+        long = "reason this cache exists; whatever currently reads it (right now, only \"did you",
+        long = "mean\" suggestions for an unknown command) would otherwise pay that cost every",
+        long = "single time instead of once per session. The tradeoff this evicts: an executable",
+        long = "installed into $PATH after this session started won't show up in the cache until",
+        long = "either this is called or the process restarts. Has no effect on how commands are",
+        long = "actually resolved or run -- only on this cached list.",
         example = "$crush.cmdcache.evict",
     )]
     pub struct Evict {}
@@ -538,6 +541,31 @@ mod cmdcache {
     fn evict(context: CommandContext) -> CrushResult<()> {
         crate::lang::command_invocation::evict_external_command_names_cache();
         context.output.send(Value::Empty)
+    }
+
+    #[signature(
+        crush.cmdcache.list,
+        output = Known(ValueType::List(Box::new(ValueType::String))),
+        short = "The runnable external $PATH commands currently cached (see $crush.cmdcache.evict).",
+        long = "Populates the cache with a fresh $PATH scan first if it's currently empty -- the",
+        long = "same population this cache gets from whatever triggers it normally -- so this",
+        long = "always returns the names this session would currently suggest, never a stale",
+        long = "empty list.",
+        example = "$crush.cmdcache.list",
+    )]
+    pub struct List {}
+
+    fn list(context: CommandContext) -> CrushResult<()> {
+        context.output.send(
+            crate::data::list::List::new(
+                ValueType::String,
+                crate::lang::command_invocation::cached_external_command_names()
+                    .into_iter()
+                    .map(Value::from)
+                    .collect::<Vec<_>>(),
+            )
+            .into(),
+        )
     }
 }
 
@@ -657,6 +685,7 @@ static ENV_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
 
 static CMDCACHE_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
     "evict" => Entry::Value(|| Ok(Value::Command(cmdcache::Evict::create_command()))),
+    "list" => Entry::Value(|| Ok(Value::Command(cmdcache::List::create_command()))),
 };
 
 static BYTE_UNIT_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
@@ -705,7 +734,7 @@ static CRUSH_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
         table: &BYTE_UNIT_COMMANDS,
     },
     "cmdcache" => Entry::Namespace {
-        description: "The cached list of external $PATH commands used for \"did you mean\" suggestions.",
+        description: "The cached list of runnable external $PATH commands, kept to avoid rescanning $PATH repeatedly.",
         long_help: "",
         table: &CMDCACHE_COMMANDS,
     },

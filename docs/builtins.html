@@ -512,13 +512,19 @@ footer {
   {
     "path": "$crush.cmdcache",
     "anchor": "crush-cmdcache",
-    "short": "The cached list of external $PATH commands used for \"did you mean\" suggestions.",
+    "short": "The cached list of runnable external $PATH commands, kept to avoid rescanning $PATH repeatedly.",
     "kind": "namespace"
   },
   {
     "path": "$crush.cmdcache.evict",
     "anchor": "crush-cmdcache-evict",
-    "short": "Forget the cached list of external $PATH commands used for \"did you mean\" suggestions.",
+    "short": "Forget the cached list of runnable external $PATH commands.",
+    "kind": "command"
+  },
+  {
+    "path": "$crush.cmdcache.list",
+    "anchor": "crush-cmdcache-list",
+    "short": "The runnable external $PATH commands currently cached (see $crush.cmdcache.evict).",
     "kind": "command"
   },
   {
@@ -2537,7 +2543,7 @@ document.addEventListener('DOMContentLoaded', function () {
 <input id="search-input" type="text" placeholder="Search commands and namespaces... (press /)" autocomplete="off">
 <ul id="search-results"></ul>
 </div>
-<div class="count">294 commands &middot; 45 namespaces</div>
+<div class="count">295 commands &middot; 45 namespaces</div>
 </header>
 <div class="layout">
 <nav class="sidebar"><ul><li><a href="#comp"><code>$comp</code></a></li><li><a href="#cond"><code>$cond</code></a></li><li><a href="#constants"><code>$constants</code></a></li><li><a href="#control"><code>$control</code></a></li><li><a href="#crush"><code>$crush</code></a></li><li><a href="#dns"><code>$dns</code></a></li><li><a href="#fs"><code>$fs</code></a></li><li><a href="#groups"><code>$groups</code></a></li><li><a href="#grpc"><code>$grpc</code></a></li><li><a href="#host"><code>$host</code></a></li><li><a href="#io"><code>$io</code></a></li><li><a href="#math"><code>$math</code></a></li><li><a href="#pty"><code>$pty</code></a></li><li><a href="#random"><code>$random</code></a></li><li><a href="#remote"><code>$remote</code></a></li><li><a href="#sockets"><code>$sockets</code></a></li><li><a href="#stream"><code>$stream</code></a></li><li><a href="#term"><code>$term</code></a></li><li><a href="#types"><code>$types</code></a></li><li><a href="#users"><code>$users</code></a></li><li><a href="#var"><code>$var</code></a></li></ul></nav>
@@ -3183,7 +3189,9 @@ skipped. If nothing matches, <a href="#control-match"><code>match</code></a> err
 <pre><code><span class="tok-comment"># Show one row of the pipeline output every second</span>
 <a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-file_literal">/</span> <span class="tok-named_argument">--recursive</span> <span class="tok-operator">|</span> <a href="#control-schedule"><span class="tok-command">schedule</span></a> <span class="tok-numeric_literal">1s</span>
 <span class="tok-comment"># Wait for a second and then print hello once</span>
-<a href="#control-schedule"><span class="tok-command">schedule</span></a> <span class="tok-numeric_literal">1s</span> <span class="tok-string_literal">command</span><span class="tok-operator">=</span><span class="tok-operator">{</span> <a href="#io-echo"><span class="tok-command">echo</span></a> <span class="tok-string_literal">hello</span> <span class="tok-operator">}</span> <span class="tok-named_argument">--once</span></code></pre>
+<a href="#control-schedule"><span class="tok-command">schedule</span></a> <span class="tok-numeric_literal">1s</span> <span class="tok-string_literal">command</span><span class="tok-operator">=</span><span class="tok-operator">{</span> <a href="#io-echo"><span class="tok-command">echo</span></a> <span class="tok-string_literal">hello</span> <span class="tok-operator">}</span> <span class="tok-named_argument">--once</span>
+<span class="tok-comment"># Print Hello to the screen once per second</span>
+<a href="#control-schedule"><span class="tok-command">schedule</span></a> <span class="tok-numeric_literal">1s</span> <span class="tok-operator">|</span> <a href="#stream-each"><span class="tok-command">each</span></a> <span class="tok-operator">{</span><a href="#io-echo"><span class="tok-command">echo</span></a> <span class="tok-string_literal">Hello</span><span class="tok-operator">}</span></code></pre>
 </div>
 </article>
 <article class="cmd" id="control-sleep">
@@ -3556,23 +3564,40 @@ The run mode can not be changed while crush is running. It is decided by how cru
 <section class="ns" id="crush-cmdcache" data-depth="1">
 <h3 class="ns-title"><code>$crush.cmdcache</code></h3>
 <div class="ns-prose"><pre><code><span class="tok-command">$global.crush.cmdcache</span></code></pre>
-<p>The cached list of external $PATH commands used for &quot;did you mean&quot; suggestions.</p>
+<p>The cached list of runnable external $PATH commands, kept to avoid rescanning $PATH repeatedly.</p>
 </div>
-<nav class="ns-index"><ul><li class="idx-cmd"><a href="#crush-cmdcache-evict"><code>$crush.cmdcache.evict</code></a></li></ul></nav>
+<nav class="ns-index"><ul><li class="idx-cmd"><a href="#crush-cmdcache-evict"><code>$crush.cmdcache.evict</code></a></li><li class="idx-cmd"><a href="#crush-cmdcache-list"><code>$crush.cmdcache.list</code></a></li></ul></nav>
 <article class="cmd" id="crush-cmdcache-evict">
 <h4 class="cmd-title"><code>$crush.cmdcache.evict</code></h4>
 <div class="cmd-doc"><pre><code><span class="tok-command">$crush.cmdcache.evict</span></code></pre>
-<p>Forget the cached list of external $PATH commands used for &quot;did you mean&quot; suggestions.</p>
-<p>The list of runnable $PATH entries used to suggest a close match for an unknown
-command name is scanned from disk once and cached for the rest of this session,
-the same way a real shell&#39;s own command hash table works -- so an executable
-installed into $PATH after this session started won&#39;t be suggested until either
-this is called or the process restarts. Only affects that suggestion list; has no
-effect on how commands are actually resolved or run.</p>
+<p>Forget the cached list of runnable external $PATH commands.</p>
+<p>The list of runnable $PATH entries is scanned from disk once and cached for the
+rest of this session, the same way a real shell&#39;s own command hash table works --
+avoiding a full $PATH rescan (real filesystem I/O) every time it&#39;s needed is the
+reason this cache exists; whatever currently reads it (right now, only &quot;did you
+mean&quot; suggestions for an unknown command) would otherwise pay that cost every
+single time instead of once per session. The tradeoff this evicts: an executable
+installed into $PATH after this session started won&#39;t show up in the cache until
+either this is called or the process restarts. Has no effect on how commands are
+actually resolved or run -- only on this cached list.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-command">$crush.cmdcache.evict</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-empty"><span class="tok-command">empty</span></a></code></pre>
+</div>
+</article>
+<article class="cmd" id="crush-cmdcache-list">
+<h4 class="cmd-title"><code>$crush.cmdcache.list</code></h4>
+<div class="cmd-doc"><pre><code><span class="tok-command">$crush.cmdcache.list</span></code></pre>
+<p>The runnable external $PATH commands currently cached (see $crush.cmdcache.evict).</p>
+<p>Populates the cache with a fresh $PATH scan first if it&#39;s currently empty -- the
+same population this cache gets from whatever triggers it normally -- so this
+always returns the names this session would currently suggest, never a stale
+empty list.</p>
+<h1>Examples</h1>
+<pre><code><span class="tok-command">$crush.cmdcache.list</span></code></pre>
+<h2>Output signature</h2>
+<pre><code><a href="#types-list"><span class="tok-command">list</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a></code></pre>
 </div>
 </article>
 </section>

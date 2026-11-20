@@ -1,12 +1,12 @@
-# $crush.cmdcache.evict forgets the cached list of external $PATH commands used for
-# "did you mean" suggestions (src/lang/command_invocation.rs's own
-# EXTERNAL_COMMAND_NAMES_CACHE, added so a script with many unknown-command errors
-# doesn't rescan $PATH once per error -- see tests/validate_multi_error_report.crush).
-# There's nothing to observe about the cache's contents directly, so this just checks
-# that calling it doesn't error, and that the cache correctly repopulates afterwards --
-# an unknown-command suggestion (the internal half, via jobz -> jobs, same as
-# tests/unknown_command_suggestions.crush) still works both before and after an
-# eviction.
+# $crush.cmdcache.evict forgets the cached list of runnable external $PATH commands
+# (src/lang/command_invocation.rs's own EXTERNAL_COMMAND_NAMES_CACHE, added so a
+# script with many unknown-command errors doesn't rescan $PATH once per error --
+# see tests/validate_multi_error_report.crush). "Did you mean" suggestions are the
+# only current reader of the cache, not the reason it exists, so that's what this
+# checks it against: an unknown-command suggestion (the internal half, via jobz ->
+# jobs, same as tests/unknown_command_suggestions.crush) still works both before
+# and after an eviction. See tests/cmdcache_list.crush for checking the cache's own
+# contents directly, via $crush.cmdcache.list.
 
 $msg := ""
 try {

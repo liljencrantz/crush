@@ -587,6 +587,15 @@ fn external_command_names() -> Vec<String> {
     cache.as_ref().unwrap().clone()
 }
 
+/// The other half of `$crush.cmdcache.list` (see `src/builtins/crush.rs`): the cached
+/// names themselves, (re)scanning from disk first if the cache is currently empty --
+/// same cache, same population logic, as `external_command_names` above, just exposed
+/// publicly for that command to read without also triggering a `suggest_similar_
+/// commands` call.
+pub fn cached_external_command_names() -> Vec<String> {
+    external_command_names()
+}
+
 /// Evicts the cache above, so the next unknown-command suggestion rescans `$PATH` from
 /// scratch -- the other half of `$crush.cmdcache.evict` (see `src/builtins/crush.rs`).
 pub fn evict_external_command_names_cache() {

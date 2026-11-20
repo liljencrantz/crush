@@ -1,0 +1,20 @@
+# $crush.cmdcache.list exposes command_invocation.rs's own
+# EXTERNAL_COMMAND_NAMES_CACHE directly -- the same cache $crush.cmdcache.evict
+# clears (see tests/cmdcache_evict.crush) and suggest_similar_commands reads for
+# "did you mean" suggestions. Which external binaries actually populate it is
+# entirely machine-dependent (see tests/unknown_command_suggestions.crush's own
+# comment on why nothing asserts on exact names), so this only checks structural
+# properties: every entry is a non-empty string, and evicting + re-listing
+# produces the same count, since $PATH doesn't change mid-test -- confirming the
+# list both repopulates and actually reflects the cache's own contents, not some
+# unrelated or stale value.
+
+$before := $($crush.cmdcache.list)
+assert (($before.len()) > 0) "expected at least one runnable $PATH command to be cached on a real test machine"
+for name=$before {
+    assert (($name.len()) > 0) "every cached name should be a non-empty string"
+}
+
+$crush.cmdcache.evict
+$after := $($crush.cmdcache.list)
+assert (($after.len()) == ($before.len())) "re-listing after an eviction should repopulate to the same count, since $PATH hasn't changed"
