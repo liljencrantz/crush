@@ -1,0 +1,50 @@
+# Regression test: calling a closure bare at the top level, when its own result is
+# a table/stream, must finish printing that result before the interactive prompt for
+# the next statement is shown -- exactly as if the same pipeline had been typed
+# directly, with no closure in between. It didn't: a closure like
+# `$ll := {|@@ $kwargs| files @@ $kwargs | sort file}`, called as `ll`, let the next
+# prompt render (and, worse, start overwriting the same terminal line) before the
+# table had actually printed.
+#
+# Root cause: `GlobalState::recv_job_result` deliberately only `try_join`s a stream
+# result's producer job (see its own doc comment -- joining there, before anything
+# has started draining the stream, can deadlock on the stream's own bounded row
+# channel). For a bare top-level job, `Job::eval`'s own `!context.output.is_pipeline()`
+# branch still blocks on `join_job` *after* sending the value onward, giving the
+# producer (and the auto-printer that just received it) time to actually finish. A
+# closure's own body job used `recv_job_result`'s lazy result unconditionally, with no
+# equivalent follow-up wait, so a closure called bare got none of that -- only the
+# (basically immediate) closure invocation itself was joined, not its already-
+# `try_join`ed inner job. Fixed in `Closure::eval_inner`'s `last`/bare-`return`
+# branches (src/lang/command/closure.rs): once the result has been handed to a real
+# reader via `context.output.send(...)`, additionally block on `join_job` when
+# `context.output.is_pipeline()` is false -- same condition, same reasoning, as
+# `Job::eval`'s own check, applied one level down for a closure's own inner job.
+#
+# This must *not* regress the other half of the same requirement: `$foo := $(ll)`
+# (a real pipeline destination, is_pipeline() == true) must still return immediately
+# without waiting for or draining the stream, so a stream larger than memory can be
+# captured and read incrementally later -- see tests/closure_arguments.crush and
+# tests/value_equality.crush's own struct/list-as-stream coverage for the general
+# "capture, don't drain" contract this leans on; confirmed directly (manually, via
+# this same pty mechanism) while fixing this bug, not repeated here as a separate
+# test since nothing about *that* path changed.
+source tests/pty_test_helpers.crush
+$t := $(pty_spawn)
+$n := $(pty_enable_counted_prompt $t)
+
+$n = $(pty_run $t $n "cmd mkdir -p /tmp/pty_closure_output_order_dir")
+$n = $(pty_run $t $n "cmd touch /tmp/pty_closure_output_order_dir/aaa.txt /tmp/pty_closure_output_order_dir/bbb.txt /tmp/pty_closure_output_order_dir/ccc.txt")
+$n = $(pty_run $t $n "cd /tmp/pty_closure_output_order_dir")
+$n = $(pty_run $t $n "$closure_output_order_test_cmd := {|@@ \$kwargs| files @@ \$kwargs | sort file}")
+
+$n = $(pty_run $t $n "closure_output_order_test_cmd")
+$contents := $($t.contents)
+# `(?s)` so `.` spans the newlines between the table's own rows -- the whole point
+# is checking that every row appears *before* the next counted prompt, not just that
+# both appear somewhere on screen.
+$pattern := $($re.new $("(?s)closure_output_order_test_cmd\n.*aaa\\.txt.*bbb\\.txt.*ccc\\.txt.*PROMPT {}#".format $n))
+assert $(like $contents $pattern) "the file listing should be fully printed before the next prompt, not after"
+
+$n = $(pty_run $t $n "cmd rm -rf /tmp/pty_closure_output_order_dir")
+$t.close

@@ -14,7 +14,7 @@ use crate::lang::errors::{
 };
 use crate::lang::help::Help;
 use crate::lang::job::Job;
-use crate::lang::pipe::{black_hole, empty_channel, pipe};
+use crate::lang::pipe::{ValueSender, black_hole, empty_channel, pipe};
 use crate::lang::serialization::model;
 use crate::lang::serialization::model::{
     Element, SignatureDefinition, Values, element, normal_parameter_definition,
@@ -22,6 +22,7 @@ use crate::lang::serialization::model::{
 use crate::lang::serialization::{DeserializationState, Serializable, SerializationState};
 use crate::lang::state::contexts::{CommandContext, EvalContext, JobContext};
 use crate::lang::state::global_state::GlobalState;
+use crate::lang::state::handles::JobHandle;
 use crate::lang::state::scope::{Scope, ScopeType};
 use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::value::{Value, ValueDefinition, ValueType};
@@ -951,6 +952,41 @@ fn create_long_help(signature: &[ParameterDefinition]) -> String {
     long_help.join("\n")
 }
 
+/// Called right after a closure-body statement's own result has been forwarded
+/// to `context.output.send(...)`, when that statement's value is also the
+/// closure's own overall result (the `last`/bare-`return` branches of
+/// `Closure::eval_inner`'s statement loop). `GlobalState::recv_job_result`, just
+/// before that send, deliberately only `try_join`s a stream result's producer job
+/// (see its own doc comment) -- waiting there could deadlock on the stream's own
+/// bounded row channel, since nothing had started draining it yet.
+///
+/// Once the value has actually been handed to a real reader via that send,
+/// though, waiting is safe: that reader is now free to drain the stream on its
+/// own thread, relieving any backpressure concurrently with this wait -- the
+/// same reasoning `Job::eval`'s own matching `!context.output.is_pipeline()`
+/// branch already relies on for a bare (non-closure) job.
+///
+/// Only actually waits when `context.output.is_pipeline()` is false, i.e. this
+/// closure's result is headed to a real destination (e.g. a bare top-level call)
+/// rather than being captured for further lazy use (e.g. a `$(...)` substitution,
+/// which must keep returning immediately even for a stream larger than memory) --
+/// otherwise this is a no-op, same as `Job::eval`'s own check. Without this, a
+/// closure called bare at the top level (unlike the exact same pipeline run
+/// directly, with no closure in between) could finish -- and let the interactive
+/// prompt redraw -- before a table it returned had actually finished printing,
+/// since nothing was left to make the top-level job's own `join_job` call wait
+/// for *this* closure's inner, already-`try_join`ed job.
+fn join_now_if_not_pipeline(
+    output: &ValueSender,
+    global_state: &GlobalState,
+    job: &JobHandle,
+) -> CrushResult<()> {
+    if !output.is_pipeline() {
+        global_state.threads().join_job(job.id())?;
+    }
+    Ok(())
+}
+
 impl Closure {
     pub fn command(
         name: Option<Source>,
@@ -1148,15 +1184,21 @@ impl Closure {
                     // `crate::lang::pipe`) would otherwise deadlock the exact same way a
                     // `$(...)` substitution capturing a large stream does -- see
                     // GlobalState::recv_job_result's doc comment.
-                    let return_value = match env.take_return_value() {
-                        None => context.global_state.recv_job_result(&job, &receiver, handles)?,
-                        Some(v) => v,
+                    match env.take_return_value() {
+                        None => {
+                            let return_value =
+                                context.global_state.recv_job_result(&job, &receiver, handles)?;
+                            context.output.send(return_value)?;
+                            join_now_if_not_pipeline(&context.output, &context.global_state, &job)?;
+                        }
+                        Some(v) => context.output.send(v)?,
                     };
-                    return context.output.send(return_value);
+                    return Ok(());
                 } else if last {
                     // The closure's own final result -- same reasoning as above.
                     let v = context.global_state.recv_job_result(&job, &receiver, handles)?;
                     context.output.send(v)?;
+                    join_now_if_not_pipeline(&context.output, &context.global_state, &job)?;
                 } else {
                     // An intermediate statement whose value is simply discarded: ordinary
                     // sequential "the next statement doesn't start until this one's job
