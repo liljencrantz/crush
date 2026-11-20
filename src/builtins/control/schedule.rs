@@ -25,6 +25,8 @@ use crate::util::interruptible_sleep::interruptible_sleep;
     example = "files / --recursive | schedule 1s",
     example = "# Wait for a second and then print hello once",
     example = "schedule 1s command={ echo hello } --once",
+    example = "# Print Hello to the screen once per second",
+    example = "schedule 1s | each {echo Hello}",
 )]
 pub struct Schedule {
     #[description("the interval between heartbeats. ")]
