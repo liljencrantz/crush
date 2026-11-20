@@ -524,7 +524,7 @@ footer {
   {
     "path": "$crush.cmdcache.list",
     "anchor": "crush-cmdcache-list",
-    "short": "The runnable external $PATH commands currently cached (see $crush.cmdcache.evict).",
+    "short": "Every external command name currently cached, mapped to its resolved full path.",
     "kind": "command"
   },
   {
@@ -3589,15 +3589,17 @@ actually resolved or run -- only on this cached list.</p>
 <article class="cmd" id="crush-cmdcache-list">
 <h4 class="cmd-title"><code>$crush.cmdcache.list</code></h4>
 <div class="cmd-doc"><pre><code><span class="tok-command">$crush.cmdcache.list</span></code></pre>
-<p>The runnable external $PATH commands currently cached (see $crush.cmdcache.evict).</p>
-<p>Populates the cache with a fresh $PATH scan first if it&#39;s currently empty -- the
-same population this cache gets from whatever triggers it normally -- so this
-always returns the names this session would currently suggest, never a stale
-empty list.</p>
+<p>Every external command name currently cached, mapped to its resolved full path.</p>
+<p>This is the same cache $crush.cmdcache.evict clears and both
+resolve_external_command (actually running an external command) and &quot;did you
+mean&quot; suggestions read -- populated with a fresh $PATH scan first if it&#39;s
+currently missing or stale, the same population any other reader triggers, so
+this always reflects what this session would currently resolve or suggest, never
+a stale or empty result.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-command">$crush.cmdcache.list</span></code></pre>
 <h2>Output signature</h2>
-<pre><code><a href="#types-list"><span class="tok-command">list</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a></code></pre>
+<pre><code><a href="#types-dict"><span class="tok-command">dict</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a></code></pre>
 </div>
 </article>
 </section>
