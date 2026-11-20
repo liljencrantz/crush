@@ -1,18 +1,21 @@
 # $crush.cmdcache.list exposes command_invocation.rs's own
-# EXTERNAL_COMMAND_NAMES_CACHE directly -- the same cache $crush.cmdcache.evict
-# clears (see tests/cmdcache_evict.crush) and suggest_similar_commands reads for
-# "did you mean" suggestions. Which external binaries actually populate it is
-# entirely machine-dependent (see tests/unknown_command_suggestions.crush's own
-# comment on why nothing asserts on exact names), so this only checks structural
-# properties: every entry is a non-empty string, and evicting + re-listing
-# produces the same count, since $PATH doesn't change mid-test -- confirming the
-# list both repopulates and actually reflects the cache's own contents, not some
-# unrelated or stale value.
+# EXTERNAL_COMMAND_CACHE directly, as a name -> full-path dict -- the same cache
+# $crush.cmdcache.evict clears (see tests/cmdcache_evict.crush),
+# resolve_external_command consults to actually run an external command, and
+# suggest_similar_commands reads for "did you mean" suggestions. Which external
+# binaries actually populate it is entirely machine-dependent (see
+# tests/unknown_command_suggestions.crush's own comment on why nothing asserts on
+# exact names), so this only checks structural properties: every entry's key is a
+# non-empty name and its value is the file its name is the last path component of,
+# and evicting + re-listing produces the same count, since $PATH doesn't change
+# mid-test -- confirming the list both repopulates and actually reflects the
+# cache's own contents, not some unrelated or stale value.
 
 $before := $($crush.cmdcache.list)
 assert (($before.len()) > 0) "expected at least one runnable $PATH command to be cached on a real test machine"
-for name=$before {
-    assert (($name.len()) > 0) "every cached name should be a non-empty string"
+for row=$before {
+    assert (($row.key.len()) > 0) "every cached name should be a non-empty string"
+    assert ($row.value.name() == $row.key) "every cached path's own file name should match the name it's cached under"
 }
 
 $crush.cmdcache.evict

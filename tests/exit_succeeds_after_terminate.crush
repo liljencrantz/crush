@@ -27,14 +27,28 @@
 # jobs of its own on every iteration -- one of which could plausibly be handed
 # $job_id's own freed id, making the filter match the loop's own still-running job
 # forever instead of correctly reaching zero.
+#
+# The filter string itself must match `jobs`'s own rendered `definition` column
+# exactly -- confirmed directly via a plain `echo $(jobs)` -- which is the bare
+# source text of the job (`cmd sleep 8171`), not a re-quoted/re-sigiled
+# reconstruction of it (`$cmd "sleep" 8171`, what an earlier version of this test
+# had here). That mismatch made this loop's own filter match nothing, ever,
+# regardless of the real job's status -- a vacuous "0 rows" on the very first
+# check, every time, rather than a genuine wait -- which stayed harmless only
+# because `cmd`'s own dispatch used to reliably finish well before `exit` ran
+# anyway. It stopped being harmless the moment anything made that dispatch even
+# slightly slower (confirmed directly while adding a command-path cache to
+# `resolve_external_command`, src/lang/command_invocation.rs): `exit` started
+# failing with "There are running jobs." because this loop was never actually
+# waiting for it to finish, just appearing to.
 $job_id := $(cmd sleep 8171 &)
 terminate $job_id
 
 $tries := 0
-while {(($tries < 20) and (($(jobs | where {$definition.starts_with "\$cmd \"sleep\" 8171"} | count)) > 0))} {
+while {(($tries < 20) and (($(jobs | where {$definition.starts_with "cmd sleep 8171"} | count)) > 0))} {
     sleep 50ms
     $tries = ($tries + 1)
 }
-assert (($(jobs | where {$definition.starts_with "\$cmd \"sleep\" 8171"} | count)) == 0) "expected the terminated sleep job to be fully reaped within the retry budget"
+assert (($(jobs | where {$definition.starts_with "cmd sleep 8171"} | count)) == 0) "expected the terminated sleep job to be fully reaped within the retry budget"
 
 exit

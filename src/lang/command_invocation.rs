@@ -25,10 +25,9 @@ use crate::lang::{argument::ArgumentDefinition, argument::ArgumentEvaluator, val
 use crate::util::directory_lister::{DirectoryLister, directory_lister};
 use crate::util::env;
 use crate::util::repr::Repr;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::path::PathBuf;
-use std::str::FromStr;
 use crate::lang::threads::ThreadHandle;
 
 #[derive(Clone)]
@@ -442,18 +441,31 @@ fn eval_command(
     }
 }
 
+/// Looks `name` up in the same name -> full-path cache `suggest_similar_commands`
+/// and `$crush.cmdcache.list` use (see `with_external_command_cache` below), instead
+/// of re-walking every `$PATH` directory and `stat()`ing a candidate in each, every
+/// single time any external command is invoked -- same "the real work only happens
+/// once, until something actually changes" reasoning `external_command_names`'s own
+/// cache was already added for, just also applied to resolving a name to run, not
+/// only to suggesting one. Also makes this consistent with `is_runnable_as_command`,
+/// used elsewhere for the same purpose: a plain, non-executable file matching a bare
+/// `name` no longer resolves at all (previously it did, then failed at the OS level
+/// when actually run).
+///
+/// `name` containing a `/` (an absolute path, or a relative one like `./configure`)
+/// is checked directly instead, never through the cache -- the cache is keyed by
+/// bare filename, as scanned off `$PATH`'s own directories, so a full path given
+/// directly (e.g. `cmd $crush_bin ...` in several tests, where `$crush_bin` is a
+/// plain string holding one) would otherwise never match a cache entry at all.
+/// `$PATH` itself is deliberately never consulted here: a bare name must only ever
+/// resolve against it, never against the current directory, the same security
+/// reasoning a real shell already applies by not putting `.` on `$PATH`.
 pub fn resolve_external_command(name: &str) -> CrushResult<Option<PathBuf>> {
-    let path_str = env::get("PATH")?;
-    let path_vec: Vec<_> = path_str.split(':').collect();
-    for i in path_vec {
-        let Ok(val) = PathBuf::from_str(i);
-        let full = val.join(name);
-        if full.exists() {
-            return Ok(Some(full));
-        }
+    if name.contains('/') {
+        let path = PathBuf::from(name);
+        return Ok(if path.exists() { Some(path) } else { None });
     }
-
-    Ok(None)
+    Ok(with_external_command_cache(|cache| cache.get(name).cloned()))
 }
 
 /// Whether a `$PATH` entry is actually something a bare word in command position could
@@ -523,24 +535,25 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// Every runnable `$PATH` entry's own name (deduplicated, same "first match on `$PATH`
-/// wins" rule a real lookup would use) -- the external half of `suggest_similar_
-/// commands`'s candidate list. Uses the real `directory_lister()`, not an injectable
-/// one: unlike completion's own `complete_path_entries`, this only ever runs on the
-/// already-failed, real-process error path, with nothing to fake in a test.
+/// Every runnable `$PATH` entry's own name, mapped to its full resolved path
+/// (deduplicated, same "first match on `$PATH` wins" rule a real lookup would use) --
+/// backs both `resolve_external_command` (resolving a name to actually run) and
+/// `suggest_similar_commands`'s external candidate list (the names alone, via
+/// `external_command_names`). Uses the real `directory_lister()`, not an injectable
+/// one: unlike completion's own `complete_path_entries`, this only ever runs lazily,
+/// the first time either consumer needs it, with nothing to fake in a test.
 /// Scans every `$PATH` directory on disk -- real filesystem I/O, one listing plus one
 /// `is_runnable_as_command` stat per entry per directory. Only ever called through
-/// `external_command_names`'s own cache below, never directly: a script with many
-/// unknown-command errors calls `suggest_similar_commands` once per error, and before
-/// that cache existed, re-running this full scan for every single one of them was the
-/// dominant cost of reporting several errors at once -- confirmed directly, a 25-error
-/// script (`tests/validate_multi_error_report.crush`) went from ~650ms to a few ms once
-/// this stopped re-scanning `$PATH` 25 times over.
-fn scan_external_command_names() -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut names = Vec::new();
+/// `with_external_command_cache` below, never directly: re-running this full scan on
+/// every single external command invocation (or, before this cache existed at all,
+/// on every unknown-command error) was the dominant cost in both cases -- confirmed
+/// directly for the latter, a 25-error script
+/// (`tests/validate_multi_error_report.crush`) went from ~650ms to a few ms once that
+/// stopped re-scanning `$PATH` 25 times over.
+fn scan_external_commands() -> HashMap<String, PathBuf> {
+    let mut by_name = HashMap::new();
     let Ok(path_env) = env::get("PATH") else {
-        return names;
+        return by_name;
     };
     let lister = directory_lister();
     for dir in path_env.split(':') {
@@ -554,52 +567,94 @@ fn scan_external_command_names() -> Vec<String> {
             let Some(name) = entry.name.to_str() else {
                 continue;
             };
-            if !is_runnable_as_command(&entry.full_path) || !seen.insert(name.to_string()) {
+            if !is_runnable_as_command(&entry.full_path) || by_name.contains_key(name) {
                 continue;
             }
-            names.push(name.to_string());
+            by_name.insert(name.to_string(), entry.full_path);
         }
     }
-    names
+    by_name
 }
 
 /// Cached rather than rescanned on every lookup, same as a real shell's own command
-/// hash table (bash/zsh rebuild theirs on an explicit `hash -r`/`rehash`) -- without
-/// this, a `$PATH` executable installed mid-session wouldn't show up in a suggestion
-/// until the cache is evicted (`$crush.cmdcache.evict`) or the process restarts.
-/// Acceptable: this only ever affects a "did you mean" nicety, never a correctness
-/// check (`tests/unknown_command_suggestions.crush`'s own comment already notes
-/// external suggestions are machine-dependent enough that nothing asserts on their
-/// exact contents), and the alternative -- rescanning `$PATH` on every unknown
-/// command -- is the actual, measured cost this exists to avoid.
+/// hash table (bash/zsh rebuild theirs on an explicit `hash -r`/`rehash`): without
+/// this, running the same external command name twice in a script would mean
+/// walking every `$PATH` directory and `stat()`ing a candidate in each, twice: real
+/// filesystem I/O this cache turns into a single in-memory lookup on every call
+/// after the first.
 ///
+/// Automatically rebuilt (not just lazily filled once) whenever `$PATH`'s own string
+/// value has changed since the cache was last built, by comparing against `path`
+/// below -- a script that mutates `$crush.env["PATH"]` and immediately expects a
+/// freshly-`chmod +x`'d or newly-created executable in the new directory to resolve
+/// must not be served a stale cache built from the old one (confirmed directly:
+/// `tests/pwd_sigil_command_resolution.crush` and
+/// `tests/validate_env_mutation_reaches_closures.crush` both do exactly this). What
+/// this does *not* catch -- same tradeoff a real shell's hash table already has, and
+/// already documented for the suggestion half of this cache before
+/// `resolve_external_command` used it too -- is a new executable appearing in a
+/// directory already on an *unchanged* `$PATH` (e.g. a build finishing mid-session);
+/// that one needs an explicit `$crush.cmdcache.evict` or a process restart, exactly
+/// like `hash -r`/`rehash` would.
+struct ExternalCommandCache {
+    /// The exact `$PATH` string this was built from, so a later change to it (not
+    /// just an explicit `evict`) is also enough to trigger a rebuild.
+    path: String,
+    by_name: HashMap<String, PathBuf>,
+}
+
 /// A `Mutex<Option<_>>` rather than a `OnceLock` specifically so it can be evicted
 /// (stable `OnceLock` has no public way to clear an already-initialized value without
 /// `&mut` access to the `static`, which a shared global can't offer).
-static EXTERNAL_COMMAND_NAMES_CACHE: parking_lot::Mutex<Option<Vec<String>>> =
+static EXTERNAL_COMMAND_CACHE: parking_lot::Mutex<Option<ExternalCommandCache>> =
     parking_lot::Mutex::new(None);
 
-fn external_command_names() -> Vec<String> {
-    let mut cache = EXTERNAL_COMMAND_NAMES_CACHE.lock();
-    if cache.is_none() {
-        *cache = Some(scan_external_command_names());
+/// Rebuilds the cache first if it's missing or stale (see `ExternalCommandCache`'s own
+/// doc comment for what counts as stale), then runs `f` against it while still holding
+/// the lock -- `f` gets `&HashMap<String, PathBuf>`, not an owned clone of the whole
+/// thing, so a caller that only needs one entry (`resolve_external_command`) isn't
+/// forced to pay for cloning every other one just to look it up.
+fn with_external_command_cache<T>(f: impl FnOnce(&HashMap<String, PathBuf>) -> T) -> T {
+    let current_path = env::get("PATH").unwrap_or_default();
+    let mut cache = EXTERNAL_COMMAND_CACHE.lock();
+    let stale = match &*cache {
+        None => true,
+        Some(c) => c.path != current_path,
+    };
+    if stale {
+        *cache = Some(ExternalCommandCache {
+            path: current_path,
+            by_name: scan_external_commands(),
+        });
     }
-    cache.as_ref().unwrap().clone()
+    f(&cache.as_ref().unwrap().by_name)
 }
 
-/// The other half of `$crush.cmdcache.list` (see `src/builtins/crush.rs`): the cached
-/// names themselves, (re)scanning from disk first if the cache is currently empty --
-/// same cache, same population logic, as `external_command_names` above, just exposed
-/// publicly for that command to read without also triggering a `suggest_similar_
-/// commands` call.
-pub fn cached_external_command_names() -> Vec<String> {
-    external_command_names()
+fn external_command_names() -> Vec<String> {
+    with_external_command_cache(|by_name| by_name.keys().cloned().collect())
 }
 
-/// Evicts the cache above, so the next unknown-command suggestion rescans `$PATH` from
-/// scratch -- the other half of `$crush.cmdcache.evict` (see `src/builtins/crush.rs`).
+/// The other half of `$crush.cmdcache.list` (see `src/builtins/crush.rs`): every
+/// cached `(name, full_path)` pair, (re)scanning from disk first if the cache is
+/// currently missing or stale -- same cache, same population logic, as
+/// `resolve_external_command`/`external_command_names` above, just exposed publicly
+/// for that command to read without also triggering a `suggest_similar_commands`
+/// call.
+pub fn cached_external_commands() -> Vec<(String, PathBuf)> {
+    with_external_command_cache(|by_name| {
+        by_name
+            .iter()
+            .map(|(name, path)| (name.clone(), path.clone()))
+            .collect()
+    })
+}
+
+/// Evicts the cache above, so the next lookup -- either an external command
+/// invocation or an unknown-command suggestion -- rescans `$PATH` from scratch even
+/// if its own string value hasn't changed since. The other half of
+/// `$crush.cmdcache.evict` (see `src/builtins/crush.rs`).
 pub fn evict_external_command_names_cache() {
-    *EXTERNAL_COMMAND_NAMES_CACHE.lock() = None;
+    *EXTERNAL_COMMAND_CACHE.lock() = None;
 }
 
 /// Up to 3 command names -- drawn from both everything currently callable by a bare

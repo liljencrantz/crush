@@ -545,26 +545,26 @@ mod cmdcache {
 
     #[signature(
         crush.cmdcache.list,
-        output = Known(ValueType::List(Box::new(ValueType::String))),
-        short = "The runnable external $PATH commands currently cached (see $crush.cmdcache.evict).",
-        long = "Populates the cache with a fresh $PATH scan first if it's currently empty -- the",
-        long = "same population this cache gets from whatever triggers it normally -- so this",
-        long = "always returns the names this session would currently suggest, never a stale",
-        long = "empty list.",
+        output = Known(ValueType::Dict(Box::new(ValueType::String), Box::new(ValueType::File))),
+        short = "Every external command name currently cached, mapped to its resolved full path.",
+        long = "This is the same cache $crush.cmdcache.evict clears and both",
+        long = "resolve_external_command (actually running an external command) and \"did you",
+        long = "mean\" suggestions read -- populated with a fresh $PATH scan first if it's",
+        long = "currently missing or stale, the same population any other reader triggers, so",
+        long = "this always reflects what this session would currently resolve or suggest, never",
+        long = "a stale or empty result.",
         example = "$crush.cmdcache.list",
     )]
     pub struct List {}
 
     fn list(context: CommandContext) -> CrushResult<()> {
+        let mut entries = ordered_map::OrderedMap::new();
+        for (name, path) in crate::lang::command_invocation::cached_external_commands() {
+            entries.insert(Value::from(name), Value::from(path));
+        }
         context.output.send(
-            crate::data::list::List::new(
-                ValueType::String,
-                crate::lang::command_invocation::cached_external_command_names()
-                    .into_iter()
-                    .map(Value::from)
-                    .collect::<Vec<_>>(),
-            )
-            .into(),
+            crate::data::dict::Dict::new_with_data(ValueType::String, ValueType::File, entries)?
+                .into(),
         )
     }
 }
