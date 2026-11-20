@@ -554,62 +554,34 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// A cached command name that owns no allocation of its own: it's a byte range
-/// into `ExternalCommandCache`'s shared, append-only arena, kept alive by a
-/// reference count (`Arc<[u8]>`) rather than a borrowed lifetime. That sidesteps
-/// the self-referential-struct problem a `HashMap` of borrowed `&str` keys next to
-/// their own owning arena would otherwise run into (the map would need to borrow
-/// from a sibling field of the very struct it lives in, which safe Rust can't
-/// express without a crate like `self_cell`/`ouroboros` built for exactly that) --
-/// an owned, cheaply-`Clone`able *handle* onto shared, immutable data avoids the
-/// problem entirely, at the cost of one atomic refcount bump per clone instead of
-/// zero. `Clone` is exactly that bump, never a new allocation; the whole point is
-/// that every entry in the map shares the *same* three (soon four) allocations
-/// total (see `ExternalCommandCache`'s own doc comment) no matter how many entries
-/// there are.
-///
-/// Implements `Borrow<str>`, `Hash` and `Eq` entirely in terms of `as_str()`, so a
-/// `HashMap<ArenaName, _>` can be looked up with a plain `&str` query exactly like
-/// `HashMap<String, _>` already can -- every existing `by_name.get(name)`/
-/// `.contains_key(name)` call site needed no change at all.
-#[derive(Clone)]
-struct ArenaName {
-    arena: Arc<[u8]>,
-    start: u32,
-    len: u32,
-}
+/// `by_name`'s real element type (see `ExternalCommandCache`'s own doc comment):
+/// every key is a `&str` slice directly into the cache's own arena, not an owned
+/// `String`. A `HashMap` of borrowed keys next to the very data they borrow from
+/// is the textbook "self-referential struct" -- inexpressible as one plain struct
+/// in safe Rust, since there's no lifetime to write for a field that's supposed to
+/// borrow from a sibling field of the struct being defined, before that struct
+/// exists. `self_cell` (see `NameCell` below) is a small (zero transitive
+/// dependencies, no proc-macro), widely-used crate built for exactly this: one
+/// unsafe trick, written and audited once inside the crate, instead of us writing
+/// and maintaining our own. The alternative this replaced (`ArenaName`, an owned
+/// `Arc<[u8]>` + range *handle*, cheap to `Clone` but not free -- an atomic
+/// refcount bump per clone) sidestepped the same problem without any unsafe code
+/// at all, at that small per-clone cost; this trades that cost away for a genuine
+/// zero-cost `&str` key, in exchange for the dependency.
+type NameMap<'a> = HashMap<&'a str, u32>;
 
-impl ArenaName {
-    fn as_str(&self) -> &str {
-        let bytes = &self.arena[self.start as usize..(self.start + self.len) as usize];
-        // Always holds: every range ever stored here was copied byte-for-byte from
-        // an already-valid `&str` (see `scan_external_commands`), never decoded or
-        // sliced on a non-UTF-8 boundary. A real check rather than an unsafe
-        // `from_utf8_unchecked`, since this is cheap (a handful of bytes) and
-        // self-contained -- not worth the unsafe code to skip.
-        std::str::from_utf8(bytes).expect("arena only ever holds bytes copied from a valid &str")
+self_cell::self_cell!(
+    /// The owner (`Box<[u8]>`, the arena -- every cached name's bytes, concatenated)
+    /// and the dependent (`NameMap`, borrowing `&str` slices of it) as one value,
+    /// constructed together via `NameCell::new` and accessed via `borrow_owner`/
+    /// `borrow_dependent`. See `NameMap`'s own doc comment for why this needs to be
+    /// a dedicated type instead of two plain fields on `ExternalCommandCache`.
+    struct NameCell {
+        owner: Box<[u8]>,
+        #[covariant]
+        dependent: NameMap,
     }
-}
-
-impl std::borrow::Borrow<str> for ArenaName {
-    fn borrow(&self) -> &str {
-        self.as_str()
-    }
-}
-
-impl PartialEq for ArenaName {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_str() == other.as_str()
-    }
-}
-
-impl Eq for ArenaName {}
-
-impl std::hash::Hash for ArenaName {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.as_str().hash(state)
-    }
-}
+);
 
 /// One `scan_external_commands` candidate before the arena it'll live in has been
 /// finalized -- see that function's own two-phase approach for why this exists as
@@ -641,18 +613,17 @@ struct RawCommandEntry {
 /// script (`tests/validate_multi_error_report.crush`) went from ~650ms to a few ms
 /// once that stopped re-scanning `$PATH` 25 times over.
 ///
-/// Two phases, not one, because the second phase's `ArenaName` keys need the arena
-/// to already be its final, `Arc`-shared self before any of them can borrow-by-
-/// refcount from it: phase one appends every candidate name's bytes to a plain,
-/// growable buffer and records where each one landed (`RawCommandEntry`); phase two
-/// freezes that buffer into the `Arc<[u8]>` every entry will share, then builds the
-/// real map against it. `Arc::from(Vec<u8>)` (not `Arc::new(vec)`, which would just
-/// wrap the `Vec` -- a second allocation on top of its own buffer, for a struct
-/// this function immediately throws away anyway) copies into one fresh allocation
-/// sized to the content, not whatever spare capacity phase one happened to have --
-/// so the growable buffer's own capacity overhead never carries into what's
+/// Two phases, not one, because `NameCell::new` needs the arena to already be its
+/// final, boxed self before the dependent-building closure can borrow `&str`
+/// slices of it: phase one appends every candidate name's bytes to a plain,
+/// growable buffer and records where each one landed (`RawCommandEntry`); phase
+/// two freezes that buffer into the `Box<[u8]>` `NameCell` will own, then builds
+/// the real map against it, inside the closure `self_cell` requires for exactly
+/// this. `Vec::into_boxed_slice` (not keeping it as a `Vec<u8>`) drops whatever
+/// spare capacity phase one's growth left over -- reallocating down to the exact
+/// content size if there's slack, so that overhead never carries into what's
 /// actually kept.
-fn scan_external_commands(path_value: &str) -> HashMap<ArenaName, u32> {
+fn scan_external_commands(path_value: &str) -> NameCell {
     let mut arena: Vec<u8> = Vec::with_capacity(16 * 1024);
     let mut raw: Vec<RawCommandEntry> = Vec::with_capacity(2048);
     let lister = directory_lister();
@@ -680,22 +651,20 @@ fn scan_external_commands(path_value: &str) -> HashMap<ArenaName, u32> {
         }
     }
 
-    let arena: Arc<[u8]> = Arc::from(arena);
-    let mut by_name: HashMap<ArenaName, u32> = HashMap::with_capacity(raw.len());
-    for entry in raw {
-        // `entry` (the `Entry` API), not `insert`: the same "first match on `$PATH`
-        // wins" rule as before -- `raw` is in scan order, so the first occurrence of
-        // a given name is always the one already in the map by the time a later
-        // duplicate is considered, and `or_insert` leaves it alone.
+    NameCell::new(arena.into_boxed_slice(), |arena| {
+        let mut by_name: NameMap = HashMap::with_capacity(raw.len());
+        for entry in &raw {
+            let name = std::str::from_utf8(&arena[entry.start as usize..(entry.start + entry.len) as usize])
+                .expect("arena only ever holds bytes copied from a valid &str");
+            // `entry` (the `Entry` API), not `insert`: the same "first match on
+            // `$PATH` wins" rule as before -- `raw` is in scan order, so the first
+            // occurrence of a given name is always the one already in the map by
+            // the time a later duplicate is considered, and `or_insert` leaves it
+            // alone.
+            by_name.entry(name).or_insert(entry.dir_index);
+        }
         by_name
-            .entry(ArenaName {
-                arena: arena.clone(),
-                start: entry.start,
-                len: entry.len,
-            })
-            .or_insert(entry.dir_index);
-    }
-    by_name
+    })
 }
 
 /// Cached rather than rescanned on every lookup, same as a real shell's own command
@@ -725,16 +694,14 @@ struct ExternalCommandCache {
     /// are indices into `path.split(':')`, not copies of its entries.
     path: String,
     /// However many entries this holds, the whole cache owns a small, constant
-    /// number of allocations: `path` above (one `String`), this map's own internal
-    /// table (one allocation, sized exactly via `with_capacity` in
-    /// `scan_external_commands`, never rehashed), and the one shared arena every
-    /// `ArenaName` key's `Arc<[u8]>` clone points back into (one more, kept alive
-    /// for as long as any entry -- and the keys cloned from them, across every
-    /// lookup this cache ever serves -- still exist). Three allocations, full stop,
-    /// whether there are 50 cached commands or 50,000; the alternative (what this
-    /// replaced), one `String` key and one `PathBuf` value for every single entry,
-    /// was two heap allocations each.
-    by_name: HashMap<ArenaName, u32>,
+    /// number of allocations: `path` above (one `String`), `NameCell`'s own
+    /// dependent map (one allocation for its internal table, sized exactly via
+    /// `with_capacity` in `scan_external_commands`, never rehashed), and the one
+    /// arena every entry's key borrows a `&str` slice of (one more, owned by the
+    /// same `NameCell`). Three allocations, full stop, whether there are 50 cached
+    /// commands or 50,000; the alternative this replaced (one `String` key and one
+    /// `PathBuf` value for every single entry) was two heap allocations each.
+    by_name: NameCell,
 }
 
 /// A `Mutex<Option<_>>` rather than a `OnceLock` specifically so it can be evicted
@@ -745,12 +712,12 @@ static EXTERNAL_COMMAND_CACHE: parking_lot::Mutex<Option<ExternalCommandCache>> 
 
 /// Rebuilds the cache first if it's missing or stale (see `ExternalCommandCache`'s own
 /// doc comment for what counts as stale), then runs `f` against it while still holding
-/// the lock -- `f` gets the cached `$PATH` string alongside `&HashMap<ArenaName, u32>`,
-/// not an owned clone of either, so a caller that only needs one entry
-/// (`resolve_external_command`) isn't forced to pay for cloning every other one just
-/// to look it up; the path string is what turns one entry's own `u32` back into a
-/// real directory (see `dir_for_index`).
-fn with_external_command_cache<T>(f: impl FnOnce(&str, &HashMap<ArenaName, u32>) -> T) -> T {
+/// the lock -- `f` gets the cached `$PATH` string alongside `&NameMap` (via
+/// `NameCell::borrow_dependent`), not an owned clone of either, so a caller that only
+/// needs one entry (`resolve_external_command`) isn't forced to pay for cloning every
+/// other one just to look it up; the path string is what turns one entry's own `u32`
+/// back into a real directory (see `dir_for_index`).
+fn with_external_command_cache<T>(f: impl FnOnce(&str, &NameMap) -> T) -> T {
     let current_path = env::get("PATH").unwrap_or_default();
     let mut cache = EXTERNAL_COMMAND_CACHE.lock();
     let stale = match &*cache {
@@ -765,19 +732,18 @@ fn with_external_command_cache<T>(f: impl FnOnce(&str, &HashMap<ArenaName, u32>)
         });
     }
     let c = cache.as_ref().unwrap();
-    f(&c.path, &c.by_name)
+    f(&c.path, c.by_name.borrow_dependent())
 }
 
 fn external_command_names() -> Vec<String> {
     // Allocates a real `String` per name here -- unlike every other reader of this
-    // cache, which only ever clones an `ArenaName` handle (an `Arc` bump, nothing
+    // cache, which only ever copies a `&str` (a pointer and a length, nothing
     // heap-allocated) -- but only on the rare, already-failed-command error path
     // this exclusively serves (`suggest_similar_commands`), where returning
-    // `ArenaName`s instead would mean leaking that type past this module for a
-    // handful of allocations on a path that's not performance-sensitive at all.
-    with_external_command_cache(|_path, by_name| {
-        by_name.keys().map(|name| name.as_str().to_string()).collect()
-    })
+    // borrowed `&str`s instead would mean leaking `NameMap`'s own lifetime past
+    // this module for a handful of allocations on a path that's not performance-
+    // sensitive at all.
+    with_external_command_cache(|_path, by_name| by_name.keys().map(|name| name.to_string()).collect())
 }
 
 /// The other half of `$crush.cmdcache.list` (see `src/builtins/crush.rs`): every
@@ -792,10 +758,7 @@ pub fn cached_external_commands() -> Vec<(String, PathBuf)> {
     with_external_command_cache(|path_value, by_name| {
         by_name
             .iter()
-            .map(|(name, &dir_index)| {
-                let name = name.as_str();
-                (name.to_string(), dir_for_index(path_value, dir_index).join(name))
-            })
+            .map(|(&name, &dir_index)| (name.to_string(), dir_for_index(path_value, dir_index).join(name)))
             .collect()
     })
 }

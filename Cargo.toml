@@ -55,6 +55,7 @@ path = "ordered_map"
 path = "types"
 
 [dependencies]
+self_cell = "1.3.0"
 parking_lot = "0.12.5"
 lalrpop-util = { version = "0.22.2", features = [ "lexer"] }
 chrono = "0.4.45"
