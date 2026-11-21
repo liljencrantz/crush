@@ -390,6 +390,13 @@ pub fn run(
     // forever waiting on them). Cleared by any other input, so only a Ctrl-D pressed
     // again as the very next thing confirms the exit and terminates those jobs.
     let mut pending_exit_confirmation = false;
+    // The exact text last shown by Alt-H (see `show_help_for_current_command`),
+    // so a second press that resolves to the same command doesn't stack a
+    // duplicate copy below the first -- reset whenever the line it was shown
+    // for stops being the one still being edited (submitted or aborted),
+    // since a later press for the same command on a fresh line should show
+    // the help again rather than silently no-op against a stale match.
+    let mut last_shown_help: Option<String> = None;
 
     loop {
         if let Ok(Some(title)) = execute_command(global_state.title(), &global_env, global_state) {
@@ -413,6 +420,7 @@ pub fn run(
         match readline {
             Some(Ok(Signal::Success(mut cmd))) => {
                 pending_exit_confirmation = false;
+                last_shown_help = None;
                 if cmd.is_empty() {
                     global_state.threads().reap(global_state.printer())
                 } else {
@@ -468,6 +476,7 @@ pub fn run(
             }
             Some(Ok(Signal::CtrlC(_))) => {
                 pending_exit_confirmation = false;
+                last_shown_help = None;
                 global_state.printer().line("^C");
             }
             Some(Ok(Signal::CtrlD)) => {
@@ -503,7 +512,7 @@ pub fn run(
             Some(Ok(Signal::HostCommand(tag))) => {
                 pending_exit_confirmation = false;
                 if tag == SHOW_HELP_HOST_COMMAND {
-                    show_help_for_current_command(&global_env, global_state);
+                    show_help_for_current_command(&global_env, global_state, &mut last_shown_help);
                 }
                 // `read_line`'s own next call resumes the suspended buffer/cursor
                 // exactly as left (see `ExecuteHostCommand`'s doc comment and
@@ -594,7 +603,23 @@ fn is_retryable_readline_error(err: &std::io::Error) -> bool {
 /// the very next `read_line` call, so whatever's printed here appears above
 /// the user's still-intact, still-being-edited line once the loop comes back
 /// around.
-fn show_help_for_current_command(global_env: &Scope, global_state: &GlobalState) {
+///
+/// `last_shown` is the raw (pre-render) text shown by the previous call within
+/// this same still-being-edited line (see `run`'s own reset points) -- a
+/// repeat press that resolves to the exact same command is a no-op rather
+/// than stacking a second, identical copy below the first. There's no way to
+/// reliably erase/replace terminal output already committed as scrollback
+/// (reedline has no "undo the last print" primitive, and the arithmetic to
+/// hand-roll it would have to track exactly how many rows both the old help
+/// block and the possibly-since-rewrapped prompt occupy -- fragile, and
+/// wrong the moment anything else prints in between), so a genuinely
+/// different command on a second press still prints a new block below the
+/// first rather than overwriting it.
+fn show_help_for_current_command(
+    global_env: &Scope,
+    global_state: &GlobalState,
+    last_shown: &mut Option<String>,
+) {
     let Some((line, cursor)) = global_state
         .editor()
         .as_ref()
@@ -615,11 +640,15 @@ fn show_help_for_current_command(global_env: &Scope, global_state: &GlobalState)
         return;
     };
     let text = format!("    {}\n\n{}", cmd.signature(), cmd.short_help());
+    if last_shown.as_deref() == Some(text.as_str()) {
+        return;
+    }
     let colors = crate::util::highlight::highlight_colors(global_env);
     let width = global_state.printer().width();
     if let Ok(rendered) = crate::util::md::render(&text, width, colors) {
         global_state.printer().line(&rendered);
     }
+    *last_shown = Some(text);
 }
 
 #[cfg(test)]
