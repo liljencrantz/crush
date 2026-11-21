@@ -60,6 +60,19 @@ impl ValueSender {
             BlackHole => false,
         }
     }
+
+    /// Whether this is specifically the interactive session's own pretty-printer
+    /// (see `create_pretty_printer`) -- as opposed to `LastElement` (a statement
+    /// whose value is being captured, e.g. inside a closure or `$(...)`),
+    /// `BlackHole` (a non-last script statement, whose value is discarded), or
+    /// `Pipeline` (a further downstream stage). `Job::eval` uses this, not
+    /// `!is_pipeline()`, to decide whether to register a stream-done listener
+    /// (see `StreamId`): `BlackHole` is also `!is_pipeline()`, but nothing ever
+    /// drains a value sent there, so a listener registered against it would
+    /// wait forever for a notification that can never come.
+    pub fn is_printer(&self) -> bool {
+        matches!(self.sender_type, Printer(_))
+    }
 }
 
 /// `Channel` is a real, possibly-cross-thread `bounded(1)` receiver -- needed whenever
@@ -328,10 +341,35 @@ impl TableOutputStream {
     }
 }
 
+/// A globally unique id assigned to every `TableInputStream` at creation (see
+/// `streams()`), used by `GlobalState::register_stream_listener`/
+/// `notify_stream_done` so a caller about to hand a stream off to something else
+/// entirely -- `Job::eval`, to the pretty-printer -- can learn exactly when *that
+/// specific stream* has been fully consumed. This is deliberately not answered by
+/// asking whether the stream's own producer thread has exited: a command's
+/// producer finishing says nothing about whether whatever's actually consuming
+/// the stream (e.g. a separately spawned, untracked print thread -- see
+/// `PrettyPrinter::spawn_print`'s own doc comment) has finished with it, and
+/// polling thread liveness on a timer to approximate an answer is inherently
+/// racy regardless of the timeout chosen (confirmed directly: the 250ms version
+/// of this code lost that race reliably in one real scenario and could not have
+/// been made reliable by tuning the number).
+#[derive(Clone, Copy, Eq, PartialEq, Hash, Debug)]
+pub struct StreamId(u64);
+
+static NEXT_STREAM_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl StreamId {
+    pub fn new() -> StreamId {
+        StreamId(NEXT_STREAM_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+    }
+}
+
 #[derive(Clone)]
 pub struct TableInputStream {
     receiver: Receiver<Row>,
     types: Vec<ColumnType>,
+    id: StreamId,
     /// The job (if any) still responsible for producing this stream's rows, tagged by
     /// `GlobalState::recv_job_result` when it hands back a `Value::TableInputStream`
     /// without waiting for that job to fully finish first. Checked once the stream is
@@ -376,6 +414,13 @@ pub struct TableInputStream {
 }
 
 impl TableInputStream {
+    /// This stream's own globally unique id -- see `StreamId`'s own doc comment.
+    /// Every clone of this same stream shares it (it's a plain `Copy` value, set
+    /// once at `streams()`'s own construction time, not reassigned by `clone()`).
+    pub fn id(&self) -> StreamId {
+        self.id
+    }
+
     /// Lower-level than `with_producer_job`: tags this stream with an arbitrary
     /// closure, run at most once, the first time a real disconnection is resolved (see
     /// `resolve_end_of_stream_error`) -- `with_producer_job` is just this with the
@@ -645,6 +690,7 @@ pub fn streams(signature: Vec<ColumnType>) -> CrushResult<(TableOutputStream, Ta
         TableInputStream {
             receiver: input,
             types: signature,
+            id: StreamId::new(),
             producer: Arc::new(Mutex::new(None)),
         },
     ))
@@ -661,6 +707,7 @@ pub fn unlimited_streams(signature: Vec<ColumnType>) -> (TableOutputStream, Tabl
         TableInputStream {
             receiver: input,
             types: signature,
+            id: StreamId::new(),
             producer: Arc::new(Mutex::new(None)),
         },
     )

@@ -102,6 +102,7 @@ pub fn time_run(
                     global_state.format_data(),
                     global_state.threads().clone(),
                     handle,
+                    global_state.clone(),
                 );
                 pretty.print_value(res, &ColumnFormat::None);
             } else {

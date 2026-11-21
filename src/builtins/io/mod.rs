@@ -53,6 +53,7 @@ fn echo(mut context: CommandContext) -> CrushResult<()> {
         context.global_state.format_data(),
         context.global_state.threads().clone(),
         context.command_handle().clone(),
+        context.global_state.clone(),
     );
     if cfg.values.is_empty() {
         pretty.print_value(context.input.recv()?, &ColumnFormat::None);

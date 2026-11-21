@@ -3,7 +3,7 @@ use crate::lang::command::Command;
 use crate::lang::errors::{CrushError, CrushResult, command_error};
 use crate::lang::job::Job;
 use crate::lang::parser::Parser;
-use crate::lang::pipe::{ValueReceiver, black_hole};
+use crate::lang::pipe::{StreamId, ValueReceiver, black_hole};
 use crate::lang::printer::Printer;
 use crate::lang::job_control::JobController;
 use crate::lang::state::contexts::JobContext;
@@ -18,7 +18,9 @@ use crate::lang::threads::{ThreadHandle, ThreadStore};
 use crate::lang::value::Value;
 use crate::util::byte_unit::ByteUnit;
 use crate::util::temperature::Temperature;
+use crossbeam::channel::{Receiver, Sender, bounded};
 use num_format::{Grouping, SystemLocale};
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::mem;
@@ -105,6 +107,10 @@ pub struct GlobalState {
     printer: Printer,
     parser: Parser,
     editor: Arc<Mutex<Option<reedline::Reedline>>>,
+    /// Listeners registered via `register_stream_listener`, notified (and
+    /// removed) via `notify_stream_done` -- see those methods' own doc comments
+    /// and `StreamId`'s.
+    stream_listeners: Arc<Mutex<HashMap<StreamId, Vec<Sender<()>>>>>,
 }
 
 /// A job started in the background: `Job::eval()` registers one of these instead of
@@ -157,7 +163,41 @@ impl GlobalState {
             printer,
             parser: Parser::new(),
             editor: Arc::from(Mutex::new(None)),
+            stream_listeners: Arc::from(Mutex::new(HashMap::new())),
         })
+    }
+
+    /// Registers interest in knowing when the table stream identified by `id`
+    /// (see `TableInputStream::id`/`StreamId`) has been fully consumed --
+    /// called *before* handing that stream off to whatever will actually drain
+    /// it (e.g. `Job::eval`, before sending a stream value on to the
+    /// pretty-printer), so a consumer that drains and notifies quickly can never
+    /// race ahead of this registration existing to receive it. Returns the
+    /// receiving half of a fresh one-shot channel; `notify_stream_done` sends on
+    /// it (and every other listener registered for the same id) exactly once.
+    pub fn register_stream_listener(&self, id: StreamId) -> Receiver<()> {
+        let (tx, rx) = bounded(1);
+        self.stream_listeners
+            .lock()
+            .entry(id)
+            .or_insert_with(Vec::new)
+            .push(tx);
+        rx
+    }
+
+    /// Notifies every listener registered for `id` (see
+    /// `register_stream_listener`) that this stream has now been fully
+    /// consumed, then clears the registration -- called by whoever actually
+    /// drained it (`PrettyPrinter::print_table_stream`) once it reaches that
+    /// stream's own end. A stream nobody ever registered interest in -- the
+    /// common case, since most streams are never a bare top-level statement's
+    /// own result -- is a harmless no-op lookup.
+    pub fn notify_stream_done(&self, id: StreamId) {
+        if let Some(listeners) = self.stream_listeners.lock().remove(&id) {
+            for listener in listeners {
+                let _ = listener.send(());
+            }
+        }
     }
 
     pub fn create_job_handle(&self, job_type: JobType) -> JobHandle {

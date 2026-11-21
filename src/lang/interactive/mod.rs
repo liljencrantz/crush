@@ -297,12 +297,28 @@ pub fn run(
     // repro). `ExternalPrinter` is reedline's own answer to this: other threads
     // send it lines, and reedline itself drains and displays them -- safely
     // interleaved with its own rendering -- on a ~100ms poll between key events,
-    // rather than a foreign writer racing it. Wired to the print thread via
-    // `Printer::set_external_sender`, cleared again once this loop ends.
+    // rather than a foreign writer racing it.
+    //
+    // Wired to the print thread via `Printer::set_external_sender` only around
+    // each individual `read_line` call below (enabled right before, disabled
+    // right after), not for the whole session: `ExternalPrinter`'s own channel
+    // is small and bounded (reedline's own default, 20 lines) and is only ever
+    // drained by `read_line`'s own ~100ms poll -- so anything printed while
+    // `read_line` isn't actually running (e.g. a foreground statement's own
+    // result still being formatted/printed on its own thread after this
+    // session's main thread has already moved on to wait for it some other
+    // way) could fill that bound and block the printer thread forever, with
+    // nothing left able to drain it until the *next* `read_line` call, which
+    // this exact deadlock prevents from ever starting. Confirmed directly as a
+    // real, deterministic hang this way. Outside an active `read_line` call,
+    // there's no raw-mode screen state to corrupt in the first place -- the
+    // plain, direct write `external_sender`'s own doc comment warns against is
+    // only actually unsafe *during* one.
     let external_printer = reedline::ExternalPrinter::<String>::default();
-    global_state
-        .printer()
-        .set_external_sender(Some(external_printer.sender()));
+    // Captured before `external_printer` itself is moved into the editor below --
+    // `sender()` returns a cheaply cloneable handle onto the same channel, which is
+    // all `set_external_sender` ever needed anyway.
+    let external_printer_sender = external_printer.sender();
 
     // Unlike rustyline, reedline doesn't bind Tab to completion by default --
     // its own docs' own "integrate with custom tab completion" example does
@@ -412,10 +428,17 @@ pub fn run(
         }
         .unwrap_or_else(|| DEFAULT_PROMPT.to_string());
         let crush_prompt = CrushPrompt { left: prompt };
+        // See the comment where `external_printer` is built: only safe to route
+        // background output through it while `read_line` is actually the one
+        // draining it, i.e. for the exact duration of this one call.
+        global_state
+            .printer()
+            .set_external_sender(Some(external_printer_sender.clone()));
         let readline = global_state
             .editor()
             .as_mut()
             .map(|rl| rl.read_line(&crush_prompt));
+        global_state.printer().set_external_sender(None);
 
         match readline {
             Some(Ok(Signal::Success(mut cmd))) => {

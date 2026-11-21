@@ -36,6 +36,7 @@ pub fn create_pretty_printer(printer: Printer, global_state: &GlobalState) -> Va
     let global_state = global_state.clone();
     let (o, i) = printer_pipe();
     let printer_clone = global_state.printer().clone();
+    let pp_global_state = global_state.clone();
     printer_clone.handle_error(
         thread::Builder::new()
             .name("output-formater".to_string())
@@ -44,6 +45,7 @@ pub fn create_pretty_printer(printer: Printer, global_state: &GlobalState) -> Va
                     printer,
                     format_data: global_state.format_data(),
                     job: None,
+                    global_state: pp_global_state,
                 };
                 while let Ok(val) = i.recv() {
                     pp.format_data = global_state.format_data();
@@ -79,6 +81,12 @@ pub struct PrettyPrinter {
     // registered under this job (see `spawn_print`) instead of a bare, unjoined one --
     // see that method's doc comment for why this matters.
     job: Option<(ThreadStore, CommandHandle)>,
+    // Used to call `notify_stream_done` once a `TableInputStream` handed to
+    // `print_value` has been fully drained -- see `StreamId`'s own doc comment for
+    // why `Job::eval` needs this notification (not polling thread liveness) to know
+    // when it's actually safe to stop waiting on a bare top-level statement whose
+    // result is such a stream.
+    global_state: GlobalState,
 }
 
 fn is_printable(v: u8) -> bool {
@@ -153,11 +161,13 @@ impl PrettyPrinter {
         format_data: FormatData,
         threads: ThreadStore,
         command_handle: CommandHandle,
+        global_state: GlobalState,
     ) -> PrettyPrinter {
         PrettyPrinter {
             printer,
             format_data,
             job: Some((threads, command_handle)),
+            global_state,
         }
     }
 
@@ -200,7 +210,12 @@ impl PrettyPrinter {
         match cell {
             Value::TableInputStream(mut output) => {
                 let local_pp = self.clone();
-                self.spawn_print(move || local_pp.print_table_stream(&mut output, 0));
+                let id = output.id();
+                let global_state = self.global_state.clone();
+                self.spawn_print(move || {
+                    local_pp.print_table_stream(&mut output, 0);
+                    global_state.notify_stream_done(id);
+                });
             }
             Value::BinaryInputStream(mut b) => {
                 let local_pp = self.clone();

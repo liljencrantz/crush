@@ -1,0 +1,38 @@
+# `files`, typed bare at the prompt, used to hang the whole session completely --
+# not a slow return, an actual deadlock, reproducible every single time in this
+# repo's own working directory (any directory with more than 20 entries).
+#
+# Root cause: `Printer::set_external_sender` was set once for the whole
+# interactive session, routing every line through reedline's own
+# `ExternalPrinter` the entire time. That channel is small and bounded (reedline's
+# own default, 20 lines) and is *only* ever drained by `read_line`'s own ~100ms
+# poll. `Job::eval` (see pty_schedule_bare_pipeline_does_not_deadlock.crush's own
+# comment for why) now waits for the pretty-printer to finish fully printing a
+# bare top-level statement's own stream result before calling `read_line` again
+# -- so for any such result longer than 20 lines, the printer thread blocked
+# trying to enqueue line 21, with nothing left able to drain that channel until
+# the *next* `read_line` call, which this exact deadlock prevented from ever
+# starting. Fixed by scoping `set_external_sender` to the exact duration of each
+# individual `read_line` call (see `interactive::run`'s own doc comment on
+# `external_printer`) rather than the whole session: outside an active
+# `read_line` call there's no raw-mode screen state to protect in the first
+# place, so printing directly there is safe, and avoids the bounded channel
+# entirely for exactly the case that deadlocked.
+#
+# This can only be exercised as a real pty session: the bug is specifically about
+# the interactive prompt never coming back, which a non-interactive script has no
+# prompt to hang in front of. `pty_run`'s own `wait_for` has a bounded default
+# timeout (see pty_test_helpers.crush), which is what turns the old, real hang
+# into a clean, fast test failure instead of actually hanging this test suite.
+source tests/pty_test_helpers.crush
+$t := $(pty_spawn)
+$n := $(pty_enable_counted_prompt $t)
+
+$t.write "files\n"
+# Confirms the table actually printed -- not just that *something* (e.g. an
+# immediate, unrelated error) happened to return control quickly.
+$t.wait_for "permissions"
+$n = ($n + 1)
+$t.wait_for $("PROMPT {}#".format $n)
+
+$t.close

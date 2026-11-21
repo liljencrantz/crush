@@ -2,27 +2,15 @@ use crate::lang::ast::location::Location;
 use crate::lang::ast::source::Source;
 /// An executable pipeline of one or more commands.
 use crate::lang::command_invocation::CommandInvocation;
-use crate::lang::errors::CrushResult;
-use crate::lang::job_control::ChannelBasedController;
+use crate::lang::errors::{CrushResult, terminate};
+use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::pipe::{last_element, pipe};
 use crate::lang::state::contexts::JobContext;
 use crate::lang::threads::ThreadHandle;
 use crate::lang::value::Value;
-use crossbeam::channel::unbounded;
+use crossbeam::channel::{Receiver, select, unbounded};
 use std::fmt::{Display, Formatter};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-/// How long `Job::eval`'s own eager `join_job` call (see its own doc comment, past
-/// the `deferred_to_stream` match below) waits for a bare top-level statement's
-/// still-producing stream value to finish on its own before giving up and
-/// accepting the deferred (don't-block-the-prompt) path instead. Long enough that
-/// a producer whose own work is already done and just needs to flush through its
-/// output channel -- `sort`, say, which can't produce anything until it's already
-/// read and sorted its entire input -- reliably finishes within it every time;
-/// short enough that one genuinely pacing its output over real time -- `schedule`,
-/// by design -- never does, and correctly falls through to the deferred path.
-const STREAM_PRODUCER_GRACE_PERIOD: Duration = Duration::from_millis(250);
 
 /// An executable pipeline of one or more commands.
 #[derive(Clone)]
@@ -218,41 +206,40 @@ impl Job {
         } else {
             last_input.recv().map(Some)
         };
-        // Set when the last stage's one value is itself a still-producing stream (e.g.
-        // `schedule`'s own stream handle, sent before its interval loop even starts --
-        // see that command's own doc comment) -- tagged with this job's producer info
-        // below, exactly like `GlobalState::recv_job_result` already does for the
-        // command-substitution case. Read below, past the `match`, by the eager
-        // `join_job` call this skips: without it, that call blocks this thread on a
-        // producer thread that isn't done and may legitimately keep running for a long
-        // time yet (confirmed directly: `files | schedule 1s` with no downstream
-        // command hung the whole session, unresponsive to Ctrl-C/Ctrl-Z, since nothing
-        // but the stream's own eventual drain -- see `TableInputStream::recv`'s own doc
-        // comment -- can tell this is done).
-        let mut deferred_to_stream = false;
+        // If the last stage's own result is a table stream and `context.output` is
+        // specifically the interactive session's own pretty-printer (see
+        // `ValueSender::is_printer`'s own doc comment for why that exact check, not
+        // `!context.output.is_pipeline()`) -- register interest in knowing when the
+        // printer has fully drained *this specific stream* (see `StreamId`'s own doc
+        // comment), and tag it with this job's producer info (same mechanism
+        // `GlobalState::recv_job_result` already uses for the command-substitution
+        // case) -- both *before* sending it anywhere: a printer that drains and
+        // notifies quickly could otherwise race ahead of the registration, and a
+        // stream handed off before being tagged could reach disconnection with
+        // nothing able to recover a real trailing producer error from it. Read below,
+        // past the `match`, by the code that waits on this instead of the old
+        // unconditional `join_job`: that call only ever waited for the *producer*
+        // thread to exit, which says nothing about whether the printer (a separate,
+        // untracked thread -- see `PrettyPrinter::spawn_print`'s own doc comment for
+        // the singleton pretty-printer specifically) has actually finished printing
+        // it -- confirmed directly, both as a real bug (a printed table could
+        // genuinely still be mid-print when the next prompt appeared) and as the
+        // reason an earlier attempt at this fix (polling whether the producer thread
+        // had exited yet, give or take a timeout) was never going to be reliable:
+        // *that* was always the wrong question to ask.
+        let mut stream_wait: Option<Receiver<()>> = None;
         match recv_result {
             Ok(Some(v)) => {
-                let v = match v {
-                    Value::TableInputStream(stream) => {
-                        deferred_to_stream = true;
+                if context.output.is_printer() {
+                    if let Value::TableInputStream(stream) = &v {
+                        stream_wait = Some(context.global_state.register_stream_listener(stream.id()));
                         stream.with_producer_job(
                             context.handle.clone(),
                             context.global_state.threads().clone(),
                             std::mem::take(&mut handles),
                         );
-                        Value::TableInputStream(stream)
                     }
-                    Value::BinaryInputStream(mut reader) => {
-                        deferred_to_stream = true;
-                        reader.set_producer_job(
-                            context.handle.clone(),
-                            context.global_state.threads().clone(),
-                            std::mem::take(&mut handles),
-                        );
-                        Value::BinaryInputStream(reader)
-                    }
-                    v => v,
-                };
+                }
                 context.output.send(v)?;
             }
             Ok(None) => {
@@ -316,35 +303,70 @@ impl Job {
         // disconnection, any earlier stage that was going to fail must have already
         // finished, so this is never a blocking wait on something still legitimately
         // running.
-        // `deferred_to_stream` (set above) means `handles` was already moved into the
-        // stream value's own producer tag. Only worth re-checking when the eager join
-        // below would otherwise apply at all (skip the wait entirely for a pipeline
-        // destination, which never takes it regardless) -- give the producer
-        // `STREAM_PRODUCER_GRACE_PERIOD` to finish on its own first (see that
-        // constant's own doc comment for why this reliably tells `sort` apart from
-        // `schedule` without being flaky either way), downgrading back to the eager
-        // path below if it does.
-        if deferred_to_stream && (!context.output.is_pipeline() || res.is_err()) {
-            let threads = context.global_state.threads();
-            let deadline = Instant::now() + STREAM_PRODUCER_GRACE_PERIOD;
-            while Instant::now() < deadline {
-                threads.try_join_job(context.handle.id())?;
-                if !threads.has_threads(context.handle.id()) {
-                    deferred_to_stream = false;
-                    break;
+        if !context.output.is_pipeline() || res.is_err() {
+            match stream_wait {
+                // Wait for the printer's own notification instead of joining this
+                // job's threads directly -- `handles` was already moved into the
+                // stream's own producer tag above, so there's nothing left here for
+                // `join_job` to usefully wait on anyway, and the producer thread it
+                // would otherwise block on is explicitly allowed to keep running for
+                // as long as the printer is still legitimately consuming its output.
+                Some(done) => {
+                    let (control_sender, control_receiver) = unbounded();
+                    context
+                        .handle
+                        .next_command_handle()
+                        .register(Arc::from(ChannelBasedController::new(control_sender)));
+                    wait_for_stream(&done, &control_receiver)?;
                 }
-                std::thread::sleep(Duration::from_millis(5));
+                // Every thread this job spawned has now either already been joined
+                // above (an earlier stage, via `join_job`) or is about to be;
+                // `handles` has nothing left to protect, so it's fine to let it drop
+                // once this returns.
+                None => {
+                    context.global_state.threads().join_job(context.handle.id())?;
+                }
             }
-        }
-        if !deferred_to_stream && (!context.output.is_pipeline() || res.is_err()) {
-            // Every thread this job spawned has now either already been joined above
-            // (an earlier stage, via `join_job`) or is about to be; `handles` has
-            // nothing left to protect, so it's fine to let it drop once this returns.
-            context.global_state.threads().join_job(context.handle.id())?;
             return res.map(|_| Vec::new());
         }
 
         res.map(|_| handles)
+    }
+}
+
+/// Blocks until `done` signals that the pretty-printer has fully drained the
+/// stream `Job::eval` registered it for, racing against `control` the same way
+/// `interruptible_sleep`/schedule.rs's own `wait_for_command` do: `Pause` blocks
+/// this thread (not the printer's own, which keeps draining/printing regardless)
+/// until `Resume`/`ResumeForeground`, and `Terminate` aborts immediately without
+/// waiting for the stream to actually finish printing. This is what makes a bare
+/// top-level statement whose result is a stream that never ends on its own (e.g.
+/// `schedule` with no bound on its input) interruptible via Ctrl-C/Ctrl-Z instead
+/// of blocking the session forever: nothing about `done` itself has a timeout,
+/// deliberately, since there's no reliable way to tell "this is just slow" apart
+/// from "this is never finishing" by watching a clock.
+fn wait_for_stream(done: &Receiver<()>, control: &Receiver<StreamControlMessage>) -> CrushResult<()> {
+    select! {
+        recv(done) -> res => { let _ = res; Ok(()) }
+        recv(control) -> message => match message {
+            Ok(StreamControlMessage::Terminate) => terminate(),
+            Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) => {
+                wait_for_stream(done, control)
+            }
+            Ok(StreamControlMessage::Pause) => {
+                loop {
+                    match control.recv() {
+                        Ok(StreamControlMessage::Terminate) => return terminate(),
+                        Ok(StreamControlMessage::Resume)
+                        | Ok(StreamControlMessage::ResumeForeground) => break,
+                        Ok(StreamControlMessage::Pause) => {}
+                        Err(_) => return terminate(),
+                    }
+                }
+                wait_for_stream(done, control)
+            }
+            Err(err) => Err(err.into()),
+        },
     }
 }
 
