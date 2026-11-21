@@ -1,20 +1,10 @@
-//! reedline-based replacement for the old rustyline_helper.rs, built as a migration
-//! spike (see docs/superpowers/... discussion) -- validating whether reedline is a
-//! viable swap for rustyline, primarily to get fish-style per-candidate completion
-//! descriptions. Unlike rustyline's single `#[derive(Helper)]` struct implementing
-//! four traits at once, reedline wires each concern in separately via its own
-//! `Box<dyn Trait>` builder methods (`with_completer`/`with_highlighter`/
-//! `with_validator`; hinting uses reedline's own built-in `DefaultHinter` directly,
-//! see `interactive::run` -- crush never did anything beyond rustyline's built-in
-//! `HistoryHinter` either, so there's nothing custom to port there).
-//!
-//! KNOWN PROTOTYPE GAP: completion descriptions are NOT actually wired up here --
-//! crush's own `Completion` struct (src/lang/completion/mod.rs) has no description
-//! field yet (see todo.md's "Completion descriptions" entry), so `Suggestion.
-//! description` below is always `None`. Threading a real description through (e.g.
-//! from fish's own tab-separated output, already discarded today -- see
-//! `fish_complete_cmd` in builtins/control/cmd.rs) is follow-up work once the editor
-//! swap itself is validated.
+//! reedline-based replacement for the old rustyline_helper.rs. Unlike rustyline's
+//! single `#[derive(Helper)]` struct implementing four traits at once, reedline
+//! wires each concern in separately via its own `Box<dyn Trait>` builder methods
+//! (`with_completer`/`with_highlighter`/`with_validator`; hinting uses reedline's
+//! own built-in `DefaultHinter` directly, see `interactive::run` -- crush never
+//! did anything beyond rustyline's built-in `HistoryHinter` either, so there's
+//! nothing custom to port there).
 
 use crate::lang::errors::CrushResult;
 use crate::lang::state::global_state::GlobalState;
@@ -48,7 +38,7 @@ impl CrushCompleter {
             .map(|c| Suggestion {
                 value: c.replacement().to_string(),
                 display_override: Some(c.display().to_string()),
-                description: None,
+                description: c.description().map(|d| d.to_string()),
                 style: None,
                 extra: None,
                 span: Span::new(pos, pos),
@@ -89,9 +79,8 @@ impl CrushHighlighter {
 /// or user-reassigned) into a real `nu_ansi_term::Style`, instead of treating it as
 /// opaque text to embed in a span -- reedline measures a `StyledText` span's
 /// on-screen width from the span's own string length, with no notion of "these
-/// bytes are an invisible escape code", so handing it a pre-colored string (this
-/// function's previous shape, kept achival for the prototype's own commit history)
-/// corrupted its line-wrap math. A real `Style` lets reedline do its own painting
+/// bytes are an invisible escape code", so handing it a pre-colored string
+/// corrupts its line-wrap math. A real `Style` lets reedline do its own painting
 /// and accounting correctly.
 ///
 /// Covers exactly the codes crush's own built-in color constants use (plain
@@ -174,7 +163,7 @@ impl Validator for CrushValidator {
     fn validate(&self, _line: &str) -> ValidationResult {
         // Matches the old rustyline Validator impl, which was also always Valid --
         // the real multiline validation logic was already commented out there
-        // before this migration spike, so there's nothing live to port.
+        // before the migration to reedline, so there's nothing live to port.
         ValidationResult::Complete
     }
 }

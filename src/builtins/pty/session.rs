@@ -71,7 +71,7 @@ impl PtySession {
 
         let mut cmd = Command::new(program);
         cmd.args(args)
-            // PROTOTYPE (reedline spike): was "xterm". This harness is a bare PTY
+            // Was "xterm". This harness is a bare PTY
             // device with nothing on the master side acting as a real terminal
             // emulator -- in particular, nothing ever answers a cursor-position
             // query (`ESC[6n`). reedline's painter sends exactly that query (to

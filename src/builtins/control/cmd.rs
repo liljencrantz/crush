@@ -424,11 +424,10 @@ fn fish_complete_cmd(
     };
     for line in output.lines() {
         // Tab-separated: the completion text, then an optional human-readable
-        // description (e.g. "checkout\tCheckout and switch to a branch"). The
-        // description has nowhere to go yet -- `Completion` has no field for it
-        // distinct from what actually gets inserted (see todo.md's own "Completion
-        // descriptions" entry) -- so only the first column is used.
-        let candidate = line.split('\t').next().unwrap_or(line);
+        // description (e.g. "checkout\tCheckout and switch to a branch").
+        let mut columns = line.split('\t');
+        let candidate = columns.next().unwrap_or(line);
+        let description = columns.next();
         if candidate.is_empty() || !candidate.starts_with(prefix) {
             continue;
         }
@@ -438,11 +437,11 @@ fn fish_complete_cmd(
         // distinction crush's own `complete_file` already makes for its own
         // completions.
         let separator = if suffix.ends_with('/') { "" } else { " " };
-        res.push(Completion::new(
-            format!("{}{}", suffix, separator),
-            candidate,
-            cursor,
-        ));
+        let completion = Completion::new(format!("{}{}", suffix, separator), candidate, cursor);
+        res.push(match description {
+            Some(d) if !d.is_empty() => completion.with_description(d),
+            _ => completion,
+        });
     }
     Ok(())
 }

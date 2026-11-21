@@ -18,8 +18,9 @@ use crate::lang::value::{Value, ValueDefinition};
 use crate::util::file::home;
 use nix::libc::SIGTSTP;
 use reedline::{
-    DefaultHinter, FileBackedHistory, Prompt, PromptEditMode, PromptHistorySearch, Reedline,
-    SearchDirection, SearchQuery, Signal,
+    DefaultHinter, DescriptionMenu, Emacs, FileBackedHistory, InputMode, KeyCode, KeyModifiers,
+    MenuBuilder, Prompt, PromptEditMode, PromptHistorySearch, Reedline, ReedlineEvent,
+    ReedlineMenu, SearchDirection, SearchQuery, Signal, default_emacs_keybindings,
 };
 use signal_hook::iterator::Handle;
 use signal_hook::{consts::SIGINT, iterator::Signals};
@@ -271,7 +272,7 @@ pub fn run(
         Err(_) => Box::new(FileBackedHistory::new(1000).expect("in-memory history")),
     };
 
-    // PROTOTYPE (reedline spike): a background thread (crush's own single print
+    // A background thread (crush's own single print
     // thread, see printer.rs) writing straight to the terminal while reedline's
     // `read_line` has it in raw mode and is tracking its own idea of what's on
     // screen is exactly what corrupted rendering and hung the next prompt in
@@ -286,6 +287,40 @@ pub fn run(
         .printer()
         .set_external_sender(Some(external_printer.sender()));
 
+    // Unlike rustyline, reedline doesn't bind Tab to completion by default --
+    // its own docs' own "integrate with custom tab completion" example does
+    // exactly this: build a named menu, then explicitly bind a key to it.
+    // `DescriptionMenu` (rather than e.g. `ColumnarMenu`) is the one that shows
+    // each candidate's own description (from `Completion::description`, see
+    // `reedline_helper::CrushCompleter`) alongside the candidate list.
+    const COMPLETION_MENU_NAME: &str = "completion_menu";
+    // `DescriptionMenu::default()` defaults to `InputMode::Diff`: the completer
+    // only ever sees the text typed *since the menu last activated*, diffed
+    // against a snapshot taken at that point -- a convention some completers
+    // want (e.g. to avoid re-querying on every keystroke), but not one crush's
+    // own `complete(line, cursor, ...)` can use, since it re-parses the whole
+    // command from `line[..cursor]` every time and has no notion of "since
+    // activation." Confirmed directly: left at the default, pressing Tab a
+    // second time with an unchanged buffer handed the completer an empty line
+    // with the real (now out-of-bounds) cursor position, panicking the whole
+    // session. `CursorPrefix` is the one that actually matches what crush's
+    // completer already expects: `buffer[..cursor]` and the real cursor, the
+    // same shape rustyline always passed.
+    let completion_menu = Box::new(
+        DescriptionMenu::default()
+            .with_name(COMPLETION_MENU_NAME)
+            .with_input_mode(InputMode::CursorPrefix),
+    );
+    let mut keybindings = default_emacs_keybindings();
+    keybindings.add_binding(
+        KeyModifiers::NONE,
+        KeyCode::Tab,
+        ReedlineEvent::UntilFound(vec![
+            ReedlineEvent::Menu(COMPLETION_MENU_NAME.to_string()),
+            ReedlineEvent::MenuNext,
+        ]),
+    );
+
     let editor = Reedline::create()
         .with_completer(Box::new(reedline_helper::CrushCompleter::new(
             global_state.clone(),
@@ -298,7 +333,9 @@ pub fn run(
         .with_hinter(Box::new(DefaultHinter::default()))
         .with_validator(Box::new(reedline_helper::CrushValidator))
         .with_history(history)
-        .with_external_printer(external_printer);
+        .with_external_printer(external_printer)
+        .with_menu(ReedlineMenu::EngineCompleter(completion_menu))
+        .with_edit_mode(Box::new(Emacs::new(keybindings)));
     global_state.set_editor(Some(editor));
     // Set when Ctrl-D is pressed while jobs are still running, instead of exiting right
     // away (which would otherwise leave `main`'s final `threads().join(...)` blocked
@@ -471,14 +508,13 @@ pub fn run(
 /// Ctrl-Z/`bg` handoff) fails with `EIO` instead of suspending -- that EIO is the expected,
 /// designed-for signal of that condition, not a real fatal error.
 ///
-/// PROTOTYPE NOTE: `read_line` returns a plain `std::io::Result<Signal>`, not
-/// `reedline::Result` -- reedline's own doc comment on `read_line` calls out this
-/// exact distinction. Whether reedline's own read path (crossterm-based event
-/// reading under the hood, rather than rustyline's direct termios `read()`)
-/// actually surfaces the EIO condition this exists for at all is the single
-/// biggest open question this spike exists to answer -- see the pty job-control
-/// test suite for what actually exercises the terminal-handoff paths this matters
-/// for.
+/// `read_line` returns a plain `std::io::Result<Signal>`, not `reedline::Result`
+/// -- reedline's own doc comment on `read_line` calls out this exact distinction.
+/// Whether reedline's own read path (crossterm-based event reading under the
+/// hood, rather than rustyline's direct termios `read()`) actually surfaces this
+/// same EIO condition is confirmed indirectly by the pty job-control test suite
+/// passing (the Ctrl-Z/terminal-handoff scenarios this exists for), not verified
+/// by a dedicated test of this function against a live terminal.
 fn is_retryable_readline_error(err: &std::io::Error) -> bool {
     err.raw_os_error() == Some(nix::libc::EIO)
 }

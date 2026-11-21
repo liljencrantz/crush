@@ -10,6 +10,7 @@ use crate::lang::completion::parse::{
     CompletionCommand, LastArgument, ParseResult, PartialCommandResult, parse,
 };
 use crate::lang::errors::CrushResult;
+use crate::lang::help::Help;
 use crate::lang::parser::Parser;
 /**
   Main entry point for tab completion code
@@ -32,6 +33,16 @@ pub struct Completion {
     completion: String,
     display: String,
     position: usize,
+    /// A one-line explanation of this candidate, shown alongside it where the
+    /// editor has room for one (e.g. reedline's description menu) -- `None` for
+    /// every completion source that has nothing to say beyond the candidate text
+    /// itself. Populated from whatever each source's own natural source of
+    /// documentation is: a fish completion script's own description column for an
+    /// external command's arguments (see `fish_complete_cmd` in
+    /// `builtins/control/cmd.rs`), a builtin command's `short_help()` for a
+    /// command-name/namespace candidate, or a `Parameter`'s own `description` for
+    /// a named-argument/option candidate.
+    description: Option<String>,
 }
 
 impl Completion {
@@ -44,7 +55,19 @@ impl Completion {
             completion: completion.into(),
             display: display.into(),
             position,
+            description: None,
         }
+    }
+
+    /// Attaches a description to this completion -- see the field's own doc
+    /// comment for what each completion source actually has available to put
+    /// here. Takes `self` by value so it reads as a suffix on the `Completion::new`
+    /// call at each of the few sites that have a description to attach, rather
+    /// than needing every other call site (the overwhelming majority, which have
+    /// nothing to say) to pass an explicit `None`.
+    pub fn with_description(mut self, description: impl Into<String>) -> Completion {
+        self.description = Some(description.into());
+        self
     }
 
     pub fn complete(&self, line: &str) -> String {
@@ -55,6 +78,10 @@ impl Completion {
 
     pub fn display(&self) -> &str {
         &self.display
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
     }
 
     pub fn replacement(&self) -> &str {
@@ -151,6 +178,23 @@ fn prefix_match(prefix: &str, whole: &str) -> bool {
     whole.starts_with(prefix)
 }
 
+/// A one-line description for a completion candidate that resolved to this value,
+/// or `None` if `value` is just ordinary data (a string, a number, a list, ...) --
+/// `Value`'s own blanket `Help` impl would still answer `short_help()` for those
+/// (falling back to the *type*'s own generic help text, e.g. "A 128-bit signed
+/// integer"), but that's a description of the type, not of this specific
+/// candidate, and would be noise on every plain variable completion rather than
+/// useful. Scoped to the cases that actually carry their own real documentation:
+/// a command (builtin or closure), a namespace/scope, a type, or a struct.
+fn value_description(value: &Value) -> Option<String> {
+    match value {
+        Value::Command(_) | Value::Scope(_) | Value::Type(_) | Value::Struct(_) => {
+            Some(value.short_help())
+        }
+        _ => None,
+    }
+}
+
 fn complete_label(
     value: Value,
     prefix: &str,
@@ -170,14 +214,20 @@ fn complete_label(
                     .map(|opt| opt.map(|val| is_or_has_type(&val, t, 4)).unwrap_or(false))
                     .unwrap_or(false)
             })
-            .map(|k| Completion {
-                completion: format!(
-                    "{}{}",
-                    &k[prefix.len()..],
-                    completion_suffix(value.field(k), t, allow_dot_chain)
-                ),
-                display: k.to_string(),
-                position: cursor,
+            .map(|k| {
+                let completion = Completion::new(
+                    format!(
+                        "{}{}",
+                        &k[prefix.len()..],
+                        completion_suffix(value.field(k), t, allow_dot_chain)
+                    ),
+                    k.to_string(),
+                    cursor,
+                );
+                match value.field(k).ok().flatten().and_then(|v| value_description(&v)) {
+                    Some(d) => completion.with_description(d),
+                    None => completion,
+                }
             })
             .collect(),
     );
@@ -297,18 +347,20 @@ fn complete_file(
             &mut dirs
                 .filter(|k| k.name.to_str().unwrap().starts_with(prefix_str))
                 .filter(|k| !dirs_only || k.is_directory)
-                .map(|k| Completion {
-                    completion: format!(
-                        "{}{}",
-                        &k.name.to_str().unwrap()[prefix_str.len()..],
-                        match (quoted, k.is_directory) {
-                            (_, true) => "/",
-                            (TextLiteralStyle::Quoted, false) => "' ",
-                            (TextLiteralStyle::Unquoted, false) => " ",
-                        },
-                    ),
-                    display: k.name.to_str().unwrap().to_string(),
-                    position: cursor,
+                .map(|k| {
+                    Completion::new(
+                        format!(
+                            "{}{}",
+                            &k.name.to_str().unwrap()[prefix_str.len()..],
+                            match (quoted, k.is_directory) {
+                                (_, true) => "/",
+                                (TextLiteralStyle::Quoted, false) => "' ",
+                                (TextLiteralStyle::Unquoted, false) => " ",
+                            },
+                        ),
+                        k.name.to_str().unwrap().to_string(),
+                        cursor,
+                    )
                 })
                 .collect(),
         );
@@ -327,14 +379,20 @@ fn complete_argument_name(
         &mut arguments
             .iter()
             .filter(|a| prefix_match(prefix, a.name.as_ref()))
-            .map(|a| Completion {
-                completion: format!(
-                    "{}{}",
-                    &a.name[prefix.len()..],
-                    if is_switch { " " } else { "=" }
-                ),
-                display: a.name.to_string(),
-                position: cursor,
+            .map(|a| {
+                let completion = Completion::new(
+                    format!(
+                        "{}{}",
+                        &a.name[prefix.len()..],
+                        if is_switch { " " } else { "=" }
+                    ),
+                    a.name.to_string(),
+                    cursor,
+                );
+                match &a.description {
+                    Some(d) => completion.with_description(d.to_string()),
+                    None => completion,
+                }
             })
             .collect(),
     );

@@ -366,6 +366,13 @@ pub fn parse(
     scope: &Scope,
     parser: &Parser,
 ) -> CrushResult<ParseResult> {
+    // Clamped rather than trusted outright: reedline's own `Completer::complete`
+    // can be called with a `cursor` that no longer matches `line` (e.g. a stale
+    // completion request racing a buffer change) -- confirmed directly, a `cursor`
+    // past an empty `line`'s own length crashed the whole interactive session with
+    // an out-of-bounds slice panic. There's no real text past the end of `line`
+    // either way, so clamping to `line.len()` is the correct reading, not a hack.
+    let cursor = cursor.min(line.len());
     let ast = parser.ast(
         &parser.close_command(&line[0..cursor])?,
         LanguageMode::Command,

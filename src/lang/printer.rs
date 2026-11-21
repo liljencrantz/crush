@@ -43,7 +43,7 @@ pub enum PrinterMessage {
 pub struct Printer {
     sender: Sender<PrinterMessage>,
     pong_receiver: Receiver<()>,
-    /// PROTOTYPE (reedline spike): when set (by the interactive session, once its
+    /// When set (by the interactive session, once its
     /// `Reedline` editor is constructed -- see `interactive::run`), every line this
     /// print thread would otherwise write with a bare `println!`/`eprintln!` is
     /// routed through this sender instead, reaching reedline's own `ExternalPrinter`
@@ -94,7 +94,7 @@ pub fn init(scope: Option<Scope>) -> (Printer, JoinHandle<()>) {
         thread::Builder::new()
             .name("printer".to_string())
             .spawn(move || {
-                // PROTOTYPE (reedline spike): routes through the interactive
+                // Routes through the interactive
                 // session's `ExternalPrinter` sender when one is set (see this
                 // struct's own field doc comment), falling back to a direct
                 // `println!`/`eprintln!` otherwise -- either because no interactive
@@ -252,7 +252,7 @@ impl Printer {
         }
     }
 
-    /// PROTOTYPE (reedline spike): called by the interactive session once its
+    /// Called by the interactive session once its
     /// `Reedline` editor (and the `reedline::ExternalPrinter` paired with it) is
     /// constructed, so every `Printer` clone -- including ones already held by
     /// other threads, since this is shared state, not per-clone -- immediately
