@@ -29,6 +29,11 @@ use std::sync::Arc;
 use crate::util::env;
 
 const DEFAULT_PROMPT: &'static str = "crush# ";
+/// Opaque tag bound to Alt-H's `ReedlineEvent::ExecuteHostCommand` (see `run`'s
+/// own keybinding setup) -- there's only one host command today, but matching
+/// on the tag rather than treating `Signal::HostCommand(_)` as unconditionally
+/// meaning "show help" keeps room for more without an awkward refactor later.
+const SHOW_HELP_HOST_COMMAND: &str = "show_help";
 
 /// Thin `reedline::Prompt` wrapper around crush's own, dynamically computed prompt
 /// string (see `execute_command`/`global_state.prompt()` below) -- rustyline just
@@ -338,6 +343,23 @@ pub fn run(
             ReedlineEvent::MenuNext,
         ]),
     );
+    // Alt-H: show the signature and short help of the command the current
+    // buffer is already invoking -- mirrors both fish's own default Alt-H
+    // ("show man page for the current command") and the older zsh/ksh
+    // `run-help` convention, so this is the binding users coming from either
+    // shell already reach for. Confirmed free in `default_emacs_keybindings`:
+    // the only `h`/`H` binding it sets up at all is plain Ctrl-H (backspace,
+    // the classic ASCII-BS convention), which doesn't collide since Ctrl and
+    // Alt are distinct modifiers. `ExecuteHostCommand`'s payload is an opaque
+    // tag reedline never inspects, not a way to pass the buffer itself (see
+    // `show_help_for_current_command`'s own doc comment for how the buffer
+    // is actually read); a fixed tag is all that's needed since there's only
+    // one host command so far.
+    keybindings.add_binding(
+        KeyModifiers::ALT,
+        KeyCode::Char('h'),
+        ReedlineEvent::ExecuteHostCommand(SHOW_HELP_HOST_COMMAND.to_string()),
+    );
 
     let editor = Reedline::create()
         .with_completer(Box::new(reedline_helper::CrushCompleter::new(
@@ -478,11 +500,21 @@ pub fn run(
                     pending_exit_confirmation = true;
                 }
             }
-            Some(Ok(Signal::HostCommand(_))) | Some(Ok(Signal::ExternalBreak(_))) => {
-                // crush never configures `with_break_signal`/`ExecuteHostCommand`
-                // events, so these are never expected to actually occur -- `Signal`
-                // is `#[non_exhaustive]`, so this arm exists to satisfy the match,
-                // not because either is a real, reachable case here.
+            Some(Ok(Signal::HostCommand(tag))) => {
+                pending_exit_confirmation = false;
+                if tag == SHOW_HELP_HOST_COMMAND {
+                    show_help_for_current_command(&global_env, global_state);
+                }
+                // `read_line`'s own next call resumes the suspended buffer/cursor
+                // exactly as left (see `ExecuteHostCommand`'s doc comment and
+                // `show_help_for_current_command`'s own) -- nothing to do here to
+                // get the prompt back.
+            }
+            Some(Ok(Signal::ExternalBreak(_))) => {
+                // crush never configures `with_break_signal`, so this is never
+                // expected to actually occur -- `Signal` is `#[non_exhaustive]`,
+                // so this arm exists to satisfy the match, not because it's a
+                // real, reachable case here.
             }
             Some(Ok(_)) => {
                 // Catch-all for any future non-exhaustive `Signal` variant.
@@ -543,6 +575,51 @@ pub fn run(
 /// by a dedicated test of this function against a live terminal.
 fn is_retryable_readline_error(err: &std::io::Error) -> bool {
     err.raw_os_error() == Some(nix::libc::EIO)
+}
+
+/// Alt-H's handler (see `run`'s own keybinding setup and the `HostCommand`
+/// match arm). Only internal commands -- builtins and user-defined closures,
+/// both of which are a `Value::Command`/`CompletionCommand::Known` -- are
+/// supported so far; external commands need their own lookup (`man`, `--help`,
+/// ...) and are left for later.
+///
+/// `Signal::HostCommand`'s own payload is just the fixed tag the keybinding
+/// was bound with (see `ExecuteHostCommand`'s doc comment) -- not the buffer,
+/// since reedline treats it as an opaque instruction, not a carrier for
+/// editor state. The buffer/cursor are read directly off the suspended
+/// `Reedline` editor instead, via `current_buffer_contents`/
+/// `current_insertion_point` -- both still valid at this point because
+/// `ExecuteHostCommand`, unlike a real submit, never clears them: reedline's
+/// own test suite confirms the painter resumes this exact suspended state on
+/// the very next `read_line` call, so whatever's printed here appears above
+/// the user's still-intact, still-being-edited line once the loop comes back
+/// around.
+fn show_help_for_current_command(global_env: &Scope, global_state: &GlobalState) {
+    let Some((line, cursor)) = global_state
+        .editor()
+        .as_ref()
+        .map(|rl| (rl.current_buffer_contents().to_string(), rl.current_insertion_point()))
+    else {
+        return;
+    };
+    let Ok(crate::lang::completion::parse::ParseResult::PartialArgument(result)) =
+        crate::lang::completion::parse::parse(&line, cursor, global_env, global_state.parser())
+    else {
+        // Either the cursor is still inside the command-name token itself (no
+        // command resolved yet to show help for) or the line doesn't parse as
+        // a command invocation at all -- both are "nothing to show", not errors.
+        return;
+    };
+    let crate::lang::completion::parse::CompletionCommand::Known(cmd) = result.command else {
+        // Unresolved/external command name -- not supported yet.
+        return;
+    };
+    let text = format!("    {}\n\n{}", cmd.signature(), cmd.short_help());
+    let colors = crate::util::highlight::highlight_colors(global_env);
+    let width = global_state.printer().width();
+    if let Ok(rendered) = crate::util::md::render(&text, width, colors) {
+        global_state.printer().line(&rendered);
+    }
 }
 
 #[cfg(test)]
