@@ -466,6 +466,14 @@ impl ThreadStore {
         }
     }
 
+    /// Whether any thread is still tracked under `job_id` -- `true` right after
+    /// `try_join_job(job_id)` means something under it is still genuinely running
+    /// (not just "wasn't checked yet"), since that call always reaps whatever had
+    /// already finished.
+    pub fn has_threads(&self, job_id: JobId) -> bool {
+        !self.thread_ids_for_job(job_id).is_empty()
+    }
+
     pub fn current_threads(&self) -> CrushResult<Vec<ThreadDescription>> {
         let data = self.data.lock();
         let res = Ok(data

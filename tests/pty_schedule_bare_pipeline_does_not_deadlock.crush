@@ -1,0 +1,40 @@
+# `files | schedule 1s`, typed bare at the prompt (no trailing `&`, no downstream
+# command) used to deadlock the whole session, unresponsive to Ctrl-C/Ctrl-Z: the
+# nested `Job::eval` call for this statement eagerly joined every thread under the
+# job (including `schedule`'s own worker thread, since this statement has no
+# downstream pipeline for `context.output.is_pipeline()` to detect) before ever
+# returning to the prompt -- even though `schedule` deliberately hands back its
+# output stream *handle* immediately, well before its interval loop actually
+# finishes (see `schedule`'s own doc comment on `initialize_output`). That eager
+# join blocked the main thread on a worker thread that, by design, keeps running
+# for as long as `files`' own (here, finite but many-second) row count takes to
+# drain at one row per second -- with nothing able to interrupt it, since the
+# worker thread itself is still legitimately running, not stuck.
+#
+# The fix (see `Job::eval`'s own doc comment on `deferred_to_stream`) tags the
+# stream with this job's producer info and skips the eager join whenever the
+# forwarded value is itself a still-producing stream -- the same deferred-join
+# mechanism `GlobalState::recv_job_result` already used for the command-
+# substitution case, just applied to this bare top-level-statement path too.
+#
+# This can only be exercised as a real pty session, not a plain golden test: the
+# whole bug is specifically about the *interactive* prompt never coming back (the
+# non-interactive case has no prompt to hang in front of). `wait_for`'s own 5s
+# default timeout (see `pty_test_helpers.crush`'s own calls) is what turns "hangs
+# forever" into a clean, fast test failure rather than an actual hang: this
+# session's own `files` lists more than 5 entries, so the old, broken behavior
+# (which never shows anything until `schedule`'s own interval loop fully drains
+# `files`, one row per second) blows well past it, while the fix returns within
+# about one interval.
+source tests/pty_test_helpers.crush
+$t := $(pty_spawn)
+$n := $(pty_enable_counted_prompt $t)
+
+$t.write "files | schedule 1s\n"
+# Confirms real table output actually appeared -- not just that *something*
+# (e.g. an immediate, unrelated error) happened to return control quickly.
+$t.wait_for "permissions"
+$n = ($n + 1)
+$t.wait_for $("PROMPT {}#".format $n)
+
+$t.close

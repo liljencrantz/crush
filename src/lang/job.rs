@@ -11,6 +11,18 @@ use crate::lang::value::Value;
 use crossbeam::channel::unbounded;
 use std::fmt::{Display, Formatter};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How long `Job::eval`'s own eager `join_job` call (see its own doc comment, past
+/// the `deferred_to_stream` match below) waits for a bare top-level statement's
+/// still-producing stream value to finish on its own before giving up and
+/// accepting the deferred (don't-block-the-prompt) path instead. Long enough that
+/// a producer whose own work is already done and just needs to flush through its
+/// output channel -- `sort`, say, which can't produce anything until it's already
+/// read and sorted its entire input -- reliably finishes within it every time;
+/// short enough that one genuinely pacing its output over real time -- `schedule`,
+/// by design -- never does, and correctly falls through to the deferred path.
+const STREAM_PRODUCER_GRACE_PERIOD: Duration = Duration::from_millis(250);
 
 /// An executable pipeline of one or more commands.
 #[derive(Clone)]
@@ -206,8 +218,41 @@ impl Job {
         } else {
             last_input.recv().map(Some)
         };
+        // Set when the last stage's one value is itself a still-producing stream (e.g.
+        // `schedule`'s own stream handle, sent before its interval loop even starts --
+        // see that command's own doc comment) -- tagged with this job's producer info
+        // below, exactly like `GlobalState::recv_job_result` already does for the
+        // command-substitution case. Read below, past the `match`, by the eager
+        // `join_job` call this skips: without it, that call blocks this thread on a
+        // producer thread that isn't done and may legitimately keep running for a long
+        // time yet (confirmed directly: `files | schedule 1s` with no downstream
+        // command hung the whole session, unresponsive to Ctrl-C/Ctrl-Z, since nothing
+        // but the stream's own eventual drain -- see `TableInputStream::recv`'s own doc
+        // comment -- can tell this is done).
+        let mut deferred_to_stream = false;
         match recv_result {
             Ok(Some(v)) => {
+                let v = match v {
+                    Value::TableInputStream(stream) => {
+                        deferred_to_stream = true;
+                        stream.with_producer_job(
+                            context.handle.clone(),
+                            context.global_state.threads().clone(),
+                            std::mem::take(&mut handles),
+                        );
+                        Value::TableInputStream(stream)
+                    }
+                    Value::BinaryInputStream(mut reader) => {
+                        deferred_to_stream = true;
+                        reader.set_producer_job(
+                            context.handle.clone(),
+                            context.global_state.threads().clone(),
+                            std::mem::take(&mut handles),
+                        );
+                        Value::BinaryInputStream(reader)
+                    }
+                    v => v,
+                };
                 context.output.send(v)?;
             }
             Ok(None) => {
@@ -271,7 +316,27 @@ impl Job {
         // disconnection, any earlier stage that was going to fail must have already
         // finished, so this is never a blocking wait on something still legitimately
         // running.
-        if !context.output.is_pipeline() || res.is_err() {
+        // `deferred_to_stream` (set above) means `handles` was already moved into the
+        // stream value's own producer tag. Only worth re-checking when the eager join
+        // below would otherwise apply at all (skip the wait entirely for a pipeline
+        // destination, which never takes it regardless) -- give the producer
+        // `STREAM_PRODUCER_GRACE_PERIOD` to finish on its own first (see that
+        // constant's own doc comment for why this reliably tells `sort` apart from
+        // `schedule` without being flaky either way), downgrading back to the eager
+        // path below if it does.
+        if deferred_to_stream && (!context.output.is_pipeline() || res.is_err()) {
+            let threads = context.global_state.threads();
+            let deadline = Instant::now() + STREAM_PRODUCER_GRACE_PERIOD;
+            while Instant::now() < deadline {
+                threads.try_join_job(context.handle.id())?;
+                if !threads.has_threads(context.handle.id()) {
+                    deferred_to_stream = false;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        if !deferred_to_stream && (!context.output.is_pipeline() || res.is_err()) {
             // Every thread this job spawned has now either already been joined above
             // (an earlier stage, via `join_job`) or is about to be; `handles` has
             // nothing left to protect, so it's fine to let it drop once this returns.
