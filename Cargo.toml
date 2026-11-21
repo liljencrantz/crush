@@ -60,8 +60,8 @@ parking_lot = "0.12.5"
 lalrpop-util = { version = "0.22.2", features = [ "lexer"] }
 chrono = "0.4.45"
 regex = "1.13.1"
-rustyline = { version = "19.0.0", features = ["with-file-history"] }
-rustyline-derive = "0.13.0"
+reedline = "0.53.0"
+nu-ansi-term = "0.50.0"
 dirs = "6.0.0"
 serde_json = { version = "1.0.151", features = ["preserve_order"] }
 serde_yaml_ng = { version = "0.10.0" }

@@ -1,13 +1,12 @@
-pub mod rustyline_helper;
+pub mod reedline_helper;
 
-use rustyline;
 use std::{fs, thread};
 
 use crate::lang::ast::lexer::LanguageMode;
 use crate::lang::ast::source::{Source, SourceType};
 use crate::lang::command::Command;
 use crate::lang::command_invocation::CommandInvocation;
-use crate::lang::errors::{CrushResult, data_error, error};
+use crate::lang::errors::{CrushResult, data_error};
 use crate::lang::execute;
 use crate::lang::job::Job;
 use crate::lang::pipe::{ValueSender, black_hole, empty_channel, pipe};
@@ -18,8 +17,10 @@ use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueDefinition};
 use crate::util::file::home;
 use nix::libc::SIGTSTP;
-use rustyline::error::ReadlineError;
-use rustyline::{CompletionType, Config, EditMode, Editor};
+use reedline::{
+    DefaultHinter, FileBackedHistory, Prompt, PromptEditMode, PromptHistorySearch, Reedline,
+    SearchDirection, SearchQuery, Signal,
+};
 use signal_hook::iterator::Handle;
 use signal_hook::{consts::SIGINT, iterator::Signals};
 use std::path::PathBuf;
@@ -27,6 +28,40 @@ use std::sync::Arc;
 use crate::util::env;
 
 const DEFAULT_PROMPT: &'static str = "crush# ";
+
+/// Thin `reedline::Prompt` wrapper around crush's own, dynamically computed prompt
+/// string (see `execute_command`/`global_state.prompt()` below) -- rustyline just
+/// took a plain `&str` per `readline()` call; reedline wants a long-lived `&dyn
+/// Prompt` trait object instead, recomputed fresh each loop iteration since crush's
+/// prompt can run arbitrary user-defined closure code and so may differ every time.
+struct CrushPrompt {
+    left: String,
+}
+
+impl Prompt for CrushPrompt {
+    fn render_prompt_left(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(&self.left)
+    }
+
+    fn render_prompt_right(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed("")
+    }
+
+    fn render_prompt_indicator(&self, _prompt_mode: PromptEditMode) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed("")
+    }
+
+    fn render_prompt_multiline_indicator(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed("")
+    }
+
+    fn render_prompt_history_search_indicator(
+        &self,
+        _history_search: PromptHistorySearch,
+    ) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed("")
+    }
+}
 
 pub fn config_dir() -> CrushResult<PathBuf> {
     env::get("XDG_CONFIG_HOME")
@@ -218,25 +253,43 @@ pub fn run(
     global_state.printer().line("Welcome to Crush");
     global_state.printer().line(r#"Type "help" for... help."#);
 
-    let editor_config = Config::builder()
-        .history_ignore_space(true)
-        .completion_type(CompletionType::List)
-        .edit_mode(EditMode::Emacs)
-        .enable_signals(true)
-        .build();
+    // reedline loads/persists history via the `History` object itself (passed in
+    // at construction, below), not via separate `load_history`/`save_history`
+    // calls on the editor the way rustyline did -- `FileBackedHistory::with_file`
+    // reads any existing file immediately, so this is the one place loading
+    // happens at all.
+    let history: Box<dyn reedline::History> = match crush_history_file() {
+        Ok(file) => {
+            if let Some(dir) = file.parent() {
+                let _ = fs::create_dir_all(dir);
+            }
+            match FileBackedHistory::with_file(1000, file) {
+                Ok(h) => Box::new(h),
+                Err(_) => Box::new(FileBackedHistory::new(1000).expect("in-memory history")),
+            }
+        }
+        Err(_) => Box::new(FileBackedHistory::new(1000).expect("in-memory history")),
+    };
 
-    let h = rustyline_helper::RustylineHelper::new(global_state.clone(), global_env.clone());
-
-    let mut editor = Editor::with_config(editor_config)?;
-    editor.set_helper(Some(h));
+    let editor = Reedline::create()
+        .with_completer(Box::new(reedline_helper::CrushCompleter::new(
+            global_state.clone(),
+            global_env.clone(),
+        )))
+        // PROTOTYPE: highlighting disabled while isolating a rendering-corruption
+        // bug (see docs/superpowers/... spike notes) -- strongly suspected to be
+        // CrushHighlighter's crude "embed raw ANSI in one opaque span" shortcut,
+        // since reedline almost certainly measures that span's on-screen width from
+        // its raw byte/char length, with no idea the embedded escape codes are
+        // invisible -- corrupting its own line-wrap math.
+        // .with_highlighter(Box::new(reedline_helper::CrushHighlighter::new(
+        //     global_state.clone(),
+        //     global_env.clone(),
+        // )))
+        .with_hinter(Box::new(DefaultHinter::default()))
+        .with_validator(Box::new(reedline_helper::CrushValidator))
+        .with_history(history);
     global_state.set_editor(Some(editor));
-
-    if let Ok(file) = crush_history_file() {
-        let _ = global_state
-            .editor()
-            .as_mut()
-            .map(|rl| rl.load_history(&file));
-    }
     // Set when Ctrl-D is pressed while jobs are still running, instead of exiting right
     // away (which would otherwise leave `main`'s final `threads().join(...)` blocked
     // forever waiting on them). Cleared by any other input, so only a Ctrl-D pressed
@@ -256,24 +309,39 @@ pub fn run(
             }
         }
         .unwrap_or_else(|| DEFAULT_PROMPT.to_string());
+        let crush_prompt = CrushPrompt { left: prompt };
         let readline = global_state
             .editor()
             .as_mut()
-            .map(|rl| rl.readline(&prompt));
+            .map(|rl| rl.read_line(&crush_prompt));
 
         match readline {
-            Some(Ok(mut cmd)) => {
+            Some(Ok(Signal::Success(mut cmd))) => {
                 pending_exit_confirmation = false;
                 if cmd.is_empty() {
                     global_state.threads().reap(global_state.printer())
                 } else {
                     match (cmd.trim(), global_state.language_mode()) {
                         ("!!", _) => {
+                            // reedline already saved *this* "!!" line to history as
+                            // its own entry (`read_line` does that unconditionally
+                            // for any non-empty submitted buffer, see engine.rs) --
+                            // searching backward and skipping that just-added entry
+                            // (hence `.nth(1)`, not `.next()`) is what actually
+                            // reaches the real previous command, matching
+                            // rustyline's own `history().into_iter().last()`, which
+                            // rustyline's `add_history_entry` call used to run
+                            // *after* this branch, not before.
                             cmd = global_state
                                 .editor()
                                 .as_mut()
-                                .map(|rl| rl.history().into_iter().last().map(|s| s.to_string()))
-                                .unwrap_or(None)
+                                .and_then(|rl| {
+                                    rl.history()
+                                        .search(SearchQuery::everything(SearchDirection::Backward, None))
+                                        .ok()
+                                })
+                                .and_then(|items| items.into_iter().nth(1))
+                                .map(|item| item.command_line)
                                 .unwrap_or(cmd);
                         }
                         ("(", LanguageMode::Command) => {
@@ -286,10 +354,6 @@ pub fn run(
                         }
                         _ => {}
                     }
-                    global_state
-                        .editor()
-                        .as_mut()
-                        .map(|rl| rl.add_history_entry(&cmd));
                     global_state.threads().reap(global_state.printer());
                     global_state.printer().handle_error(execute::string(
                         &global_env,
@@ -307,11 +371,11 @@ pub fn run(
                     global_state.printer().ping();
                 }
             }
-            Some(Err(ReadlineError::Interrupted)) => {
+            Some(Ok(Signal::CtrlC(_))) => {
                 pending_exit_confirmation = false;
                 global_state.printer().line("^C");
             }
-            Some(Err(ReadlineError::Eof)) => {
+            Some(Ok(Signal::CtrlD)) => {
                 // Delegates to exit (exit --force on a confirmed second
                 // press) rather than duplicating its "are there other jobs running"
                 // check and force-terminate-with-timeout loop here. On success it sets
@@ -341,6 +405,15 @@ pub fn run(
                     pending_exit_confirmation = true;
                 }
             }
+            Some(Ok(Signal::HostCommand(_))) | Some(Ok(Signal::ExternalBreak(_))) => {
+                // crush never configures `with_break_signal`/`ExecuteHostCommand`
+                // events, so these are never expected to actually occur -- `Signal`
+                // is `#[non_exhaustive]`, so this arm exists to satisfy the match,
+                // not because either is a real, reachable case here.
+            }
+            Some(Ok(_)) => {
+                // Catch-all for any future non-exhaustive `Signal` variant.
+            }
             Some(Err(ref err)) if is_retryable_readline_error(err) => {
                 // See `is_retryable_readline_error`: this is the expected EIO from
                 // momentarily not being the terminal's foreground process group, not a
@@ -358,86 +431,61 @@ pub fn run(
             }
         }
 
-        if let Ok(file) = crush_history_file() {
-            if ensure_parent_exists(&file).is_ok() {
-                match global_state
-                    .editor()
-                    .as_mut()
-                    .map(|rl| rl.save_history(&file))
-                {
-                    Some(Err(err)) => global_state.printer().line(&format!(
-                        "Error: Failed to save history to {}: {}",
-                        file.as_os_str().to_str().unwrap_or("???"),
-                        err
-                    )),
-                    None => {
-                        global_state.printer().line("no editor!");
-                        break;
-                    }
-                    _ => {}
-                }
+        match global_state.editor().as_mut().map(|rl| rl.sync_history()) {
+            Some(Err(err)) => global_state
+                .printer()
+                .line(&format!("Error: Failed to save history: {}", err)),
+            None => {
+                global_state.printer().line("no editor!");
+                break;
             }
+            _ => {}
         }
     }
 
-    if let Ok(file) = crush_history_file() {
-        if let Some(Err(err)) = global_state
-            .editor()
-            .as_mut()
-            .map(|rl| rl.save_history(&file))
-        {
-            global_state
-                .printer()
-                .line(&format!("Error: Failed to save history: {}", err))
-        }
+    if let Some(Err(err)) = global_state.editor().as_mut().map(|rl| rl.sync_history()) {
+        global_state
+            .printer()
+            .line(&format!("Error: Failed to save history: {}", err))
     }
     global_state.set_editor(None);
     signal_handle.close();
     Ok(())
 }
 
-fn ensure_parent_exists(file: &PathBuf) -> CrushResult<()> {
-    if let Some(dir) = file.parent() {
-        Ok(fs::create_dir_all(dir)?)
-    } else {
-        error("Missing parent directory")
-    }
-}
-
-/// Whether a `readline()` error is a transient condition worth retrying rather than
+/// Whether a `read_line()` error is a transient condition worth retrying rather than
 /// exiting the whole interactive session. `ignore_terminal_control_signals()` deliberately
 /// ignores SIGTTOU/SIGTTIN for crush's own process, which means a terminal read made while
 /// crush is momentarily not the terminal's foreground process group (e.g. during a
 /// Ctrl-Z/`bg` handoff) fails with `EIO` instead of suspending -- that EIO is the expected,
 /// designed-for signal of that condition, not a real fatal error.
-fn is_retryable_readline_error(err: &ReadlineError) -> bool {
-    match err {
-        ReadlineError::Io(io_err) => io_err.raw_os_error() == Some(nix::libc::EIO),
-        _ => false,
-    }
+///
+/// PROTOTYPE NOTE: `read_line` returns a plain `std::io::Result<Signal>`, not
+/// `reedline::Result` -- reedline's own doc comment on `read_line` calls out this
+/// exact distinction. Whether reedline's own read path (crossterm-based event
+/// reading under the hood, rather than rustyline's direct termios `read()`)
+/// actually surfaces the EIO condition this exists for at all is the single
+/// biggest open question this spike exists to answer -- see the pty job-control
+/// test suite for what actually exercises the terminal-handoff paths this matters
+/// for.
+fn is_retryable_readline_error(err: &std::io::Error) -> bool {
+    err.raw_os_error() == Some(nix::libc::EIO)
 }
 
 #[cfg(test)]
 mod tests {
     use super::is_retryable_readline_error;
-    use rustyline::error::ReadlineError;
     use std::io;
 
     #[test]
     fn retries_on_eio() {
-        let err = ReadlineError::Io(io::Error::from_raw_os_error(nix::libc::EIO));
+        let err = io::Error::from_raw_os_error(nix::libc::EIO);
         assert!(is_retryable_readline_error(&err));
     }
 
     #[test]
     fn does_not_retry_on_other_io_errors() {
-        let err = ReadlineError::Io(io::Error::from_raw_os_error(nix::libc::ENOENT));
+        let err = io::Error::from_raw_os_error(nix::libc::ENOENT);
         assert!(!is_retryable_readline_error(&err));
-    }
-
-    #[test]
-    fn does_not_retry_on_non_io_errors() {
-        assert!(!is_retryable_readline_error(&ReadlineError::Eof));
-        assert!(!is_retryable_readline_error(&ReadlineError::Interrupted));
     }
 }

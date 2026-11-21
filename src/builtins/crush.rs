@@ -12,7 +12,6 @@ use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
 use nix::unistd::Pid;
-use rustyline::history::{History, SearchDirection};
 use signature::signature;
 
 mod env {
@@ -272,15 +271,25 @@ struct HistoryCommand {}
 
 fn history(context: CommandContext) -> CrushResult<()> {
     let output = context.initialize_output(&HISTORY_OUTPUT_TYPE)?;
-    let mut res = Vec::new();
-    context.global_state.editor().as_mut().map(|editor| {
-        let history = editor.history();
-        for i in 0..(history.len()) {
-            if let Ok(Some(c)) = history.get(i, SearchDirection::Reverse) {
-                res.push(c.entry.to_string());
-            }
-        }
-    });
+    // `SearchQuery::everything(Backward, None)` returns items most-recent-first,
+    // matching rustyline's own `SearchDirection::Reverse` loop this replaces --
+    // `idx` below is still "position counting back from the most recent", just
+    // derived from the `Vec`'s own position instead of a second explicit index.
+    let res: Vec<String> = context
+        .global_state
+        .editor()
+        .as_mut()
+        .map(|editor| {
+            editor
+                .history()
+                .search(reedline::SearchQuery::everything(
+                    reedline::SearchDirection::Backward,
+                    None,
+                ))
+                .map(|items| items.into_iter().map(|item| item.command_line).collect())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
     let len = res.len();
     for (idx, c) in res.into_iter().enumerate() {
         output.send(Row::new(vec![Value::from(len - idx), Value::from(c)]))?;

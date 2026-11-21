@@ -1,14 +1,13 @@
 use crate::data::table::ColumnFormat;
 use crate::lang::command::OutputType::Known;
-use crate::lang::errors::CrushResult;
+use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::interactive::config_dir;
 use crate::lang::pretty::PrettyPrinter;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::Value;
 use crate::lang::value::ValueType;
-use rustyline::Editor;
-use rustyline::history::DefaultHistory;
+use reedline::{FileBackedHistory, Reedline, Signal};
 use signature::signature;
 use std::path::PathBuf;
 
@@ -92,21 +91,63 @@ struct Readline {
     history: Option<String>,
 }
 
+/// Minimal `reedline::Prompt` for a one-shot `$io.readline` call -- unlike the main
+/// interactive session's own `CrushPrompt` (interactive/mod.rs), this never shows a
+/// right prompt, indicator, or multiline/history-search text, matching what
+/// rustyline's own bare `rl.readline(&cfg.prompt)` rendered here before.
+struct SimplePrompt(String);
+
+impl reedline::Prompt for SimplePrompt {
+    fn render_prompt_left(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(&self.0)
+    }
+    fn render_prompt_right(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed("")
+    }
+    fn render_prompt_indicator(&self, _prompt_mode: reedline::PromptEditMode) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed("")
+    }
+    fn render_prompt_multiline_indicator(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed("")
+    }
+    fn render_prompt_history_search_indicator(
+        &self,
+        _history_search: reedline::PromptHistorySearch,
+    ) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed("")
+    }
+}
+
 fn readline(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Readline =
         Readline::parse(context.remove_arguments(), &context.global_state.printer())?;
 
-    let mut rl = Editor::<(), DefaultHistory>::new()?;
+    let history: Box<dyn reedline::History> = match &cfg.history {
+        Some(name) => {
+            let file = history_file(name)?;
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            match FileBackedHistory::with_file(1000, file) {
+                Ok(h) => Box::new(h),
+                Err(_) => Box::new(FileBackedHistory::new(1000).expect("in-memory history")),
+            }
+        }
+        None => Box::new(FileBackedHistory::new(1000).expect("in-memory history")),
+    };
+    let mut rl = Reedline::create().with_history(history);
 
-    if let Some(history) = &cfg.history {
-        let _ = rl.load_history(&history_file(&history)?);
-    }
+    let signal = rl.read_line(&SimplePrompt(cfg.prompt))?;
+    let line = match signal {
+        Signal::Success(line) => line,
+        _ => return command_error("Input aborted"),
+    };
 
-    let line = rl.readline(&cfg.prompt)?;
-
-    if let Some(history) = &cfg.history {
-        let _ = rl.add_history_entry(line.as_str());
-        if let Err(err) = rl.save_history(&history_file(&history)?) {
+    if cfg.history.is_some() {
+        // `read_line` already saved `line` into the in-memory history above on
+        // `Signal::Success` -- this just flushes that to the backing file, the
+        // equivalent of rustyline's separate, explicit `save_history` call.
+        if let Err(err) = rl.sync_history() {
             context
                 .global_state
                 .printer()

@@ -1,4 +1,3 @@
-use crate::interactive::rustyline_helper::RustylineHelper;
 use crate::lang::ast::lexer::LanguageMode;
 use crate::lang::command::Command;
 use crate::lang::errors::{CrushError, CrushResult, command_error};
@@ -20,8 +19,6 @@ use crate::lang::value::Value;
 use crate::util::byte_unit::ByteUnit;
 use crate::util::temperature::Temperature;
 use num_format::{Grouping, SystemLocale};
-use rustyline::Editor;
-use rustyline::history::DefaultHistory;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::mem;
@@ -107,7 +104,7 @@ pub struct GlobalState {
     threads: ThreadStore,
     printer: Printer,
     parser: Parser,
-    editor: Arc<Mutex<Option<Editor<RustylineHelper, DefaultHistory>>>>,
+    editor: Arc<Mutex<Option<reedline::Reedline>>>,
 }
 
 /// A job started in the background: `Job::eval()` registers one of these instead of
@@ -923,12 +920,12 @@ impl GlobalState {
         data.background_jobs.pop().map(|job| (job.job_id, job.value))
     }
 
-    pub fn set_editor(&self, editor: Option<Editor<RustylineHelper, DefaultHistory>>) {
+    pub fn set_editor(&self, editor: Option<reedline::Reedline>) {
         let mut data = self.editor.lock();
         *data = editor;
     }
 
-    pub fn editor(&self) -> MutexGuard<'_, Option<Editor<RustylineHelper, DefaultHistory>>> {
+    pub fn editor(&self) -> MutexGuard<'_, Option<reedline::Reedline>> {
         self.editor.lock()
     }
 

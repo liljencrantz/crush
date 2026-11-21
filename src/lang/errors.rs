@@ -50,7 +50,6 @@ pub enum CrushErrorType {
     NumFormatError(num_format::Error),
     PoisonError(String),
     TryFromIntError(std::num::TryFromIntError),
-    ReadlineError(rustyline::error::ReadlineError),
     FromUtf8Error(std::string::FromUtf8Error),
     OutOfRangeError(chrono::OutOfRangeError),
     VarError(std::env::VarError),
@@ -165,7 +164,6 @@ impl CrushError {
             PoisonError(e) => e.to_string(),
             ParseBoolError(e) => e.to_string(),
             TryFromIntError(e) => e.to_string(),
-            ReadlineError(e) => e.to_string(),
             FromUtf8Error(e) => e.to_string(),
             OutOfRangeError(e) => e.to_string(),
             VarError(e) => e.to_string(),
@@ -428,12 +426,6 @@ impl From<std::num::TryFromIntError> for CrushError {
 impl From<std::str::ParseBoolError> for CrushError {
     fn from(e: std::str::ParseBoolError) -> Self {
         ParseBoolError(e).into()
-    }
-}
-
-impl From<rustyline::error::ReadlineError> for CrushError {
-    fn from(e: rustyline::error::ReadlineError) -> Self {
-        ReadlineError(e).into()
     }
 }
 
