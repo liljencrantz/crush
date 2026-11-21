@@ -18,7 +18,7 @@ use crate::lang::value::{Value, ValueDefinition};
 use crate::util::file::home;
 use nix::libc::SIGTSTP;
 use reedline::{
-    DefaultHinter, DescriptionMenu, Emacs, FileBackedHistory, InputMode, KeyCode, KeyModifiers,
+    DefaultHinter, Emacs, FileBackedHistory, IdeMenu, InputMode, KeyCode, KeyModifiers,
     MenuBuilder, Prompt, PromptEditMode, PromptHistorySearch, Reedline, ReedlineEvent,
     ReedlineMenu, SearchDirection, SearchQuery, Signal, default_emacs_keybindings,
 };
@@ -290,24 +290,30 @@ pub fn run(
     // Unlike rustyline, reedline doesn't bind Tab to completion by default --
     // its own docs' own "integrate with custom tab completion" example does
     // exactly this: build a named menu, then explicitly bind a key to it.
-    // `DescriptionMenu` (rather than e.g. `ColumnarMenu`) is the one that shows
-    // each candidate's own description (from `Completion::description`, see
-    // `reedline_helper::CrushCompleter`) alongside the candidate list.
+    // `IdeMenu` (rather than e.g. `ColumnarMenu` or `DescriptionMenu`) is the one
+    // that shows each candidate's own description (from `Completion::description`,
+    // see `reedline_helper::CrushCompleter`) *and* actually supports quick/partial
+    // completion below -- `DescriptionMenu` hardcodes `can_quick_complete`/
+    // `can_partially_complete` to `false` unconditionally (its own doc comment:
+    // "the menu stays active even with one record"), overriding the engine-level
+    // flags entirely regardless of how they're set. `IdeMenu` implements both for
+    // real, so it's the one that gives both behaviors: a visible description panel
+    // for a real menu while still being able to shortcut past it entirely.
     const COMPLETION_MENU_NAME: &str = "completion_menu";
-    // `DescriptionMenu::default()` defaults to `InputMode::Diff`: the completer
-    // only ever sees the text typed *since the menu last activated*, diffed
-    // against a snapshot taken at that point -- a convention some completers
-    // want (e.g. to avoid re-querying on every keystroke), but not one crush's
-    // own `complete(line, cursor, ...)` can use, since it re-parses the whole
-    // command from `line[..cursor]` every time and has no notion of "since
-    // activation." Confirmed directly: left at the default, pressing Tab a
-    // second time with an unchanged buffer handed the completer an empty line
-    // with the real (now out-of-bounds) cursor position, panicking the whole
-    // session. `CursorPrefix` is the one that actually matches what crush's
-    // completer already expects: `buffer[..cursor]` and the real cursor, the
-    // same shape rustyline always passed.
+    // `IdeMenu::default()` defaults to `InputMode::Diff`: the completer only ever
+    // sees the text typed *since the menu last activated*, diffed against a
+    // snapshot taken at that point -- a convention some completers want (e.g. to
+    // avoid re-querying on every keystroke), but not one crush's own
+    // `complete(line, cursor, ...)` can use, since it re-parses the whole command
+    // from `line[..cursor]` every time and has no notion of "since activation."
+    // Confirmed directly: left at the default, pressing Tab a second time with an
+    // unchanged buffer handed the completer an empty line with the real (now
+    // out-of-bounds) cursor position, panicking the whole session. `CursorPrefix`
+    // is the one that actually matches what crush's completer already expects:
+    // `buffer[..cursor]` and the real cursor, the same shape rustyline always
+    // passed.
     let completion_menu = Box::new(
-        DescriptionMenu::default()
+        IdeMenu::default()
             .with_name(COMPLETION_MENU_NAME)
             .with_input_mode(InputMode::CursorPrefix),
     );
@@ -335,7 +341,15 @@ pub fn run(
         .with_history(history)
         .with_external_printer(external_printer)
         .with_menu(ReedlineMenu::EngineCompleter(completion_menu))
-        .with_edit_mode(Box::new(Emacs::new(keybindings)));
+        .with_edit_mode(Box::new(Emacs::new(keybindings)))
+        // "Quick": if the completer ever narrows to exactly one candidate, accept
+        // it immediately instead of opening/keeping a one-item menu open.
+        // "Partial": when there's more than one candidate but they share a common
+        // prefix longer than what's typed, splice that shared prefix into the
+        // buffer -- fish/bash-style "fill in what's unambiguous" -- before (or
+        // instead of) showing the menu for the remaining ambiguity.
+        .with_quick_completions(true)
+        .with_partial_completions(true);
     global_state.set_editor(Some(editor));
     // Set when Ctrl-D is pressed while jobs are still running, instead of exiting right
     // away (which would otherwise leave `main`'s final `threads().join(...)` blocked
