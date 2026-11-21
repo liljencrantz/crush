@@ -1518,6 +1518,58 @@ mod tests {
         );
     }
 
+    /// Finds the real `git` on the test process's own (pre-`PathGuard`) `$PATH`, or
+    /// `None` if it isn't installed -- mirrors `find_real_fish`'s own reasoning.
+    fn find_real_git() -> Option<std::path::PathBuf> {
+        let path_var = std::env::var("PATH").ok()?;
+        for dir in path_var.split(':') {
+            let candidate = std::path::Path::new(dir).join("git");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    /// Regression test for the exact bug report this hook was built to fix: `git
+    /// com<cursor>` offered nothing at all. Root cause was in `parse.rs`, not here --
+    /// `command_name` was only ever extracted from a `Node::Identifier`, but a plain
+    /// bareword command name like `git` lexes as `Node::String(_, Unquoted)`, so
+    /// `command_name` silently stayed `None` and `complete_via_external_command_hook`
+    /// returned early before ever consulting fish. Deliberately distinct from
+    /// `fish_completes_external_command_arguments`: that test's absolute-path
+    /// argument is *also* a match for crush's own native `complete_file`, so it
+    /// could have passed even if this dispatch never fired at all. `commit` is not a
+    /// filename anywhere, so this one only passes if fish's own git-specific
+    /// completion script actually ran.
+    #[test]
+    fn fish_completes_git_subcommand_from_plain_bareword_command() {
+        let _lock = PATH_TEST_LOCK.lock();
+        let Some(real_fish) = find_real_fish() else {
+            eprintln!("skipping fish_completes_git_subcommand_from_plain_bareword_command: fish not installed");
+            return;
+        };
+        let Some(real_git) = find_real_git() else {
+            eprintln!("skipping fish_completes_git_subcommand_from_plain_bareword_command: git not installed");
+            return;
+        };
+        let dir = scratch_dir("fish_complete_git_subcommand");
+        std::os::unix::fs::symlink(&real_fish, dir.join("fish")).unwrap();
+        std::os::unix::fs::symlink(&real_git, dir.join("git")).unwrap();
+        let _guard = PathGuard::set(&dir);
+
+        let line = "git com";
+        let cursor = line.len();
+        let s = Scope::create_root();
+        crate::builtins::declare(&s, &test_global_state()).unwrap();
+        let completions = complete(line, cursor, &s, &parser(), &directory_lister()).unwrap();
+        assert!(
+            completions.iter().any(|c| c.complete(line) == "git commit "),
+            "expected a completion `git commit `, got {:?}",
+            completions.iter().map(|c| c.complete(line)).collect::<Vec<_>>()
+        );
+    }
+
     /// The exact scenario this guards: a name that's *both* a scope function and a
     /// runnable `$PATH` entry (easily happens -- a builtin and a real tool sharing a
     /// name, or just two different completion sources genuinely agreeing) must still

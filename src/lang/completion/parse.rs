@@ -388,8 +388,16 @@ pub fn parse(
         cmd
     };
 
+    // Mirrors the two node shapes `fetch_value`/`parse_command_node` already treat
+    // as "a command name" for scope-resolution purposes: `Node::Identifier` (a
+    // `$`-prefixed-style reference) and a plain bareword command, which is lexed as
+    // `Node::String(_, Unquoted)`, not `Node::Identifier` -- confirmed directly that
+    // omitting the second arm here left `command_name` `None` for an entirely
+    // ordinary bareword command like `git`, the single most common case this
+    // exists for at all.
     let command_name = match cmd.expressions.first() {
         Some(Node::Identifier(name)) => Some(name.string.to_string()),
+        Some(Node::String(name, TextLiteralStyle::Unquoted)) => Some(name.string.to_string()),
         _ => None,
     };
     // Clamped rather than trusted outright: an empty pipeline stage (e.g. completing
