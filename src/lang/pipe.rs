@@ -236,6 +236,20 @@ pub fn empty_channel() -> ValueReceiver {
     }
 }
 
+/// A receiver that when read will return `value`, already in hand -- unlike
+/// `empty_channel`, `is_pipeline` is `true`: this is for a value that really
+/// did come from a real pipeline upstream (e.g. `users.rs`'s own `do`,
+/// forwarding its own `context.input` into the closure it runs remotely), not
+/// a placeholder standing in for "no real input", so a command checking
+/// `context.input.is_pipeline()` (e.g. `schedule`'s own heartbeat-vs-piped
+/// check) sees it the same way it would have seen the original.
+pub fn immediate_pipeline_value(value: Value) -> ValueReceiver {
+    ValueReceiver {
+        receiver: ReceiverKind::Immediate(value),
+        is_pipeline: true,
+    }
+}
+
 #[derive(Clone)]
 pub struct TableOutputStream {
     sender: Sender<Row>,

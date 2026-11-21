@@ -13,7 +13,7 @@ use model::Element;
 use model::SerializedValue;
 use prost::Message;
 use std::collections::HashMap;
-use std::io::{Cursor, Read, Write};
+use std::io::{Read, Write};
 use std::sync::Arc;
 use std::thread;
 
@@ -71,23 +71,6 @@ fn build_serialized_value(value: Value) -> CrushResult<SerializedValue> {
     let mut state = new_serialization_state();
     res.root = value.materialize()?.serialize(&mut res.elements, &mut state)? as u64;
     Ok(res)
-}
-
-pub fn serialize(value: &Value, buf: &mut Vec<u8>) -> CrushResult<()> {
-    let res = build_serialized_value(value.clone())?;
-    buf.reserve(res.encoded_len());
-    res.encode(buf).unwrap();
-    Ok(())
-}
-
-pub fn deserialize(buf: &Vec<u8>, env: &Scope) -> CrushResult<Value> {
-    let mut state = new_deserialization_state(env);
-    let res = SerializedValue::decode(&mut Cursor::new(buf)).unwrap();
-    Ok(Value::deserialize(
-        res.root as usize,
-        &res.elements,
-        &mut state,
-    )?)
 }
 
 /// Writes `msg` to `dest` with a protobuf-style varint length prefix --
@@ -214,15 +197,53 @@ fn serialize_writer_boxed(
             Ok(CompletionHandle::spawned(handle))
         }
         other => {
-            let header = model::StreamHeader {
-                kind: Some(model::stream_header::Kind::Value(true)),
-            };
-            write_length_delimited(destination.as_mut(), &header)?;
-            let sv = build_serialized_value(other)?;
-            write_length_delimited(destination.as_mut(), &sv)?;
+            serialize_writer_sync(other, destination.as_mut())?;
             Ok(CompletionHandle::done())
         }
     }
+}
+
+/// Writes the leading marker byte every `crush --pup` child process's own
+/// stdin starts with (see `execute::pup`'s own doc comment), saying whether a
+/// second, forwarded pipeline-input value follows the command -- then the
+/// command itself. Every caller that spawns such a child (`users.rs`'s own
+/// `do`, `remote.rs`'s own `exec`/`pexec`) writes exactly this before
+/// anything else; `remote.rs` always passes `has_input: false`, since SSH
+/// remote exec doesn't forward pipeline input (a separate feature, not yet
+/// built). `has_input: true` callers still owe `destination` the actual
+/// input value afterward, via `serialize_writer` -- this call never writes
+/// it itself.
+pub fn write_pup_command(
+    command: Value,
+    has_input: bool,
+    destination: &mut dyn Write,
+) -> CrushResult<()> {
+    destination.write_all(&[if has_input { 1 } else { 0 }])?;
+    serialize_writer_sync(command, destination)
+}
+
+/// Writes a single *ordinary* value (never a top-level table/binary stream;
+/// errors on one of those instead of silently materializing it) to
+/// `destination`, synchronously, without taking ownership of it -- for a
+/// caller writing more than one pup value to the same destination in
+/// sequence, e.g. `users.rs`'s own `do`, writing the closure to run and then
+/// optionally its own input value. `serialize_writer` is the one to use for
+/// the final value written to a given destination (the only one allowed to
+/// actually be a stream, since a background thread may end up owning the
+/// destination to keep writing more after this returns).
+pub fn serialize_writer_sync(value: Value, destination: &mut dyn Write) -> CrushResult<()> {
+    match &value {
+        Value::TableInputStream(_) | Value::BinaryInputStream(_) => {
+            return data_error("Can't synchronously serialize a stream -- use serialize_writer");
+        }
+        _ => {}
+    }
+    let header = model::StreamHeader {
+        kind: Some(model::stream_header::Kind::Value(true)),
+    };
+    write_length_delimited(destination, &header)?;
+    let sv = build_serialized_value(value)?;
+    write_length_delimited(destination, &sv)
 }
 
 /// `serialize_writer`'s own background path for a top-level `table_input_stream`
@@ -346,12 +367,34 @@ fn deserialize_reader_boxed(mut source: Box<dyn Read + Send>, env: &Scope) -> Cr
         }
         Some(model::stream_header::Kind::Binary(_)) => read_binary_stream(source),
         Some(model::stream_header::Kind::Value(_)) | None => {
-            let Some(sv) = read_length_delimited::<SerializedValue>(source.as_mut())? else {
-                return data_error("Truncated pup stream: missing its one value frame");
-            };
-            let mut state = new_deserialization_state(env);
-            Value::deserialize(sv.root as usize, &sv.elements, &mut state)
+            deserialize_value_frame(source.as_mut(), env)
         }
+    }
+}
+
+fn deserialize_value_frame(source: &mut dyn Read, env: &Scope) -> CrushResult<Value> {
+    let Some(sv) = read_length_delimited::<SerializedValue>(source)? else {
+        return data_error("Truncated pup stream: missing its one value frame");
+    };
+    let mut state = new_deserialization_state(env);
+    Value::deserialize(sv.root as usize, &sv.elements, &mut state)
+}
+
+/// Reads a single *ordinary* value (the `StreamHeader` frame must say `value`,
+/// never `table`/`binary`) from `source`, synchronously, without taking
+/// ownership of it -- the reading counterpart to `serialize_writer_sync`, for
+/// a caller reading more than one pup value off the same source in sequence.
+/// `deserialize_reader` is the one to use for the final value read from a
+/// given source (the only one allowed to actually be a stream, since a
+/// background thread may end up owning the source to keep reading more after
+/// this returns).
+pub fn deserialize_reader_sync(source: &mut dyn Read, env: &Scope) -> CrushResult<Value> {
+    let Some(header) = read_length_delimited::<model::StreamHeader>(source)? else {
+        return data_error("Empty pup stream");
+    };
+    match header.kind {
+        Some(model::stream_header::Kind::Value(_)) | None => deserialize_value_frame(source, env),
+        _ => data_error("Expected an ordinary (non-stream) value here"),
     }
 }
 

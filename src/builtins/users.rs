@@ -5,7 +5,7 @@ use crate::lang::command::OutputType::Unknown;
 use crate::lang::command::{Command, CrushCommand};
 use crate::lang::data::r#struct::Struct;
 use crate::lang::errors::{CrushResult, command_error};
-use crate::lang::serialization::{deserialize_reader, serialize};
+use crate::lang::serialization::{deserialize_reader, serialize_writer, write_pup_command};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
@@ -16,7 +16,7 @@ use crate::util::logins;
 use crate::util::user_map::{get_all_users, get_user};
 use nix::unistd::getuid;
 use signature::signature;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::process;
 use std::process::Stdio;
 use std::sync::OnceLock;
@@ -139,14 +139,23 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
 
         let mut child = cmd.spawn()?;
         let mut stdin = child.stdin.take().ok_or("Expected stdin stream")?;
-        let mut serialized = Vec::new();
-        serialize(&Value::Command(cfg.command), &mut serialized)?;
+        let input = context.input.clone();
+        let command = cfg.command;
 
         context.global_state.threads().spawn(
             "sudo:stdin",
             &context.next_command_handle(),
             move || {
-                stdin.write(&serialized)?;
+                // Only forwarding our own pipeline input at all (not
+                // `context.input`'s own placeholder `Value::Empty` for a
+                // non-pipeline `do`) keeps a closure run remotely seeing
+                // `context.input.is_pipeline()` the same way it would have
+                // locally (e.g. `schedule`'s own heartbeat-vs-piped check).
+                let has_input = input.is_pipeline();
+                write_pup_command(Value::Command(command), has_input, &mut stdin)?;
+                if has_input {
+                    serialize_writer(input.recv()?, stdin)?.join()?;
+                }
                 Ok(())
             },
         )?;

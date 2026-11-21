@@ -1,0 +1,30 @@
+# `$users.me.do {...}` now forwards its own job's pipeline input into the
+# closure it runs remotely -- but only when that input really is a pipeline
+# (see `users.rs`'s own doc comment on the "sudo:stdin" thread, and
+# `execute::pup`'s own marker-byte comment): a plain `$users.me.do {...}`,
+# called with no pipeline input at all (its own `context.input` is just the
+# usual placeholder `Value::Empty`), must keep behaving exactly as before,
+# not suddenly see pipeline input where there wasn't any.
+#
+# `schedule`'s own `context.input.is_pipeline()` check (see schedule.rs) is
+# the natural way to observe the difference from crush script: given a real
+# pipeline input, it reads and paces that input's own rows one at a time;
+# with none, it free-runs its own never-ending heartbeat instead. Forwarding
+# `seq 5`'s own 5 rows through `do` and back out, in order, intact, confirms
+# both that the input was forwarded at all (the no-forwarding case would
+# leave `schedule` in heartbeat mode instead, which never naturally
+# terminates) and that it survived the round trip through pup correctly.
+#
+# The plain, no-pipeline check runs first, not after the streaming one: a
+# closure serialized to run in another process captures its own lexical
+# scope, including sibling variables it never actually references, and a
+# second `$users.me.do {...}` call with an earlier call's still-in-scope
+# stream variable sitting around fails with "Can't serialize streams" trying
+# to send that captured scope across -- a separate, pre-existing issue (see
+# table_stream_via_pup.crush's own comment), not this feature's concern.
+$plain := $($users.me.do {(1 + 1)})
+assert ($plain == 2) "a plain, no-pipeline do call must be unaffected by input forwarding"
+
+$result := $(seq 5 | $users.me.do {schedule 1ms})
+$values := $($result | select value | $list.collect value)
+assert ($values == $($list.of 0 1 2 3 4)) "do should forward its own pipeline input into the closure it runs remotely, in order, intact"

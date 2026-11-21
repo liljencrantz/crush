@@ -5,14 +5,15 @@ use crate::lang::ast::source::{Source, SourceType};
 use crate::lang::command_invocation::CommandInvocation;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::job::Job;
-use crate::lang::pipe::{ValueSender, empty_channel, pipe};
-use crate::lang::serialization::{deserialize, serialize_writer};
+use crate::lang::pipe::{ValueSender, empty_channel, immediate_pipeline_value, pipe};
+use crate::lang::serialization::{deserialize_reader, deserialize_reader_sync, serialize_writer};
 use crate::lang::state::contexts::JobContext;
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::handles::JobType;
 use crate::lang::state::handles::JobType::Background;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueDefinition};
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -37,8 +38,28 @@ pub fn file(
     )
 }
 
-pub fn pup(env: Scope, buf: &Vec<u8>, global_state: &GlobalState) -> CrushResult<()> {
-    let cmd = deserialize(buf, &env)?;
+pub fn pup(
+    env: Scope,
+    mut source: impl Read + Send + 'static,
+    global_state: &GlobalState,
+) -> CrushResult<()> {
+    // The marker byte `serialization::write_pup_command` writes ahead of
+    // everything else, saying whether a forwarded pipeline-input value
+    // follows the command -- the two are both read off this one connection in
+    // sequence, and nothing else about the wire format (a length-prefixed pup
+    // frame either way) distinguishes "empty forwarded input" from "no input
+    // was forwarded at all". `users.rs`'s own `do` is the only caller that
+    // ever sets the marker (`remote.rs`'s `exec`/`pexec` always send 0: SSH
+    // remote exec doesn't forward pipeline input).
+    let mut marker = [0u8; 1];
+    source.read_exact(&mut marker)?;
+    let has_input = marker[0] != 0;
+    let cmd = deserialize_reader_sync(&mut source, &env)?;
+    let input = if has_input {
+        immediate_pipeline_value(deserialize_reader(source, &env)?)
+    } else {
+        empty_channel()
+    };
     match cmd {
         Value::Command(cmd) => {
             let (snd, recv) = pipe();
@@ -65,7 +86,7 @@ pub fn pup(env: Scope, buf: &Vec<u8>, global_state: &GlobalState) -> CrushResult
             );
 
             job.eval(JobContext::new(
-                empty_channel(),
+                input,
                 snd.clone(),
                 env.clone(),
                 global_state.clone(),

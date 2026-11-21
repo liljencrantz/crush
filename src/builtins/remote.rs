@@ -6,7 +6,7 @@ use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::errors::{CrushError, CrushResult, CrushResultExtra, error, terminate};
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::state::global_state::GlobalState;
-use crate::lang::serialization::{deserialize_reader, serialize};
+use crate::lang::serialization::{deserialize_reader, write_pup_command};
 use crate::lang::signature::files::Files;
 use crate::lang::signature::patterns::Patterns;
 use crate::lang::state::contexts::CommandContext;
@@ -427,7 +427,7 @@ fn exec(mut context: CommandContext) -> CrushResult<()> {
         crate::lang::signature::files::path(cfg.host_file, home()?.join(".ssh/known_hosts"))?;
 
     let mut in_buf = Vec::new();
-    serialize(&Value::Command(cfg.command), &mut in_buf)?;
+    write_pup_command(Value::Command(cfg.command), false, &mut in_buf)?;
     context.output.send(run_remote(
         &in_buf,
         &context.scope,
@@ -504,7 +504,7 @@ fn pexec(mut context: CommandContext) -> CrushResult<()> {
 
     let mut in_buf = Vec::new();
 
-    serialize(&Value::Command(cfg.command), &mut in_buf)?;
+    write_pup_command(Value::Command(cfg.command), false, &mut in_buf)?;
 
     for host in &cfg.host {
         host_send.send(host.clone())?;

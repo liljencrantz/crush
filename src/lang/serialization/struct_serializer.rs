@@ -95,8 +95,9 @@ impl Serializable<Struct> for Struct {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lang::serialization::{deserialize, serialize};
+    use crate::lang::serialization::{deserialize_reader_sync, serialize_writer_sync};
     use crate::lang::state::scope::Scope;
+    use std::io::Cursor;
 
     /// A struct's parent carries its inherited members (e.g. methods declared via
     /// `class()`). serialize() must preserve it so a struct sent through pup (used by
@@ -111,10 +112,10 @@ mod tests {
         let child = Struct::new(vec![("name", crate::value_literal!("child"))], Some(parent));
 
         let mut buf = Vec::new();
-        serialize(&Value::Struct(child), &mut buf).unwrap();
+        serialize_writer_sync(Value::Struct(child), &mut buf).unwrap();
 
         let env = Scope::create_root();
-        let restored = deserialize(&buf, &env).unwrap();
+        let restored = deserialize_reader_sync(&mut Cursor::new(buf), &env).unwrap();
 
         let restored_struct = match restored {
             Value::Struct(s) => s,

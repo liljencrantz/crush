@@ -17,7 +17,6 @@ use builtins::declare;
 use lang::state::global_state::GlobalState;
 use lang::{data, state};
 use num_format::SystemLocale;
-use std::io::Read;
 use std::path::PathBuf;
 use crate::util::env;
 
@@ -155,9 +154,7 @@ fn run() -> CrushResult<i32> {
         Mode::Interactive => interactive::run(local_scope.clone(), &pretty_printer, &global_state)?,
 
         Mode::Pup => {
-            let mut buff = Vec::new();
-            std::io::stdin().read_to_end(&mut buff)?;
-            execute::pup(local_scope.clone(), &buff, &global_state)?;
+            execute::pup(local_scope.clone(), std::io::stdin(), &global_state)?;
         }
 
         Mode::File(f) => {
