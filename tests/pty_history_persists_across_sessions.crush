@@ -1,0 +1,45 @@
+# Regression/coverage test for actual history *persistence*: a command typed in one
+# nested session must still be recallable via "!!" in a brand new nested session
+# started afterward, proving `load_history`/`save_history` genuinely round-trip
+# through a real file on disk -- not just that the in-memory editor object exists.
+#
+# Nothing else in this suite exercises this. The only existing pty coverage that
+# touches `$crush.history` at all (`pty_bounded_source_commands_job_control.crush`)
+# only checks that piping it into `count` produces a plain integer -- never that a
+# real entry survives a save/reload. This specifically matters for anything that
+# changes how the interactive session's line editor is wired up (e.g. a different
+# underlying editor library): history persistence is one of the least mechanical
+# pieces to port correctly, since it depends on the new editor's own history API
+# actually being hooked up to `crush_history_file()` the same way.
+#
+# `$crush.env["XDG_CONFIG_HOME"]` is set here, in the *outer* test script's own
+# process, before either nested session is spawned -- `$pty.create` spawns its
+# command as a real child process, which inherits the environment normally, so both
+# nested sessions below see the same, test-private history file location
+# (`crush_history_file()` reads `XDG_CONFIG_HOME` first, see interactive/mod.rs).
+# Private per run (suffixed with this outer script's own pid) so concurrent test
+# runs can never share -- and so corrupt -- the same history file.
+source tests/pty_test_helpers.crush
+
+$my_pid := $($crush.pid)
+$history_dir := $("/tmp/pty_history_persist_{}".format $my_pid)
+try {
+    cmd rm "-rf" $history_dir
+} catch {
+}
+$crush.env["XDG_CONFIG_HOME"] = $history_dir
+
+$t1 := $(pty_spawn)
+$n := $(pty_enable_counted_prompt $t1)
+$n = $(pty_run $t1 $n "echo PTY_HISTORY_MARKER_12345")
+$t1.close
+
+# A fresh nested session, started only after the first one's `close` -- its own
+# `load_history` call (run once, at startup, before the first prompt) is what this
+# test actually depends on; "!!" then just re-submits whatever that load produced.
+$t2 := $(pty_spawn)
+$t2.write "!!\n"
+$t2.wait_for "PTY_HISTORY_MARKER_12345"
+$t2.close
+
+cmd rm "-rf" $history_dir
