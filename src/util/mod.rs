@@ -10,6 +10,7 @@ pub mod highlight;
 pub mod identity_arc;
 pub mod integer_formater;
 pub mod logins;
+pub mod man;
 pub mod md;
 pub mod regex;
 pub mod replace;

@@ -635,20 +635,75 @@ fn show_help_for_current_command(
         // a command invocation at all -- both are "nothing to show", not errors.
         return;
     };
-    let crate::lang::completion::parse::CompletionCommand::Known(cmd) = result.command else {
-        // Unresolved/external command name -- not supported yet.
-        return;
-    };
-    let text = format!("    {}\n\n{}", cmd.signature(), cmd.short_help());
-    if last_shown.as_deref() == Some(text.as_str()) {
-        return;
+    match result.command {
+        crate::lang::completion::parse::CompletionCommand::Known(cmd) => {
+            let text = format!("    {}\n\n{}", cmd.signature(), cmd.short_help());
+            if last_shown.as_deref() == Some(text.as_str()) {
+                return;
+            }
+            let colors = crate::util::highlight::highlight_colors(global_env);
+            let width = global_state.printer().width();
+            if let Ok(rendered) = crate::util::md::render(&text, width, colors) {
+                global_state.printer().line(&rendered);
+            }
+            *last_shown = Some(text);
+        }
+        crate::lang::completion::parse::CompletionCommand::Unknown => {
+            let Some(text) = show_help_for_external_command(result.command_name.as_deref())
+            else {
+                return;
+            };
+            if last_shown.as_deref() == Some(text.as_str()) {
+                return;
+            }
+            // Deliberately not run through `util::md::render` the way the
+            // `Known` branch's `text` is -- `render`'s own code-block
+            // handling runs the block's content through crush's *own*
+            // syntax highlighter (exactly right for a `cmd.signature()`,
+            // which really is crush source), but a man page's SYNOPSIS is
+            // POSIX usage syntax, not crush's -- confirmed directly: doing
+            // that colored `<path>` in git's own synopsis as a syntax
+            // error, since crush's parser doesn't recognize angle-bracket
+            // placeholders at all. `printer().line` already accepts and
+            // correctly displays a preformatted multi-line string as-is
+            // (the `Known` branch's own `rendered` is one too), so printing
+            // `text` straight is both simpler and the actually-correct
+            // choice here, not a shortcut.
+            global_state.printer().line(&text);
+            *last_shown = Some(text);
+        }
     }
-    let colors = crate::util::highlight::highlight_colors(global_env);
-    let width = global_state.printer().width();
-    if let Ok(rendered) = crate::util::md::render(&text, width, colors) {
-        global_state.printer().line(&rendered);
+}
+
+/// The external-command counterpart of `show_help_for_current_command`'s own
+/// `Known` branch -- `name` is the bareword text of an unresolved command
+/// position (`None` for anything that isn't a plain, unquoted identifier,
+/// e.g. a quoted string or substitution, which can't be a real `$PATH` entry
+/// either). Returns the already-assembled, ready-to-print (not markdown-
+/// rendered -- see the `Unknown` match arm above) help text, or `None` if
+/// `name` isn't actually a real external command, or `util::man::lookup`
+/// found nothing to show for it.
+fn show_help_for_external_command(name: Option<&str>) -> Option<String> {
+    let name = name?;
+    if !matches!(
+        crate::lang::command_invocation::resolve_external_command(name),
+        Ok(Some(_))
+    ) {
+        return None;
     }
-    *last_shown = Some(text);
+    let info = crate::util::man::lookup(name)?;
+    let synopsis = info
+        .synopsis
+        .lines()
+        .map(|l| format!("    {}", l))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(match (synopsis.is_empty(), info.description.is_empty()) {
+        (true, true) => return None,
+        (true, false) => info.description,
+        (false, true) => synopsis,
+        (false, false) => format!("{}\n\n{}", synopsis, info.description),
+    })
 }
 
 #[cfg(test)]
