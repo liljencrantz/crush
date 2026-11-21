@@ -1,5 +1,6 @@
 use crate::lang::errors::{CrushError, CrushResult, terminate};
 use crate::lang::job_control::StreamControlMessage;
+use crate::lang::pipe::StreamId;
 use crate::lang::state::handles::JobHandle;
 use crate::lang::threads::{ThreadHandle, ThreadStore};
 use crossbeam::channel::{Receiver, Sender, bounded};
@@ -288,6 +289,79 @@ pub trait BinaryReader: Read + Debug + Send + Sync {
     /// plain file, an in-memory buffer, ...) can never block waiting on a producer in
     /// the first place and just ignore this; only a channel-backed reader needs it.
     fn register_control(&mut self, _control: Receiver<StreamControlMessage>) {}
+
+    /// This reader's own `StreamId` (see `crate::lang::pipe`'s own doc comment),
+    /// used the same way `TableInputStream::id` is: `Job::eval` registers interest
+    /// in a bare top-level `BinaryInputStream` result's own completion, keyed by
+    /// this, before handing it to the printer. Unlike a table stream, nothing here
+    /// has anywhere of its own to store a stable id -- `BinaryInputStream` is just
+    /// a type alias for `Box<dyn BinaryReader + Send + Sync>`, not a wrapper struct
+    /// with fields of its own -- so the default returns a fresh, never-reused id
+    /// every call; harmless, since nothing ever registers interest in it (a
+    /// reader whose id nobody asked about is never looked up in
+    /// `GlobalState`'s own listener map). Only `identify` (below) -- which
+    /// `Job::eval` uses to wrap a reader right before registering and sending it
+    /// -- overrides this with a real, stable id.
+    fn id(&self) -> StreamId {
+        StreamId::new()
+    }
+}
+
+/// Wraps `inner` with a stable `StreamId` `id()` can report -- see
+/// `BinaryReader::id`'s own doc comment for why this indirection exists instead
+/// of a field on every implementor. Delegates everything else straight through.
+struct IdentifiedReader {
+    id: StreamId,
+    inner: Box<dyn BinaryReader + Send + Sync>,
+}
+
+/// Wraps `reader` so its `id()` reports a real, stable id instead of the
+/// trait's own default (a fresh one every call) -- `Job::eval` calls this on a
+/// bare top-level `BinaryInputStream` result right before registering that id
+/// with `GlobalState` and sending the wrapped reader onward, so the printer can
+/// later recover the same id from the same value to resolve that registration.
+pub fn identify(reader: Box<dyn BinaryReader + Send + Sync>) -> Box<dyn BinaryReader + Send + Sync> {
+    Box::new(IdentifiedReader {
+        id: StreamId::new(),
+        inner: reader,
+    })
+}
+
+impl Debug for IdentifiedReader {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result<(), std::fmt::Error> {
+        self.inner.fmt(f)
+    }
+}
+
+impl Read for IdentifiedReader {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        self.inner.read(buf)
+    }
+}
+
+impl BinaryReader for IdentifiedReader {
+    fn clone(&self) -> Box<dyn BinaryReader + Send + Sync> {
+        Box::new(IdentifiedReader {
+            id: self.id,
+            inner: self.inner.clone(),
+        })
+    }
+
+    fn set_producer_job(&mut self, job: JobHandle, threads: ThreadStore, handles: Vec<ThreadHandle>) {
+        self.inner.set_producer_job(job, threads, handles);
+    }
+
+    fn set_producer(&mut self, resolve: Box<dyn FnOnce() -> CrushResult<()> + Send>) {
+        self.inner.set_producer(resolve);
+    }
+
+    fn register_control(&mut self, control: Receiver<StreamControlMessage>) {
+        self.inner.register_control(control);
+    }
+
+    fn id(&self) -> StreamId {
+        self.id
+    }
 }
 
 pub struct FileReader {

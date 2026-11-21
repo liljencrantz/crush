@@ -219,7 +219,12 @@ impl PrettyPrinter {
             }
             Value::BinaryInputStream(mut b) => {
                 let local_pp = self.clone();
-                self.spawn_print(move || local_pp.print_binary(b.as_mut(), 0));
+                let id = b.id();
+                let global_state = self.global_state.clone();
+                self.spawn_print(move || {
+                    local_pp.print_binary(b.as_mut(), 0);
+                    global_state.notify_stream_done(id);
+                });
             }
             Value::Table(rows) => self.print_table_stream(&mut TableReader::new(rows), 0),
             Value::Empty => {}

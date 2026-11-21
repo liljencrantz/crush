@@ -230,16 +230,44 @@ impl Job {
         let mut stream_wait: Option<Receiver<()>> = None;
         match recv_result {
             Ok(Some(v)) => {
-                if context.output.is_printer() {
-                    if let Value::TableInputStream(stream) = &v {
-                        stream_wait = Some(context.global_state.register_stream_listener(stream.id()));
-                        stream.with_producer_job(
-                            context.handle.clone(),
-                            context.global_state.threads().clone(),
-                            std::mem::take(&mut handles),
-                        );
+                let v = if context.output.is_printer() {
+                    match v {
+                        Value::TableInputStream(stream) => {
+                            stream_wait =
+                                Some(context.global_state.register_stream_listener(stream.id()));
+                            stream.with_producer_job(
+                                context.handle.clone(),
+                                context.global_state.threads().clone(),
+                                std::mem::take(&mut handles),
+                            );
+                            Value::TableInputStream(stream)
+                        }
+                        Value::BinaryInputStream(reader) => {
+                            // Unlike a table stream, a `BinaryInputStream` has no
+                            // field of its own to carry a stable id -- it's just
+                            // `Box<dyn BinaryReader + Send + Sync>` -- so it's
+                            // wrapped first (see `binary::identify`'s own doc
+                            // comment) to give it one, *before* registering that
+                            // id and tagging the producer, same ordering reason
+                            // as the table-stream case above.
+                            let mut identified = crate::lang::data::binary::identify(reader);
+                            stream_wait = Some(
+                                context
+                                    .global_state
+                                    .register_stream_listener(identified.id()),
+                            );
+                            identified.set_producer_job(
+                                context.handle.clone(),
+                                context.global_state.threads().clone(),
+                                std::mem::take(&mut handles),
+                            );
+                            Value::BinaryInputStream(identified)
+                        }
+                        other => other,
                     }
-                }
+                } else {
+                    v
+                };
                 context.output.send(v)?;
             }
             Ok(None) => {
