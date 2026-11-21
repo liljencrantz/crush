@@ -11,8 +11,11 @@ use crate::util::md::render;
 use crossbeam::channel::Receiver;
 use crossbeam::channel::Sender;
 use crossbeam::channel::bounded;
+use parking_lot::Mutex;
 use std::cmp::max;
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::mpsc::SyncSender;
 use std::thread;
 use std::thread::JoinHandle;
 use termion::terminal_size;
@@ -40,6 +43,16 @@ pub enum PrinterMessage {
 pub struct Printer {
     sender: Sender<PrinterMessage>,
     pong_receiver: Receiver<()>,
+    /// PROTOTYPE (reedline spike): when set (by the interactive session, once its
+    /// `Reedline` editor is constructed -- see `interactive::run`), every line this
+    /// print thread would otherwise write with a bare `println!`/`eprintln!` is
+    /// routed through this sender instead, reaching reedline's own `ExternalPrinter`
+    /// -- reedline drains and displays those lines itself, safely interleaved with
+    /// its own raw-mode rendering, instead of a background thread writing to the
+    /// terminal directly while reedline has no idea that happened. `None` whenever
+    /// there's no active interactive editor (file mode, before/after the session,
+    /// tests), which keeps today's direct-write behavior unchanged there.
+    external_sender: Arc<Mutex<Option<SyncSender<String>>>>,
 }
 
 // Too small terminals mean we can't meaningfully print anything, so assume at least this size
@@ -69,21 +82,43 @@ const TERMINAL_FALLBACK_HEIGHT: usize = 30;
 pub fn init(scope: Option<Scope>) -> (Printer, JoinHandle<()>) {
     let (sender, receiver) = bounded(128);
     let (pong_sender, pong_receiver) = bounded(1);
+    let external_sender: Arc<Mutex<Option<SyncSender<String>>>> = Arc::new(Mutex::new(None));
+    let thread_external_sender = external_sender.clone();
 
     (
         Printer {
             sender,
             pong_receiver,
+            external_sender,
         },
         thread::Builder::new()
             .name("printer".to_string())
             .spawn(move || {
+                // PROTOTYPE (reedline spike): routes through the interactive
+                // session's `ExternalPrinter` sender when one is set (see this
+                // struct's own field doc comment), falling back to a direct
+                // `println!`/`eprintln!` otherwise -- either because no interactive
+                // editor is active right now, or because the send failed (the
+                // receiving end was dropped, e.g. mid-teardown).
+                let write_line = |is_err: bool, text: &str| {
+                    let sent = thread_external_sender
+                        .lock()
+                        .as_ref()
+                        .map(|s| s.send(text.to_string()).is_ok());
+                    if sent != Some(true) {
+                        if is_err {
+                            eprintln!("{}", text);
+                        } else {
+                            println!("{}", text);
+                        }
+                    }
+                };
                 while let Ok(message) = receiver.recv() {
                     match message {
                         Ping => {
                             let _ = pong_sender.send(());
                         }
-                        Error(err) => eprintln!("{}", err),
+                        Error(err) => write_line(true, &err),
                         CrushError(err) => {
                             let colors = scope
                                 .as_ref()
@@ -97,17 +132,17 @@ pub fn init(scope: Option<Scope>) -> (Printer, JoinHandle<()>) {
                             };
                             let rendered =
                                 render(&message, 80, colors).unwrap_or_else(|_| err.message());
-                            eprintln!("{}", rendered);
+                            write_line(true, &rendered);
                             if let Some(ctx) = err.source() {
                                 match ctx.show() {
-                                    Ok(ctx) => eprintln!("{}", ctx),
+                                    Ok(ctx) => write_line(true, &ctx),
                                     Err(_) => {}
                                 }
                             }
 
                             if let Some(trace) = err.trace() {
-                                eprintln!("Stack trace:");
-                                eprintln!("{}", trace);
+                                write_line(true, "Stack trace:");
+                                write_line(true, &trace);
                             }
                         }
                         Warning(w) => {
@@ -126,23 +161,20 @@ pub fn init(scope: Option<Scope>) -> (Printer, JoinHandle<()>) {
                             // e.g. printer::init(None) in unit tests), warnings print
                             // in the terminal's own default color, not a hardcoded one.
                             match colors.get("warning") {
-                                Some(color) => eprintln!(
-                                    "{}{}{}: {}",
-                                    color,
-                                    prefix,
-                                    COLOR_RESET,
-                                    w.message()
+                                Some(color) => write_line(
+                                    true,
+                                    &format!("{}{}{}: {}", color, prefix, COLOR_RESET, w.message()),
                                 ),
-                                None => eprintln!("{}: {}", prefix, w.message()),
+                                None => write_line(true, &format!("{}: {}", prefix, w.message())),
                             }
                             if let Some(ctx) = w.source() {
                                 match ctx.show() {
-                                    Ok(ctx) => eprintln!("{}", ctx),
+                                    Ok(ctx) => write_line(true, &ctx),
                                     Err(_) => {}
                                 }
                             }
                         }
-                        Line(line) => println!("{}", line),
+                        Line(line) => write_line(false, &line),
                         //                        Lines(lines) => for line in lines {println!("{}", line)},
                         Shutdown => break,
                     }
@@ -167,6 +199,7 @@ pub fn noop() -> (Printer, JoinHandle<()>) {
         Printer {
             sender,
             pong_receiver,
+            external_sender: Arc::new(Mutex::new(None)),
         },
         thread::Builder::new()
             .name("$printer.noop".to_string())
@@ -217,6 +250,17 @@ impl Printer {
         if let Ok(_) = self.sender.send(PrinterMessage::Ping) {
             let _ = self.pong_receiver.recv();
         }
+    }
+
+    /// PROTOTYPE (reedline spike): called by the interactive session once its
+    /// `Reedline` editor (and the `reedline::ExternalPrinter` paired with it) is
+    /// constructed, so every `Printer` clone -- including ones already held by
+    /// other threads, since this is shared state, not per-clone -- immediately
+    /// starts routing its output through reedline instead of writing to the
+    /// terminal directly. Called again with `None` once the session's loop ends,
+    /// reverting to direct writes.
+    pub fn set_external_sender(&self, sender: Option<SyncSender<String>>) {
+        *self.external_sender.lock() = sender;
     }
 
     /**

@@ -71,7 +71,23 @@ impl PtySession {
 
         let mut cmd = Command::new(program);
         cmd.args(args)
-            .env("TERM", "xterm")
+            // PROTOTYPE (reedline spike): was "xterm". This harness is a bare PTY
+            // device with nothing on the master side acting as a real terminal
+            // emulator -- in particular, nothing ever answers a cursor-position
+            // query (`ESC[6n`). reedline's painter sends exactly that query (to
+            // re-verify its on-screen position after printing an `ExternalPrinter`
+            // message) unless the child's own `TERM` says "dumb", in which case it
+            // skips the query entirely (see reedline's `cursor_position_for_term`).
+            // Claiming "xterm" here is simply false for what this harness actually
+            // is, and the resulting unanswered query is what hung every pty test
+            // that triggered an ExternalPrinter message right before a prompt
+            // (confirmed directly: capturing raw bytes off a minimal pty showed
+            // reedline emitting `ESC[6n` twice with no response ever coming back).
+            // This is a test-harness fix, not a production one -- a real terminal
+            // emulator answers this query instantly, so interactive use is
+            // unaffected either way; this isn't a trustworthy proxy for whether
+            // every real terminal a user might run crush under will.
+            .env("TERM", "dumb")
             .stdin(Stdio::from(slave_stdin))
             .stdout(Stdio::from(slave_stdout))
             .stderr(Stdio::from(slave_stderr));

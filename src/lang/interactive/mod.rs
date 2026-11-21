@@ -271,24 +271,34 @@ pub fn run(
         Err(_) => Box::new(FileBackedHistory::new(1000).expect("in-memory history")),
     };
 
+    // PROTOTYPE (reedline spike): a background thread (crush's own single print
+    // thread, see printer.rs) writing straight to the terminal while reedline's
+    // `read_line` has it in raw mode and is tracking its own idea of what's on
+    // screen is exactly what corrupted rendering and hung the next prompt in
+    // scenarios involving a backgrounded job (confirmed directly via a minimal
+    // repro). `ExternalPrinter` is reedline's own answer to this: other threads
+    // send it lines, and reedline itself drains and displays them -- safely
+    // interleaved with its own rendering -- on a ~100ms poll between key events,
+    // rather than a foreign writer racing it. Wired to the print thread via
+    // `Printer::set_external_sender`, cleared again once this loop ends.
+    let external_printer = reedline::ExternalPrinter::<String>::default();
+    global_state
+        .printer()
+        .set_external_sender(Some(external_printer.sender()));
+
     let editor = Reedline::create()
         .with_completer(Box::new(reedline_helper::CrushCompleter::new(
             global_state.clone(),
             global_env.clone(),
         )))
-        // PROTOTYPE: highlighting disabled while isolating a rendering-corruption
-        // bug (see docs/superpowers/... spike notes) -- strongly suspected to be
-        // CrushHighlighter's crude "embed raw ANSI in one opaque span" shortcut,
-        // since reedline almost certainly measures that span's on-screen width from
-        // its raw byte/char length, with no idea the embedded escape codes are
-        // invisible -- corrupting its own line-wrap math.
-        // .with_highlighter(Box::new(reedline_helper::CrushHighlighter::new(
-        //     global_state.clone(),
-        //     global_env.clone(),
-        // )))
+        .with_highlighter(Box::new(reedline_helper::CrushHighlighter::new(
+            global_state.clone(),
+            global_env.clone(),
+        )))
         .with_hinter(Box::new(DefaultHinter::default()))
         .with_validator(Box::new(reedline_helper::CrushValidator))
-        .with_history(history);
+        .with_history(history)
+        .with_external_printer(external_printer);
     global_state.set_editor(Some(editor));
     // Set when Ctrl-D is pressed while jobs are still running, instead of exiting right
     // away (which would otherwise leave `main`'s final `threads().join(...)` blocked
@@ -449,6 +459,7 @@ pub fn run(
             .line(&format!("Error: Failed to save history: {}", err))
     }
     global_state.set_editor(None);
+    global_state.printer().set_external_sender(None);
     signal_handle.close();
     Ok(())
 }

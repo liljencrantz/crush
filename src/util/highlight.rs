@@ -298,7 +298,7 @@ struct BracketFrame {
 /// `adjacent_value_without_operator` after all. Narrow enough, and contrived enough
 /// to trigger, that tracking real nesting depth for it wasn't judged worth the
 /// added complexity.
-fn classify_tokens<'a>(
+pub(crate) fn classify_tokens<'a>(
     code: &'a str,
     scope: &Option<Scope>,
     initial_mode: LanguageMode,
