@@ -4,8 +4,8 @@ use crate::lang::command::OutputType::Known;
 use crate::lang::command::OutputType::Unknown;
 use crate::lang::command::{Command, CrushCommand};
 use crate::lang::data::r#struct::Struct;
-use crate::lang::errors::{CrushResult, command_error, error};
-use crate::lang::serialization::{deserialize, serialize};
+use crate::lang::errors::{CrushResult, command_error};
+use crate::lang::serialization::{deserialize_reader, serialize};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
@@ -151,21 +151,13 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
             },
         )?;
 
-        let mut stdout = child.stdout.take().ok_or("Expected output stream")?;
+        let stdout = child.stdout.take().ok_or("Expected output stream")?;
         let env = context.scope.clone();
         let my_context = context.clone();
         context.global_state.threads().spawn(
             "sudo:stdout",
             &context.next_command_handle(),
-            move || {
-                let mut buff = Vec::new();
-                stdout.read_to_end(&mut buff)?;
-                if buff.len() == 0 {
-                    error("No value returned")
-                } else {
-                    my_context.output.send(deserialize(&buff, &env)?)
-                }
-            },
+            move || my_context.output.send(deserialize_reader(stdout, &env)?),
         )?;
 
         let mut stderr = child.stderr.take().ok_or("Expected error stream")?;
@@ -182,11 +174,22 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                         printer.error(err);
                     }
                 }
+                // `child.wait()`, not awaited on `do`'s own dispatching thread: the
+                // remote process can legitimately keep running long after its own
+                // result has already been sent downstream as a still-live stream
+                // handle (see `serialize_writer`'s own doc comment) -- waiting here
+                // instead, on this already-blocks-until-stderr-closes thread, means
+                // `do` itself returns as soon as that result is in hand, not only
+                // once the whole remote process exits. Confirmed directly: without
+                // this, `$users.me.do {schedule 1s}` -- a command that, like any
+                // heartbeat-mode schedule, never exits on its own -- never let `do`
+                // return at all, even though its own stream was already fully
+                // readable.
+                child.wait()?;
                 Ok(())
             },
         )?;
 
-        child.wait()?;
         Ok(())
     } else {
         command_error("Invalid user")

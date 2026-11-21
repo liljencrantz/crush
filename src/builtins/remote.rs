@@ -6,7 +6,7 @@ use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::errors::{CrushError, CrushResult, CrushResultExtra, error, terminate};
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::state::global_state::GlobalState;
-use crate::lang::serialization::{deserialize, serialize};
+use crate::lang::serialization::{deserialize_reader, serialize};
 use crate::lang::signature::files::Files;
 use crate::lang::signature::patterns::Patterns;
 use crate::lang::state::contexts::CommandContext;
@@ -316,7 +316,14 @@ fn run_remote(
     }
     sess.set_timeout(0);
 
-    let res = deserialize(&out_buf, env)?;
+    // `deserialize_reader`, not the plain `deserialize` this used to be: the remote
+    // `crush --pup` process's own output now always starts with a `StreamHeader`
+    // frame (see `serialization::serialize_writer`'s own doc comment) -- `out_buf`
+    // is already fully buffered by the polling loop above, so this doesn't make the
+    // read itself any more incremental yet, just correct against the new framing.
+    // `Cursor` over an owned `Vec<u8>` satisfies `deserialize_reader`'s `Read + Send +
+    // 'static` bound.
+    let res = deserialize_reader(std::io::Cursor::new(out_buf), env)?;
     channel.wait_close()?;
     Ok(res)
 }

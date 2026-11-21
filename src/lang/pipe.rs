@@ -364,10 +364,26 @@ pub struct TableInputStream {
     /// actually drained -- see `ThreadHandle`'s own doc comment. Dropped (releasing the
     /// claim) the moment this tag is taken in `resolve_end_of_stream_error`, or when
     /// the whole stream is dropped unread.
-    producer: Arc<Mutex<Option<(JobHandle, ThreadStore, Vec<ThreadHandle>)>>>,
+    ///
+    /// A boxed closure, not the `(JobHandle, ThreadStore, Vec<ThreadHandle>)` tuple this
+    /// used to be directly: `with_producer_job` (below) is still the common case -- a
+    /// real crush job -- but `serialization::deserialize_reader`'s own background
+    /// reader thread (see that function's own doc comment) isn't a tracked crush job at
+    /// all, just a plain spawned thread, and needs the exact same "recover the real
+    /// trailing error instead of a bare disconnection" treatment. `with_producer` is the
+    /// lower-level entry point that one uses directly.
+    producer: Arc<Mutex<Option<Box<dyn FnOnce() -> CrushResult<()> + Send>>>>,
 }
 
 impl TableInputStream {
+    /// Lower-level than `with_producer_job`: tags this stream with an arbitrary
+    /// closure, run at most once, the first time a real disconnection is resolved (see
+    /// `resolve_end_of_stream_error`) -- `with_producer_job` is just this with the
+    /// common "join a real crush job" closure already built in.
+    pub fn with_producer(&self, resolve: impl FnOnce() -> CrushResult<()> + Send + 'static) {
+        *self.producer.lock() = Some(Box::new(resolve));
+    }
+
     /// Tags this stream with the job still producing it, so a later real read-to-the-end
     /// can join that job's threads and surface a trailing error instead of silently
     /// treating early termination as clean end-of-stream -- see
@@ -378,7 +394,12 @@ impl TableInputStream {
     /// -- held here, protecting them from `ThreadStore::reap`'s unscoped sweep, for as
     /// long as this stream itself lives.
     pub fn with_producer_job(&self, job: JobHandle, threads: ThreadStore, handles: Vec<ThreadHandle>) {
-        *self.producer.lock() = Some((job, threads, handles));
+        // `handles` just needs to be kept alive until `join_job` runs, not used by it
+        // directly -- moving it into the closure is what keeps it alive that long.
+        self.with_producer(move || {
+            let _handles = handles;
+            threads.join_job(job.id())
+        });
     }
 
     /// A disconnected channel looks identical whether the producer finished cleanly or
@@ -404,8 +425,8 @@ impl TableInputStream {
         if !err.is_disconnected() {
             return err;
         }
-        if let Some((job, threads, _handles)) = self.producer.lock().take() {
-            if let Err(real_err) = threads.join_job(job.id()) {
+        if let Some(resolve) = self.producer.lock().take() {
+            if let Err(real_err) = resolve() {
                 return real_err;
             }
         }

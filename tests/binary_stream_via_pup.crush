@@ -1,0 +1,7 @@
+# Same idea as table_stream_via_pup.crush, for a binary_stream instead: $users.me.do
+# {...}'s own result round-trips through pup (see src/lang/serialization/mod.rs's own
+# doc comment). `$pup.to` with no file argument is what returns a binary_stream in
+# the first place (see tests/toml.crush's own use of the same trick for $toml.to);
+# `$pup.from` decodes it back to confirm the bytes survived the round trip intact.
+$result := $($users.me.do {"hello pup streaming world" | $pup.to})
+assert (($(val $result | $pup.from)) == "hello pup streaming world") "binary stream content should round-trip exactly through pup"

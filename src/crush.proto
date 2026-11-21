@@ -10,6 +10,55 @@ message SerializedValue {
 }
 
 /*
+  Pup's own incremental framing (see src/lang/serialization/mod.rs's own
+  stream_writer/stream_reader): written once, before any row/chunk frames,
+  whenever the top-level value being transmitted is itself (not nested inside
+  something else -- out of scope for now) a table_input_stream or
+  binary_stream. Every other value still uses a single SerializedValue as its
+  own one and only frame, exactly as before this existed -- `kind` is how the
+  reader tells which shape is coming before reading anything else.
+*/
+message StreamHeader {
+  oneof kind {
+    bool value = 1; // One SerializedValue frame follows.
+    TableStreamHeader table = 2; // A sequence of TableStreamFrame frames follows.
+    bool binary = 3; // A sequence of BinaryStreamFrame frames follows.
+  }
+}
+
+message TableStreamHeader {
+  repeated Element elements = 1;
+  repeated uint64 column_types = 2; // Indices into elements, each a ColumnType.
+}
+
+/*
+  One frame of a table_input_stream's own body (see StreamHeader.table) -- a
+  sequence of these, each length-delimited, follows the header. The underlying
+  transport's own natural EOF (no more bytes at a frame boundary) ends the
+  sequence cleanly; `error` is how a producer that fails *mid-stream*
+  (discovered only once something has already been sent) reports that instead
+  of it silently looking like a clean, early end-of-stream.
+*/
+message TableStreamFrame {
+  oneof body {
+    SerializedValue row = 1;
+    string error = 2;
+  }
+}
+
+/*
+  One frame of a binary_input_stream's own body (see StreamHeader.binary) --
+  same framing/termination/error-reporting shape as TableStreamFrame, just
+  carrying a raw byte chunk instead of a row.
+*/
+message BinaryStreamFrame {
+  oneof body {
+    bytes chunk = 1;
+    string error = 2;
+  }
+}
+
+/*
   A value is serialized into an arbitrarily large number of Element-values.
 */
 message Element {

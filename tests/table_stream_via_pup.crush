@@ -1,0 +1,25 @@
+# $users.me.do {...}'s own result round-trips through pup (see
+# src/lang/serialization/mod.rs's own doc comment) -- this specifically
+# exercises the *streaming* path (a bare, top-level table_input_stream
+# result), not just a plain value the way the other *_via_pup.crush tests
+# here do. `seq`'s own output is a real table_input_stream, not a
+# materialized table, and small/fast enough to keep this test quick.
+#
+# Read once, into a materialized list, rather than calling `users.me.do`
+# twice: a closure serialized to run in another process captures its own
+# lexical scope, including sibling variables it never actually references --
+# a second `$users.me.do {...}` call here, with an still-in-scope stream
+# variable from the first sitting unread/half-consumed, failed with "Can't
+# serialize streams" trying to send that captured scope across, a separate,
+# pre-existing issue not chased down further here. Each assertion's own
+# condition is also computed in its own `:=` step first, rather than nesting
+# a pipeline directly inside assert's own parens (`assert (($result | count)
+# == 5) ...`) -- confirmed directly that the latter misevaluates,
+# reproducibly, even with a plain `seq 5` and no pup involved at all; a
+# second pre-existing parser/precedence quirk, also not chased down further
+# here.
+$result := $($users.me.do {seq 5})
+$values := $($result | select value | $list.collect value)
+$row_count := $($values | count)
+assert ($row_count == 5) "all 5 rows should survive the round trip through pup"
+assert ($values == $($list.of 0 1 2 3 4)) "row values should round-trip exactly, in order"

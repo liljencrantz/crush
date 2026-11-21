@@ -35,7 +35,11 @@ struct ChannelReader {
     /// The `Vec<ThreadHandle>` alongside `JobHandle`/`ThreadStore` protects this job's
     /// own threads from `ThreadStore::reap`'s unscoped sweep for as long as this reader
     /// exists -- see that type's own doc comment, and `TableInputStream::producer`'s.
-    producer: Arc<Mutex<Option<(JobHandle, ThreadStore, Vec<ThreadHandle>)>>>,
+    ///
+    /// A boxed closure, not the tuple this used to be directly -- see
+    /// `TableInputStream::producer`'s own doc comment (`crate::lang::pipe`) for why,
+    /// the exact same reasoning applies here via `set_producer`/`set_producer_job`.
+    producer: Arc<Mutex<Option<Box<dyn FnOnce() -> CrushResult<()> + Send>>>>,
     /// The job-control channel registered via `register_control`, if any -- see that
     /// method's own doc comment. `None` (the default) means a blocked `read()` behaves
     /// exactly as before: no control message can ever interrupt it.
@@ -72,7 +76,14 @@ impl BinaryReader for ChannelReader {
     }
 
     fn set_producer_job(&mut self, job: JobHandle, threads: ThreadStore, handles: Vec<ThreadHandle>) {
-        *self.producer.lock() = Some((job, threads, handles));
+        self.set_producer(Box::new(move || {
+            let _handles = handles;
+            threads.join_job(job.id())
+        }));
+    }
+
+    fn set_producer(&mut self, resolve: Box<dyn FnOnce() -> CrushResult<()> + Send>) {
+        *self.producer.lock() = Some(resolve);
     }
 
     fn register_control(&mut self, control: Receiver<StreamControlMessage>) {
@@ -143,7 +154,7 @@ impl Read for ChannelReader {
                 // every clone of this reader sees it resolved afterward too -- see the
                 // `producer` field's own doc comment for why that sharing is essential.
                 Err(RecvFailure::Disconnected) => match self.producer.lock().take() {
-                    Some((job, threads, _handles)) => match threads.join_job(job.id()) {
+                    Some(resolve) => match resolve() {
                         Ok(()) => Ok(0),
                         Err(real_err) => Err(Error::other(real_err)),
                     },
@@ -257,6 +268,17 @@ pub trait BinaryReader: Read + Debug + Send + Sync {
     /// Most readers (a plain file, an in-memory buffer, ...) have no such notion of an
     /// in-flight producer and just ignore this.
     fn set_producer_job(&mut self, _job: JobHandle, _threads: ThreadStore, _handles: Vec<ThreadHandle>) {}
+
+    /// Lower-level than `set_producer_job`: tags this reader with an arbitrary
+    /// closure, run at most once, the first time a real disconnection is resolved --
+    /// `set_producer_job` is just this with the common "join a real crush job" closure
+    /// already built in. `serialization::deserialize_reader`'s own background reader
+    /// thread (see that function's own doc comment) uses this directly: it isn't a
+    /// tracked crush job at all, just a plain spawned thread, but still needs the exact
+    /// same "recover the real trailing error instead of a bare disconnection"
+    /// treatment. A boxed closure, not `impl FnOnce`, since this trait is used as a
+    /// `dyn` object -- a generic method isn't callable through one.
+    fn set_producer(&mut self, _resolve: Box<dyn FnOnce() -> CrushResult<()> + Send>) {}
 
     /// Registers the job-control channel a paused/terminated job's `pause`/
     /// `terminate` sends `StreamControlMessage`s through, so a `read()` blocked

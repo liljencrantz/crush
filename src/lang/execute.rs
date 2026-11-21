@@ -6,14 +6,13 @@ use crate::lang::command_invocation::CommandInvocation;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::job::Job;
 use crate::lang::pipe::{ValueSender, empty_channel, pipe};
-use crate::lang::serialization::{deserialize, serialize};
+use crate::lang::serialization::{deserialize, serialize_writer};
 use crate::lang::state::contexts::JobContext;
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::handles::JobType;
 use crate::lang::state::handles::JobType::Background;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueDefinition};
-use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -48,10 +47,7 @@ pub fn pup(env: Scope, buf: &Vec<u8>, global_state: &GlobalState) -> CrushResult
                 .name("serializer".to_string())
                 .spawn(move || {
                     let val = recv.recv()?;
-                    let mut buf = Vec::new();
-                    serialize(&val.materialize()?, &mut buf)?;
-                    std::io::stdout().write(&buf)?;
-                    Ok(())
+                    serialize_writer(val, std::io::stdout())?.join()
                 })?;
 
             let job = Job::new(
