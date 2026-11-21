@@ -255,6 +255,7 @@ fn complete_path_entries(
     out: &mut Vec<Completion>,
 ) {
     let mut seen = HashSet::new();
+    let mut matches = Vec::new();
     for dir in path_env.split(':') {
         if dir.is_empty() {
             continue;
@@ -272,12 +273,21 @@ fn complete_path_entries(
             if !is_runnable_as_command(&entry.full_path) {
                 continue;
             }
-            out.push(Completion::new(
-                format!("{} ", &name[prefix.len()..]),
-                name,
-                cursor,
-            ));
+            matches.push(name.to_string());
         }
+    }
+    // One batched lookup covering every candidate at once -- see
+    // `util::whatis`'s own doc comment -- rather than one external-process
+    // call per candidate, which would scale badly for a short prefix with
+    // many `$PATH` matches (e.g. a single-letter prefix easily matching
+    // dozens of entries).
+    let descriptions = crate::util::whatis::describe_commands(prefix, &matches);
+    for name in matches {
+        let completion = Completion::new(format!("{} ", &name[prefix.len()..]), name.clone(), cursor);
+        out.push(match descriptions.get(&name) {
+            Some(d) => completion.with_description(d.clone()),
+            None => completion,
+        });
     }
 }
 

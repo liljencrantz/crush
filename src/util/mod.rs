@@ -19,6 +19,8 @@ pub mod time;
 pub mod user_map;
 pub mod env;
 pub mod interruptible_sleep;
+pub mod subprocess;
+pub mod whatis;
 
 /// Escapes text for safe embedding between HTML tags or inside a
 /// double-quoted HTML attribute value.

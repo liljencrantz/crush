@@ -461,41 +461,12 @@ fn fish_complete_cmd(
 /// propagate: this is a best-effort enhancement over crush's own completion, never
 /// something else depends on succeeding.
 fn run_fish_do_complete(fish_path: &std::path::Path, raw_line: &str) -> Option<String> {
-    let mut child = std::process::Command::new(fish_path)
-        .arg("--command")
+    let mut cmd = std::process::Command::new(fish_path);
+    cmd.arg("--command")
         .arg("complete --do-complete -- $argv[1]")
         .arg("--")
-        .arg(raw_line)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-    let (tx, rx) = bounded(1);
-    std::thread::Builder::new()
-        .name("fish-complete-reader".to_string())
-        .spawn(move || {
-            let mut buf = String::new();
-            let _ = stdout.read_to_string(&mut buf);
-            let _ = tx.send(buf);
-        })
-        .ok()?;
-    match rx.recv_timeout(FISH_COMPLETE_TIMEOUT) {
-        Ok(output) => {
-            let _ = child.wait();
-            Some(output)
-        }
-        Err(_) => {
-            // Timed out. Killing the child closes its stdout, which unblocks the
-            // reader thread's own `read_to_string` on EOF -- it finishes and exits
-            // on its own shortly after, its now-irrelevant output silently dropped
-            // since nothing is receiving on `rx` anymore.
-            let _ = child.kill();
-            let _ = child.wait();
-            None
-        }
-    }
+        .arg(raw_line);
+    crate::util::subprocess::run_with_timeout(cmd, FISH_COMPLETE_TIMEOUT)
 }
 
 fn cmd_internal(

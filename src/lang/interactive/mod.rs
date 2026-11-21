@@ -73,6 +73,18 @@ pub fn config_dir() -> CrushResult<PathBuf> {
         })
 }
 
+/// Same convention as `config_dir`, but for data that's fine to lose/rebuild
+/// (currently just `util::whatis`'s own cached whatis database on macOS) --
+/// `$XDG_CACHE_HOME`, falling back to `~/.cache/crush`.
+pub fn cache_dir() -> CrushResult<PathBuf> {
+    env::get("XDG_CACHE_HOME")
+        .map(|s| PathBuf::from(s).join("crush"))
+        .or_else(|_| match home() {
+            Ok(home) => Ok(home.join(".cache/crush")),
+            Err(e) => Err(e),
+        })
+}
+
 /// `CRUSH_SYSCONFDIR` is baked in at compile time by `build.rs` (defaulting to
 /// `/etc`) -- the Cargo analog of autoconf's `--sysconfdir`, letting a packager
 /// building for a nonstandard prefix override it without a runtime env var lookup.
