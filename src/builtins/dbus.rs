@@ -1074,6 +1074,7 @@ fn method_value(
                     Unknown,
                     parameters,
                     None,
+                    None,
                 )),
             ),
         ],
@@ -1190,6 +1191,7 @@ fn property_value(
                     Some(long_help),
                     Unknown,
                     AnySequence::Borrowed(&[]),
+                    None,
                     None,
                 )),
             ),
@@ -1312,6 +1314,7 @@ fn signal_value(
                     Some(long_help),
                     Known(ValueType::TableInputStream(columns)),
                     AnySequence::Borrowed(&[]),
+                    None,
                     None,
                 )),
             ),
@@ -1620,6 +1623,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                     Unknown,
                     AnySequence::Borrowed(&[]),
                     None,
+                    None,
                 )),
             )?;
             dbus.declare(
@@ -1642,6 +1646,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                     Unknown,
                     AnySequence::Borrowed(&[]),
                     None,
+                    None,
                 )),
             )?;
             dbus.declare(
@@ -1663,6 +1668,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                     ),
                     Unknown,
                     AnySequence::Borrowed(&[]),
+                    None,
                     None,
                 )),
             )?;

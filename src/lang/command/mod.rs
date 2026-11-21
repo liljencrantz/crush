@@ -67,6 +67,20 @@ pub type DynamicOutputFn = fn(
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType>;
 
+/// A function a command can optionally supply (see `CrushCommand::complete`) that
+/// completes this command's invocation as a single unit, rather than one argument's
+/// value at a time the way `Parameter.complete`/`#[custom_completion(...)]` already
+/// does. `cmd`'s own hook (shelling out to `fish --do-complete`) is the first user:
+/// an external program's own argument structure -- subcommands, flags, which flags
+/// take a value -- isn't something crush's generic, per-argument completion logic
+/// could ever know, since `cmd`'s own signature just takes "the external command,
+/// then its arguments" with no idea what those arguments mean to that program.
+/// Deliberately the same shape as `Parameter.complete`'s own function pointer type
+/// (not a distinct signature) -- both are "given what's been typed so far, append
+/// completions to `res`".
+pub type CommandCompletionFn =
+    fn(cmd: &PartialCommandResult, cursor: usize, scope: &Scope, res: &mut Vec<Completion>) -> CrushResult<()>;
+
 /// A small utility to help bind a command to a value.
 pub trait CommandBinder {
     fn bind(&self, value: Value) -> Command;
@@ -172,6 +186,13 @@ pub trait CrushCommand: Help + Display {
     fn dynamic_output(&self) -> Option<DynamicOutputFn> {
         None
     }
+    /// A function that completes this command's own invocation as a whole, if it
+    /// declared one via `#[signature(..., complete = some_fn)]` -- `None` for every
+    /// command that didn't (the overwhelming majority, which rely on the existing
+    /// per-argument `Parameter.complete` instead, if anything at all).
+    fn complete(&self) -> Option<CommandCompletionFn> {
+        None
+    }
 }
 
 struct SimpleCommand {
@@ -184,6 +205,7 @@ struct SimpleCommand {
     output: OutputType,
     completion_data: AnySequence<Parameter>,
     dynamic_output: Option<DynamicOutputFn>,
+    complete: Option<CommandCompletionFn>,
 }
 
 /**
@@ -256,6 +278,7 @@ impl dyn CrushCommand {
         output: OutputType,
         completion_data: impl Into<AnySequence<Parameter>>,
         dynamic_output: Option<DynamicOutputFn>,
+        complete: Option<CommandCompletionFn>,
     ) -> Command {
         Arc::from(SimpleCommand {
             call,
@@ -267,6 +290,7 @@ impl dyn CrushCommand {
             output,
             completion_data: completion_data.into(),
             dynamic_output,
+            complete,
         })
     }
 
@@ -397,6 +421,10 @@ impl CrushCommand for SimpleCommand {
 
     fn dynamic_output(&self) -> Option<DynamicOutputFn> {
         self.dynamic_output
+    }
+
+    fn complete(&self) -> Option<CommandCompletionFn> {
+        self.complete
     }
 }
 

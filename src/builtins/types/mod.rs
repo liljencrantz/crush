@@ -529,6 +529,7 @@ fn root_struct_value() -> Value {
                 Known(ValueType::Struct),
                 AnySequence::Borrowed(&[]),
                 None,
+                None,
             ))),
         ], None);
     Value::Struct(root)

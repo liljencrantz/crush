@@ -2,11 +2,14 @@ use crate::CrushResult;
 use crate::lang::argument::{Argument, SwitchStyle};
 use crate::lang::command::OutputType::Known;
 use crate::lang::command_invocation::resolve_external_command;
+use crate::lang::completion::Completion;
+use crate::lang::completion::parse::{LastArgument, PartialCommandResult};
 use crate::lang::data::binary::BinaryReader;
 use crate::lang::errors::{CrushError, command_error, terminate};
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::ordered_string_map::OrderedStringMap;
 use crate::lang::state::global_state::RunMode;
+use crate::lang::state::scope::Scope;
 use crate::lang::value::Value;
 use crate::lang::value::Value::{Binary, BinaryInputStream};
 use crate::lang::value::ValueType;
@@ -32,6 +35,7 @@ use std::process::{Child, Stdio};
     long = "Globs are file-expanded. Argument and switch order is preserved.",
     output = Known(ValueType::BinaryInputStream),
     can_block = true,
+    complete = fish_complete_cmd,
 )]
 #[allow(unused)]
 pub struct Cmd {
@@ -377,6 +381,122 @@ fn spawn_child_wait(
         },
     )?;
     Ok(event_receiver)
+}
+
+/// How long `run_fish_do_complete` waits for `fish` before giving up on it. Generous
+/// relative to a real invocation (an ordinary call completes in well under 50ms even
+/// cold) but still short enough that a hung or unusually slow completion script
+/// (one that hits the network, say) can't make tab completion visibly freeze --
+/// completion runs synchronously on the thread handling keyboard input.
+const FISH_COMPLETE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// `cmd`'s own whole-command completion hook (see `#[signature(..., complete =
+/// fish_complete_cmd)]` above and `CrushCommand::complete`'s own doc comment for why
+/// this exists): consults fish's own completion engine for whatever external command
+/// is actually being completed, since that command's own argument structure --
+/// subcommands, flags, which flags take a value -- isn't something crush's generic
+/// completion logic could ever know. The generic completion pipeline in
+/// `completion/mod.rs` only ever calls this once the bareword being completed (e.g.
+/// `git` in `git chec<cursor>`) has already resolved as a real `$PATH` executable --
+/// covering both an explicit `cmd git chec` and the far more common bare `git chec`,
+/// which crush itself rewrites into a `cmd` invocation before ever running it (see
+/// `command_invocation.rs`'s `try_external_command`), so completion now mirrors that
+/// same equivalence.
+fn fish_complete_cmd(
+    cmd: &PartialCommandResult,
+    cursor: usize,
+    _scope: &Scope,
+    res: &mut Vec<Completion>,
+) -> CrushResult<()> {
+    let prefix = match &cmd.last_argument {
+        LastArgument::Unknown => "",
+        LastArgument::Field(prefix) => prefix.as_str(),
+        // The generic dispatch in completion/mod.rs only ever calls this hook for
+        // the two arms above (a plain, not-yet-quoted bareword); anything else
+        // reaching here has nothing for fish to usefully complete against.
+        _ => return Ok(()),
+    };
+    let Ok(Some(fish_path)) = resolve_external_command("fish") else {
+        return Ok(());
+    };
+    let Some(output) = run_fish_do_complete(&fish_path, &cmd.command_line_so_far) else {
+        return Ok(());
+    };
+    for line in output.lines() {
+        // Tab-separated: the completion text, then an optional human-readable
+        // description (e.g. "checkout\tCheckout and switch to a branch"). The
+        // description has nowhere to go yet -- `Completion` has no field for it
+        // distinct from what actually gets inserted (see todo.md's own "Completion
+        // descriptions" entry) -- so only the first column is used.
+        let candidate = line.split('\t').next().unwrap_or(line);
+        if candidate.is_empty() || !candidate.starts_with(prefix) {
+            continue;
+        }
+        let suffix = &candidate[prefix.len()..];
+        // A directory fish completed (trailing `/`) shouldn't also get a trailing
+        // space appended after that slash -- the same directory-vs-plain-file
+        // distinction crush's own `complete_file` already makes for its own
+        // completions.
+        let separator = if suffix.ends_with('/') { "" } else { " " };
+        res.push(Completion::new(
+            format!("{}{}", suffix, separator),
+            candidate,
+            cursor,
+        ));
+    }
+    Ok(())
+}
+
+/// Runs `fish --command 'complete --do-complete -- $argv[1]' -- raw_line`, bounded by
+/// `FISH_COMPLETE_TIMEOUT` (see that constant's own doc comment for why). `raw_line`
+/// is passed to fish via `$argv`, never embedded into the `-c` script fish itself
+/// runs (that script is the fixed string above, with no interpolation of `raw_line`
+/// into it at all): confirmed directly that a string containing shell
+/// metacharacters (`;`, `$(...)`, unmatched quotes) passed this way is only ever
+/// treated as the literal text to find completions *for*, never executed -- so no
+/// escaping of `raw_line` is needed, or would even help, since it's never parsed as
+/// fish syntax in the first place.
+///
+/// `None` on any failure -- spawn error, timeout, non-UTF-8 output -- which the
+/// caller treats as "no fish completions available" rather than an error to
+/// propagate: this is a best-effort enhancement over crush's own completion, never
+/// something else depends on succeeding.
+fn run_fish_do_complete(fish_path: &std::path::Path, raw_line: &str) -> Option<String> {
+    let mut child = std::process::Command::new(fish_path)
+        .arg("--command")
+        .arg("complete --do-complete -- $argv[1]")
+        .arg("--")
+        .arg(raw_line)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = bounded(1);
+    std::thread::Builder::new()
+        .name("fish-complete-reader".to_string())
+        .spawn(move || {
+            let mut buf = String::new();
+            let _ = stdout.read_to_string(&mut buf);
+            let _ = tx.send(buf);
+        })
+        .ok()?;
+    match rx.recv_timeout(FISH_COMPLETE_TIMEOUT) {
+        Ok(output) => {
+            let _ = child.wait();
+            Some(output)
+        }
+        Err(_) => {
+            // Timed out. Killing the child closes its stdout, which unblocks the
+            // reader thread's own `read_to_string` on EOF -- it finishes and exits
+            // on its own shortly after, its now-irrelevant output silently dropped
+            // since nothing is receiving on `rx` anymore.
+            let _ = child.kill();
+            let _ = child.wait();
+            None
+        }
+    }
 }
 
 fn cmd_internal(

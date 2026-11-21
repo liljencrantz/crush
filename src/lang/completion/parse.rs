@@ -58,6 +58,24 @@ pub struct PartialCommandResult {
     pub previous_arguments: Vec<PreviousArgument>,
     pub last_argument_name: Option<String>,
     pub last_argument: LastArgument,
+    /// The bareword text of the command itself (e.g. `"git"`), when the command
+    /// position is a plain, unquoted identifier -- `None` for anything else (a
+    /// quoted string, a substitution, ...). Used to decide whether this invocation
+    /// is worth asking an external completion source like `fish` about: that only
+    /// makes sense for a plain name that might resolve to a real `$PATH` entry,
+    /// never for something crush is already evaluating as an expression.
+    pub command_name: Option<String>,
+    /// The exact source text of this whole command invocation, from its own start
+    /// through the cursor (e.g. `"git chec"` for `git chec<cursor>`) -- not just
+    /// `command_name`, every argument typed so far too. A verbatim slice of the
+    /// original completion line, taken once here rather than reconstructed from
+    /// already-parsed arguments (lossy: an argument might be a crush value with no
+    /// clean textual form) -- what a whole-command completion hook like `cmd`'s own
+    /// (see `#[signature(..., complete = ...)]`/`CrushCommand::complete`) hands to
+    /// an external completion engine such as `fish`, which has no notion of
+    /// crush's own AST at all and just wants the raw text a real shell would have
+    /// on its own command line at this point.
+    pub command_line_so_far: String,
 }
 
 impl PartialCommandResult {
@@ -370,6 +388,17 @@ pub fn parse(
         cmd
     };
 
+    let command_name = match cmd.expressions.first() {
+        Some(Node::Identifier(name)) => Some(name.string.to_string()),
+        _ => None,
+    };
+    // Clamped rather than trusted outright: an empty pipeline stage (e.g. completing
+    // right after "a | ", where this command node has no expressions at all) can
+    // report a `location.start` past `cursor`/the line's own length -- there's no
+    // real text for this stage yet either way, so clamping to `cursor` correctly
+    // yields an empty string rather than panicking on an out-of-bounds slice.
+    let command_line_so_far = line[cmd.location.start.min(cursor)..cursor].to_string();
+
     match cmd.expressions.len() {
         0 => Ok(ParseResult::Nothing),
         1 => {
@@ -416,6 +445,8 @@ pub fn parse(
                     previous_arguments: vec![],
                     last_argument: LastArgument::Unknown,
                     last_argument_name: None,
+                    command_name,
+                    command_line_so_far: command_line_so_far.clone(),
                 }))
             }
         }
@@ -455,6 +486,8 @@ pub fn parse(
                             previous_arguments,
                             last_argument: LastArgument::Switch(substring.to_string()),
                             last_argument_name,
+                            command_name: command_name.clone(),
+                            command_line_so_far: command_line_so_far.clone(),
                         }))
                     }
 
@@ -469,6 +502,8 @@ pub fn parse(
                                 previous_arguments,
                                 last_argument: LastArgument::Label(l.string.to_string()),
                                 last_argument_name,
+                                command_name: command_name.clone(),
+                                command_line_so_far: command_line_so_far.clone(),
                             }))
                         }
 
@@ -478,6 +513,8 @@ pub fn parse(
                                 previous_arguments,
                                 last_argument: LastArgument::Field(l.string.to_string()),
                                 last_argument_name,
+                                command_name: command_name.clone(),
+                                command_line_so_far: command_line_so_far.clone(),
                             }))
                         }
 
@@ -490,6 +527,8 @@ pub fn parse(
                                     field.prefix(cursor).string.to_string(),
                                 ),
                                 last_argument_name,
+                                command_name: command_name.clone(),
+                                command_line_so_far: command_line_so_far.clone(),
                             }))
                         }
 
@@ -505,6 +544,8 @@ pub fn parse(
                                     *quoted,
                                 ),
                                 last_argument_name,
+                                command_name: command_name.clone(),
+                                command_line_so_far: command_line_so_far.clone(),
                             }))
                         }
 
@@ -514,6 +555,8 @@ pub fn parse(
                                 previous_arguments,
                                 last_argument: LastArgument::QuotedString(unescape(&s.string)?),
                                 last_argument_name,
+                                command_name: command_name.clone(),
+                                command_line_so_far: command_line_so_far.clone(),
                             }))
                         }
 
@@ -522,6 +565,8 @@ pub fn parse(
                             previous_arguments,
                             last_argument: LastArgument::Glob(s.string.to_string()),
                             last_argument_name,
+                            command_name: command_name.clone(),
+                            command_line_so_far: command_line_so_far.clone(),
                         })),
 
                         _ => error(format!(
@@ -535,6 +580,8 @@ pub fn parse(
                         previous_arguments,
                         last_argument: LastArgument::Unknown,
                         last_argument_name,
+                        command_name: command_name.clone(),
+                        command_line_so_far: command_line_so_far.clone(),
                     }))
                 }
             }

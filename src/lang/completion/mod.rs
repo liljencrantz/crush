@@ -1,8 +1,11 @@
+use crate::lang::any_sequence::AnySequence;
+use crate::lang::any_str::AnyStr;
 use crate::lang::ast::expand_user;
 use crate::lang::ast::node::TextLiteralStyle;
 use crate::lang::ast::node::TextLiteralStyle::Unquoted;
 use crate::lang::command::Parameter;
 use crate::lang::command_invocation::is_runnable_as_command;
+use crate::lang::command_invocation::resolve_external_command;
 use crate::lang::completion::parse::{
     CompletionCommand, LastArgument, ParseResult, PartialCommandResult, parse,
 };
@@ -377,6 +380,44 @@ fn complete_argument_description(
     Ok(())
 }
 
+/// Looks up `cmd`'s own whole-command completion hook (see `CrushCommand::complete`
+/// and `fish_complete_cmd` in `builtins/control/cmd.rs`) and runs it, once the
+/// bareword currently being completed (`parse_result.command_name`) actually
+/// resolves as a real `$PATH` executable -- never for a genuine typo, which
+/// `resolve_external_command` returning `None` rules out before ever reaching
+/// `cmd`'s own hook. Covers both an explicit `cmd git chec` and the far more common
+/// bare `git chec`, since crush itself rewrites the latter into the former before
+/// ever running it (see `command_invocation.rs`'s `try_external_command`'s own
+/// `external_command` helper) -- completion now mirrors that same equivalence,
+/// without needing to actually reconstruct a `cmd`-prefixed `PartialCommandResult`:
+/// `cmd`'s hook only needs `parse_result.command_line_so_far`/`.last_argument`,
+/// already the raw text of the real invocation either way.
+fn complete_via_external_command_hook(
+    parse_result: &PartialCommandResult,
+    cursor: usize,
+    scope: &Scope,
+    res: &mut Vec<Completion>,
+) -> CrushResult<()> {
+    let Some(name) = &parse_result.command_name else {
+        return Ok(());
+    };
+    if resolve_external_command(name)?.is_none() {
+        return Ok(());
+    }
+    let cmd_command = scope.global_static_cmd({
+        static PATH: [AnyStr; 3] = [
+            AnyStr::Borrowed("global"),
+            AnyStr::Borrowed("control"),
+            AnyStr::Borrowed("cmd"),
+        ];
+        AnySequence::Borrowed(&PATH)
+    })?;
+    if let Some(hook) = cmd_command.complete() {
+        hook(parse_result, cursor, scope, res)?;
+    }
+    Ok(())
+}
+
 fn complete_partial_argument(
     parse_result: PartialCommandResult,
     cursor: usize,
@@ -390,6 +431,15 @@ fn complete_partial_argument(
 
     let argument_type = parse_result.last_argument_type();
     let dirs_only = parse_result.last_argument_dirs_only();
+    // Checked by reference, and before the match below moves pieces of
+    // `parse_result` out into its arms' bindings -- `complete_via_external_command_hook`
+    // itself needs the whole `&PartialCommandResult`, which a partially-moved value
+    // can no longer be borrowed as.
+    if matches!(parse_result.command, CompletionCommand::Unknown)
+        && matches!(parse_result.last_argument, LastArgument::Unknown | LastArgument::Field(_))
+    {
+        complete_via_external_command_hook(&parse_result, cursor, scope, res)?;
+    }
     match parse_result.last_argument {
         LastArgument::Switch(name) => {
             if let CompletionCommand::Known(cmd) = parse_result.command {
@@ -1414,6 +1464,58 @@ mod tests {
         let completions = complete(line, cursor, &s, &parser(), &directory_lister()).unwrap();
         assert_eq!(completions.len(), 1);
         assert_eq!(&completions[0].complete(line), "which_gizmo ");
+    }
+
+    /// Finds the real `fish` on the test process's own (pre-`PathGuard`) `$PATH`, or
+    /// `None` if it isn't installed -- this dev machine has it, but CI or another
+    /// contributor's machine might not, so every test that needs it skips gracefully
+    /// rather than failing when it's missing.
+    fn find_real_fish() -> Option<std::path::PathBuf> {
+        let path_var = std::env::var("PATH").ok()?;
+        for dir in path_var.split(':') {
+            let candidate = std::path::Path::new(dir).join("fish");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    /// End-to-end check of the whole-command completion hook (`cmd`'s own,
+    /// `complete_via_external_command_hook`'s dispatch into it, `fish_complete_cmd`
+    /// shelling out to a real `fish`): a bareword that resolves as an external
+    /// command gets its *argument* completed by consulting fish, not just crush's
+    /// own generic file completion. `mytool` has no fish completion script of its
+    /// own, so fish falls back to its own generic file completion for the argument
+    /// -- confirmed directly to offer `probe_target_dir/` for this exact invocation
+    /// -- which is enough to prove the plumbing actually calls out to a real fish
+    /// process and threads its answer back into crush's own `Completion` list,
+    /// without depending on any specific command's bundled completion script.
+    #[test]
+    fn fish_completes_external_command_arguments() {
+        let _lock = PATH_TEST_LOCK.lock();
+        let Some(real_fish) = find_real_fish() else {
+            eprintln!("skipping fish_completes_external_command_arguments: fish not installed");
+            return;
+        };
+        let dir = scratch_dir("fish_complete");
+        write_executable(&dir.join("mytool"), b"#!/bin/sh\n");
+        std::os::unix::fs::symlink(&real_fish, dir.join("fish")).unwrap();
+        let probe_dir = dir.join("probe_target_dir");
+        std::fs::create_dir(&probe_dir).unwrap();
+        let _guard = PathGuard::set(&dir);
+
+        let line = format!("mytool {}/probe_target_d", dir.display());
+        let cursor = line.len();
+        let s = Scope::create_root();
+        let completions = complete(&line, cursor, &s, &parser(), &directory_lister()).unwrap();
+        assert!(
+            completions
+                .iter()
+                .any(|c| c.complete(&line).contains("probe_target_dir")),
+            "expected a completion mentioning probe_target_dir, got {:?}",
+            completions.iter().map(|c| c.complete(&line)).collect::<Vec<_>>()
+        );
     }
 
     /// The exact scenario this guards: a name that's *both* a scope function and a

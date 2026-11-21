@@ -46,6 +46,7 @@ pub fn close_value() -> &'static Value {
             Known(ValueType::Empty),
             AnySequence::Borrowed(&[]),
             None,
+            None,
         ))
     })
 }
@@ -67,6 +68,7 @@ pub fn write_value() -> &'static Value {
             None::<AnyStr>,
             Known(ValueType::Empty),
             AnySequence::Borrowed(&[]),
+            None,
             None,
         ))
     })

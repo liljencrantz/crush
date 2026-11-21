@@ -70,6 +70,7 @@ fn select_command() -> Value {
             dirs_only: false,
         }]),
         Some(select::select_dynamic_output),
+        None,
     ))
 }
 

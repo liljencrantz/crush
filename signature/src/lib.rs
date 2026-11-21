@@ -110,6 +110,14 @@ struct Metadata {
     example: Vec<String>,
     output: Option<TokenStream>,
     dynamic_output: Option<TokenStream>,
+    /// `#[signature(..., complete = some_fn)]` -- a whole-command completion hook,
+    /// as opposed to the existing per-argument `#[custom_completion(some_fn)]`
+    /// (parsed in `parse_struct_field`, stored per-`Parameter`, not here). See
+    /// `CrushCommand::complete`'s own doc comment for why a command would want
+    /// this instead: completing its arguments as a single unit (e.g. by shelling
+    /// out to another program's own completion engine) rather than one argument's
+    /// value at a time.
+    complete: Option<TokenStream>,
     #[allow(unused)]
     condition: bool,
     path: Vec<String>,
@@ -187,6 +195,7 @@ fn parse_metadata(metadata: TokenStream) -> SignatureResult<Metadata> {
     let mut long_description = Vec::new();
     let mut output: Option<TokenStream> = None;
     let mut dynamic_output: Option<TokenStream> = None;
+    let mut complete: Option<TokenStream> = None;
     let mut condition = false;
 
     let location = metadata.span().clone();
@@ -220,6 +229,12 @@ fn parse_metadata(metadata: TokenStream) -> SignatureResult<Metadata> {
                     tmp.extend(s.into_token_stream());
                 }
                 dynamic_output = Some(tmp);
+            } else if name.to_string().as_str() == "complete" && meta.len() > 2 {
+                let mut tmp = TokenStream::new();
+                for s in &meta[2..] {
+                    tmp.extend(s.into_token_stream());
+                }
+                complete = Some(tmp);
             } else {
                 if meta.len() != 3 {
                     return fail!(meta[0].span(), "Invalid parameter format");
@@ -268,6 +283,7 @@ fn parse_metadata(metadata: TokenStream) -> SignatureResult<Metadata> {
         example,
         output,
         dynamic_output,
+        complete,
         condition,
         path,
     })
@@ -413,6 +429,10 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
         .unwrap_or(quote! {crate::lang::command::OutputType::Unknown});
     let dynamic_output = metadata
         .dynamic_output
+        .map(|o| quote! {Some(#o)})
+        .unwrap_or(quote! {None});
+    let complete = metadata
+        .complete
         .map(|o| quote! {Some(#o)})
         .unwrap_or(quote! {None});
 
@@ -728,6 +748,7 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                             #output,
                             #completion_data_expr,
                             #dynamic_output,
+                            #complete,
                     )
                 }
 
