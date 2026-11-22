@@ -423,3 +423,14 @@ message Member {
 message OneOf {
     repeated uint64 types = 1;
 }
+
+message NativeCommandRequest {
+  bool has_input = 1;
+}
+
+message NativeCommandResponse {
+  oneof outcome {
+    bool ok = 1;
+    string error = 2;
+  }
+}
