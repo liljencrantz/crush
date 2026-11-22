@@ -400,35 +400,30 @@ pub fn deserialize_reader_sync(source: &mut dyn Read, env: &Scope) -> CrushResul
 
 /// Writes a native command's own request frame to `destination`: a small
 /// `NativeCommandRequest{has_input}` header saying whether a forwarded
-/// pipeline-input value follows, then the already-bound `arguments` struct
-/// (always a `Value::Struct`, never a stream, so `serialize_writer_sync` is
-/// exactly right for it), then, if `input` is `Some`, that value too.
+/// pipeline-input value will follow, then the already-bound `arguments`
+/// struct (always a `Value::Struct`, never a stream, so
+/// `serialize_writer_sync` is exactly right for it).
 ///
-/// Unlike `write_pup_command` (which only ever writes its own small command
-/// value and leaves any forwarded input for the caller to write separately,
-/// directly to the owned, `Send + 'static` destination it's actually
-/// holding), this function is handed only a borrowed `&mut dyn Write` and so
-/// writes the input value itself, synchronously, via `serialize_writer_sync`
-/// rather than `serialize_writer` -- a borrowed, non-`'static` destination
-/// can't be handed to `serialize_writer`'s own background-thread path (the
-/// one case that actually needs `Send + 'static`, for a top-level
-/// `table_input_stream`/`binary_stream`), so a genuine stream value here
-/// surfaces `serialize_writer_sync`'s own "can't synchronously serialize a
-/// stream" error, same as it would for `arguments`.
+/// This function does *not* write the input value itself -- exactly like
+/// `write_pup_command` (its template), which only ever writes its own small
+/// command value and leaves any forwarded input for the caller to write
+/// separately. That's because the possibly-streaming input value needs
+/// `serialize_writer`, which requires an *owned* `impl Write + Send +
+/// 'static` destination (so it can hand a real stream off to a background
+/// thread) -- something a borrowed `&mut dyn Write` parameter can never
+/// provide. The caller, which holds the real owned destination (e.g. a
+/// child process's stdin), is responsible for calling
+/// `serialize_writer(input_value, owned_destination)` itself afterward when
+/// `has_input` is true -- exactly like `users.rs`'s `do` does for the pup
+/// protocol's own command+input pair.
 pub fn write_native_request(
     arguments: Value,
-    input: Option<Value>,
+    has_input: bool,
     destination: &mut dyn Write,
 ) -> CrushResult<()> {
-    let request = model::NativeCommandRequest {
-        has_input: input.is_some(),
-    };
+    let request = model::NativeCommandRequest { has_input };
     write_length_delimited(destination, &request)?;
-    serialize_writer_sync(arguments, destination)?;
-    if let Some(input) = input {
-        serialize_writer_sync(input, destination)?;
-    }
-    Ok(())
+    serialize_writer_sync(arguments, destination)
 }
 
 /// The receiving-side counterpart to `write_native_request` -- what a real
@@ -456,19 +451,30 @@ pub fn read_native_request(
 }
 
 /// Writes a native command's own response frame to `destination`: on
-/// `Ok(v)`, a `NativeCommandResponse{outcome: Ok(true)}` header followed by
-/// `v` itself (via `serialize_writer_sync`, for the same borrowed-destination
-/// reason `write_native_request` uses it above); on `Err(e)`, a
-/// `NativeCommandResponse{outcome: Error(e.message())}` header and nothing
-/// further -- there is no result value to send.
+/// `Ok(v)`, a `NativeCommandResponse{outcome: Ok(true)}` header -- nothing
+/// else; on `Err(e)`, a `NativeCommandResponse{outcome: Error(e.message())}`
+/// header and nothing further -- there is no result value to send in that
+/// case either.
+///
+/// This function never writes the result value `v` itself. An error message
+/// is a plain string, never a stream, so that half genuinely needs no
+/// change -- but the success value `v` may legitimately be a real top-level
+/// stream (a native command's result can be a table/binary stream, meant to
+/// be read incrementally), and writing *that* needs `serialize_writer`,
+/// which requires an owned `impl Write + Send + 'static` destination (to
+/// hand a real stream off to a background thread) -- something this
+/// function's borrowed `&mut dyn Write` parameter can never provide. The
+/// caller, which holds the real owned destination, is responsible for
+/// calling `serialize_writer(v, owned_destination)` itself afterward when
+/// the outcome is `Ok` -- exactly like `users.rs`'s `do` does for the pup
+/// protocol's own command+input pair.
 pub fn write_native_response(result: CrushResult<Value>, destination: &mut dyn Write) -> CrushResult<()> {
     match result {
-        Ok(v) => {
+        Ok(_) => {
             let response = model::NativeCommandResponse {
                 outcome: Some(model::native_command_response::Outcome::Ok(true)),
             };
-            write_length_delimited(destination, &response)?;
-            serialize_writer_sync(v, destination)
+            write_length_delimited(destination, &response)
         }
         Err(e) => {
             let response = model::NativeCommandResponse {
@@ -630,6 +636,43 @@ impl Serializable<ArcStr> for ArcStr {
 // support a sensible, terminating `{:?}` in general), so these tests compare
 // with plain `==`/`match` rather than `assert_eq!`/`unwrap_err()`, both of
 // which would otherwise require `Value: Debug` to format a failure message.
+/// A `Write` destination that's both cloneable and shares the same
+/// underlying buffer across clones (via `Arc<Mutex<..>>`) -- used only by
+/// the tests below so a single in-memory buffer can be handed to
+/// `write_native_request`/`write_native_response` (as a borrowed `&mut dyn
+/// Write`) and then, separately, to `serialize_writer` (which needs an
+/// *owned* `impl Write + Send + 'static`), with both writes landing in the
+/// same byte stream -- exactly the two-step pattern `users.rs`'s `do` uses
+/// for the real pup protocol (`write_pup_command` then `serialize_writer`
+/// into the same child-process stdin), just with a `Vec<u8>` standing in for
+/// the stdin pipe.
+#[cfg(test)]
+#[derive(Clone)]
+struct SharedBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+#[cfg(test)]
+impl SharedBuf {
+    fn new() -> Self {
+        SharedBuf(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())))
+    }
+
+    /// Snapshots the bytes written so far, for handing to a `Read` side.
+    fn take(&self) -> Vec<u8> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[cfg(test)]
+impl Write for SharedBuf {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod native_command_tests {
     use super::*;
@@ -641,7 +684,7 @@ mod native_command_tests {
         let env = Scope::create_root();
         let args = Value::Struct(Struct::new(vec![("host", Value::from("example.com"))], None));
         let mut buf = Vec::new();
-        write_native_request(args.clone(), None, &mut buf).unwrap();
+        write_native_request(args.clone(), false, &mut buf).unwrap();
         let (read_args, read_input) = read_native_request(Cursor::new(buf), &env).unwrap();
         assert!(read_args == args);
         assert!(read_input.is_none());
@@ -652,19 +695,28 @@ mod native_command_tests {
         let env = Scope::create_root();
         let args = Value::Struct(Struct::new(Vec::<(&str, Value)>::new(), None));
         let input = Value::from("piped in");
-        let mut buf = Vec::new();
-        write_native_request(args.clone(), Some(input.clone()), &mut buf).unwrap();
-        let (_, read_input) = read_native_request(Cursor::new(buf), &env).unwrap();
+        let shared = SharedBuf::new();
+        write_native_request(args.clone(), true, &mut shared.clone()).unwrap();
+        serialize_writer(input.clone(), shared.clone())
+            .unwrap()
+            .join()
+            .unwrap();
+        let (_, read_input) = read_native_request(Cursor::new(shared.take()), &env).unwrap();
         assert!(read_input == Some(input));
     }
 
     #[test]
     fn a_successful_response_round_trips() {
         let env = Scope::create_root();
-        let mut buf = Vec::new();
-        write_native_response(Ok(Value::from(42i128)), &mut buf).unwrap();
-        let result = read_native_response(Cursor::new(buf), &env).unwrap();
-        assert!(result == Value::from(42i128));
+        let value = Value::from(42i128);
+        let shared = SharedBuf::new();
+        write_native_response(Ok(value.clone()), &mut shared.clone()).unwrap();
+        serialize_writer(value.clone(), shared.clone())
+            .unwrap()
+            .join()
+            .unwrap();
+        let result = read_native_response(Cursor::new(shared.take()), &env).unwrap();
+        assert!(result == value);
     }
 
     #[test]
