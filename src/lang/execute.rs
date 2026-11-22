@@ -134,6 +134,17 @@ pub fn pup(
 /// - `"crash"`: exits the process immediately via `std::process::exit(1)`
 ///   without writing anything, to exercise the "native command exited
 ///   without a response" path on the reading side.
+/// - `"sleep"`: never returns on its own -- blocks forever (a `SIGKILL`-only
+///   death) so Task 11's own termination golden test has a real, separately
+///   spawned process that's still alive to confirm is actually gone after
+///   `terminate`, rather than racing against the scenario naturally finishing
+///   on its own. Deliberately just blocks the thread directly, rather than
+///   reading from its own stdin until EOF: crush's own calling side always
+///   closes its copy of the child's stdin once the request (and any forwarded
+///   input) is fully written (see `NativeCommand::eval`), so a stdin read
+///   would see a clean EOF almost immediately and return instead of actually
+///   blocking -- this needs something that blocks regardless of what the
+///   caller does with its own end of the pipe.
 pub fn native_fixture(scenario: &str, global_state: &GlobalState) -> CrushResult<()> {
     // Unused for now -- kept for signature symmetry with `pup`/`file`/`string`
     // above, all of which take `&GlobalState`, and in case a future scenario
@@ -163,6 +174,10 @@ pub fn native_fixture(scenario: &str, global_state: &GlobalState) -> CrushResult
         "crash" => {
             std::process::exit(1);
         }
+
+        "sleep" => loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        },
 
         other => command_error(format!(
             "Unknown native-test-fixture scenario `{}`",

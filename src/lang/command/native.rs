@@ -3,30 +3,39 @@
 //! `docs/superpowers/plans/2026-11-22-native-commands-plan.md`). Argument binding is
 //! shared with `Closure` via `bind_arguments` (`closure.rs`) rather than duplicated
 //! here -- this module only adds what `Closure` doesn't need: packing the bound values
-//! into a single `Value::Struct`, suitable for eventually (from a later task on) being
-//! shipped across the wire to the child process as its own argument frame.
+//! into a single `Value::Struct`, shipped across the wire to the child process as its
+//! own argument frame.
 //!
-//! `eval` is intentionally stubbed in this task: it binds arguments for real, so a bad
-//! call still fails with a real argument-binding error, but always fails afterward with
-//! a fixed "not yet implemented" error rather than spawning anything. A later task
-//! replaces that one line once there's a real child process to talk to.
+//! `eval` binds arguments (shared with `Closure`, see `bind_native_arguments` below),
+//! spawns the `.exec` file via Task 9's TOCTOU-safe `verify_exec_file`/
+//! `spawn_native_command`, talks the wire protocol (Task 5's `write_native_request`/
+//! `read_native_response`) over the child's stdin/stdout, and races the child's own
+//! exit against crush's job control (`StreamControlMessage`) via
+//! `wait_for_native_child` below -- see that function's own doc comment for how it
+//! relates to (and deliberately differs from) `cmd.rs`'s own `wait_for_child_inner`.
 
 use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{Argument, ArgumentDefinition};
 use crate::lang::ast::source::Source;
 use crate::lang::command::closure::bind_arguments;
+use crate::lang::command::native_exec::{spawn_native_command, verify_exec_file};
 use crate::lang::command::{
     BoundCommand, Command, CrushCommand, NativeSignature, OutputType, Parameter,
 };
 use crate::lang::data::r#struct::Struct;
-use crate::lang::errors::{CrushResult, error, serialization_error};
+use crate::lang::errors::{CrushResult, error, serialization_error, terminate};
 use crate::lang::help::Help;
+use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::serialization::SerializationState;
 use crate::lang::serialization::model::Element;
+use crate::lang::serialization::{read_native_response, serialize_writer, write_native_request};
 use crate::lang::state::contexts::{CommandContext, EvalContext};
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::scope::{Scope, ScopeType};
 use crate::lang::value::{Value, ValueType};
+use crossbeam::channel::{Receiver, bounded, select};
+use nix::sys::signal;
+use nix::unistd::Pid;
 use std::fmt::{Display, Formatter};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -76,10 +85,69 @@ pub fn bind_native_arguments(
     Ok(Value::Struct(Struct::new(fields, None)))
 }
 
+/// Races `exit` (the dedicated thread `spawn_native_command` already started, which
+/// owns the real child process and reports its eventual exit -- `Ok(())`, or `Err` if
+/// waiting on it itself failed at the OS level) against `control` (the
+/// `StreamControlMessage` channel `NativeCommand::eval` registers against this
+/// command's own job), mapping `Pause`/`Resume`/`Terminate` onto
+/// `SIGSTOP`/`SIGCONT`/`SIGKILL` sent directly to `pid` -- mirroring `cmd.rs`'s own
+/// `wait_for_child_inner` in *shape* (a recursive `select!` between the same two kinds
+/// of channel), but not reusing it: that function also hands the real controlling
+/// terminal to its child and back (`tcsetpgrp`, its own `Stopped` event tracking tied
+/// to that handoff), none of which applies here -- a native command only ever talks
+/// the wire protocol over ordinary pipes, never the real terminal. There is also no
+/// `Stopped` event to react to: the dedicated wait thread calls plain `Child::wait()`
+/// (not a `WUNTRACED` `waitpid`, unlike `cmd.rs`'s own waiter), which blocks straight
+/// through a `SIGSTOP` this function itself might send and only ever reports a true,
+/// final exit.
+fn wait_for_native_child(
+    pid: Pid,
+    exit: &Receiver<CrushResult<()>>,
+    control: &Receiver<StreamControlMessage>,
+) -> CrushResult<()> {
+    select! {
+        recv(exit) -> res => match res {
+            Ok(r) => r,
+            Err(err) => Err(err.into()),
+        },
+        recv(control) -> message => match message {
+            Ok(StreamControlMessage::Terminate) => {
+                let _ = signal::kill(pid, signal::Signal::SIGKILL);
+                terminate()
+            }
+            Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) => {
+                wait_for_native_child(pid, exit, control)
+            }
+            Ok(StreamControlMessage::Pause) => {
+                let _ = signal::kill(pid, signal::Signal::SIGSTOP);
+                loop {
+                    match control.recv() {
+                        Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) => {
+                            let _ = signal::kill(pid, signal::Signal::SIGCONT);
+                            break;
+                        }
+                        Ok(StreamControlMessage::Terminate) => {
+                            let _ = signal::kill(pid, signal::Signal::SIGKILL);
+                            return terminate();
+                        }
+                        Ok(StreamControlMessage::Pause) => {}
+                        Err(err) => return Err(err.into()),
+                    }
+                }
+                wait_for_native_child(pid, exit, control)
+            }
+            Err(err) => Err(err.into()),
+        },
+    }
+}
+
 /// A `CrushCommand` backed by an external executable, found as a `.exec`/`.signature`
 /// pair. Its metadata (`signature_data`/`signature_string`/`short_help`/`long_help`/
 /// `output`) all come straight from the parsed `.signature` file (`NativeSignature`);
-/// `exec_path` is the `.exec` file itself, not yet used by anything in this task.
+/// `exec_path` is the `.exec` file itself, passed to `verify_exec_file` on every
+/// `eval` -- re-verified fresh each call rather than cached from discovery time, so a
+/// `.exec` file replaced after discovery (or one that's since become setuid-unsafe)
+/// is never trusted on the strength of a stale, earlier check.
 pub struct NativeCommand {
     name: AnyStr,
     signature_data: Vec<Parameter>,
@@ -148,16 +216,48 @@ impl Help for NativeCommand {
 }
 
 impl CrushCommand for NativeCommand {
-    fn eval(&self, context: CommandContext) -> CrushResult<()> {
-        bind_native_arguments(
+    fn eval(&self, mut context: CommandContext) -> CrushResult<()> {
+        // Taken via `remove_arguments` (leaves `context.arguments` an empty `Vec`
+        // rather than actually moving the field out) specifically so `context` as a
+        // whole stays usable afterward -- `spawn_native_command` below needs `&context`,
+        // which a genuine partial move of one of its fields would make impossible to
+        // take.
+        let has_input = context.input.is_pipeline();
+        let raw_arguments = context.remove_arguments();
+        let arguments = bind_native_arguments(
             &self.signature_data,
             &self.name,
             &context.source,
-            context.arguments,
+            raw_arguments,
             &context.scope,
             &context.global_state,
         )?;
-        error("native command execution not yet implemented")
+
+        let verified = verify_exec_file(&self.exec_path)?;
+        let (pid, mut stdin, stdout, exit_receiver) = spawn_native_command(verified, &context)?;
+        let pid = Pid::from_raw(pid as i32);
+
+        write_native_request(arguments, has_input, &mut stdin)?;
+        if has_input {
+            let input_value = context.input.recv()?;
+            serialize_writer(input_value, stdin)?.join()?;
+        } else {
+            // Nothing else to write -- closes the pipe (EOF) immediately, rather than
+            // waiting for `stdin` to merely go out of scope at the end of this
+            // function, which could otherwise leave the child waiting on more input
+            // that will never come for however long the rest of this function takes.
+            drop(stdin);
+        }
+
+        let (control_sender, control_receiver) = bounded(1);
+        context
+            .next_command_handle()
+            .register(Arc::from(ChannelBasedController::new(control_sender)));
+
+        wait_for_native_child(pid, &exit_receiver, &control_receiver)?;
+
+        let value = read_native_response(stdout, &context.scope)?;
+        context.output.send(value)
     }
 
     fn might_block(&self, _arguments: &[ArgumentDefinition]) -> bool {

@@ -434,16 +434,18 @@ fn copy_verified_file_to_fresh_exec_path(file: &File) -> CrushResult<CString> {
 /// one -- all applied *before* the exec call, not after, per the Global
 /// Constraints this task implements against.
 ///
-/// Returns the child's own stdin/stdout pipes, plus a receiver that reports
-/// once the child has exited (`Ok(())`) or that waiting on it itself failed at
-/// the OS level (`Err`) -- deliberately nothing richer than that (no exit
-/// code/signal detail) at this layer: wiring this into crush's own job control
-/// (pause/resume/terminate, `jobs`' status column, reporting the child's real
-/// exit code) is Task 10's job, not this one's.
+/// Returns the child's own pid (so a caller can send it real signals for
+/// job-control pause/resume/terminate -- see `native.rs`'s own
+/// `wait_for_native_child`), its stdin/stdout pipes, plus a receiver that
+/// reports once the child has exited (`Ok(())`) or that waiting on it itself
+/// failed at the OS level (`Err`) -- deliberately nothing richer than that (no
+/// exit code/signal detail) at this layer: wiring this into crush's own job
+/// control (pause/resume/terminate, `jobs`' status column, reporting the
+/// child's real exit code) is Task 11's job, not this one's.
 pub fn spawn_native_command(
     verified: VerifiedExec,
     context: &CommandContext,
-) -> CrushResult<(ChildStdin, ChildStdout, Receiver<CrushResult<()>>)> {
+) -> CrushResult<(u32, ChildStdin, ChildStdout, Receiver<CrushResult<()>>)> {
     // Mirrors `cmd_internal`'s own early-exit check in `builtins/control/cmd.rs`:
     // avoids ever spawning a real OS process for a job that's already been
     // asked to terminate, rather than spawning it and then immediately racing
@@ -571,6 +573,7 @@ pub fn spawn_native_command(
     }
 
     let mut child = command.spawn()?;
+    let pid = child.id();
     let stdin = child.stdin.take().ok_or("Expected a piped stdin stream")?;
     let stdout = child.stdout.take().ok_or("Expected a piped stdout stream")?;
 
@@ -591,7 +594,7 @@ pub fn spawn_native_command(
             let _ = sender.send(result);
         })?;
 
-    Ok((stdin, stdout, receiver))
+    Ok((pid, stdin, stdout, receiver))
 }
 
 #[cfg(test)]
@@ -745,7 +748,8 @@ mod tests {
         assert!(!verified.is_setuid_eligible());
 
         let context = test_command_context();
-        let (stdin, mut stdout, receiver) = spawn_native_command(verified, &context).unwrap();
+        let (pid, stdin, mut stdout, receiver) = spawn_native_command(verified, &context).unwrap();
+        assert!(pid > 0);
         drop(stdin); // The script reads no stdin; closing it promptly is harmless.
 
         let mut output = Vec::new();

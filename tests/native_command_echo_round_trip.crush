@@ -1,0 +1,20 @@
+# Regression test: `NativeCommand::eval` (Task 11) binds arguments, spawns the
+# `.exec` file for real, talks the native-command wire protocol over its stdin/stdout,
+# and forwards the real response back as this command's own result -- rather than
+# Task 8's stub, which always failed with a fixed "not yet implemented" error after
+# binding. `ping.exec` is a thin wrapper around the hidden
+# `--native-test-fixture echo` CLI mode (see `src/lang/execute.rs`'s `native_fixture`),
+# which echoes the bound arguments struct it was given back unchanged -- so the
+# printed result is exactly `bind_native_arguments`' own struct for this call, proving
+# the full round trip (bind -> spawn -> write request -> read response -> forward to
+# output) actually worked end to end, not just that dispatch reached `eval` at all.
+#
+# Run against a *nested* crush process rather than this test's own: module discovery
+# happens once, at startup (see `builtins::declare`), so it has to be exercised by a
+# fresh process that starts up seeing the fixture's own $XDG_CONFIG_HOME, not this
+# one's own already-built global scope. Mirrors `tests/native_command_is_discovered.
+# crush`'s own wrapping -- see that test for why $XDG_CONFIG_HOME must be absolute,
+# not relative, once `eval` is wired for real.
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
+cmd $crush_bin "tests/fixtures/native_command_echo_round_trip_inner.crush"

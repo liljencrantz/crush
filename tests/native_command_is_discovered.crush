@@ -7,5 +7,9 @@
 # fresh process that starts up seeing the fixture's $XDG_CONFIG_HOME, not this one's
 # own already-built global scope. Mirrors `tests/module_autoload.crush`'s own wrapping.
 $crush_bin := $($crush.env["CRUSH_BIN"])
-$crush.env["XDG_CONFIG_HOME"] = "tests/fixtures/xdg_config_native"
+# Must be absolute: `NativeCommand::eval` (Task 11) runs every `.exec` file through
+# `verify_exec_file`, which refuses a relative exec path outright (see
+# `native_exec.rs`) -- a plain relative `XDG_CONFIG_HOME` happened to work before Task
+# 11 only because `eval` was still stubbed and never actually opened the file.
+$crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
 cmd $crush_bin "tests/fixtures/native_command_is_discovered_inner.crush"

@@ -1,0 +1,60 @@
+# See tests/native_command_terminate_kills_child.crush -- run in a nested process so
+# this sees the fixture's own $XDG_CONFIG_HOME (module discovery happens once, at
+# startup) and $CRUSH_NATIVE_TEST_SCENARIO (selecting the `sleep` scenario of
+# `--native-test-fixture`, which blocks forever until killed -- see
+# `src/lang/execute.rs`'s `native_fixture`).
+$my_pid := $($crush.pid)
+$job_id := $($net.ping "x" &)
+
+# The real OS process `NativeCommand::eval` spawned for the backgrounded job above
+# isn't necessarily visible in a fresh `$host.procs` scan the instant this runs --
+# same bounded-retry reasoning as `pty_terminate_and_signal_external_job.crush`'s own
+# lookup. Found via `$ppid == $my_pid` (this script's own pid, the spawned child's
+# direct parent) and `name =~ ^(.*crush)` (the real exec target is the `crush` binary
+# itself: `ping.exec` is a `#!/bin/sh` wrapper the kernel transparently re-execs
+# through `/bin/sh`, which then `exec`s straight into `$CRUSH_BIN`, so this nested
+# session's own backgrounded child ends up running as `crush`, not `sh`).
+# Initialized from a real `$host.procs`-flavored value (not a bare `0` literal) so
+# the reassignment inside the loop below doesn't trip crush's own, stricter-than-
+# `typeof`-equality check on a variable's concrete representation -- confirmed
+# directly: reassigning a `0`-declared `integer` variable with a `pid` column's own
+# `integer` value is rejected as a type mismatch despite both reading back as
+# `integer` via `typeof`. `$my_pid` itself is a placeholder here; it's overwritten
+# below before ever being read as `$child_pid`, and a `while` body's own `{...}`
+# block is a fresh child scope (confirmed directly: a `:=` inside one never leaks
+# back out), so `$child_pid` has to already exist out here to be reassignable from
+# inside the loop at all.
+$child_pid := $my_pid
+$child_found := $false
+$tries := 0
+while {((!$child_found) and ($tries < 40))} {
+    # Collected into a real `list` (via `$list.collect`), not left as a `table_
+    # input_stream` -- a stream is single-use, and this needs to both count it and
+    # (once non-empty) index into it, which `count` alone would already have drained.
+    $found := $($host.procs | where {(($ppid == $my_pid) and ($name =~ ^(.*crush)))} | select pid | $list.collect pid)
+    if ($($found | count) > 0) {
+        $child_pid = $found[0]
+        $child_found = $true
+    } else {
+        sleep 50ms
+        $tries = ($tries + 1)
+    }
+}
+assert $child_found "expected to find the native command's own spawned child process"
+
+terminate $job_id
+
+# Confirm the real OS process is actually gone -- not just that the crush job's own
+# status says `Terminated` (which only proves job control's own bookkeeping updated,
+# not that `NativeCommand::eval`'s wait/control loop actually signaled the real pid).
+$still_alive := $true
+$tries = 0
+while {(($tries < 40) and $still_alive)} {
+    $found := $($host.procs | where {($pid == $child_pid)} | select pid | $list.collect pid)
+    $still_alive = ($($found | count) > 0)
+    if $still_alive {
+        sleep 50ms
+        $tries = ($tries + 1)
+    }
+}
+assert (!$still_alive) "the native command's own spawned child process should have been killed by terminate"

@@ -1,0 +1,4 @@
+# See tests/native_command_echo_round_trip.crush: run in a nested process so this
+# sees the fixture's own $XDG_CONFIG_HOME at module-discovery time (which happens once,
+# at startup -- see src/lang/modules.rs).
+echo $($net.ping "example.com")

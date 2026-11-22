@@ -1,0 +1,21 @@
+# Regression test: terminating the crush job running a native command must actually
+# kill the real OS process `NativeCommand::eval` spawned for it (Task 11's
+# `wait_for_native_child`, mapping `StreamControlMessage::Terminate` onto a real
+# `SIGKILL` sent to the child's own pid) -- not just flip the job's own status to
+# `Terminated` while leaving the child running, orphaned, independent of crush's job
+# control from then on. This is the Review Focus item Task 11 owns.
+#
+# Uses the `sleep` scenario of the hidden `--native-test-fixture` CLI mode (added to
+# `src/lang/execute.rs`'s `native_fixture` specifically for this test): it blocks
+# forever on its own, so there is no race against it naturally finishing before
+# `terminate` gets a chance to act -- only a real kill signal stops it.
+#
+# Run against a *nested* crush process rather than this test's own: module discovery
+# happens once, at startup (see `builtins::declare`), so it has to be exercised by a
+# fresh process that starts up seeing the fixture's own $XDG_CONFIG_HOME, not this
+# one's own already-built global scope -- mirrors `tests/native_command_is_discovered.
+# crush`'s own wrapping (see that test for why $XDG_CONFIG_HOME must be absolute).
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
+$crush.env["CRUSH_NATIVE_TEST_SCENARIO"] = "sleep"
+cmd $crush_bin "tests/fixtures/native_command_terminate_kills_child_inner.crush"
