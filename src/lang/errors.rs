@@ -29,6 +29,17 @@ pub enum CrushErrorType {
     /// `$e.type == "ValidationError"`, and `crush file.crush` exits with status 2
     /// instead of 1 when this is what reached the top.
     ValidationError(String),
+    /// Raised by the `cmd` builtin when the external process it spawned exits with a
+    /// nonzero status. A dedicated variant (rather than reusing `InvalidArgument`/
+    /// `GenericError`) so a `catch` block can discriminate a failed external command's
+    /// exit code from any other kind of error by `$e.type == "ExternalCommandError"`,
+    /// without depending on message wording. Deliberately NOT raised for a child killed
+    /// by a signal (`WaitStatus::Signaled`) -- see the `Signaled` arm in
+    /// `builtins::control::cmd::spawn_child_wait` for why that case is handled
+    /// separately and must stay non-fatal (e.g. a pipeline stage dying of `SIGPIPE`
+    /// when a downstream consumer like `head` stops reading early is normal, not a
+    /// command failure).
+    ExternalCommandError(String),
     /// A user-raised error from the `throw` builtin: `(error_type, message)`. Unlike
     /// every other variant, its `type_name()` is the caller's own string rather than
     /// the Rust variant name -- see `type_name()`'s special case below -- so a script
@@ -146,7 +157,7 @@ impl CrushError {
 
     pub fn message(&self) -> String {
         match &self.error_type {
-            InvalidArgument(s) | InvalidData(s) | GenericError(s) | AssertionError(s) | ValidationError(s) => s.clone(),
+            InvalidArgument(s) | InvalidData(s) | GenericError(s) | AssertionError(s) | ValidationError(s) | ExternalCommandError(s) => s.clone(),
             Thrown(_, message) => message.clone(),
             SendError(e) => e.to_string(),
             EOFError => "EOF error".to_string(),
@@ -640,6 +651,13 @@ pub fn data_error<T>(message: impl Into<String>) -> CrushResult<T> {
 /// discriminable by `$e.type == "AssertionError"` (see `CrushErrorType::AssertionError`).
 pub fn assertion_error<T>(message: impl Into<String>) -> CrushResult<T> {
     Err(AssertionError(message.into()).into())
+}
+
+/// Backs the `cmd` builtin: raised when the external process it spawned exits with a
+/// nonzero status. Catchable and discriminable by `$e.type == "ExternalCommandError"`
+/// (see `CrushErrorType::ExternalCommandError`).
+pub fn external_command_error<T>(message: impl Into<String>) -> CrushResult<T> {
+    Err(ExternalCommandError(message.into()).into())
 }
 
 /// Emit this error when attempting to jump in an invalid way, e.g. calling continue outside of a
