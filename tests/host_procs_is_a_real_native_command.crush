@@ -1,0 +1,30 @@
+# The migration this whole project set out to prove: `$host.procs` (formerly a
+# builtin, `Procs`/`procs()`/`PROCS_OUTPUT_TYPE` in src/builtins/host.rs) is now a
+# real, standalone native-command binary (native-procs/src/main.rs), discovered
+# and dispatched exactly the way `$net.ping` already is -- see
+# tests/native_command_is_discovered.crush for that same pattern applied to a
+# `--native-test-fixture` stand-in; this is the first one backed by a real,
+# fully-compiled binary instead.
+#
+# Run against a *nested* crush process, same as every other native-command test:
+# module discovery happens once, at startup, so it has to be exercised by a fresh
+# process that starts up seeing the fixture's own $XDG_CONFIG_HOME.
+#
+# Discovered here as `$host_native.procs`, not `$host.procs`: `$host` already
+# exists as a real builtin namespace in this test binary (host.rs's own
+# `declare()` still declares `name`/`uptime`/`memory`/`battery`/`os`/`cpu`/
+# `threads`/`signal`), and crush's module system shadows an entire module
+# namespace outright the instant its name collides with an existing builtin one,
+# rather than merging the two (see src/lang/modules.rs's own doc comment: "a
+# module command whose full path collides with an existing builtin never shadows
+# it -- the builtin always wins", applied here at whole-namespace granularity).
+# Confirmed directly (not just inferred from reading modules.rs): pointing this
+# fixture's `host/procs.{exec,signature}` pair at the real `host` namespace name
+# leaves `$host` with exactly its original builtin commands and no `procs` at
+# all. That pair is kept in the fixture tree anyway, as the accurate reference
+# for the real, intended *production* module path a real installer should ship
+# -- `host_native` exists purely so this suite can still exercise the exact same
+# binary end-to-end, under a namespace name that doesn't collide.
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
+cmd $crush_bin "tests/fixtures/host_procs_is_a_real_native_command_inner.crush"

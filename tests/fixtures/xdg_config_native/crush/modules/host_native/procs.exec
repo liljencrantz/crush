@@ -1,0 +1,26 @@
+#!/bin/sh
+# The real, compiled `native-procs` binary (see native-procs/src/main.rs) --
+# unlike net/ping.exec (a thin wrapper around crush's own hidden
+# `--native-test-fixture` CLI mode, since there's no real `ping` binary yet),
+# this really is the full migration of the old `$host.procs` builtin into its
+# own process. See ../host/procs.exec (same content) for why *this* copy lives
+# under `host_native/` rather than `host/`: `host/procs.exec` is the real,
+# intended production module path, but `$host` already exists as a builtin
+# namespace in this test binary (host.rs's own `declare()`, which still
+# declares `name`/`uptime`/`memory`/`battery`/`os`/`cpu`/`threads`/`signal`),
+# and crush's own module system shadows an entire module namespace outright
+# the moment its name collides with an existing builtin one -- it does not
+# merge the two (see src/lang/modules.rs's own doc comment: "a module command
+# whose full path collides with an existing builtin never shadows it -- the
+# builtin always wins", applied here at whole-namespace granularity). So
+# `$host.procs` itself can never resolve in any build that keeps `$host`'s
+# other builtins, and this `host_native/` copy exists purely so this project's
+# own test suite can still exercise the real binary/wire-protocol/discovery
+# path end-to-end, under a namespace name that doesn't collide.
+#
+# `$NATIVE_PROCS_BIN` is inherited from this process's own environment --
+# `spawn_native_command` passes a non-setuid-eligible `.exec` file like this
+# one the caller's full inherited environment unchanged (see native_exec.rs).
+# `tests/system.rs` sets `NATIVE_PROCS_BIN` to the real, just-built binary's
+# own path for every test process, the same way it already does `CRUSH_BIN`.
+exec "$NATIVE_PROCS_BIN"

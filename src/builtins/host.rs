@@ -7,14 +7,12 @@ use crate::lang::errors::CrushResult;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
-use crate::util::user_map::create_user_map;
 use crate::{data::table::Row, lang::value::Value, lang::value::ValueType};
 use chrono::Duration;
 use nix::sys::signal;
 use nix::unistd::Pid;
 use signature::signature;
 use std::str::FromStr;
-use sysinfo::System;
 
 #[signature(
     host.name,
@@ -197,60 +195,6 @@ mod cpu {
     }
 }
 
-static PROCS_OUTPUT_TYPE: [ColumnType; 8] = [
-    ColumnType::new("pid", ValueType::Integer, "the process id."),
-    ColumnType::new("ppid", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::Integer, ValueType::Empty])), "the parent process's id, if known."),
-    ColumnType::new("user", ValueType::String, "the name of the user running the process."),
-    ColumnType::new_with_format("rss", ColumnFormat::ByteUnit, ValueType::Integer, "the process's resident set size, i.e. physical memory in use."),
-    ColumnType::new_with_format("vms", ColumnFormat::ByteUnit, ValueType::Integer, "the process's virtual memory size."),
-    ColumnType::new("cpu", ValueType::Duration, "the total CPU time the process has used."),
-    ColumnType::new(
-        "status",
-        ValueType::String,
-        "the OS-level process state (e.g. \"Runnable\", \"Sleeping\", \"Stopped\", \"Zombie\") -- see sysinfo's `ProcessStatus`.",
-    ),
-    ColumnType::new("name", ValueType::String, "the process's executable path, or its name if the path isn't known."),
-];
-
-#[signature(
-    host.procs,
-    can_block = true,
-    short = "Return a table stream containing information on all running processes on this host.",
-    output = Known(ValueType::table_input_stream(& PROCS_OUTPUT_TYPE)),
-    long = "$host.procs accepts no arguments.")]
-pub struct Procs {}
-
-fn procs(context: CommandContext) -> CrushResult<()> {
-    let mut sys = System::new_all();
-    sys.refresh_all();
-    let output = context.initialize_output(&PROCS_OUTPUT_TYPE)?;
-    let users = create_user_map()?;
-
-    for (pid, proc) in sys.processes() {
-        if let None = proc.thread_kind() {
-            output.send(Row::new(vec![
-                Value::from(pid.as_u32()),
-                proc.parent().map(|i| Value::from(i.as_u32())).unwrap_or(Value::Empty),
-                proc.user_id()
-                    .and_then(|i| users.get(i))
-                    .map(|s| Value::from(s))
-                    .unwrap_or_else(|| crate::value_literal!("?")),
-                Value::from(proc.memory()),
-                Value::from(proc.virtual_memory()),
-                Value::from(Duration::milliseconds(proc.accumulated_cpu_time() as i64)),
-                Value::from(proc.status().to_string()),
-                Value::from(
-                    proc.exe()
-                        .map(|s| s.to_str())
-                        .unwrap_or(proc.name().to_str())
-                        .unwrap_or("<Invalid>"),
-                ),
-            ]))?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(target_os = "macos")]
 mod macos {
     use super::*;
@@ -338,6 +282,8 @@ mod macos {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
+    use crate::util::user_map::create_user_map;
+    use sysinfo::System;
 
     static THREADS_OUTPUT_TYPE: [ColumnType; 7] = [
         ColumnType::new("tid", ValueType::Integer, "the thread id."),
@@ -444,7 +390,6 @@ static HOST_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
     "memory" => Entry::Value(|| Ok(Value::Command(Memory::create_command()))),
     "name" => Entry::Value(|| Ok(Value::Command(Name::create_command()))),
     "uptime" => Entry::Value(|| Ok(Value::Command(Uptime::create_command()))),
-    "procs" => Entry::Value(|| Ok(Value::Command(Procs::create_command()))),
     "threads" => Entry::Value(|| Ok(threads_command())),
     "signal" => Entry::Value(|| Ok(Value::Command(Signal::create_command()))),
     "os" => Entry::Namespace {

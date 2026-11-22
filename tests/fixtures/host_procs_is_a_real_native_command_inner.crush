@@ -1,0 +1,43 @@
+# Run by tests/host_procs_is_a_real_native_command.crush with $XDG_CONFIG_HOME
+# pointed at tests/fixtures/xdg_config_native -- see that directory's
+# `crush/modules/host_native/procs.exec`'s own comment for why this discovers
+# `$host_native.procs` rather than the real, intended `$host.procs` (crush's
+# module system shadows an entire module namespace outright when its name
+# collides with an existing builtin one -- `$host` already is one in this test
+# binary -- rather than merging the two; `host_native` is a differently-named
+# copy of the exact same real, compiled `native-procs` binary, used only so
+# this suite can still exercise it end-to-end).
+#
+# This is the actual migration this project set out to prove: not just that the
+# wire protocol round-trips a value (tests/native_command_echo_round_trip.crush,
+# crush-lang/tests/native_command_lib.rs), but that a real, compiled native
+# command binary -- no `--native-test-fixture` stand-in -- produces real,
+# correct process-table data when dispatched through crush's own discovery and
+# invocation path, exactly the way the old `$host.procs` builtin (migrated out
+# of src/builtins/host.rs) used to.
+$help_text := $(help $host_native.procs format="markdown")
+assert ($help_text =~ ^(Return a table stream containing information on all running processes on this host\.))
+
+$procs := $($host_native.procs | materialize)
+$row_count := $($procs | count)
+assert ($row_count > 0) "expected at least one row -- this process's own OS process table is never truly empty"
+
+# This script's own pid -- a process real enough that this specific row's
+# presence can only be explained by the native command having actually read
+# the real OS process table, not returned a stub/fixture value.
+$my_pid := $($crush.pid)
+$mine := $($procs | where {($pid == $my_pid)} | materialize)
+$mine_count := $($mine | count)
+assert ($mine_count == 1) $("expected exactly one row for this process's own pid {}, found {}".format $my_pid $mine_count)
+
+$mine_row := $mine[0]
+# Sanity-check a few columns' actual values, not just their presence/types --
+# this is a real, running crush process, so its own rss/vms must be positive,
+# and its own name must mention "crush" (the binary each test spawns is the
+# one this suite built, e.g. ".../target/debug/crush").
+assert ($mine_row.rss > 0) "this process's own rss should be a positive number of bytes"
+assert ($mine_row.vms > 0) "this process's own vms should be a positive number of bytes"
+assert ($($mine_row.name.ends_with "crush")) $("expected this process's own name ({}) to end with crush".format $mine_row.name)
+assert ($mine_row.cpu >= 0s) "this process's own accumulated CPU time should never be negative"
+
+echo "ok"

@@ -870,12 +870,6 @@ footer {
     "kind": "command"
   },
   {
-    "path": "$host.procs",
-    "anchor": "host-procs",
-    "short": "Return a table stream containing information on all running processes on this host.",
-    "kind": "command"
-  },
-  {
     "path": "$host.signal",
     "anchor": "host-signal",
     "short": "Send a signal to a set of processes.",
@@ -2543,7 +2537,7 @@ document.addEventListener('DOMContentLoaded', function () {
 <input id="search-input" type="text" placeholder="Search commands and namespaces... (press /)" autocomplete="off">
 <ul id="search-results"></ul>
 </div>
-<div class="count">295 commands &middot; 45 namespaces</div>
+<div class="count">294 commands &middot; 45 namespaces</div>
 </header>
 <div class="layout">
 <nav class="sidebar"><ul><li><a href="#comp"><code>$comp</code></a></li><li><a href="#cond"><code>$cond</code></a></li><li><a href="#constants"><code>$constants</code></a></li><li><a href="#control"><code>$control</code></a></li><li><a href="#crush"><code>$crush</code></a></li><li><a href="#dns"><code>$dns</code></a></li><li><a href="#fs"><code>$fs</code></a></li><li><a href="#groups"><code>$groups</code></a></li><li><a href="#grpc"><code>$grpc</code></a></li><li><a href="#host"><code>$host</code></a></li><li><a href="#io"><code>$io</code></a></li><li><a href="#math"><code>$math</code></a></li><li><a href="#pty"><code>$pty</code></a></li><li><a href="#random"><code>$random</code></a></li><li><a href="#remote"><code>$remote</code></a></li><li><a href="#sockets"><code>$sockets</code></a></li><li><a href="#stream"><code>$stream</code></a></li><li><a href="#term"><code>$term</code></a></li><li><a href="#types"><code>$types</code></a></li><li><a href="#users"><code>$users</code></a></li><li><a href="#var"><code>$var</code></a></li></ul></nav>
@@ -4383,7 +4377,7 @@ The grpc methods support tab completion of argument names. They also come with h
 <p>Information about the host this crush session is running on.</p>
 <p>Information about the machine this Crush session is running on: memory, battery, uptime, process and thread tables, and (nested further) <code>$host.os</code> and <code>$host.cpu</code> for operating-system and CPU-specific metadata. Contrast with <a href="#crush"><code>crush</code></a>, which is about the Crush process itself, not the machine underneath it.</p>
 </div>
-<nav class="ns-index"><ul><li class="idx-ns"><a href="#host-cpu"><code>$host.cpu</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#host-os"><code>$host.os</code></a> <span class="idx-tag">namespace</span></li><li class="idx-cmd"><a href="#host-battery"><code>$host.battery</code></a></li><li class="idx-cmd"><a href="#host-memory"><code>$host.memory</code></a></li><li class="idx-cmd"><a href="#host-name"><code>$host.name</code></a></li><li class="idx-cmd"><a href="#host-procs"><code>$host.procs</code></a></li><li class="idx-cmd"><a href="#host-signal"><code>$host.signal</code></a></li><li class="idx-cmd"><a href="#host-threads"><code>$host.threads</code></a></li><li class="idx-cmd"><a href="#host-uptime"><code>$host.uptime</code></a></li></ul></nav>
+<nav class="ns-index"><ul><li class="idx-ns"><a href="#host-cpu"><code>$host.cpu</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#host-os"><code>$host.os</code></a> <span class="idx-tag">namespace</span></li><li class="idx-cmd"><a href="#host-battery"><code>$host.battery</code></a></li><li class="idx-cmd"><a href="#host-memory"><code>$host.memory</code></a></li><li class="idx-cmd"><a href="#host-name"><code>$host.name</code></a></li><li class="idx-cmd"><a href="#host-signal"><code>$host.signal</code></a></li><li class="idx-cmd"><a href="#host-threads"><code>$host.threads</code></a></li><li class="idx-cmd"><a href="#host-uptime"><code>$host.uptime</code></a></li></ul></nav>
 <article class="cmd" id="host-battery">
 <h3 class="cmd-title"><code>$host.battery</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$host.battery</span></code></pre>
@@ -4443,33 +4437,6 @@ The grpc methods support tab completion of argument names. They also come with h
 <p>name of this host</p>
 <h2>Output signature</h2>
 <pre><code><a href="#types-string"><span class="tok-command">string</span></a></code></pre>
-</div>
-</article>
-<article class="cmd" id="host-procs">
-<h3 class="cmd-title"><code>$host.procs</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$host.procs</span></code></pre>
-<p>Return a table stream containing information on all running processes on this host.</p>
-<p>$host.procs accepts no arguments.</p>
-<h2>Output signature</h2>
-<p>A table input stream with the following columns</p>
-<ul>
-<li><p><code>pid</code> (integer) the process id.</p>
-</li>
-<li><p><code>ppid</code> (one_of $integer $empty) the parent process&#39;s id, if known.</p>
-</li>
-<li><p><code>user</code> (string) the name of the user running the process.</p>
-</li>
-<li><p><code>rss</code> (integer) the process&#39;s resident set size, i.e. physical memory in use.</p>
-</li>
-<li><p><code>vms</code> (integer) the process&#39;s virtual memory size.</p>
-</li>
-<li><p><code>cpu</code> (duration) the total CPU time the process has used.</p>
-</li>
-<li><p><code>status</code> (string) the OS-level process state (e.g. &quot;Runnable&quot;, &quot;Sleeping&quot;, &quot;Stopped&quot;, &quot;Zombie&quot;) -- see sysinfo&#39;s <code>ProcessStatus</code>.</p>
-</li>
-<li><p><code>name</code> (string) the process&#39;s executable path, or its name if the path isn&#39;t known.</p>
-</li>
-</ul>
 </div>
 </article>
 <article class="cmd" id="host-signal">

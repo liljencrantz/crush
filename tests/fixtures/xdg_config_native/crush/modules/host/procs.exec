@@ -1,0 +1,32 @@
+#!/bin/sh
+# A real, compiled native-command binary (`native-procs`, see
+# native-procs/src/main.rs) -- unlike net/ping.exec (a thin wrapper delegating to
+# crush's own hidden `--native-test-fixture` CLI mode, since there's no real `ping`
+# binary yet), this really is the full migration of the old `$host.procs` builtin
+# into its own process. This is the real, intended *production* module path (a
+# real installer would place a pair like this at
+# /etc/crush/modules/host/procs.{exec,signature}) -- but note it is NOT the path
+# this project's own test suite actually exercises end-to-end: `$host` already
+# exists as a builtin namespace in this test binary (host.rs's own `declare()`
+# still declares `name`/`uptime`/`memory`/`battery`/`os`/`cpu`/`threads`/`signal`),
+# and crush's module system shadows an entire module namespace outright the
+# moment its name collides with an existing builtin one, rather than merging the
+# two (see src/lang/modules.rs's own doc comment). So, in *this* test binary,
+# `$host.procs` itself never actually resolves -- see
+# tests/fixtures/xdg_config_native/crush/modules/host_native/procs.exec (same
+# binary, different, non-colliding namespace name) for the copy
+# tests/host_procs_is_a_real_native_command.crush actually drives, and that
+# file's own comment for the full explanation. This copy is kept anyway, as the
+# accurate reference for what a real, future installer should actually ship.
+#
+# This file still has to be a small, static, checked-in `.exec` wrapper rather than
+# the compiled `native-procs` binary itself: that binary doesn't exist at a fixed
+# path until `cargo build -p native-procs` actually produces it (into whichever
+# target directory a given `cargo test`/`cargo llvm-cov` invocation happens to be
+# using), so this delegates to it the same way `ping.exec` delegates to `$CRUSH_BIN`
+# -- via `$NATIVE_PROCS_BIN`, an environment variable this process just inherits
+# unchanged (`spawn_native_command` passes a non-setuid-eligible `.exec` file like
+# this one the caller's full inherited environment, see `native_exec.rs`).
+# `tests/system.rs` sets `NATIVE_PROCS_BIN` to the real, just-built binary's own
+# path for every test process, exactly the way it already does for `CRUSH_BIN`.
+exec "$NATIVE_PROCS_BIN"

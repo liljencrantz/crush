@@ -44,6 +44,7 @@ members = [
     "grpc-service",
     "ssh-service",
     "dns-service",
+    "native-procs",
 ]
 # This workspace root has its own `[package]` (it's `crush` itself, not a virtual
 # manifest), so cargo's default target set for a bare `cargo build`/`cargo test` run
@@ -57,8 +58,10 @@ members = [
 # default -- setting it at all replaces that default entirely -- so `"."` (the root
 # package, `crush` itself) must be listed explicitly alongside `"crush-lang"`, or
 # `crush`'s own tests would stop running by default instead. `grpc-service`/
-# `ssh-service`/`dns-service` are deliberately left out -- they're standalone
-# test-fixture binaries with no `#[test]`s of their own, built on demand by
+# `ssh-service`/`dns-service`/`native-procs` are deliberately left out -- they're
+# standalone binaries (test-fixture servers, or -- for `native-procs` -- the real
+# `$host.procs` native-command binary) with no `#[test]`s of their own, built on
+# demand by
 # `tests/system.rs` itself (via an explicit `cargo build -p ...`) rather than
 # needing to be part of any default target set. `signature`/`test_finder`/
 # `ordered_map`/`types` are pre-existing members that were already excluded from
