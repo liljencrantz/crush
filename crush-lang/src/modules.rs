@@ -62,6 +62,7 @@ use crate::lang::interactive::{config_dir, sys_conf_dir};
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::scope::{Scope, ScopeLoader};
 use crate::lang::value::{Value, ValueDefinition};
+use crate::util::identity_arc::Identity;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fs;
@@ -495,7 +496,27 @@ fn register_root_entry(root: &Scope, name: String, entry: ModuleEntry, global_st
         }
         ModuleEntry::Namespace(children) => match root.get_locally_visible(&name).unwrap_or(None) {
             Some(Value::Scope(existing)) => {
-                merge_into_existing_namespace(&existing, children, global_state);
+                // Fix for a reopened version of the exact bug this whole merge
+                // mechanism exists to prevent: if `existing` is itself one of
+                // `root`'s own `use`d namespaces (`control`/`cond`/`comp`/
+                // `constants`/`fs`/`io`/`stream`/`types` -- see each of their
+                // own `declare()`'s `root.r#use(&e)` call in `src/builtins/`),
+                // then anything merged into it also becomes reachable as a
+                // *bare* name at `root` (since `root.get` consults its own
+                // `uses` too) -- so a child that doesn't collide with anything
+                // already in `existing` itself can still silently shadow an
+                // unrelated real builtin reachable from `root` (e.g. a module
+                // `control/files.crush` shadowing the real `$fs.files`, or
+                // `fs/echo.crush` shadowing the real `echo`). Passing `root`
+                // down as the extra scope to check against -- only when
+                // `existing` is actually promoted this way -- catches that;
+                // see `merge_into_existing_namespace`'s own doc comment.
+                let broader = root
+                    .get_use()
+                    .iter()
+                    .any(|used| used.id() == existing.id())
+                    .then(|| root);
+                merge_into_existing_namespace(&existing, children, global_state, broader);
             }
             Some(_) => {
                 warn_shadowed_namespace(global_state, &name);
@@ -548,15 +569,54 @@ fn register_root_entry(root: &Scope, name: String, entry: ModuleEntry, global_st
 /// collision (a command/native colliding with anything, or a namespace colliding
 /// with a non-namespace value) drops just that one child, with a warning, same
 /// as any other ambiguous collision this module reports.
-fn merge_into_existing_namespace(existing: &Scope, children: HashMap<String, ModuleEntry>, global_state: &GlobalState) {
+///
+/// `broader`, when given, is a scope from which `existing`'s own members are
+/// *also* reachable as bare names (see `register_root_entry`'s own doc comment
+/// for exactly when that's `root`) -- every non-colliding child is additionally
+/// checked against it, so a name that would only become reachable at that
+/// broader scope (through `existing` itself being promoted there) is caught
+/// too, not just a collision within `existing` directly. Not propagated into the
+/// one-level-deeper recursive call just below: a child nested *inside* a nested
+/// namespace only gets the same promotion if `existing` *also* flattens that
+/// nested namespace's own members up via its own `uses` -- a separate, much
+/// rarer case than the one this guards against, and out of scope here.
+fn merge_into_existing_namespace(
+    existing: &Scope,
+    children: HashMap<String, ModuleEntry>,
+    global_state: &GlobalState,
+    broader: Option<&Scope>,
+) {
+    // `existing` may itself be a lazily-loaded namespace whose loader fails at
+    // runtime (e.g. one that talks to an external resource that's currently
+    // unavailable) -- force that load (retried on a later touch if it fails,
+    // same as any other lazy namespace, see `Scope::lock_for`) and bail out
+    // with a warning rather than attempting any merge at all if it does, since
+    // `existing.r#use(&subtree)` below calls `.lock().unwrap()`, which would
+    // otherwise re-run that same failing loader and panic the whole process.
+    if let Err(err) = existing.is_read_only() {
+        warn_namespace_unavailable_for_merge(global_state, existing, &err);
+        return;
+    }
+
     let mut to_attach = HashMap::new();
     for (child_name, child_entry) in children {
         match (existing.get_locally_visible(&child_name).unwrap_or(None), child_entry) {
             (None, child_entry) => {
-                to_attach.insert(child_name, child_entry);
+                let shadows_broader = broader
+                    .map(|b| matches!(b.get_locally_visible(&child_name), Ok(Some(_))))
+                    .unwrap_or(false);
+                if shadows_broader {
+                    match &child_entry {
+                        ModuleEntry::Command(path) => warn_shadowed(global_state, &child_name, path),
+                        ModuleEntry::Native { exec, .. } => warn_shadowed(global_state, &child_name, exec),
+                        ModuleEntry::Namespace(_) => warn_shadowed_namespace(global_state, &child_name),
+                    }
+                } else {
+                    to_attach.insert(child_name, child_entry);
+                }
             }
             (Some(Value::Scope(existing_grandchild)), ModuleEntry::Namespace(grandchildren)) => {
-                merge_into_existing_namespace(&existing_grandchild, grandchildren, global_state);
+                merge_into_existing_namespace(&existing_grandchild, grandchildren, global_state, None);
             }
             (Some(_), ModuleEntry::Command(path)) => warn_shadowed(global_state, &child_name, &path),
             (Some(_), ModuleEntry::Native { exec, .. }) => warn_shadowed(global_state, &child_name, &exec),
@@ -565,8 +625,44 @@ fn merge_into_existing_namespace(existing: &Scope, children: HashMap<String, Mod
     }
     if !to_attach.is_empty() {
         let my_global_state = global_state.clone();
-        let subtree = existing.create_detached_namespace(
-            "merged module entries",
+        // Built from `existing`'s own *calling* scope, under `existing`'s own
+        // name, rather than from `existing` itself under a synthetic one:
+        //
+        // - Deadlock: `register_children` (run the first time anything in the
+        //   returned subtree is looked up -- see `Scope::lock_for`) compiles
+        //   each merged command's body against a scope descended from this
+        //   subtree's own calling scope (`ScopeLoader::create_temporary_
+        //   namespace`'s `parent`/`calling_scope`, both set from it). If that
+        //   were `existing` itself, and `existing.uses` already includes this
+        //   very subtree (added by `existing.r#use(&subtree)` below) by the
+        //   time the subtree's own loader first runs, then resolving *any*
+        //   bareword reference in that body (e.g. `echo` in `{|| echo "hi"}`,
+        //   via `validate`'s own early-binding lookup) walks back through
+        //   `existing.uses` into this same subtree, re-locking its own
+        //   already-locked mutex -- deadlocking forever. `existing`'s own
+        //   calling scope (almost always `root`, or whatever namespace
+        //   `existing` itself is nested under) is exactly the scope chain
+        //   `existing`'s own, ordinary sibling commands already compile
+        //   against, so real builtins resolve correctly *and* this can never
+        //   loop back through `existing`/the subtree.
+        // - Path leak: with `existing`'s own name and calling scope, this
+        //   subtree's `Scope::full_path()` computes to the exact same, real,
+        //   resolvable path as `existing`'s own -- not a synthetic
+        //   "...existing.merged module entries" that neither `help`'s
+        //   `signature()` nor the pup scope-by-path serializer
+        //   (`scope_serializer.rs`, used by `sudo`/`$remote.exec`) can look
+        //   back up. Resolving that path again just finds `existing` itself,
+        //   which carries this subtree in its own `uses` either way, so
+        //   nothing reachable through it is lost.
+        let (subtree_owner, subtree_name) = match existing.get_calling_scope() {
+            Ok(calling_scope) => (
+                calling_scope,
+                existing.name().unwrap_or(AnyStr::Borrowed("merged module entries")),
+            ),
+            Err(_) => (existing.clone(), AnyStr::Borrowed("merged module entries")),
+        };
+        let subtree = subtree_owner.create_detached_namespace(
+            subtree_name,
             "Module entries merged into an existing namespace.",
             None,
             Box::new(move |loader: &mut ScopeLoader| {
@@ -576,6 +672,33 @@ fn merge_into_existing_namespace(existing: &Scope, children: HashMap<String, Mod
         );
         existing.r#use(&subtree);
     }
+}
+
+/// Reports that a namespace a module-discovered subtree was about to be merged
+/// into could not itself be loaded, so nothing was merged -- see
+/// `merge_into_existing_namespace`'s own guard for why this must be a plain
+/// warning, never a panic.
+fn warn_namespace_unavailable_for_merge(
+    global_state: &GlobalState,
+    existing: &Scope,
+    err: &crate::lang::errors::CrushError,
+) {
+    let name = existing
+        .name()
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "<anonymous>".to_string());
+    let mut report = error::<()>(format!(
+        "Module entries destined for namespace `{}` were not merged in, because that \
+         namespace itself failed to load: {}",
+        name,
+        err.message()
+    ))
+    .err()
+    .unwrap();
+    if let Some(source) = err.source() {
+        report = report.with_source(source);
+    }
+    global_state.warn_always(&report);
 }
 
 #[cfg(test)]
@@ -790,8 +913,6 @@ mod tests {
     /// builtin namespace, once loaded, can't be `declare`d into again).
     #[test]
     fn a_discovered_namespace_colliding_with_an_existing_namespace_merges_per_child_name() {
-        use crate::util::identity_arc::Identity;
-
         let global_state = test_global_state();
         let dir = scratch_dir("namespace_merge");
         let colliding_path = dir.join("beta.crush");
@@ -846,6 +967,271 @@ mod tests {
         let warnings = global_state.warnings();
         assert_eq!(warnings.len(), 1, "expected exactly one warning, got {:?}", warnings.iter().map(|w| w.message()).collect::<Vec<_>>());
         assert!(warnings[0].message().contains("beta"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Regression test for a reviewer-found deadlock: the existing test just above
+    /// only ever merges command bodies that are plain literals (`{|| "module beta"}`),
+    /// which is exactly why it never caught this. A merged command whose body does a
+    /// *real name lookup* (`echo "hi"`, the reviewer's own repro) used to hang the
+    /// whole process forever instead: `register_children` -- run the first time
+    /// anything in the detached subtree built to hold the merged entries is looked up,
+    /// from inside that subtree's own lazy loader, see `Scope::lock_for` -- compiles
+    /// each merged command's body via `crate::validate::validate`'s early-binding pass,
+    /// which resolves any bareword reference (here, `echo`) via `Scope::
+    /// get_with_read_only_origin`. With the pre-fix code, that lookup walked
+    /// `existing`'s own `uses` -- which by then already included this very subtree,
+    /// added by `existing.r#use(&subtree)` just before the subtree was ever touched --
+    /// straight back into the subtree's own, already-locked mutex, deadlocking forever
+    /// on the same thread. Bounded wait, not a direct call: a real hang here must fail
+    /// this test with a clear message, not hang the whole test binary (mirrors
+    /// `job_control::tests::broadcast_control_exits_once_shutdown_fires_even_if_control_never_disconnects`).
+    #[test]
+    fn a_merged_command_whose_body_looks_up_a_name_resolves_it_correctly_and_does_not_hang() {
+        use crate::lang::any_sequence::AnySequence;
+        use crate::lang::command::OutputType;
+        use crate::lang::state::contexts::CommandContext;
+        use crate::lang::state::handles::JobType;
+        use crate::lang::value::ValueType;
+
+        fn stub_echo(context: CommandContext) -> CrushResult<()> {
+            context.output.send(Value::from("echo ran"))
+        }
+
+        let global_state = test_global_state();
+        let dir = scratch_dir("namespace_merge_lookup");
+        let new_path = dir.join("gamma.crush");
+        fs::write(&new_path, b"{|| echo \"hi\"}\n").unwrap();
+
+        let root = Scope::create_root();
+        // Stands in for a real builtin command reachable from wherever a merged
+        // command's body actually gets compiled against -- `root` itself, once the
+        // fix is in place and the deadlock is gone (see `merge_into_existing_namespace`'s
+        // own doc comment for exactly why that's `root` and not `existing`/the subtree).
+        root.declare(
+            "echo",
+            Value::Command(<dyn CrushCommand>::command(
+                stub_echo,
+                false,
+                AnySequence::Borrowed(&[AnyStr::Borrowed("echo")]),
+                "echo",
+                "test echo stub",
+                None::<&str>,
+                OutputType::Known(ValueType::String),
+                AnySequence::Borrowed(&[]),
+                None,
+                None,
+            )),
+        )
+        .unwrap();
+
+        // Stands in for a real builtin namespace (e.g. `host`), exactly like the test
+        // above.
+        root.create_namespace(
+            "fakehost",
+            "A fake builtin namespace, for testing the namespace-merge path.",
+            None,
+            Box::new(|loader: &mut ScopeLoader| loader.declare("alpha", Value::from(1))),
+        )
+        .unwrap();
+
+        let discovered = ModuleEntry::Namespace(
+            vec![("gamma".to_string(), ModuleEntry::Command(new_path))]
+                .into_iter()
+                .collect(),
+        );
+        register_root_entry(&root, "fakehost".to_string(), discovered, &global_state);
+
+        let (done_tx, done_rx) = crossbeam::channel::bounded(1);
+        std::thread::spawn(move || {
+            let result = (|| -> CrushResult<Value> {
+                let (output_sender, output_receiver) = crate::lang::pipe::pipe();
+                // This is the moment the detached subtree holding `gamma` actually
+                // gets loaded for the first time -- see `Scope::lock_for` -- which is
+                // where the pre-fix code deadlocked.
+                crate::lang::execute::string(
+                    &root,
+                    "$fakehost.gamma",
+                    LanguageMode::Command,
+                    &output_sender,
+                    &global_state,
+                    JobType::Background,
+                    false,
+                )?;
+                output_receiver.recv()
+            })();
+            let _ = done_tx.send(result);
+        });
+
+        match done_rx.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(Ok(Value::String(s))) => assert_eq!(s.to_string(), "echo ran"),
+            Ok(Ok(other)) => panic!(
+                "expected the stub `echo` command's own output, got a value of type {:?}",
+                other.value_type()
+            ),
+            Ok(Err(e)) => panic!("merged command invocation failed: {}", e.message()),
+            Err(_) => panic!(
+                "merged command whose body looks up a name hung -- the detached-subtree \
+                 deadlock (resolving a bareword reference during validate() re-entering \
+                 the still-loading subtree's own mutex via `existing.uses`) regressed"
+            ),
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Fix for a reopened version of the exact bug this whole merge mechanism exists
+    /// to prevent (see this module's own doc comment, "Collision handling"): a child
+    /// that doesn't collide with anything in `existing` itself can still become
+    /// reachable as a *bare* name at a broader scope `existing` is itself `use`d from
+    /// (root's own `control`/`fs`/`io`/`stream`/`types`/`comp`/`cond`/`constants`, in
+    /// real builds) -- silently shadowing an unrelated builtin reachable from that
+    /// broader scope, with zero warning, unless the collision check also accounts for
+    /// it (`register_root_entry`'s own `broader` computation, threaded into
+    /// `merge_into_existing_namespace`).
+    #[test]
+    fn a_discovered_namespace_colliding_with_a_root_used_namespace_does_not_shadow_a_different_root_builtin()
+     {
+        let global_state = test_global_state();
+        let dir = scratch_dir("namespace_merge_broader_shadow");
+        let shadowing_path = dir.join("shadow.crush");
+        fs::write(&shadowing_path, b"{|| \"shadow attempt\"}\n").unwrap();
+
+        let root = Scope::create_root();
+
+        // Stands in for a real builtin namespace that `root` itself `use`s (e.g.
+        // `control`/`fs`/... -- see each one's own `declare()`'s `root.r#use(&e)`) --
+        // so anything declared into it becomes reachable as a bare name at `root` too.
+        let promoted = root
+            .create_namespace(
+                "fakepromoted",
+                "A fake root-used builtin namespace.",
+                None,
+                Box::new(|loader: &mut ScopeLoader| loader.declare("own_member", Value::from(1))),
+            )
+            .unwrap();
+        root.r#use(&promoted);
+
+        // Stands in for a *different* real builtin, reachable from `root` the exact
+        // same way (e.g. the real `$fs.files`/`echo`, reachable via `fs`/`io`'s own
+        // `use`).
+        let other = root
+            .create_namespace(
+                "fakeother",
+                "A different fake root-used builtin namespace.",
+                None,
+                Box::new(|loader: &mut ScopeLoader| loader.declare("shadow", Value::from(2))),
+            )
+            .unwrap();
+        root.r#use(&other);
+
+        // Sanity check: the bare name is reachable from `root` before the merge,
+        // through `other`'s own `use` -- this is exactly what a module-discovered
+        // `shadow` merged into `fakepromoted` must not be allowed to shadow.
+        assert!(matches!(root.get("shadow").unwrap(), Some(Value::Integer(2))));
+
+        let discovered = ModuleEntry::Namespace(
+            vec![("shadow".to_string(), ModuleEntry::Command(shadowing_path))]
+                .into_iter()
+                .collect(),
+        );
+        register_root_entry(&root, "fakepromoted".to_string(), discovered, &global_state);
+
+        // `shadow` doesn't collide with anything in `fakepromoted` itself, but it does
+        // collide with the real, bare-reachable `shadow` from `fakeother` -- it must
+        // still be dropped, with a warning, not merged in; `fakepromoted` gets no new
+        // `uses` entry at all, since nothing else was left to attach.
+        assert!(matches!(promoted.get_local("shadow"), Ok(None)));
+        assert!(promoted.get_use().is_empty());
+        assert!(matches!(root.get("shadow").unwrap(), Some(Value::Integer(2))));
+
+        let warnings = global_state.warnings();
+        assert_eq!(warnings.len(), 1, "expected exactly one warning, got {:?}", warnings.iter().map(|w| w.message()).collect::<Vec<_>>());
+        assert!(warnings[0].message().contains("shadow"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `merge_into_existing_namespace`'s own guard against the panic a failing
+    /// `existing.r#use(&subtree)` would otherwise cause (see its own doc comment): if
+    /// `existing` itself is a lazily-loaded namespace whose loader fails at runtime
+    /// (e.g. one that talks to an external resource that's currently unavailable),
+    /// the merge must be skipped with a warning, not attempted -- `Scope::r#use`
+    /// calls `.lock().unwrap()`, which would otherwise re-run that same failing loader
+    /// and panic the whole process.
+    #[test]
+    fn merging_into_a_namespace_whose_loader_fails_warns_instead_of_panicking() {
+        let global_state = test_global_state();
+        let dir = scratch_dir("namespace_merge_failing_loader");
+        let new_path = dir.join("gamma.crush");
+        fs::write(&new_path, b"{|| \"module gamma\"}\n").unwrap();
+
+        let root = Scope::create_root();
+        let existing = root
+            .create_namespace(
+                "fakefailing",
+                "A fake builtin namespace whose own loader always fails.",
+                None,
+                Box::new(|_loader: &mut ScopeLoader| error("this namespace's loader always fails")),
+            )
+            .unwrap();
+
+        let discovered = ModuleEntry::Namespace(
+            vec![("gamma".to_string(), ModuleEntry::Command(new_path))]
+                .into_iter()
+                .collect(),
+        );
+        // Must not panic.
+        register_root_entry(&root, "fakefailing".to_string(), discovered, &global_state);
+
+        // Nothing was merged in -- `existing` still has no `uses` of its own.
+        assert!(existing.get_use().is_empty());
+
+        let warnings = global_state.warnings();
+        assert_eq!(warnings.len(), 1, "expected exactly one warning, got {:?}", warnings.iter().map(|w| w.message()).collect::<Vec<_>>());
+        assert!(warnings[0].message().contains("fakefailing"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `merge_into_existing_namespace`'s fix for the path/identity leak a merged
+    /// nested namespace otherwise had: the detached subtree built to hold the merged
+    /// entries must get a real, resolvable `full_path()` -- the exact same one
+    /// `existing`'s own already has -- rather than a synthetic
+    /// "...existing.merged module entries" that nothing can look back up (see
+    /// `help`'s own `Help::signature()` for a namespace, and the pup scope-by-path
+    /// serializer in `serialization/scope_serializer.rs`, used by `sudo`/
+    /// `$remote.exec`).
+    #[test]
+    fn a_merged_subtrees_full_path_matches_the_existing_namespaces_own() {
+        let global_state = test_global_state();
+        let dir = scratch_dir("namespace_merge_full_path");
+        let new_path = dir.join("gamma.crush");
+        fs::write(&new_path, b"{|| \"module gamma\"}\n").unwrap();
+
+        let root = Scope::create_root();
+        let existing = root
+            .create_namespace(
+                "fakehost",
+                "A fake builtin namespace, for testing the namespace-merge path.",
+                None,
+                Box::new(|loader: &mut ScopeLoader| loader.declare("alpha", Value::from(1))),
+            )
+            .unwrap();
+
+        let discovered = ModuleEntry::Namespace(
+            vec![("gamma".to_string(), ModuleEntry::Command(new_path))]
+                .into_iter()
+                .collect(),
+        );
+        register_root_entry(&root, "fakehost".to_string(), discovered, &global_state);
+
+        let uses = existing.get_use();
+        assert_eq!(uses.len(), 1, "expected exactly one detached subtree attached via `use`");
+        let subtree = &uses[0];
+
+        assert_eq!(subtree.full_path().unwrap(), existing.full_path().unwrap());
 
         let _ = fs::remove_dir_all(&dir);
     }
