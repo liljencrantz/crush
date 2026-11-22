@@ -99,7 +99,22 @@ fn write_length_delimited(dest: &mut dyn Write, msg: &impl Message) -> CrushResu
 /// requirement) -- varints are self-delimiting (the top bit of each byte says
 /// whether another follows), so this is a direct, small reimplementation of
 /// that, not a guess at the format.
-fn read_length_delimited<M: Message + Default>(src: &mut dyn Read) -> CrushResult<Option<M>> {
+///
+/// `max_len`, when `Some`, is checked against the decoded length prefix
+/// *before* `vec![0u8; len]` is ever allocated for the payload -- rejecting
+/// immediately, with no allocation at all, if the caller-supplied length
+/// claims more than that. This exists for `read_native_request_restricted`'s
+/// sake: without it, a hostile length prefix (a handful of varint bytes
+/// claiming a multi-gigabyte frame) would force a huge allocation attempt
+/// long before any byte-counting `Read` wrapper around `src` ever gets a
+/// chance to object to the *read* -- defeating a read-side byte cap entirely
+/// for exactly the attack it exists to stop. Every other, non-restricted
+/// caller passes `None` here and keeps its prior unbounded behavior
+/// unchanged.
+fn read_length_delimited<M: Message + Default>(
+    src: &mut dyn Read,
+    max_len: Option<usize>,
+) -> CrushResult<Option<M>> {
     let mut len: u64 = 0;
     let mut shift = 0;
     let mut first_byte = [0u8; 1];
@@ -116,6 +131,14 @@ fn read_length_delimited<M: Message + Default>(src: &mut dyn Read) -> CrushResul
             break;
         }
         shift += 7;
+    }
+    if let Some(max) = max_len {
+        if len > max as u64 {
+            return data_error(format!(
+                "pup frame length {} exceeds the {}-byte restricted-deserialization limit",
+                len, max
+            ));
+        }
     }
     let mut buf = vec![0u8; len as usize];
     src.read_exact(&mut buf)?;
@@ -354,26 +377,48 @@ fn write_binary_stream(
 /// closure instead of a job-join one, since this thread isn't a tracked crush
 /// job at all.
 pub fn deserialize_reader(source: impl Read + Send + 'static, env: &Scope) -> CrushResult<Value> {
-    deserialize_reader_boxed(Box::new(source), env)
+    deserialize_reader_impl(source, env, None)
 }
 
-fn deserialize_reader_boxed(mut source: Box<dyn Read + Send>, env: &Scope) -> CrushResult<Value> {
-    let Some(header) = read_length_delimited::<model::StreamHeader>(source.as_mut())? else {
+/// `max_len`-threading counterpart to `deserialize_reader`, used by
+/// `read_native_request_restricted` (via `read_native_request_impl`) to
+/// apply a pre-allocation length cap to every frame this may read --
+/// see `read_length_delimited`'s own doc comment for why. `None` here
+/// reproduces `deserialize_reader`'s own prior, unbounded behavior exactly.
+fn deserialize_reader_impl(
+    source: impl Read + Send + 'static,
+    env: &Scope,
+    max_len: Option<usize>,
+) -> CrushResult<Value> {
+    deserialize_reader_boxed(Box::new(source), env, max_len)
+}
+
+fn deserialize_reader_boxed(
+    mut source: Box<dyn Read + Send>,
+    env: &Scope,
+    max_len: Option<usize>,
+) -> CrushResult<Value> {
+    let Some(header) = read_length_delimited::<model::StreamHeader>(source.as_mut(), max_len)?
+    else {
         return data_error("Empty pup stream");
     };
     match header.kind {
         Some(model::stream_header::Kind::Table(table_header)) => {
-            read_table_stream(table_header, source, env)
+            read_table_stream(table_header, source, env, max_len)
         }
-        Some(model::stream_header::Kind::Binary(_)) => read_binary_stream(source),
+        Some(model::stream_header::Kind::Binary(_)) => read_binary_stream(source, max_len),
         Some(model::stream_header::Kind::Value(_)) | None => {
-            deserialize_value_frame(source.as_mut(), env)
+            deserialize_value_frame(source.as_mut(), env, max_len)
         }
     }
 }
 
-fn deserialize_value_frame(source: &mut dyn Read, env: &Scope) -> CrushResult<Value> {
-    let Some(sv) = read_length_delimited::<SerializedValue>(source)? else {
+fn deserialize_value_frame(
+    source: &mut dyn Read,
+    env: &Scope,
+    max_len: Option<usize>,
+) -> CrushResult<Value> {
+    let Some(sv) = read_length_delimited::<SerializedValue>(source, max_len)? else {
         return data_error("Truncated pup stream: missing its one value frame");
     };
     let mut state = new_deserialization_state(env);
@@ -389,11 +434,23 @@ fn deserialize_value_frame(source: &mut dyn Read, env: &Scope) -> CrushResult<Va
 /// background thread may end up owning the source to keep reading more after
 /// this returns).
 pub fn deserialize_reader_sync(source: &mut dyn Read, env: &Scope) -> CrushResult<Value> {
-    let Some(header) = read_length_delimited::<model::StreamHeader>(source)? else {
+    deserialize_reader_sync_impl(source, env, None)
+}
+
+/// `max_len`-threading counterpart to `deserialize_reader_sync` -- see
+/// `deserialize_reader_impl`'s doc comment.
+fn deserialize_reader_sync_impl(
+    source: &mut dyn Read,
+    env: &Scope,
+    max_len: Option<usize>,
+) -> CrushResult<Value> {
+    let Some(header) = read_length_delimited::<model::StreamHeader>(source, max_len)? else {
         return data_error("Empty pup stream");
     };
     match header.kind {
-        Some(model::stream_header::Kind::Value(_)) | None => deserialize_value_frame(source, env),
+        Some(model::stream_header::Kind::Value(_)) | None => {
+            deserialize_value_frame(source, env, max_len)
+        }
         _ => data_error("Expected an ordinary (non-stream) value here"),
     }
 }
@@ -434,16 +491,31 @@ pub fn write_native_request(
 /// the reading side owns `source` outright and so can take the
 /// background-thread path for a genuine stream).
 pub fn read_native_request(
-    mut source: impl Read + Send + 'static,
+    source: impl Read + Send + 'static,
     env: &Scope,
 ) -> CrushResult<(Value, Option<Value>)> {
-    let Some(request) = read_length_delimited::<model::NativeCommandRequest>(&mut source)?
+    read_native_request_impl(source, env, None)
+}
+
+/// `max_len`-threading counterpart to `read_native_request`, used by
+/// `read_native_request_restricted` to apply a pre-allocation length cap
+/// (see `read_length_delimited`'s own doc comment) to every frame this
+/// reads -- the request header, the arguments struct's own frame(s), and
+/// the input value's frame(s) if present. `None` here reproduces
+/// `read_native_request`'s own prior, unbounded behavior exactly.
+fn read_native_request_impl(
+    mut source: impl Read + Send + 'static,
+    env: &Scope,
+    max_len: Option<usize>,
+) -> CrushResult<(Value, Option<Value>)> {
+    let Some(request) =
+        read_length_delimited::<model::NativeCommandRequest>(&mut source, max_len)?
     else {
         return data_error("Empty native command request");
     };
-    let arguments = deserialize_reader_sync(&mut source, env)?;
+    let arguments = deserialize_reader_sync_impl(&mut source, env, max_len)?;
     let input = if request.has_input {
-        Some(deserialize_reader(source, env)?)
+        Some(deserialize_reader_impl(source, env, max_len)?)
     } else {
         None
     };
@@ -571,20 +643,31 @@ fn check_restricted_arguments(arguments: &Value) -> CrushResult<()> {
 /// is that independent, receiving-side enforcement; see the plan's Review
 /// Focus for Task 6.
 ///
-/// The byte cap is enforced by wrapping `source` in `ByteCappedReader`
-/// *before* any frame is read (the `NativeCommandRequest` header included),
-/// since the cap is on total bytes pulled for the whole restricted read, not
-/// just the payload. The type check runs only one level deep -- every field
-/// of the arguments struct, and the input value itself -- which is
-/// sufficient because every allowed type is a scalar leaf; no recursion into
-/// the check is needed or possible for anything that could actually get
-/// past the allowlist.
+/// The byte cap is enforced two ways, together: a `ByteCappedReader` wraps
+/// `source` *before* any frame is read (the `NativeCommandRequest` header
+/// included), hard-failing once more than `RESTRICTED_REQUEST_BYTE_CAP`
+/// bytes have actually been *read* through it in total; and every
+/// length-prefixed frame read along the way (via `read_native_request_impl`,
+/// which threads `Some(RESTRICTED_REQUEST_BYTE_CAP)` down to every
+/// `read_length_delimited` call it reaches) is also checked against that
+/// same cap *before* its payload buffer is ever allocated -- see
+/// `read_length_delimited`'s own doc comment. Without that second check, a
+/// hostile length prefix alone (claiming e.g. a multi-gigabyte frame, in
+/// just a handful of varint bytes) could force a huge allocation attempt
+/// long before the byte-counting wrapper's own read-counting ever got a
+/// chance to object -- defeating the cap for exactly the attack it exists
+/// to prevent. The type check runs only one level deep -- every field of
+/// the arguments struct, and the input value itself -- which is sufficient
+/// because every allowed type is a scalar leaf; no recursion into the check
+/// is needed or possible for anything that could actually get past the
+/// allowlist.
 pub fn read_native_request_restricted(
     source: impl Read + Send + 'static,
     env: &Scope,
 ) -> CrushResult<(Value, Option<Value>)> {
     let capped = ByteCappedReader::new(source, RESTRICTED_REQUEST_BYTE_CAP);
-    let (arguments, input) = read_native_request(capped, env)?;
+    let (arguments, input) =
+        read_native_request_impl(capped, env, Some(RESTRICTED_REQUEST_BYTE_CAP))?;
     check_restricted_arguments(&arguments)?;
     if let Some(input_value) = &input {
         check_restricted_scalar(input_value)?;
@@ -637,7 +720,7 @@ pub fn write_native_response(result: CrushResult<Value>, destination: &mut dyn W
 /// writing anything at all) is reported as its own named error, not a bare,
 /// confusing I/O error.
 pub fn read_native_response(mut source: impl Read + Send + 'static, env: &Scope) -> CrushResult<Value> {
-    let Some(response) = read_length_delimited::<model::NativeCommandResponse>(&mut source)?
+    let Some(response) = read_length_delimited::<model::NativeCommandResponse>(&mut source, None)?
     else {
         return data_error("Native command exited without writing a response");
     };
@@ -652,6 +735,7 @@ fn read_table_stream(
     header: model::TableStreamHeader,
     mut source: Box<dyn Read + Send>,
     env: &Scope,
+    max_len: Option<usize>,
 ) -> CrushResult<Value> {
     let mut header_state = new_deserialization_state(env);
     let column_types: Vec<ColumnType> = header
@@ -665,11 +749,12 @@ fn read_table_stream(
         .name("pup-stream-reader".to_string())
         .spawn(move || -> CrushResult<()> {
             loop {
-                let frame = match read_length_delimited::<model::TableStreamFrame>(source.as_mut()) {
-                    Ok(Some(frame)) => frame,
-                    Ok(None) => return Ok(()),
-                    Err(e) => return Err(e),
-                };
+                let frame =
+                    match read_length_delimited::<model::TableStreamFrame>(source.as_mut(), max_len) {
+                        Ok(Some(frame)) => frame,
+                        Ok(None) => return Ok(()),
+                        Err(e) => return Err(e),
+                    };
                 match frame.body {
                     Some(model::table_stream_frame::Body::Row(sv)) => {
                         let mut state = new_deserialization_state(&env);
@@ -692,17 +777,18 @@ fn read_table_stream(
     Ok(Value::TableInputStream(Arc::new(input)))
 }
 
-fn read_binary_stream(mut source: Box<dyn Read + Send>) -> CrushResult<Value> {
+fn read_binary_stream(mut source: Box<dyn Read + Send>, max_len: Option<usize>) -> CrushResult<Value> {
     let (mut writer, mut reader) = binary_channel();
     let handle = thread::Builder::new()
         .name("pup-stream-reader".to_string())
         .spawn(move || -> CrushResult<()> {
             loop {
-                let frame = match read_length_delimited::<model::BinaryStreamFrame>(source.as_mut()) {
-                    Ok(Some(frame)) => frame,
-                    Ok(None) => return Ok(()),
-                    Err(e) => return Err(e),
-                };
+                let frame =
+                    match read_length_delimited::<model::BinaryStreamFrame>(source.as_mut(), max_len) {
+                        Ok(Some(frame)) => frame,
+                        Ok(None) => return Ok(()),
+                        Err(e) => return Err(e),
+                    };
                 match frame.body {
                     Some(model::binary_stream_frame::Body::Chunk(bytes)) => {
                         if writer.write_all(&bytes).is_err() {
@@ -968,6 +1054,60 @@ mod restricted_native_request_tests {
         let mut buf = Vec::new();
         write_native_request(args, false, &mut buf).unwrap();
         assert!(read_native_request_restricted(Cursor::new(buf), &env).is_err());
+    }
+
+    /// Regression test for the finding in "Fix round 1": a malicious length
+    /// prefix claiming a frame far larger than the 1024-byte restricted-mode
+    /// cap must be rejected the instant that prefix is decoded -- *before*
+    /// `read_length_delimited` ever reaches its `vec![0u8; len]` payload
+    /// allocation, not just once the capped reader's own byte-counting
+    /// eventually notices too many bytes were *read*. This writes only the
+    /// hand-encoded varint length prefix itself (claiming a 10 GiB frame) and
+    /// no payload bytes at all -- if the fix regressed back to checking only
+    /// after allocating, this would either hang/abort attempting a 10 GiB
+    /// allocation, or at best spend a very long time truncated-read-failing
+    /// on a 10 GiB `read_exact` that can never succeed from an empty buffer;
+    /// the `elapsed` assertion below is a coarse but real guard against
+    /// either of those regressing silently, on top of the `is_err()` check
+    /// and direct code-path reasoning in this task's own report.
+    #[test]
+    fn a_huge_length_prefix_is_rejected_before_allocating() {
+        let env = Scope::create_root();
+
+        // Hand-encode a protobuf varint length prefix claiming a 10 GiB
+        // frame -- no `M::encode_length_delimited_to_vec()` call here, since
+        // that would require actually materializing a message anywhere near
+        // that size first.
+        let huge_len: u64 = 10 * 1024 * 1024 * 1024; // 10 GiB
+        let mut buf = Vec::new();
+        let mut remaining = huge_len;
+        loop {
+            let mut byte = (remaining & 0x7f) as u8;
+            remaining >>= 7;
+            if remaining != 0 {
+                byte |= 0x80;
+            }
+            buf.push(byte);
+            if remaining == 0 {
+                break;
+            }
+        }
+        // Deliberately no payload bytes follow -- the rejection must come
+        // from the length prefix alone, never from attempting to read (or
+        // allocate for) the claimed payload.
+        assert!(buf.len() < 16);
+
+        let start = std::time::Instant::now();
+        let result = read_native_request_restricted(Cursor::new(buf), &env);
+        let elapsed = start.elapsed();
+
+        assert!(result.is_err());
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "rejecting an oversized length prefix took {:?} -- suspiciously long for a check \
+             that's supposed to happen before any allocation or read of the claimed payload",
+            elapsed
+        );
     }
 }
 
