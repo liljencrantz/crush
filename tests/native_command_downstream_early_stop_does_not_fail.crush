@@ -1,0 +1,34 @@
+# Regression test: `NativeCommand::eval` must not fail the whole script when the
+# *downstream* consumer of a native command's streamed response stops consuming early
+# (the canonical, entirely normal pipeline case -- e.g. `head 5`). Confirmed repro:
+# `seq 200000 | $net.ping "x" | head 5` -- once `head` has taken its 5 rows and stops
+# reading, the native command child gets `EPIPE` writing more of its own response and
+# exits; once it's gone, it's no longer reading its own stdin either, so the dedicated
+# thread in `eval` that's still writing the *forwarded pipeline input* to that stdin
+# also gets `EPIPE`. The old code propagated that `EPIPE` straight through
+# `write_handle.join()??` as a hard `IOError: Broken pipe (os error 32)`, failing the
+# whole script -- even though the actual pipeline result (the 5 rows `head` already
+# got) was already correctly forwarded downstream and is perfectly fine. `eval` now
+# treats a `BrokenPipe` from that writer thread specifically as benign (logged via
+# `global_state.warn`, not propagated as an `Err`) -- matching the existing convention
+# `src/builtins/control/cmd.rs` already relies on for the equivalent situation (a
+# `cmd`-spawned child whose own stdin-writer thread is never joined for its result at
+# all, so an analogous `EPIPE` there was already silently non-fatal).
+#
+# See `tests/fixtures/native_command_downstream_early_stop_does_not_fail_inner.crush`
+# for the actual assertions: the script must complete successfully (no uncaught
+# error) *and* the 5 rows `head` already took must have round-tripped correctly --
+# not just "did this not error".
+#
+# Run against a *nested* crush process rather than this test's own: module discovery
+# happens once, at startup -- see `tests/native_command_is_discovered.crush` for why.
+#
+# The outer process's own stdout is checked against a `.crush.output` file (`"ok\n"`)
+# rather than left unchecked: `cmd`'s own exit status never reflects whether the
+# *inner* script's assertions actually passed (see the final-review-fix-round-2 report
+# for the full story), so the inner script's own trailing `echo "ok"` -- reachable
+# only if every assertion above it passed -- is what this outer test actually
+# verifies.
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
+cmd $crush_bin "tests/fixtures/native_command_downstream_early_stop_does_not_fail_inner.crush"

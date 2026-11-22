@@ -34,7 +34,9 @@ use crate::lang::command::{
     BoundCommand, Command, CrushCommand, NativeSignature, OutputType, Parameter,
 };
 use crate::lang::data::r#struct::Struct;
-use crate::lang::errors::{CrushError, CrushResult, error, serialization_error, terminate};
+use crate::lang::errors::{
+    CrushError, CrushErrorType, CrushResult, error, serialization_error, terminate,
+};
 use crate::lang::help::Help;
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::serialization::SerializationState;
@@ -94,6 +96,20 @@ pub fn bind_native_arguments(
     }
 
     Ok(Value::Struct(Struct::new(fields, None)))
+}
+
+/// True exactly for a `std::io::ErrorKind::BrokenPipe` wrapped as a plain
+/// `CrushErrorType::IOError` -- the shape a write to the child's stdin takes once the
+/// child itself has exited after getting its own `EPIPE` (see the input-writer
+/// thread's join below, in `eval`). Deliberately narrow: any *other* I/O error kind
+/// (permission denied, disk full, ...) must still propagate as a real failure, so
+/// this is checked with a `matches!` against the specific variant/kind rather than
+/// just "did the writer thread return any `Err` at all".
+fn is_benign_broken_pipe(err: &CrushError) -> bool {
+    matches!(
+        err.error_type(),
+        CrushErrorType::IOError(e) if e.kind() == std::io::ErrorKind::BrokenPipe
+    )
 }
 
 /// Races `done` (any channel reporting the real, final outcome of whatever this call
@@ -376,9 +392,35 @@ impl CrushCommand for NativeCommand {
         // downstream seeing the result anymore.
         wait_for_native_child(pid, &exit_receiver, &control_receiver)?;
 
-        write_handle
+        match write_handle
             .join()
-            .map_err(|_| CrushError::from("native command input writer thread panicked".to_string()))??;
+            .map_err(|_| CrushError::from("native command input writer thread panicked".to_string()))?
+        {
+            Ok(()) => {}
+            Err(err) if is_benign_broken_pipe(&err) => {
+                // The child stopped reading its own stdin -- not because
+                // something is actually wrong, but because *its own* stdout
+                // was already closed by a downstream consumer that stopped
+                // consuming early (the canonical, entirely normal pipeline
+                // case: `seq 200000 | $net.ping "x" | head 5`). Once `head`
+                // closes its end, the child gets `EPIPE` writing its own
+                // response and exits -- and once it's gone, it's no longer
+                // reading its stdin either, so this thread's own write to it
+                // gets `EPIPE` right back. The response this call already
+                // forwarded downstream (see the `context.output.send(value)`
+                // call above) is unaffected and already correct; failing the
+                // whole script over the input side's own, now-moot write is
+                // exactly the surprising, non-local failure `cmd.rs` already
+                // treats as benign for the equivalent situation (a child
+                // that's stopped reading because it's done, reported via
+                // `global_state.warn` rather than propagated as a hard
+                // error). Any *other* I/O error kind (a real disk-full,
+                // permission error, etc.) still propagates normally below --
+                // only this specific, expected shape is swallowed.
+                context.global_state.warn(&err);
+            }
+            Err(err) => return Err(err),
+        }
 
         Ok(())
     }

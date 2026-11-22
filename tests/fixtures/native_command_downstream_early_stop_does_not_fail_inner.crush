@@ -1,0 +1,18 @@
+# See tests/native_command_downstream_early_stop_does_not_fail.crush: run in a nested
+# process so this sees the fixture's own $XDG_CONFIG_HOME at module-discovery time
+# (module discovery happens once, at startup -- see src/lang/modules.rs).
+#
+# 200000 rows, forwarded as this native command's own pipeline input, comfortably
+# exceeds both the lazy response value's own internal 128-row bounded channel
+# (`streams()` in src/lang/pipe.rs) and the OS pipe buffer -- `head 5` stops consuming
+# the response long before the child has finished writing it (or before this process
+# has finished writing all 200000 rows of forwarded input to the child), which is
+# exactly the "downstream stopped early" shape that used to make `NativeCommand::eval`
+# fail the whole script with a raw `Broken pipe (os error 32)` IOError once the
+# now-dead child's stdin-writer thread got `EPIPE` too. This must now complete
+# successfully, with `head` having still received a correct partial result.
+$rows := $(seq 200000 | $net.ping "x" | head 5 | $list.collect value)
+assert ($($rows | count) == 5) "head should get exactly the rows it asked for"
+assert ($rows[0] == 0) "the first row's value should round-trip exactly"
+assert ($rows[4] == 4) "the last (fifth) row's value should round-trip exactly"
+echo "ok"
