@@ -30,4 +30,3 @@
   injected/trait-object parser -- a real architectural change, not a file move. The
   type-level separation (AST node types vs. lexer/grammar/parser-driver) is otherwise
   clean, so this is tractable whenever it's worth doing.
-* Fix src/lang/modules.rs: a module command whose full path collides with an existing builtin actually DOES shadow the builtin (contrary to that file's own doc comment), rather than the builtin always winning. Found while assessing the regression blast radius of the `cmd` nonzero-exit-code fix -- previously fully masked by that bug, since the nested test process that exercises it always exited nonzero without the outer test ever seeing it. Parked deliberately: tests/module_builtin_collision_is_shadowed.crush is left genuinely failing as the single, visible repro/reminder -- don't patch or weaken that test, fix modules.rs itself.
