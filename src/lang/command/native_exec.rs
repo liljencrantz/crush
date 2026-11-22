@@ -1,7 +1,14 @@
 //! TOCTOU-safe process invocation for "native commands" (external executables
 //! discovered as a `.exec`/`.signature` pair, see `native.rs`), including the
-//! hardening needed so the executable may safely be setuid-root (e.g. a future
-//! `ping`/`procs` binary).
+//! verification needed to decide whether the executable looks safe enough to be
+//! setuid-root (e.g. a future `ping`/`procs` binary). This module deliberately
+//! does *not* apply any caller-side environment/working-directory/rlimit
+//! hardening to such a target beyond that verification: an attacker with
+//! direct execute access to a setuid binary can simply invoke it directly,
+//! bypassing crush (and any hardening crush applies on its own invocation
+//! path) entirely, so the real defense has to live in the binary itself --
+//! see `read_native_request_restricted` in `serialization/mod.rs`, which does
+//! exactly that, independent of anything here.
 //!
 //! # Why this exists at all
 //!
@@ -66,9 +73,22 @@
 //! most (exactly the bytes already checked are what runs, not a fresh,
 //! possibly-since-replaced read of the original path), but gives up real
 //! fd-level atomicity: see `copy_verified_file_to_fresh_exec_path`'s own doc
-//! comment for exactly what narrower guarantee is left, and why
-//! `spawn_native_command` refuses to use this fallback at all for anything
-//! `is_setuid_eligible`.
+//! comment for exactly what narrower guarantee is left.
+//!
+//! This copy fallback is used only for an *ordinary* (not setuid-eligible)
+//! target, though: a copy made by this unprivileged process can never carry
+//! real root/setuid privilege no matter what mode bits it's given, so it was
+//! always a dead end for a setuid-eligible one. For that case,
+//! `spawn_native_command` instead `execve`s the *original* verified path
+//! directly -- a plain, ordinary path-based exec, same as how any setuid
+//! binary is normally invoked -- accepting the narrow TOCTOU window
+//! that reopens between `verify_exec_file`'s own `fstat` and this `execve`
+//! call as inherent rather than something to engineer around: every directory
+//! from the target up to the module root was already required to be
+//! root-owned and non-group/world-writable for the target to be considered
+//! setuid-eligible at all, so exploiting that window would require write
+//! access to a root-owned, non-writable-by-others directory -- i.e., already
+//! being root, in which case there's no privilege left to escalate to.
 //!
 //! One real caveat, worth keeping in mind for the `fexecve`/true-fd-exec path
 //! even though it doesn't implicate this specific code: CVE-2023-32413 was a
@@ -79,6 +99,23 @@
 //! a target where the exec mechanism itself is architecturally sound: the
 //! kernel has had real bugs in this exact corner before, however solid the
 //! general design looks on paper.
+//!
+//! # `fexecve` and `O_CLOEXEC`
+//!
+//! `std::fs::File::open` sets `O_CLOEXEC` on the fd it returns, by default,
+//! on every platform. On Linux, `fexecve`/the underlying `execveat(...,
+//! AT_EMPTY_PATH)` syscall refuses to exec a close-on-exec descriptor that
+//! points at a `#!` interpreter script -- it fails with `ENOENT`, not
+//! something more obviously related like `EACCES` -- which silently broke
+//! *every* script-based native command on the only platform this whole
+//! feature's setuid use case can actually work on at all, undetected for a
+//! while because this worktree had only ever been built/tested on macOS,
+//! where this code path (the copy-and-`execve`-by-path fallback, or the
+//! plain-`execve`-by-path case just described above) never goes through
+//! `fexecve` at all. The fix is a plain `fcntl(fd, F_SETFD, 0)` on
+//! `exec_target`'s own fd, immediately before the `fexecve` call itself,
+//! inside the `pre_exec` closure below -- allocation-free, like everything
+//! else that runs there (see the next section).
 //!
 //! # Closing every other file descriptor, without allocating
 //!
@@ -119,28 +156,35 @@ use std::os::fd::AsRawFd;
 use std::os::fd::RawFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 
 /// The result of `verify_exec_file`: an already-open file, plus whether *this
-/// specific file* (and every directory above it) looked safe enough to run with
-/// the extra setuid hardening applied. Deliberately holds no path -- the whole
-/// point of this module is that nothing downstream of this struct ever goes
-/// back to the filesystem by name again; `spawn_native_command` only ever acts
-/// on the open descriptor already captured here.
+/// specific file* (and every directory above it) looked safe enough to treat as
+/// setuid-eligible. Holds no path on a target with a working fd-based exec
+/// primitive (`fexecve`) -- the point of this module, there, is that nothing
+/// downstream of this struct ever goes back to the filesystem by name again;
+/// `spawn_native_command` only ever acts on the open descriptor already
+/// captured here. On a target *without* one (macOS, as things stand), it also
+/// carries the original verified path, used only in the narrow case of a
+/// setuid-eligible target there -- see `spawn_native_command`'s own doc comment
+/// for why that one case execs by path at all, deliberately accepting a TOCTOU
+/// window the rest of this module otherwise exists to close.
 pub struct VerifiedExec {
     file: File,
     is_setuid_eligible: bool,
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    path: PathBuf,
 }
 
 impl VerifiedExec {
     /// Whether `verify_exec_file` found this file (and every directory above
     /// it) root-owned, not group/world-writable, and with the setuid bit set.
-    /// On a target with a working fd-based exec primitive (`fexecve`),
-    /// `spawn_native_command` applies the extra setuid hardening (fixed
-    /// environment/working directory/rlimits) when execing a file for which
-    /// this is true; on a target without one, it instead refuses to exec it
-    /// at all -- see `spawn_native_command`'s own doc comment for why.
+    /// `spawn_native_command` execs such a file the ordinary way -- same
+    /// inherited environment, working directory and rlimits as any other
+    /// native command -- on every target; see that function's own doc comment
+    /// for the one way its exec *mechanism* (not its environment) still
+    /// differs for such a file on a target without `fexecve`.
     pub fn is_setuid_eligible(&self) -> bool {
         self.is_setuid_eligible
     }
@@ -212,11 +256,12 @@ fn ancestors_are_setuid_safe(path: &Path) -> CrushResult<bool> {
 }
 
 /// Opens `path`, `fstat`s the resulting open file descriptor (never the path
-/// again -- see this module's own doc comment for why that distinction is the
-/// entire point), and reports whether that specific file is setuid-eligible:
-/// owned by root, not group/world-writable, with the setuid bit set, *and*
-/// every directory above it root-owned and not group/world-writable. Does not
-/// spawn anything.
+/// again, except in the one case documented on `VerifiedExec` and
+/// `spawn_native_command` themselves -- see those for why that distinction
+/// matters), and reports whether that specific file is setuid-eligible: owned
+/// by root, not group/world-writable, with the setuid bit set, *and* every
+/// directory above it root-owned and not group/world-writable. Does not spawn
+/// anything.
 pub fn verify_exec_file(path: &Path) -> CrushResult<VerifiedExec> {
     if !path.is_absolute() {
         return error(format!(
@@ -226,9 +271,8 @@ pub fn verify_exec_file(path: &Path) -> CrushResult<VerifiedExec> {
     }
 
     // Whatever this actually resolves to -- following any symlink in `path`'s
-    // own final component -- is the exact same open file every check below,
-    // and the eventual exec in `spawn_native_command`, operates on: neither
-    // ever goes back through `path` itself again.
+    // own final component -- is the exact same open file every check below
+    // operates on.
     let file = File::open(path)?;
     let file_meta = file.metadata()?;
     if !file_meta.is_file() {
@@ -240,6 +284,8 @@ pub fn verify_exec_file(path: &Path) -> CrushResult<VerifiedExec> {
         && ancestors_are_setuid_safe(path)?;
 
     Ok(VerifiedExec {
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        path: path.to_path_buf(),
         file,
         is_setuid_eligible,
     })
@@ -286,20 +332,6 @@ fn c_string(s: &str) -> CrushResult<CString> {
     CString::new(s).map_err(|e| CrushError::from(e.to_string()))
 }
 
-/// Fixed environment handed to a setuid-eligible native command -- deliberately
-/// minimal rather than a carefully tuned allowlist, since nothing downstream of
-/// this task yet depends on a specific value (see Task 11, which wires a real
-/// setuid native command's `eval` to actually call `spawn_native_command`). A
-/// setuid binary's own `main` should never trust an inherited environment it
-/// didn't ask for regardless of exactly what's in this list.
-const SETUID_FIXED_ENV: &[&str] = &["PATH=/usr/bin:/bin"];
-
-/// Fixed working directory for a setuid-eligible native command's exec. `/` is
-/// chosen because it always exists and is itself always safe by the same
-/// root-owned/non-group-world-writable check this module applies elsewhere --
-/// not because of any specific requirement from a real setuid command yet.
-const SETUID_FIXED_CHDIR: &str = "/";
-
 /// Upper bound on how many fds `close_fds_except` ever walks, independent of
 /// the real (and on some systems much higher) `RLIMIT_NOFILE` soft limit --
 /// see that function's own doc comment for why a hard cap is used instead of
@@ -324,8 +356,7 @@ const PLACEHOLDER_PROGRAM: &str = "/nonexistent/crush-native-exec-should-never-r
 
 /// Closes every fd `>= 3` except those listed in `keep`, up to (but not
 /// including) `upper_bound`. Called from inside the forked child's `pre_exec`
-/// closure, after every other setup step (`chdir`/`setrlimit`) and immediately
-/// before the real exec call -- see this module's own doc comment for why it
+/// closure, immediately before the real exec call -- see this module's own doc comment for why it
 /// is deliberately allocation-free (a borrowed slice and a plain integer loop,
 /// no `Vec`/heap access of any kind): the child shares whatever allocator lock
 /// state the parent process had at the instant of `fork`, and allocating here
@@ -377,11 +408,12 @@ fn close_fds_except(keep: &[RawFd], upper_bound: RawFd) {
 /// `O_EXCL` means nothing could have pre-created it), so this isn't a
 /// reopening of the *original* TOCTOU gap this module exists to close -- but
 /// it is a strictly weaker guarantee than `fexecve` gives on the targets that
-/// have it, which is exactly why `spawn_native_command` refuses to use this
-/// fallback at all for anything `is_setuid_eligible`: real root/setuid
-/// privilege depends on the kernel loading the actual root-owned file from
-/// disk at exec time, which a copy made by this unprivileged process can
-/// never be, regardless of whatever mode bits it's given.
+/// have it, which is exactly why `spawn_native_command` never uses this
+/// fallback for anything `is_setuid_eligible`: real root/setuid privilege
+/// depends on the kernel loading the actual root-owned file from disk at
+/// exec time, which a copy made by this unprivileged process can never be,
+/// regardless of whatever mode bits it's given -- see `spawn_native_command`'s
+/// own doc comment for what it does instead for that case.
 ///
 /// The resulting file is deliberately left in place rather than unlinked:
 /// unlinking it from this (the parent) process would race the child's own
@@ -422,17 +454,33 @@ fn copy_verified_file_to_fresh_exec_path(file: &File) -> CrushResult<CString> {
 
 /// Performs the actual exec of `verified`'s own already-checked content --
 /// `fexecve` directly on the already-open, already-`fstat`'d descriptor on
-/// every target that has it, or (see this module's own doc comment for why)
-/// `execve` on a fresh, process-exclusive copy of that same content
-/// everywhere else. Every fd except stdin/stdout/stderr (and, on the
-/// `fexecve` path, the one being exec'd through) is closed first. If
-/// `verified.is_setuid_eligible()` -- which this function refuses outright
-/// on a target without `fexecve`, since the copy fallback there can never
-/// actually carry real setuid privilege -- the child is additionally
-/// `chdir`'d to a fixed directory and given fixed rlimits, and the exec uses
-/// a fixed environment allowlist instead of this process's own inherited
-/// one -- all applied *before* the exec call, not after, per the Global
-/// Constraints this task implements against.
+/// every target that has it; on a target without one (macOS, as things stand),
+/// `execve` on a fresh, process-exclusive copy of that same content for an
+/// ordinary (not setuid-eligible) target, or -- see `VerifiedExec`'s own doc
+/// comment -- a plain `execve` of the *original* verified path itself for a
+/// setuid-eligible one, since a copy made by this unprivileged process can
+/// never carry real root/setuid privilege no matter what mode bits it's given,
+/// so using that fallback for a setuid-eligible target was always a dead end,
+/// not actually a safer compromise. That one case knowingly accepts a narrow
+/// TOCTOU window between `verify_exec_file`'s own `fstat` and this `execve`
+/// call: exploiting it would require write access to a directory this same
+/// function already required to be root-owned and non-group/world-writable
+/// for the target to be considered setuid-eligible in the first place --
+/// i.e., already being root, the same precondition that makes a plain,
+/// ordinary path-based exec of any setuid binary safe on any Unix system.
+/// Every fd except stdin/stdout/stderr (and, on the `fexecve` path, the one
+/// being exec'd through) is closed first.
+///
+/// The child is always exec'd with this process's own inherited environment,
+/// working directory and rlimits, setuid-eligible or not: an earlier version
+/// of this function additionally applied a fixed environment allowlist,
+/// `chdir`, and rlimit hardening for a setuid-eligible target, but that
+/// caller-side hardening was removed as providing no real security value --
+/// an attacker with direct execute access to a setuid binary can simply
+/// invoke it directly, bypassing crush (and any hardening crush applies on
+/// its own invocation path) entirely. The real defense lives in the binary
+/// itself, independent of this process -- see `read_native_request_restricted`
+/// in `serialization/mod.rs`, which is unaffected by this change.
 ///
 /// Returns the child's own pid (so a caller can send it real signals for
 /// job-control pause/resume/terminate -- see `native.rs`'s own
@@ -457,56 +505,44 @@ pub fn spawn_native_command(
     let VerifiedExec {
         file,
         is_setuid_eligible,
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        path,
     } = verified;
-
-    // See `copy_verified_file_to_fresh_exec_path`'s own doc comment: a copy
-    // made by this unprivileged process can never carry real root/setuid
-    // privilege no matter what mode bits it's given, so there is no safe way
-    // to honor `is_setuid_eligible` at all on a target without `fexecve`.
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    if is_setuid_eligible {
-        return error(
-            "setuid-hardened native command exec is not supported on this platform \
-             (no working fd-based exec primitive is available here -- see \
-             `native_exec.rs`'s own doc comment for what was tried)",
-        );
-    }
 
     // argv: just a fixed placeholder argv[0]. The real argument values (bound
     // against the `.signature` file's own parameter list, see
     // `bind_native_arguments` in `native.rs`) travel to the child over its
-    // stdin pipe via the existing wire protocol, not as argv strings --
-    // `VerifiedExec` deliberately carries no path to use here anyway (see its
-    // own doc comment).
+    // stdin pipe via the existing wire protocol, not as argv strings.
     let argv = ExecArgs::new(vec![c_string("crush-native-command")?]);
 
-    let env_strings: Vec<CString> = if is_setuid_eligible {
-        SETUID_FIXED_ENV
-            .iter()
-            .map(|s| c_string(s))
-            .collect::<CrushResult<Vec<_>>>()?
-    } else {
-        std::env::vars()
-            .map(|(k, v)| c_string(&format!("{}={}", k, v)))
-            .collect::<CrushResult<Vec<_>>>()?
-    };
+    // Always this process's own inherited environment -- see this function's
+    // own doc comment for why a setuid-eligible target is no longer handed a
+    // fixed, narrowed one.
+    let env_strings: Vec<CString> = std::env::vars()
+        .map(|(k, v)| c_string(&format!("{}={}", k, v)))
+        .collect::<CrushResult<Vec<_>>>()?;
     let env = ExecArgs::new(env_strings);
 
-    let chdir_path = c_string(SETUID_FIXED_CHDIR)?;
-
     // The actual exec target: the verified descriptor itself where `fexecve`
-    // is available, or a fresh, process-exclusive copy of its content
-    // everywhere else -- see `copy_verified_file_to_fresh_exec_path`'s own
+    // is available; otherwise, for a setuid-eligible target, the original
+    // verified path itself (see `VerifiedExec`'s and this function's own doc
+    // comments for why that's safe enough here even though a path-based exec
+    // normally reopens the TOCTOU gap this module exists to close); otherwise
+    // (an ordinary, non-setuid-eligible target), a fresh, process-exclusive
+    // copy of its content -- see `copy_verified_file_to_fresh_exec_path`'s own
     // doc comment. Built (and, for the copy case, fully written out) here in
     // the parent, before `fork`, same as every other `CString`/pointer array
     // this function hands into the `pre_exec` closure below.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let exec_target = file;
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let exec_target = {
-        let path = copy_verified_file_to_fresh_exec_path(&file)?;
+    let exec_target = if is_setuid_eligible {
+        drop(file); // No longer needed: the original path is what gets exec'd.
+        c_string(path.to_str().ok_or("native command exec path is not valid UTF-8")?)?
+    } else {
+        let copy_path = copy_verified_file_to_fresh_exec_path(&file)?;
         drop(file); // No longer needed: the copy is what actually gets exec'd.
-        path
+        copy_path
     };
 
     let (nofile_soft, _) = nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_NOFILE)?;
@@ -517,20 +553,15 @@ pub fn spawn_native_command(
     command.stdout(Stdio::piped());
     command.stderr(Stdio::inherit());
 
-    // Safety: every captured value is either `Copy` (`is_setuid_eligible`,
-    // `fd_scan_upper_bound`), a plain owned `CString`/`ExecArgs` never touched
-    // again outside this closure, or `exec_target` itself -- on the `fexecve`
-    // path this is the verified `File`, moved in solely to keep its fd open
-    // until the exec call below (dropping it early would close that fd out
-    // from under the pending close/exec logic); on the copy-fallback path
-    // it's just an owned `CString` path, no different from the others.
+    // Safety: every captured value is either `Copy` (`fd_scan_upper_bound`), a
+    // plain owned `CString`/`ExecArgs` never touched again outside this
+    // closure, or `exec_target` itself -- on the `fexecve` path this is the
+    // verified `File`, moved in solely to keep its fd open until the exec
+    // call below (dropping it early would close that fd out from under the
+    // pending close/exec logic); on every other path it's just an owned
+    // `CString` path, no different from the others.
     unsafe {
         command.pre_exec(move || {
-            if is_setuid_eligible {
-                nix::unistd::chdir(chdir_path.as_c_str())?;
-                nix::sys::resource::setrlimit(nix::sys::resource::Resource::RLIMIT_CORE, 0, 0)?;
-            }
-
             // Stdin/stdout have already been dup'd onto fds 0/1 by `std` itself
             // by this point (see `pre_exec`'s own documented guarantee), and
             // stderr (fd 2) was never touched (`Stdio::inherit()` above) -- so
@@ -548,7 +579,20 @@ pub fn spawn_native_command(
             close_fds_except(&[0, 1, 2, keep_fd], fd_scan_upper_bound);
 
             #[cfg(any(target_os = "linux", target_os = "android"))]
-            libc::fexecve(exec_target.as_raw_fd(), argv.as_ptr(), env.as_ptr());
+            {
+                // `std::fs::File::open` sets `O_CLOEXEC` on the fd it returns by
+                // default. `fexecve`/`execveat(..., AT_EMPTY_PATH)` on Linux
+                // refuses to exec a close-on-exec descriptor that points at a
+                // `#!` interpreter script -- it fails with `ENOENT` -- so that
+                // flag must be cleared on the fd this closure is about to exec
+                // through, right before the exec call itself (clearing it any
+                // earlier would be pointless: every fd this process opens, not
+                // just this one, gets `O_CLOEXEC` by default). Plain
+                // `fcntl(F_SETFD)` on an fd that's already open is itself
+                // allocation-free, same as everything else in this closure.
+                libc::fcntl(exec_target.as_raw_fd(), libc::F_SETFD, 0);
+                libc::fexecve(exec_target.as_raw_fd(), argv.as_ptr(), env.as_ptr());
+            }
             #[cfg(not(any(target_os = "linux", target_os = "android")))]
             libc::execve(exec_target.as_ptr(), argv.as_ptr(), env.as_ptr());
 
@@ -764,18 +808,27 @@ mod tests {
 
     /// On every platform without a working fd-based exec primitive (macOS,
     /// as things stand -- see this module's own doc comment),
-    /// `spawn_native_command` must refuse a setuid-eligible target outright
-    /// rather than silently falling back to the copy-and-exec-by-path
-    /// mechanism, which can never actually carry real setuid privilege.
+    /// `spawn_native_command` execs a setuid-eligible target by its original
+    /// verified path directly (a plain `execve`, accepting the narrow TOCTOU
+    /// window this is reasoned to be safe against -- see this module's own
+    /// doc comment) rather than refusing it outright or silently falling back
+    /// to the copy-and-exec-by-path mechanism (which can never actually carry
+    /// real setuid privilege, and which this test's own earlier version --
+    /// before this behavior changed -- confirmed was never used for an
+    /// `is_setuid_eligible` target by asserting a refusal instead).
     /// `verify_exec_file` itself can never produce `is_setuid_eligible ==
     /// true` without real root ownership (see the tests above), so this
     /// constructs a `VerifiedExec` directly -- its fields are private to this
     /// module, which this nested `tests` module is still part of -- to
-    /// exercise that refusal specifically.
+    /// exercise the `is_setuid_eligible` exec path specifically, without
+    /// needing a real root-owned fixture.
     #[test]
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    fn spawn_native_command_refuses_a_setuid_eligible_target_without_fexecve() {
-        let dir = scratch_dir("setuid_refusal");
+    fn spawn_native_command_execs_a_setuid_eligible_target_by_its_verified_path_without_fexecve() {
+        use std::io::Read;
+        use std::time::Duration;
+
+        let dir = scratch_dir("setuid_plain_path_exec");
         let script_path = dir.join("fixture.sh");
         std::fs::write(&script_path, b"#!/bin/sh\necho hi\n").unwrap();
         set_mode(&script_path, 0o755);
@@ -784,10 +837,20 @@ mod tests {
         let verified = VerifiedExec {
             file,
             is_setuid_eligible: true,
+            path: script_path.clone(),
         };
 
         let context = test_command_context();
-        assert!(spawn_native_command(verified, &context).is_err());
+        let (pid, stdin, mut stdout, receiver) = spawn_native_command(verified, &context).unwrap();
+        assert!(pid > 0);
+        drop(stdin);
+
+        let mut output = Vec::new();
+        stdout.read_to_end(&mut output).unwrap();
+        assert_eq!(output, b"hi\n");
+
+        let wait_result = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(wait_result.is_ok());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
