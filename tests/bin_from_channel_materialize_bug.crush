@@ -1,0 +1,23 @@
+# Known bug, not fixed by this task (out of scope -- see task-12-report.md's "Fix round
+# 1" section): combining a still-lazy, channel-backed `binary_stream` (what `$pup.to`
+# returns when given no destination file) with another source via `$bin.from`, then
+# materializing the combined stream, deterministically fails with "receiving on an
+# empty and disconnected channel". This is a pre-existing bug in `io.bin.from`'s
+# multi-source path / `MultiReader`, unrelated to native commands -- it was found
+# incidentally while building
+# `tests/native_command_setuid_restriction_rejects_disallowed_input.crush`, which routes
+# around it by fully materializing each piece into a concrete `binary` before combining.
+#
+# Per this project's CLAUDE.md convention ("When a bug is found while working on
+# something else, write its `.crush`/`.crush.output` repro pair immediately, even before
+# it's fixed"), this test documents the bug by reproducing it and asserting it still
+# reproduces -- it is expected to exit nonzero, which `run_system_test` treats as a PASS
+# because it matches the exit code recorded in `bin_from_channel_materialize_bug.crush.status`.
+#
+# When the underlying `$bin.from`/`MultiReader` bug is eventually fixed, this test will
+# start failing (because materialize will succeed instead of erroring) -- that failure
+# is the signal to delete or rewrite this test and its `.crush.status` file to assert the
+# now-correct behavior instead.
+$channel_backed := $($($struct.of host="x") | $pup.to)
+$combined := $($bin.from "\x00" $channel_backed)
+$combined | materialize
