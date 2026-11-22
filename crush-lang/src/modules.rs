@@ -36,6 +36,21 @@ still worth a warning, since it's likely a mistake. A path that's a command (a
 `.crush` file) under one root and a namespace (a directory) under the other -- or,
 within the same root, a file and a directory of the same name side by side -- is
 ambiguous and is rejected entirely (neither is loaded), also with a warning.
+
+A collision with an existing *builtin* is only possible where a builtin could
+actually be reachable in the first place: directly under `root` (a module's own
+top-level command or namespace entry). "Reachable" accounts for `root.r#use(...)`
+too, not just `root`'s own direct `mapping` -- several builtin namespaces (`fs`,
+`var`, ...) bring their own members into `root` that way, so e.g. a module command
+named `files` collides with the real `$fs.files`, reachable from `root` via `fs`'s
+own `use`, even though `root` never declares `files` directly (see
+`Scope::get_locally_visible`). When a module-discovered *namespace* collides with
+an existing namespace this way (e.g. a builtin `host` with its own `threads`/
+`signal`/...), the two are merged per child name rather than the whole discovered
+subtree being dropped: each discovered child that doesn't collide with anything
+already reachable in the existing namespace is still added, while only the
+specific names that do collide are dropped (with a warning each) -- see
+`register_root_entry`/`merge_into_existing_namespace`.
 */
 use crate::lang::any_str::AnyStr;
 use crate::lang::ast::lexer::LanguageMode;
@@ -412,31 +427,80 @@ pub fn declare(root: &Scope, global_state: &GlobalState) -> CrushResult<()> {
     merge(&mut tree, discover(&config_dir()?.join("modules"), global_state), global_state);
 
     for (name, entry) in tree {
-        match entry {
-            // A file sitting directly at a module root has no enclosing namespace of
-            // its own to defer loading through, unlike everything nested under a
-            // subdirectory -- so, unlike those, it's compiled eagerly, right here.
-            ModuleEntry::Command(path) => match load_command_file(&path, root, global_state) {
+        register_root_entry(root, name, entry, global_state);
+    }
+    Ok(())
+}
+
+/// Whether `name` is already reachable from `scope` -- directly in its own
+/// mapping, or via a `use`d scope -- per `Scope::get_locally_visible`. A lookup
+/// error (e.g. some unrelated `use`d namespace's own loader failing) is treated
+/// the same as "not reachable": the safe fallback for that case is simply to
+/// attempt the normal, uncontested registration, which fails (and is reported)
+/// on its own merits if `name` genuinely turns out to collide after all.
+fn is_already_reachable(scope: &Scope, name: &str) -> bool {
+    matches!(scope.get_locally_visible(name), Ok(Some(_)))
+}
+
+/// Registers one `(name, entry)` pair of the merged, top-level module tree
+/// directly into `root` -- see `declare`'s own doc comment for the two discovery
+/// roots this tree was already merged from, and `insert_entry` for how *that*
+/// merge resolves a module-vs-module collision (unrelated to this function,
+/// which only ever resolves a module-vs-*builtin* collision).
+///
+/// A `Command`/`Native` entry is dropped, with a warning, if `name` is already
+/// reachable from `root` (see `is_already_reachable`) -- the existing name always
+/// wins; this module's own command is simply never reachable under that name.
+///
+/// A `Namespace` entry is created fresh, exactly as before, if nothing by that
+/// name is reachable yet. If something *is* already reachable and it's itself a
+/// namespace, the discovered subtree is merged into it per child name instead of
+/// being dropped wholesale -- see `merge_into_existing_namespace`. If it's
+/// reachable but isn't a namespace, there's nothing to merge into, so the whole
+/// subtree is dropped, with a warning, same as any other ambiguous collision.
+fn register_root_entry(root: &Scope, name: String, entry: ModuleEntry, global_state: &GlobalState) {
+    match entry {
+        // A file sitting directly at a module root has no enclosing namespace of
+        // its own to defer loading through, unlike everything nested under a
+        // subdirectory -- so, unlike those, it's compiled eagerly, right here.
+        ModuleEntry::Command(path) => {
+            if is_already_reachable(root, &name) {
+                warn_shadowed(global_state, &name, &path);
+                return;
+            }
+            match load_command_file(&path, root, global_state) {
                 Ok(command) => {
                     if root.declare(name.clone(), Value::Command(command)).is_err() {
                         warn_shadowed(global_state, &name, &path);
                     }
                 }
                 Err(err) => warn_load_failure(global_state, &name, &path, &err),
-            },
-            // Same reasoning as the `Command` arm just above: no enclosing namespace to
-            // defer loading through, so it's parsed/built eagerly, right here.
-            ModuleEntry::Native { exec, signature } => {
-                match load_native_command_file(&name, &exec, &signature) {
-                    Ok(command) => {
-                        if root.declare(name.clone(), Value::Command(command)).is_err() {
-                            warn_shadowed(global_state, &name, &exec);
-                        }
-                    }
-                    Err(err) => warn_load_failure(global_state, &name, &exec, &err),
-                }
             }
-            ModuleEntry::Namespace(children) => {
+        }
+        // Same reasoning as the `Command` arm just above: no enclosing namespace to
+        // defer loading through, so it's parsed/built eagerly, right here.
+        ModuleEntry::Native { exec, signature } => {
+            if is_already_reachable(root, &name) {
+                warn_shadowed(global_state, &name, &exec);
+                return;
+            }
+            match load_native_command_file(&name, &exec, &signature) {
+                Ok(command) => {
+                    if root.declare(name.clone(), Value::Command(command)).is_err() {
+                        warn_shadowed(global_state, &name, &exec);
+                    }
+                }
+                Err(err) => warn_load_failure(global_state, &name, &exec, &err),
+            }
+        }
+        ModuleEntry::Namespace(children) => match root.get_locally_visible(&name).unwrap_or(None) {
+            Some(Value::Scope(existing)) => {
+                merge_into_existing_namespace(&existing, children, global_state);
+            }
+            Some(_) => {
+                warn_shadowed_namespace(global_state, &name);
+            }
+            None => {
                 let my_name = name.clone();
                 let my_global_state = global_state.clone();
                 let result = root.create_namespace(
@@ -452,9 +516,66 @@ pub fn declare(root: &Scope, global_state: &GlobalState) -> CrushResult<()> {
                     warn_shadowed_namespace(global_state, &my_name);
                 }
             }
+        },
+    }
+}
+
+/// Merges a module-discovered namespace's own `children` into `existing` -- a
+/// namespace that's already reachable under the same name as the discovered
+/// subtree, wherever it was about to be declared -- per child name, rather than
+/// dropping the whole discovered subtree the way a plain `create_namespace`
+/// collision would.
+///
+/// `existing` itself is never mutated directly -- it may already be fully loaded
+/// and read-only (any builtin namespace, once touched), or a `Loader::Table`
+/// namespace that only ever grows from its own static table, so nothing can be
+/// `declare`d into it after the fact. Instead, every child that doesn't collide
+/// with anything already reachable in `existing` is gathered into one fresh,
+/// detached namespace scope (recursing `register_children`, the same mechanism
+/// any other module namespace uses to build its own contents), and that detached
+/// scope is attached to `existing` via `Scope::r#use` -- the exact mechanism
+/// several builtin namespaces already rely on to make their own nested members
+/// directly visible one level up (see e.g. `root.r#use(&e)` in
+/// `src/builtins/fs/mod.rs`): `existing`'s own, directly-declared members always
+/// win on lookup (`Scope::get` checks its own mapping before ever consulting
+/// `uses`), so nothing further is needed to make the colliding names keep
+/// resolving to `existing`'s own version.
+///
+/// A child that collides with something in `existing`, where both sides are
+/// namespaces, is merged one level deeper by recursing this same function -- so a
+/// collision nested arbitrarily deep still only drops the specific leaf names
+/// that actually collide, not an entire ancestor subtree. Any other kind of
+/// collision (a command/native colliding with anything, or a namespace colliding
+/// with a non-namespace value) drops just that one child, with a warning, same
+/// as any other ambiguous collision this module reports.
+fn merge_into_existing_namespace(existing: &Scope, children: HashMap<String, ModuleEntry>, global_state: &GlobalState) {
+    let mut to_attach = HashMap::new();
+    for (child_name, child_entry) in children {
+        match (existing.get_locally_visible(&child_name).unwrap_or(None), child_entry) {
+            (None, child_entry) => {
+                to_attach.insert(child_name, child_entry);
+            }
+            (Some(Value::Scope(existing_grandchild)), ModuleEntry::Namespace(grandchildren)) => {
+                merge_into_existing_namespace(&existing_grandchild, grandchildren, global_state);
+            }
+            (Some(_), ModuleEntry::Command(path)) => warn_shadowed(global_state, &child_name, &path),
+            (Some(_), ModuleEntry::Native { exec, .. }) => warn_shadowed(global_state, &child_name, &exec),
+            (Some(_), ModuleEntry::Namespace(_)) => warn_shadowed_namespace(global_state, &child_name),
         }
     }
-    Ok(())
+    if !to_attach.is_empty() {
+        let my_global_state = global_state.clone();
+        let subtree = existing.create_detached_namespace(
+            "merged module entries",
+            "Module entries merged into an existing namespace.",
+            None,
+            Box::new(move |loader: &mut ScopeLoader| {
+                register_children(loader, to_attach.clone(), &my_global_state);
+                Ok(())
+            }),
+        );
+        existing.r#use(&subtree);
+    }
 }
 
 #[cfg(test)]
@@ -655,6 +776,78 @@ mod tests {
         insert_entry(&mut into, "conflict".to_string(), command("/a/conflict.crush"), &global_state);
         assert!(!into.contains_key("conflict"));
         assert_eq!(global_state.warnings().len(), 1);
+    }
+
+    /// A module-discovered *namespace* colliding with an existing namespace (the
+    /// shape of the real `$host`/`procs` bug -- see this module's own doc comment,
+    /// "Collision handling") merges per child name instead of being dropped
+    /// wholesale: a child whose name collides with something already in the
+    /// existing namespace is dropped, with a warning, but every other, non-
+    /// colliding child is still added and becomes reachable -- all without ever
+    /// mutating the existing namespace's own scope object (confirmed here via its
+    /// `Identity`, not just by name: `root`'s own `fakehost` mapping entry must
+    /// still point at the exact same `Scope` it did before the merge, since a
+    /// builtin namespace, once loaded, can't be `declare`d into again).
+    #[test]
+    fn a_discovered_namespace_colliding_with_an_existing_namespace_merges_per_child_name() {
+        use crate::util::identity_arc::Identity;
+
+        let global_state = test_global_state();
+        let dir = scratch_dir("namespace_merge");
+        let colliding_path = dir.join("beta.crush");
+        let new_path = dir.join("gamma.crush");
+        fs::write(&colliding_path, b"{|| \"module beta\"}\n").unwrap();
+        fs::write(&new_path, b"{|| \"module gamma\"}\n").unwrap();
+
+        let root = Scope::create_root();
+        // Stands in for a real builtin namespace (e.g. `host`, with its own
+        // `threads`/`signal`/...): declared directly into `root`, with its own
+        // `alpha`/`beta` members, exactly the way `host::declare` -> `root
+        // .create_lazy_namespace("host", ..., &HOST_COMMANDS)` works for the real
+        // bug this mirrors.
+        let existing = root
+            .create_namespace(
+                "fakehost",
+                "A fake builtin namespace, for testing the namespace-merge path.",
+                None,
+                Box::new(|loader: &mut ScopeLoader| {
+                    loader.declare("alpha", Value::from(1))?;
+                    loader.declare("beta", Value::from(2))?;
+                    Ok(())
+                }),
+            )
+            .unwrap();
+
+        let discovered = ModuleEntry::Namespace(
+            vec![
+                ("beta".to_string(), ModuleEntry::Command(colliding_path)),
+                ("gamma".to_string(), ModuleEntry::Command(new_path)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        register_root_entry(&root, "fakehost".to_string(), discovered, &global_state);
+
+        // `root`'s own `fakehost` entry is still the exact same `Scope` -- never
+        // replaced, never re-`declare`d.
+        match root.get("fakehost").unwrap() {
+            Some(Value::Scope(s)) => assert_eq!(s.id(), existing.id()),
+            other => panic!("expected `fakehost` to still be a Scope, got {:?}", other.map(|_| "<value>")),
+        }
+
+        // The existing namespace's own, pre-existing members are both untouched.
+        assert!(matches!(existing.get("alpha").unwrap(), Some(Value::Integer(1))));
+        assert!(matches!(existing.get("beta").unwrap(), Some(Value::Integer(2))));
+
+        // The new, non-colliding module command is now reachable alongside them.
+        assert!(matches!(existing.get("gamma").unwrap(), Some(Value::Command(_))));
+
+        // Exactly one warning, naming the one name that actually collided.
+        let warnings = global_state.warnings();
+        assert_eq!(warnings.len(), 1, "expected exactly one warning, got {:?}", warnings.iter().map(|w| w.message()).collect::<Vec<_>>());
+        assert!(warnings[0].message().contains("beta"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A fresh scratch directory under the OS temp dir, unique per test (by name) and

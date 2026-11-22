@@ -496,6 +496,40 @@ impl Scope {
         Ok(res)
     }
 
+    /// Builds a lazily-loaded namespace scope exactly like `create_namespace`,
+    /// except it is **not** declared anywhere -- the caller is responsible for
+    /// making it reachable itself, typically by attaching it to some other scope
+    /// with `r#use`. `calling_scope` is still set to `self`, purely for
+    /// bookkeeping (e.g. `full_path` on the rare caller that still has a path to
+    /// one of these); nothing about this scope's own members comes from `self`.
+    ///
+    /// Used by `crate::modules::declare` to build the part of a module-discovered
+    /// namespace that doesn't collide with anything already in an existing
+    /// namespace of the same name, so it can be merged in via `use` instead of
+    /// replacing the existing namespace outright -- which a plain
+    /// `create_namespace` can't do, since the name is already taken in `self`'s
+    /// own mapping (or reachable through `self`'s own `uses`), and declaring
+    /// *this* namespace under that same name would just fail the same way.
+    pub fn create_detached_namespace(
+        &self,
+        name: impl Into<AnyStr>,
+        description: impl Into<AnyStr>,
+        long_help: Option<AnyStr>,
+        loader: Box<dyn Send + Fn(&mut ScopeLoader) -> CrushResult<()>>,
+    ) -> Scope {
+        let name: AnyStr = name.into();
+        Scope {
+            data: Arc::from(Mutex::new(ScopeData::lazy_namespace(
+                None,
+                Some(self.clone()),
+                Some(name),
+                description.into(),
+                long_help.unwrap_or(AnyStr::Borrowed("")),
+                Loader::Closure(loader),
+            ))),
+        }
+    }
+
     pub fn get_calling_scope(&self) -> CrushResult<Scope> {
         let data = self.lock()?;
         if let Some(scope) = &data.calling_scope {
@@ -1016,6 +1050,33 @@ impl Scope {
             Some(v) => Ok(Some(v)),
             None => Ok(None),
         }
+    }
+
+    /// Resolves `name` the same way `get` does for its first two steps -- this
+    /// scope's own mapping, then each scope reached through `uses` (recursively)
+    /// -- but never falls through to `parent_scope` the way `get` finally does.
+    ///
+    /// Used by `crate::modules::declare` to decide whether a module-discovered
+    /// name is already reachable from a scope it's about to declare into, even
+    /// when it isn't in that scope's own `mapping` directly: e.g. the root scope
+    /// doesn't declare `files` itself, but `root.r#use(fs)` makes `fs.files`
+    /// (and therefore bare `files`) reachable from `root` anyway, via `uses` --
+    /// something `Scope::declare`'s own "already in my own mapping" check can't
+    /// see on its own, and the root cause of a module's own `files` command
+    /// wrongly shadowing the real `$fs.files` builtin.
+    pub fn get_locally_visible(&self, name: &str) -> CrushResult<Option<Value>> {
+        let data = self.lock_for_lookup(name)?;
+        if let Some(v) = lookup(name, &data) {
+            return Ok(Some(v));
+        }
+        let uses = data.uses.clone();
+        drop(data);
+        for used in &uses {
+            if let Some(v) = used.get(name)? {
+                return Ok(Some(v));
+            }
+        }
+        Ok(None)
     }
 
     /// Like `get`, but also reports whether the scope frame that actually answered the
