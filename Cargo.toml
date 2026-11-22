@@ -9,6 +9,18 @@ readme = "README.md"
 repository = "https://github.com/liljencrantz/crush"
 rust-version = "1.95.0"
 
+# Additive: `src/main.rs` keeps building the ordinary `crush` binary exactly as
+# before, with its own private `mod lang; mod builtins; mod util;` tree. This
+# `[lib]` target compiles the same `src/lang` tree a second time as a real,
+# externally-usable library (`crush::lang::...`) -- see `src/lib.rs` -- so a
+# standalone native-command binary (a future, separate workspace member) can
+# depend on `crush` as an ordinary library crate to construct `Value`s and
+# speak the native-command wire protocol, without the binary itself changing
+# how it builds.
+[lib]
+name = "crush"
+path = "src/lib.rs"
+
 [profile.release]
 # Shaves a meaningful chunk off the shipped binary for no behavior change: strip drops
 # debug symbols (not used at runtime at all), lto="fat" and codegen-units=1 let the
