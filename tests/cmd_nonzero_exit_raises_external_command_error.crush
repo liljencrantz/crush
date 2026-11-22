@@ -1,0 +1,19 @@
+# Regression test for the fix to the bug previously documented by
+# tests/cmd_exit_code_is_not_propagated_bug.crush (now deleted): `cmd`
+# (src/builtins/control/cmd.rs) used to discard a spawned external process's real
+# exit code entirely -- every exit status, zero or not, became success. `cmd` now
+# raises a dedicated, catchable `ExternalCommandError` when the spawned process exits
+# nonzero, carrying the real exit code in its message, and leaves it uncaught (aborts
+# the script) when nothing catches it -- the same as any other crush error.
+try {
+    cmd /bin/sh -c "exit 7"
+    echo "unreachable: a nonzero exit should have raised an error"
+} catch {
+    |$e|
+    assert ($e.type == "ExternalCommandError") $("expected ExternalCommandError, got {}".format $e.type)
+    assert ($e.message.ends_with("7")) $("expected the exit code 7 to appear in the message, got: {}".format $e.message)
+}
+
+# A zero exit status must still succeed exactly as before.
+cmd /bin/sh -c "exit 0"
+echo "ok"

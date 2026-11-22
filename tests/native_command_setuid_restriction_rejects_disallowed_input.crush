@@ -41,10 +41,15 @@
 # `command`/stream). On success, the scenario responds with a real
 # `NativeCommandResponse` header plus the echoed value, so the real spawned process's
 # own stdout is non-empty; on rejection, `read_native_request_restricted` returns an
-# error *before* `write_native_response` is ever reached, so stdout is empty -- the
-# `restricted-echo` scenario of `native_fixture` never, unlike the `fail` scenario,
-# writes a structured error response, since the rejection happens while still parsing
-# the request, long before the scenario's own handler code runs at all.
+# error *before* `write_native_response` is ever reached, which `native_fixture`
+# propagates as its own `Err` return from `main`, exiting the whole fixture process
+# nonzero with nothing written to stdout -- the `restricted-echo` scenario never,
+# unlike the `fail` scenario, writes a structured error response, since the rejection
+# happens while still parsing the request, long before the scenario's own handler code
+# runs at all. `cmd` now raises a catchable `ExternalCommandError` for that nonzero
+# exit (see `src/builtins/control/cmd.rs`), so the second request's `cmd` invocation
+# is wrapped in `try`/`catch` below -- the error itself, not empty stdout, is now what
+# proves the rejection happened.
 $crush_bin := $($crush.env["CRUSH_BIN"])
 
 $good := $($struct.of host="x")
@@ -57,5 +62,10 @@ $disallowed := $($list.of 1 2 3)
 $bad := $($struct.of host=$disallowed)
 $bad_bytes := $($($bad | $pup.to) | materialize)
 $bad_payload := $($($bin.from "\x00" $bad_bytes) | materialize)
-$bad_response := $($bad_payload | cmd $crush_bin "--native-test-fixture" "restricted-echo" | materialize)
-assert ($($bad_response.len) == 0) "a request with a disallowed `list`-typed field should have been rejected before any response was written"
+try {
+    $bad_payload | cmd $crush_bin "--native-test-fixture" "restricted-echo" | materialize
+    assert $false "a request with a disallowed `list`-typed field should have been rejected, but the fixture process exited successfully"
+} catch {
+    |$e|
+    assert ($e.type == "ExternalCommandError") $("expected the rejection to surface as an ExternalCommandError (the fixture process exiting nonzero), got {}".format $e.type)
+}
