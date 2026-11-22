@@ -1,5 +1,5 @@
 /*!
-Module command-file restriction: a module command file (`src/lang/modules.rs`'s own
+Module command-file restriction: a module command file (`crush-lang/src/modules.rs`'s own
 one-command-per-file loader, `execute::file(..., is_module_root: true)`) must contain
 *exactly* one top-level expression -- a single closure definition, written bare, with
 no arguments (`{|| ...}`, `{|$x: $integer| ...}`, etc.) -- and nothing else. Its whole
@@ -113,8 +113,10 @@ mod tests {
     /// snippets. `check_module_root` itself never even looks at `env` (its own
     /// parameter is `_env`), so there's no need for the *real* builtins tree
     /// here, unlike `validate/mod.rs`'s/`declare.rs`'s own tests (now in
-    /// `crush`'s own test suite -- see their doc comments for why).
-    fn root_with_builtins() -> Scope {
+    /// `crush`'s own test suite -- see their doc comments for why). No real
+    /// builtins are declared here -- just these two fakes -- so this is named
+    /// for what it actually contains, not for "builtins".
+    fn fake_command_root() -> Scope {
         let root = Scope::create_root();
         root.declare("echo", Value::Command(FakeEchoSignature::create_command()))
             .unwrap();
@@ -140,7 +142,7 @@ mod tests {
 
     /// Asserts `source` is accepted as a module command file's own top level.
     fn assert_accepted(source: &str) {
-        let env = root_with_builtins();
+        let env = fake_command_root();
         let job_list = jobs(source, &env);
         let errors = check_module_root(&job_list, &env);
         assert!(
@@ -153,7 +155,7 @@ mod tests {
 
     /// Asserts `source` is rejected at a module command file's own top level.
     fn assert_rejected(source: &str) {
-        let env = root_with_builtins();
+        let env = fake_command_root();
         let job_list = jobs(source, &env);
         let errors = check_module_root(&job_list, &env);
         assert!(!errors.is_empty(), "expected {:?} to be rejected at module root", source);

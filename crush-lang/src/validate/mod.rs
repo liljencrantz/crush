@@ -720,7 +720,7 @@ fn closure_param_seeds(
                     // though it's a genuinely resolved `Value::Type`: it's what every
                     // parameter with no `: $type` annotation at all gets as its own
                     // `ValueDefinition` (`ParameterNode::generate`'s own fallback,
-                    // `src/lang/ast/parameter_node.rs`), so treating it as "known"
+                    // `crush-lang/src/ast/parameter_node.rs`), so treating it as "known"
                     // would, for the overwhelmingly common unannotated-parameter case,
                     // make `resolve_command`'s `GetAttr` branch see a parent type whose
                     // `fields()` is deliberately *empty* (`ValueTypeExt::fields`'s own
@@ -756,7 +756,7 @@ struct WalkMode {
     /// (`handle_row_binding_body`) and for the body of a signature-less closure whose
     /// caller is unknown (`Caller::Unknown` -- a block binds every named argument its
     /// caller passes as a local variable, `ClosureType::Block`'s `push_arguments_to_env`
-    /// in `src/lang/command/closure.rs`, so `$f := {$cb "hi"}; $f cb=$echo` must see the
+    /// in `crush-lang/src/command/closure.rs`, so `$f := {$cb "hi"}; $f cb=$echo` must see the
     /// caller's `cb`). Inherited by everything nested inside, since a nested closure or
     /// carve-out body still sees the same invisible bindings.
     suppress_resolution: bool,
@@ -2037,7 +2037,7 @@ fn walk_jobs(
 ///
 /// `is_module_root` is threaded through from `source()`/`file()`/`string()`, true only
 /// for a module's own top-level job list (a `*.crush` file lazily loaded as a namespace,
-/// `src/lang/modules.rs`'s own `execute::file(..., true)` call) -- Task 8's
+/// `crush-lang/src/modules.rs`'s own `execute::file(..., true)` call) -- Task 8's
 /// `module_root::check_module_root` restricts such a job list's own top level to
 /// declarations only; see that module's own doc comment for why. Never true for an
 /// ordinary script, `source`d file, `eval`d string, or interactive line.

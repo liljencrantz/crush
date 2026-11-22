@@ -22,9 +22,19 @@ libdbus-1-dev + libsystemd-dev) — see README.md for the exact per-OS package l
 
 ### Tests
 
-`cargo test` covers two very different things:
+`cargo test` covers several very different things:
 
-- Normal Rust unit tests scattered across the crates as usual (`#[test]` fns).
+- Normal Rust unit tests scattered across the crates as usual (`#[test]` fns) — both
+  `crush`'s own (`unittests src/main.rs`) and `crush-lang`'s own (`unittests src/lib.rs`,
+  ~300 of them). The workspace root `Cargo.toml` has a `[package]` of its own (it's
+  `crush` itself, not a virtual manifest), so a bare `cargo build`/`cargo test` run from
+  the root would otherwise only target that one root package by default — `crush-lang`
+  is listed in `[workspace] default-members` (alongside `"."`, the root package itself)
+  specifically to keep its tests running automatically, the same way they did before
+  `crush-lang` was split out of `crush`'s own `src/lang` tree. Run `cargo test -p
+  crush-lang` to test just that crate standalone. `signature`/`test_finder`/
+  `ordered_map`/`types` are separate, pre-existing workspace members *not* covered by
+  `default-members` — test them explicitly with `-p <crate>` if touched.
 - **System/golden tests** under `tests/`: each `tests/<name>.crush` script is run against
   the *debug* binary (`./target/debug/crush`) and its stdout is compared line-by-line
   against `tests/<name>.crush.output`. These are auto-discovered by the `test_finder!()`
@@ -33,8 +43,10 @@ libdbus-1-dev + libsystemd-dev) — see README.md for the exact per-OS package l
   Rust code needed. **Because these tests exec the debug binary, `cargo build` must be
   run (or be up to date) before `cargo test` picks up code changes** — `cargo test` alone
   does not rebuild the binary the system tests invoke.
-- `test_grpc` builds and spawns the `grpc-service` sub-crate binary to exercise the gRPC
-  client builtins.
+- Several system tests build and spawn the `grpc-service`/`ssh-service`/`dns-service`
+  sub-crate binaries (on demand, via an explicit `cargo build -p ...` from within
+  `tests/system.rs` itself — they're not part of `default-members`) to exercise the
+  gRPC/SSH/DNS client builtins against real local fixture servers.
 
 To add/update a golden test: write the `.crush` script and check it with `assert`
 (or `pty_assert_job_status`/etc. for pty tests) for anything it needs to verify — then
@@ -92,27 +104,57 @@ tooling (e.g. `generate_docs.crush`) — the full semantics belong in
 
 ## Workspace layout
 
-Cargo workspace with the main `crush` crate plus four local crates:
+Cargo workspace with the main `crush` crate plus these local crates:
 
+- `crush-lang/` — Crush's core language runtime: lexing/parsing, the value/type system,
+  the pipe/stream machinery, and the native-command wire-protocol serialization. This is
+  everything that used to live directly inside `crush`'s own `src/lang` (and `src/util`)
+  tree, physically split out into its own crate so a future, lean native-command binary
+  can depend on just this crate — to construct real `Value`s and speak the wire protocol
+  — without pulling in every heavy, optional dependency (`tonic`, `ssh2`,
+  `trust-dns-client`, `reqwest`, `battery`, `dbus`, `systemd`, ...) that only `crush`'s
+  own `builtins` need. `crush`'s `src/main.rs` (its only compiled target) brings this
+  crate's content back into scope under its traditional module name via `use crush_lang
+  as lang;`, so every existing `crate::lang::...` reference throughout `src/builtins/`
+  keeps resolving unchanged. Method dispatch (`ValueType::fields()`, `$value.method()`)
+  is empty by default inside this crate alone — see its own `lib.rs` doc comment for how
+  `crush` installs the real resolver, and what a native-command binary built on just this
+  crate needs to know instead. See "Build / test / run" above for why `crush-lang` is
+  listed in the root `Cargo.toml`'s `[workspace] default-members`.
+- `types/` — the self-contained core of Crush's type system (`ValueType`, `ColumnType`,
+  and the `AnyStr`/`AnySequence` helpers they're built from), split out so the
+  `#[signature(...)]` proc macro can depend on it and construct/`Display` real
+  `ValueType` values *during its own macro expansion* (assembling a command's help text
+  once, at compile time). `crush-lang` re-exports `ValueType` under its traditional path
+  and adds the heavier, `crush`-only-machinery methods (`ValueTypeExt`) back on top as an
+  extension trait, since only the crate that defines a type may add inherent impls to it.
 - `signature/` — proc-macro crate providing `#[signature(...)]`, the attribute used to
   declare every builtin command's argument struct (see below). This is the main piece
   of "framework" code in the project. Its generated code references `crate::lang::*`
-  paths that only resolve inside the `crush` binary crate (which has no `[lib]` target,
-  so `signature` can't depend on it), so a real macro expansion can only be compiled as
-  part of `crush` itself — a `trybuild`-style compile-fail test in `signature/` can't
-  isolate "rejected for the intended reason" from "failed because `crate::lang` doesn't
-  exist here" without exact-stderr matching. `signature/src/lib.rs`'s own tests instead
-  call `signature_real()` (the plain function the `#[proc_macro_attribute]` wrapper
-  delegates to) directly and check `Result::is_err()`/`is_ok()` — see that file for the
-  pattern if adding more macro-validation tests.
+  paths that only resolve inside a crate that has its own `use crush_lang as lang;`
+  alias at its crate root (`crush` has one; so does `crush-lang` itself, aliasing its own
+  root) — a real macro expansion can only be compiled as part of such a crate, so a
+  `trybuild`-style compile-fail test in `signature/` can't isolate "rejected for the
+  intended reason" from "failed because `crate::lang` doesn't exist here" without
+  exact-stderr matching. `signature/src/lib.rs`'s own tests instead call
+  `signature_real()` (the plain function the `#[proc_macro_attribute]` wrapper delegates
+  to) directly and check `Result::is_err()`/`is_ok()` — see that file for the pattern if
+  adding more macro-validation tests.
 - `ordered_map/` — small insertion-ordered map type used by `OrderedStringMap` and struct values.
 - `test_finder/` — proc-macro crate providing `test_finder!()`, which discovers the
   `tests/*.crush` golden files described above.
-- `grpc-service/` — standalone example/test gRPC server binary used by `test_grpc`.
+- `grpc-service/`, `ssh-service/`, `dns-service/` — standalone test-fixture server
+  binaries, each with its own `[[bin]]`, built on demand by `tests/system.rs` (not part
+  of `default-members`) to exercise the gRPC/SSH/DNS client builtins against something
+  real.
 
 ## Architecture
 
-### `src/lang` — the language runtime
+### `crush-lang` — the language runtime
+
+Physically a separate crate now (see "Workspace layout" above); still referred to as
+`crate::lang::...` from everywhere in `src/builtins/` via `crush`'s own `use crush_lang
+as lang;` alias, exactly as if it were still the `src/lang` submodule it used to be.
 
 - `ast/` — lexer (`lexer.rs`) and AST node types (`node.rs`); `lalrparser.lalrpop` is the
   LALRPOP grammar, compiled by `build.rs` at build time into the actual parser.

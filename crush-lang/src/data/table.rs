@@ -202,7 +202,7 @@ impl From<Row> for Vec<Value> {
 // re-exported here under their traditional path. `ColumnType::materialize` couldn't move
 // with them -- it depends on `ValueType::materialize`, which needs `crush`-only
 // `CrushResult`/`command_error` -- so it's an extension trait here instead, exactly like
-// `ValueTypeExt` in `src/lang/value/value_type.rs`.
+// `ValueTypeExt` in `crush-lang/src/value/value_type.rs`.
 pub use types::{ColumnFormat, ColumnType};
 
 pub fn find_string_columns(input: &[ColumnType], mut cfg: Vec<String>) -> Vec<usize> {

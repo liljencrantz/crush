@@ -185,7 +185,7 @@ mod tests {
     // channel *before* remove_recursive is ever called, so the very first poll_control() call
     // inside the walk -- which happens before the first entry is even looked at, see that call
     // site's own comment -- is guaranteed to observe it. This is the same race-free pattern
-    // src/lang/pipe.rs's own
+    // crush-lang/src/pipe.rs's own
     // `plain_clone_of_an_interruptible_table_output_stream_does_not_broadcast_control` test
     // uses. (An end-to-end version of this property used to be tested via a real 100,000-file
     // pty session racing `terminate` against the delete finishing -- replaced by this test,

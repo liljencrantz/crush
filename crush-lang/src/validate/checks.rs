@@ -261,7 +261,7 @@ fn expects_file(expected: &ValueType) -> bool {
 /// Checks a single argument's own statically-known type (if any) against `param`'s
 /// declared `value_type`, via `type_is_acceptable` -- itself built on
 /// `ValueType::is_compatible_with`, the same compatibility rule the real runtime
-/// closure-argument checker already uses (`src/lang/command/closure.rs`), which,
+/// closure-argument checker already uses (`crush-lang/src/command/closure.rs`), which,
 /// unlike a plain `==`, correctly treats `ValueType::Any`/`OneOf(...)` as accepting
 /// whatever they're declared to accept. An argument whose static type isn't knowable
 /// is silently skipped -- reduced coverage, never a false positive.
@@ -506,7 +506,7 @@ fn resolve_output(output: &OutputType, input: &PipeInputType) -> PipeInputType {
     }
 }
 
-/// Whether `t` is one of the extra types `Value::stream()` (`src/lang/value/mod.rs`)
+/// Whether `t` is one of the extra types `Value::stream()` (`crush-lang/src/value/mod.rs`)
 /// silently accepts as real pipe input beyond an actual table shape -- `List`, `Dict`,
 /// `Struct`, `Scope`, `Glob`. A `dynamic_output` function's own declared check (e.g.
 /// `sort_dynamic_output`, which only ever recognizes `Table`/`TableInputStream`/

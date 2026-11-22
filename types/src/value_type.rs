@@ -12,7 +12,7 @@ use std::fmt::{Display, Formatter};
 /// able to emit tokens that construct one later, at the `crush` crate's runtime. Methods
 /// that need heavier `crush`-only machinery (`Command`, `Value`, `CrushResult`, the builtin
 /// type registry, ...) are not here -- they're defined as extension traits back in `crush`
-/// (see `ValueTypeExt` in `src/lang/value/value_type.rs`), implemented for this same type.
+/// (see `ValueTypeExt` in `crush-lang/src/value/value_type.rs`), implemented for this same type.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub enum ValueType {
     String,

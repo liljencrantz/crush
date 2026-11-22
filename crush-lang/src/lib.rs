@@ -13,10 +13,33 @@
 //! ...) that only `crush`'s own `builtins` actually need. This crate's own
 //! `Cargo.toml` lists only the dependencies this code actually uses.
 //!
-//! `crush`'s `src/lib.rs`/`src/main.rs` bring this crate's content back into scope
-//! under its traditional module name with `use crush_lang as lang;` (and
-//! `use crush_lang::util;`), so every existing `crate::lang::...`/`crate::util::...`
-//! reference throughout `src/builtins/` keeps resolving unchanged.
+//! `crush`'s `src/main.rs` (its only compiled target -- this crate's own purpose
+//! absorbed the role an earlier, now-removed `crush` `src/lib.rs` briefly served,
+//! see this workspace's root `Cargo.toml` for that history) brings this crate's
+//! content back into scope under its traditional module name with
+//! `use crush_lang as lang;` (and `use crush_lang::util;`), so every existing
+//! `crate::lang::...`/`crate::util::...` reference throughout `src/builtins/` keeps
+//! resolving unchanged.
+//!
+//! Two things any future native-command binary built on just this crate (without
+//! linking `crush`'s own `builtins` crate) needs to know:
+//!
+//! - Method tables are empty by default. `ValueType::fields()` (and anything that
+//!   goes through it -- `$value.method()` dispatch, `validate()`'s method-existence
+//!   checks) returns an empty table unless something has called
+//!   `value::value_type::set_fields_resolver()` first; `crush` itself installs a
+//!   real resolver via `builtins::types::mod`'s `#[ctor] install_fields_resolver`,
+//!   but a binary that only links this crate gets nothing for free. That's expected
+//!   for a binary that just constructs `Value`s and speaks the native-command wire
+//!   protocol rather than evaluating real Crush source -- but it means such a binary
+//!   either installs its own (even minimal) resolver, or simply never relies on
+//!   method dispatch at all.
+//! - The `#[signature(...)]` macro's generated code (see the `signature` crate)
+//!   unconditionally refers to `crate::lang::...` paths, following the same
+//!   convention described above. Any crate other than `crush` that uses
+//!   `#[signature(...)]` on top of `crush-lang` -- including a native-command
+//!   binary crate itself -- needs its own `use crush_lang as lang;` alias at its
+//!   own crate root for that generated code to resolve.
 #[macro_use]
 extern crate lalrpop_util;
 

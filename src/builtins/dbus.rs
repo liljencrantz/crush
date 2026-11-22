@@ -340,10 +340,11 @@ impl Bus {
                 connections.remove(self);
             }
             // Not the generic `.to_crush()` adapter (which renders a `dbus::Error` via its
-            // `Display` impl, i.e. `e.to_string()`): `dbus::Error`'s own `Display` differs
-            // from the text its former dedicated `CrushErrorType::DbusError` variant's
-            // `message()` arm actually rendered (`e.message().unwrap_or("")`), so this
-            // replicates that exact text directly instead, to keep the message unchanged.
+            // `Display` impl, i.e. `e.to_string()`): this instead calls `e.message()` directly,
+            // matching exactly what the former dedicated `CrushErrorType::DbusError` variant's
+            // `message()` arm rendered. In practice `dbus::Error`'s `Display` impl renders the
+            // same text (it also just writes `self.message().unwrap_or("")`), so the two forms
+            // are equivalent today -- this is kept explicit rather than relying on that fact.
             res.map_err(|e| crate::lang::errors::to_crush_error("DbusError", e.message().unwrap_or("")))
         })
     }

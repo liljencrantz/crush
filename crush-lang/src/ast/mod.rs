@@ -56,7 +56,7 @@ pub struct JobNode {
     pub commands: Vec<CommandNode>,
     pub location: Location,
     /// True only for a job parsed with a trailing `&`. See `Job`'s own field of the
-    /// same name in `src/lang/job.rs` for why this needs to survive into the runtime
+    /// same name in `crush-lang/src/job.rs` for why this needs to survive into the runtime
     /// job at all, rather than being inferred from what the last command looks like.
     pub is_background: bool,
 }

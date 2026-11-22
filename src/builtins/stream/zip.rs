@@ -10,7 +10,7 @@ use signature::signature;
 
 /// Whether `t` is a type `Value::stream()` can actually turn into a `Stream` --
 /// the three obvious table-shaped variants, plus the same five "also streamable"
-/// types `src/lang/validate/checks.rs`'s own `is_extra_streamable` names (not reused
+/// types `crush-lang/src/validate/checks.rs`'s own `is_extra_streamable` names (not reused
 /// directly since that one is private to its own module and specific to pipe-input
 /// resolution, not argument checking).
 fn is_streamable(t: &ValueType) -> bool {

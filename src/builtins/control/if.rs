@@ -25,7 +25,7 @@ fn if_dynamic_output(
     // whose arguments are [condition, true_clause, "else", false_clause] when an
     // `else` is present at all -- "else" itself lands as a real, third positional
     // argument (matching `r#else: String`), not skipped, so `false_clause` is at
-    // position 3, not 2 (see `Node::if_expr`, `src/lang/ast/node.rs`).
+    // position 3, not 2 (see `Node::if_expr`, `crush-lang/src/ast/node.rs`).
     let mut seen_unnamed = 0usize;
     let mut true_clause_type: Option<ValueType> = None;
     let mut has_true_clause = false;

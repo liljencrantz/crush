@@ -359,7 +359,7 @@ fn like(mut context: CommandContext) -> CrushResult<()> {
 /// Matters well beyond a literal `val` invocation written by hand: expression
 /// mode's parser desugars *every* bare value used as a standalone job (`(1 + 1)`,
 /// `(1h)`, any parenthesized expression -- see `Node::val`'s own doc comment in
-/// `src/lang/ast/node.rs`) into a synthetic call to this exact command, so without
+/// `crush-lang/src/ast/node.rs`) into a synthetic call to this exact command, so without
 /// this, the validator could never see through an expression-mode value at all --
 /// every one of them resolved to `Any`, not just an unresolvable `Unknown`.
 fn val_dynamic_output(

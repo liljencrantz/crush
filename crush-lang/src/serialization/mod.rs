@@ -614,7 +614,7 @@ fn check_restricted_scalar(value: &Value) -> CrushResult<()> {
 ///
 /// Before checking fields, this also rejects outright if the struct has a
 /// `parent` link at all. `Value::Struct` supports an inheritance-style
-/// `parent: Option<Struct>` (see `src/lang/data/struct.rs`), and pup
+/// `parent: Option<Struct>` (see `crush-lang/src/data/struct.rs`), and pup
 /// deserialization faithfully reconstructs an attacker-supplied parent
 /// struct from the wire (`Struct::deserialize` in `struct_serializer.rs`;
 /// see its own test `struct_parent_survives_pup_round_trip` confirming the

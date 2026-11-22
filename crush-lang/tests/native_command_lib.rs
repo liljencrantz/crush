@@ -43,7 +43,7 @@ use crush_lang::value::{Value, ValueType};
 /// type exists to be cheaply cloned -- one clone lent to `write_native_response`,
 /// another, owned, handed to `serialize_writer` -- while both clones still share
 /// the same underlying bytes. This mirrors `SharedBuf`, the `#[cfg(test)]`-only
-/// helper `src/lang/serialization/mod.rs`'s own internal tests use for exactly the
+/// helper `crush-lang/src/serialization/mod.rs`'s own internal tests use for exactly the
 /// same reason; that one is private to the crate (`src/serialization/mod.rs`
 /// here), so an external user of the library -- this test included -- needs its
 /// own copy of the same small shim.

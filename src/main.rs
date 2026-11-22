@@ -200,7 +200,7 @@ fn run() -> CrushResult<i32> {
     drop(global_state);
     // `local_scope` too, not just `root_scope`: a namespace `$var.use`d at the top level
     // of a script lives on in `local_scope`'s own `uses` list, and a crush-file module's
-    // namespace (`src/lang/modules.rs`) keeps its loader -- which holds a `GlobalState`
+    // namespace (`crush-lang/src/modules.rs`) keeps its loader -- which holds a `GlobalState`
     // clone, and so the printer -- alive for as long as it exists. Left uncleared, that
     // keeps the printer thread waiting forever in `print_handle.join()` below.
     local_scope.clear()?;

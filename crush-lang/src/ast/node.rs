@@ -969,7 +969,7 @@ impl Node {
     }
 
     /// Parses a duration literal's raw text (e.g. `"5s"`, `"1_500ms"`) into a
-    /// `chrono::Duration`. The lexer (`src/lang/ast/lexer.rs`) only ever produces this
+    /// `chrono::Duration`. The lexer (`crush-lang/src/ast/lexer.rs`) only ever produces this
     /// text with one of these five suffixes, so this mirrors `$duration.of`
     /// (`src/builtins/types/duration.rs`) exactly -- `5s` and
     /// `$($duration.of seconds=5)` construct via the same `Duration::seconds` call and

@@ -7,7 +7,7 @@ only export macros, so anything that actually *uses* `#[signature(...)]` has to 
 crate that depends on it, which in practice means here.
 
 These tests construct minimal signature structs and feed them hand-built `Vec<Argument>`
-inputs directly, bypassing the parser entirely -- the same approach `src/lang/argument.rs`
+inputs directly, bypassing the parser entirely -- the same approach `crush-lang/src/argument.rs`
 already uses for a handful of signature tests (allowed values, `Option`, `#[default(...)]`,
 `Vec` collection, `#[named]` collection). This file goes further, specifically targeting
 the binding *order* rules: how named vs. unnamed arguments interact, and in particular how
