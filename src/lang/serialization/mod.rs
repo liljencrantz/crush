@@ -450,6 +450,148 @@ pub fn read_native_request(
     Ok((arguments, input))
 }
 
+/// The combined byte budget `read_native_request_restricted` enforces across
+/// the *entire* read (request header, arguments struct, and input value
+/// frames alike) -- see that function's own doc comment and the plan's
+/// Global Constraints.
+const RESTRICTED_REQUEST_BYTE_CAP: usize = 1024;
+
+/// A `Read` wrapper that hard-fails (rather than silently truncating) once
+/// more than `limit` bytes total have been pulled through it -- the
+/// mechanism `read_native_request_restricted` uses to enforce its combined
+/// byte cap on the *entire* read, header frames included, regardless of how
+/// deep into deserialization the budget happens to run out. Every `read`
+/// call is itself bounded to at most the remaining budget, so the
+/// underlying reader is never asked for more than `limit` bytes total; once
+/// the budget hits zero, any further `read` call -- even one that would
+/// otherwise have cleanly hit the underlying reader's own EOF -- is treated
+/// as cap-exceeded and reported as a hard `io::Error`, not a clean `Ok(0)`.
+struct ByteCappedReader<R> {
+    inner: R,
+    remaining: usize,
+}
+
+impl<R: Read> ByteCappedReader<R> {
+    fn new(inner: R, limit: usize) -> Self {
+        ByteCappedReader {
+            inner,
+            remaining: limit,
+        }
+    }
+}
+
+impl<R: Read> Read for ByteCappedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.remaining == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                format!(
+                    "native command restricted deserialization: exceeded the {}-byte cap",
+                    RESTRICTED_REQUEST_BYTE_CAP
+                ),
+            ));
+        }
+        let allowed = buf.len().min(self.remaining);
+        let n = self.inner.read(&mut buf[..allowed])?;
+        self.remaining -= n;
+        Ok(n)
+    }
+}
+
+/// The Global Constraints' own setuid restricted-deserialization allowlist:
+/// every `ValueType` a native command process running setuid is willing to
+/// accept from its caller, independent of whatever the caller's own
+/// client-side binding already checked. Every member here is a scalar leaf
+/// by construction -- nothing in this list can itself nest another value --
+/// which is exactly why the value-level check below never needs to recurse.
+fn is_restricted_allowed_type(value_type: &ValueType) -> bool {
+    matches!(
+        value_type,
+        ValueType::Integer
+            | ValueType::Float
+            | ValueType::Bool
+            | ValueType::Duration
+            | ValueType::Time
+            | ValueType::String
+            | ValueType::File
+            | ValueType::Glob
+            | ValueType::Regex
+    )
+}
+
+/// Checks a single scalar value (the input value, or one field of the
+/// arguments struct) against the restricted-mode allowlist, rejecting hard
+/// on the first disallowed type found.
+fn check_restricted_scalar(value: &Value) -> CrushResult<()> {
+    let value_type = value.value_type();
+    if is_restricted_allowed_type(&value_type) {
+        Ok(())
+    } else {
+        data_error(format!(
+            "Native command restricted deserialization: disallowed value type `{}`",
+            value_type
+        ))
+    }
+}
+
+/// Checks the already-deserialized arguments value against the
+/// restricted-mode allowlist: the struct wrapper itself is always expected
+/// (it's how `bind_native_arguments` hands arguments over, not something a
+/// caller can choose), so only its own fields -- one level deep, since
+/// nothing allowed can nest -- are checked individually.
+fn check_restricted_arguments(arguments: &Value) -> CrushResult<()> {
+    let Value::Struct(s) = arguments else {
+        return data_error(
+            "Native command restricted deserialization: arguments value must be a struct",
+        );
+    };
+    for (name, field_value) in s.local_elements() {
+        if let Err(e) = check_restricted_scalar(&field_value) {
+            return data_error(format!("argument `{}`: {}", name, e.message()));
+        }
+    }
+    Ok(())
+}
+
+/// The setuid-safe counterpart to `read_native_request`: same contract (same
+/// signature, same frame sequence read off `source`), but every value this
+/// reads -- the arguments struct's own field values, and the separate input
+/// value if `has_input` said one follows -- is independently checked against
+/// the Global Constraints' restricted-deserialization allowlist (integer,
+/// float, bool, duration, time, string, file, glob, regex -- nothing else,
+/// no containers, no closures, no streams) and a combined 1024-byte cap
+/// across the entire read, failing hard on the first violation rather than
+/// fully deserializing and only checking afterward.
+///
+/// This exists because a native command detected as setuid-eligible must
+/// never trust that its caller's own client-side argument binding already
+/// enforced these rules -- a malicious or buggy caller must not be able to
+/// make a setuid process deserialize a closure, a list, a struct, or a
+/// stream just by skipping or tampering with that client-side check. This
+/// is that independent, receiving-side enforcement; see the plan's Review
+/// Focus for Task 6.
+///
+/// The byte cap is enforced by wrapping `source` in `ByteCappedReader`
+/// *before* any frame is read (the `NativeCommandRequest` header included),
+/// since the cap is on total bytes pulled for the whole restricted read, not
+/// just the payload. The type check runs only one level deep -- every field
+/// of the arguments struct, and the input value itself -- which is
+/// sufficient because every allowed type is a scalar leaf; no recursion into
+/// the check is needed or possible for anything that could actually get
+/// past the allowlist.
+pub fn read_native_request_restricted(
+    source: impl Read + Send + 'static,
+    env: &Scope,
+) -> CrushResult<(Value, Option<Value>)> {
+    let capped = ByteCappedReader::new(source, RESTRICTED_REQUEST_BYTE_CAP);
+    let (arguments, input) = read_native_request(capped, env)?;
+    check_restricted_arguments(&arguments)?;
+    if let Some(input_value) = &input {
+        check_restricted_scalar(input_value)?;
+    }
+    Ok((arguments, input))
+}
+
 /// Writes a native command's own response frame to `destination`: on
 /// `Ok(v)`, a `NativeCommandResponse{outcome: Ok(true)}` header -- nothing
 /// else; on `Err(e)`, a `NativeCommandResponse{outcome: Error(e.message())}`
@@ -739,6 +881,93 @@ mod native_command_tests {
             Ok(_) => panic!("expected an error, got a value"),
         };
         assert!(err.message().len() > 0); // exact wording is this task's own call
+    }
+}
+
+#[cfg(test)]
+mod restricted_native_request_tests {
+    use super::*;
+    use crate::lang::ast::source::{Source, SourceType};
+    use crate::lang::command::CrushCommand;
+    use crate::lang::job::Job;
+    use std::io::Cursor;
+
+    #[test]
+    fn allowed_scalar_types_pass_through() {
+        let env = Scope::create_root();
+        let args = Value::Struct(Struct::new(
+            vec![("n", Value::from(5i128)), ("s", Value::from("ok"))],
+            None,
+        ));
+        let mut buf = Vec::new();
+        write_native_request(args.clone(), false, &mut buf).unwrap();
+        let (read_args, _) = read_native_request_restricted(Cursor::new(buf), &env).unwrap();
+        assert!(read_args == args);
+    }
+
+    #[test]
+    fn a_list_argument_is_rejected() {
+        let env = Scope::create_root();
+        let args = Value::Struct(Struct::new(
+            vec![(
+                "l",
+                List::new(ValueType::Integer, vec![Value::from(1i128)]).into(),
+            )],
+            None,
+        ));
+        let mut buf = Vec::new();
+        write_native_request(args, false, &mut buf).unwrap();
+        assert!(read_native_request_restricted(Cursor::new(buf), &env).is_err());
+    }
+
+    #[test]
+    fn a_closure_argument_is_rejected() {
+        let env = Scope::create_root();
+        let closure = <dyn CrushCommand>::closure_block(
+            Arc::from(Vec::<Job>::new()),
+            &env,
+            Source::new(SourceType::Input, ""),
+        );
+        let args = Value::Struct(Struct::new(
+            vec![("c", Value::Command(closure))],
+            None,
+        ));
+        let mut buf = Vec::new();
+        write_native_request(args, false, &mut buf).unwrap();
+        assert!(read_native_request_restricted(Cursor::new(buf), &env).is_err());
+    }
+
+    #[test]
+    fn a_stream_input_is_rejected() {
+        let env = Scope::create_root();
+        let args = Value::Struct(Struct::new(Vec::<(&str, Value)>::new(), None));
+        let (output, input_stream) = streams(vec![ColumnType::new(
+            "x",
+            ValueType::Integer,
+            "a column",
+        )])
+        .unwrap();
+        drop(output);
+        let stream_value = Value::TableInputStream(Arc::new(input_stream));
+        let shared = SharedBuf::new();
+        write_native_request(args, true, &mut shared.clone()).unwrap();
+        serialize_writer(stream_value, shared.clone())
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(read_native_request_restricted(Cursor::new(shared.take()), &env).is_err());
+    }
+
+    #[test]
+    fn a_payload_over_1024_bytes_is_rejected() {
+        let env = Scope::create_root();
+        let args = Value::Struct(Struct::new(
+            vec![("s", Value::from("x".repeat(2000)))],
+            None,
+        ));
+        let mut buf = Vec::new();
+        write_native_request(args, false, &mut buf).unwrap();
+        assert!(read_native_request_restricted(Cursor::new(buf), &env).is_err());
     }
 }
 
