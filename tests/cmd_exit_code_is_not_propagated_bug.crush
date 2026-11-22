@@ -1,0 +1,30 @@
+# Known bug, not fixed by this task (out of scope -- found incidentally while building
+# this plan's native-command golden tests, see this plan's own SDD ledger). `cmd`
+# (src/builtins/control/cmd.rs) discards the spawned child process's real exit code:
+# `Ok(WaitStatus::Exited(_, _)) => ChildEvent::Done(Ok(()))` (cmd.rs:330) maps *every*
+# exit status, zero or not, to success. A `cmd` invocation that spawns a process which
+# exits nonzero therefore behaves exactly like one that exits 0, from the calling
+# script's own point of view -- there is no uncaught error, no nonzero `$status` to
+# check (crush has no such variable for a foreground external command either), nothing
+# at all to distinguish the two cases from inside a crush script.
+#
+# This masked several of this plan's own golden tests before it was found and worked
+# around (see tests/native_command_*.crush and their fix-round history): a nested
+# `cmd $crush_bin inner.crush` whose inner script's own `assert` genuinely failed would
+# still report the *outer* test as passing, since `cmd` never surfaced the inner
+# process's real, nonzero exit code to begin with.
+#
+# Per this project's CLAUDE.md convention ("When a bug is found while working on
+# something else, write its `.crush`/`.crush.output` repro pair immediately, even
+# before it's fixed"), this test documents the bug directly: it spawns a child that
+# exits nonzero via `cmd`, then keeps running past that point and exits 0 itself --
+# which is the current, buggy behavior this file asserts. The matching
+# `cmd_exit_code_is_not_propagated_bug.crush.status` records that expected `0`.
+#
+# When `cmd`'s own exit-code handling is eventually fixed to propagate (or otherwise
+# surface) the real exit code, this test's own behavior will change -- that change is
+# the signal to delete or rewrite this test and its `.crush.status` file to assert
+# whatever the now-correct behavior actually is, rather than silently keep "passing"
+# for the wrong reason.
+cmd /bin/sh -c "exit 7"
+echo "reached after a child process that exited nonzero via cmd"
