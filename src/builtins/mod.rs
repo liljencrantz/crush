@@ -21,6 +21,7 @@ mod grpc;
 mod host;
 mod io;
 pub(crate) mod math;
+mod pipe_binary_reader;
 pub mod pty;
 mod random;
 mod remote;

@@ -1,17 +1,22 @@
-//! Proves that `crush`'s public library surface (see `src/lib.rs`) is actually
-//! sufficient and ergonomic enough for a real, external native-command binary to
-//! use -- not just that `cargo build --lib` compiles.
+//! Proves that `crush-lang`'s public API is actually sufficient and ergonomic
+//! enough for a real, external native-command binary to use -- not just that
+//! `cargo build` compiles it.
 //!
 //! This is an ordinary Cargo integration test: everything below goes through
-//! `crush::...` (the crate's public API, exactly as an external workspace member
-//! -- a future standalone `procs` native-command binary -- would use it), never
-//! `crate::...`. It builds a small table shaped like `$host.procs`'s own output
-//! type (`PROCS_OUTPUT_TYPE` in `src/builtins/host.rs`: integer/string/duration
-//! columns), as a real streamed `Value::TableInputStream` (the output type a
-//! native `procs` replacement would actually produce, not just a `Value::Table`),
-//! and round-trips it through `write_native_response`/`read_native_response` --
-//! the wire-protocol pair a native command's own process uses to hand its result
-//! back to crush.
+//! `crush_lang::...` (the crate's public API, exactly as an external workspace
+//! member -- a future standalone `procs` native-command binary -- would use it),
+//! never `crate::...`. Originally written against `crush::lang::...` (`crush`'s
+//! own `[lib]` target, back when that was the lean dependency such a binary was
+//! meant to use); moved here, with its import paths updated accordingly, once
+//! `crush-lang` became that lean crate in its own right and `crush`'s `[lib]`
+//! target was removed as redundant (see the root `Cargo.toml`'s own comment).
+//! It builds a small table shaped like `$host.procs`'s own output type
+//! (`PROCS_OUTPUT_TYPE` in `crush`'s `src/builtins/host.rs`: integer/string/
+//! duration columns), as a real streamed `Value::TableInputStream` (the output
+//! type a native `procs` replacement would actually produce, not just a
+//! `Value::Table`), and round-trips it through
+//! `write_native_response`/`read_native_response` -- the wire-protocol pair a
+//! native command's own process uses to hand its result back to crush.
 //!
 //! Known project gotcha (see CLAUDE.md): `Value` has no `Debug` impl, so this
 //! never calls `assert_eq!`/`{:?}` directly on one -- only `assert!(a == b)` or a
@@ -22,11 +27,11 @@ use std::sync::{Arc, Mutex};
 
 use chrono::Duration;
 
-use crush::lang::data::table::{ColumnType, Row};
-use crush::lang::pipe::streams;
-use crush::lang::serialization::{read_native_response, serialize_writer, write_native_response};
-use crush::lang::state::scope::Scope;
-use crush::lang::value::{Value, ValueType};
+use crush_lang::data::table::{ColumnType, Row};
+use crush_lang::pipe::streams;
+use crush_lang::serialization::{read_native_response, serialize_writer, write_native_response};
+use crush_lang::state::scope::Scope;
+use crush_lang::value::{Value, ValueType};
 
 /// A `Write + Clone + Send + 'static` sink backed by a shared, growable buffer.
 ///
@@ -39,8 +44,9 @@ use crush::lang::value::{Value, ValueType};
 /// another, owned, handed to `serialize_writer` -- while both clones still share
 /// the same underlying bytes. This mirrors `SharedBuf`, the `#[cfg(test)]`-only
 /// helper `src/lang/serialization/mod.rs`'s own internal tests use for exactly the
-/// same reason; that one is private to the crate, so an external user of the
-/// library -- this test included -- needs its own copy of the same small shim.
+/// same reason; that one is private to the crate (`src/serialization/mod.rs`
+/// here), so an external user of the library -- this test included -- needs its
+/// own copy of the same small shim.
 #[derive(Clone)]
 struct SharedBuf(Arc<Mutex<Vec<u8>>>);
 

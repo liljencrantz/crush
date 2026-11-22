@@ -29,7 +29,10 @@ impl FileRemover for RealFileRemover {
     }
 }
 
-#[cfg(test)]
+// Not `#[cfg(test)]`: `crush`'s own `builtins::fs::rm` unit tests use
+// `FakeFileRemover` too -- see `directory_lister.rs`'s own matching comment for why
+// a dependency's `#[cfg(test)]` items can't be shared across the `lang`/`builtins`
+// crate boundary the way they could when both lived in one crate.
 pub mod tests {
     use super::*;
     use std::path::PathBuf;

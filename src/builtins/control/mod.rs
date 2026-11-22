@@ -15,10 +15,9 @@ use crate::lang::state::handles::JobType::Background;
 use crate::lang::state::id::JobId;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
-use crate::lang::{data::binary::BinaryReader, value::Value, value::ValueType};
+use crate::lang::{value::Value, value::ValueType};
 use chrono::{Duration, Local};
 use crossbeam::channel::{bounded, unbounded};
-use os_pipe::PipeReader;
 use rand::RngExt;
 use signature::signature;
 use std::path::PathBuf;
@@ -143,12 +142,6 @@ struct Throw {
 fn throw(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Throw = Throw::parse(context.remove_arguments(), &context.global_state.printer())?;
     throw_error(cfg.error_type, cfg.message)
-}
-
-impl BinaryReader for PipeReader {
-    fn clone(&self) -> Box<dyn BinaryReader + Send + Sync> {
-        Box::new(self.try_clone().unwrap())
-    }
 }
 
 #[signature(

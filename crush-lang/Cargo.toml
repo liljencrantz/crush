@@ -1,0 +1,73 @@
+[package]
+name = "crush-lang"
+version = "0.1.0"
+authors = ["Axel Liljencrantz <liljencrantz@gmail.com>"]
+edition = "2024"
+description = "Crush's core language runtime: the value/type system, the pipe/stream machinery, and the native-command wire-protocol serialization -- deliberately kept free of the heavy, optional dependencies (tonic, ssh2, trust-dns-client, reqwest, battery, dbus, systemd, ...) that only crush's own builtins need, so a native-command binary can depend on this crate directly instead of on all of crush."
+rust-version = "1.95.0"
+
+[build-dependencies.prost-build]
+version = "0.14.1"
+
+[build-dependencies.lalrpop]
+version = "0.22.2"
+features = ["lexer"]
+
+[dependencies.ordered_map]
+path = "../ordered_map"
+
+[dependencies.signature]
+path = "../signature"
+
+[dependencies.types]
+path = "../types"
+
+[dependencies]
+self_cell = "1.3.0"
+parking_lot = "0.12.5"
+lalrpop-util = { version = "0.22.2", features = ["lexer"] }
+chrono = "0.4.45"
+regex = "1.13.1"
+reedline = "0.53.0"
+nu-ansi-term = "0.50.0"
+dirs = "6.0.0"
+serde_json = { version = "1.0.151", features = ["preserve_order"] }
+crossbeam = "0.8.4"
+prost = "0.14.4"
+termion = "4.0.6"
+rand = "0.10.2"
+nix = { version = "0.32.0", features = ["process", "user", "signal", "fs", "hostname", "term", "poll", "resource"] }
+sysinfo = "0.39.6"
+num-format = { version = "0.4.4", features = ["with-system-locale"] }
+unicode-width = "0.2.2"
+itertools = "0.14.0"
+markdown = "1.0.0"
+signal-hook = "0.3.18"
+const_format = "0.2.36"
+arcstr = { version = "1.2.0", features = ["std"] }
+phf = { version = "0.14.0", features = ["macros"] }
+bytes = "1.12.1"
+# Not referenced by name anywhere in this crate's own source: the `#[signature(...)]`
+# macro (from the `signature` crate) expands an `#[allowed(...)]`/`#[values(...)]`
+# attribute into an unqualified `maplit::hashset![...]` call at the macro's expansion
+# site -- see `signature/src/signature.rs`. Several of this crate's own `#[cfg(test)]`
+# structs (`argument.rs`, `completion/mod.rs`) use that attribute to exercise the
+# argument-binding algorithm, so this crate needs `maplit` as a real dependency too,
+# the same way `crush`'s own builtins (which use `#[allowed(...)]` pervasively) do.
+maplit = "1.0.2"
+
+# No `[dev-dependencies]` on `crush`: a `Scope` with every *real* builtin command
+# declared needs `crush::builtins::declare`, which lives in `crush` -- the crate
+# that depends on *this* one normally, not the other way around. A dev-dependency
+# cycle back onto `crush` was tried for exactly this (several of this crate's own
+# `#[cfg(test)]` unit tests, under `validate/`/`completion/`/`util/highlight.rs`,
+# used to need one), but turned out to be genuinely unworkable: building *this*
+# crate's own test binary means compiling `crush-lang` twice in the same session
+# -- once normally (for `crush`, its dev-dependency, to depend on) and once as the
+# crate under test -- and Rust treats the resulting `Scope`/`GlobalState` as two
+# distinct, incompatible types despite identical source, since each compilation
+# gets its own crate metadata. Every test that actually needed the real builtins
+# tree was relocated to `crush`'s own test suite instead (see
+# `src/lang_tests/` there, and each relocated file's own doc comment); the rest
+# were converted in place to use a small, locally declared fake command instead
+# of the real builtins tree, where that preserved the same test intent.

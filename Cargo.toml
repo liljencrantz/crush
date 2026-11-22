@@ -9,17 +9,15 @@ readme = "README.md"
 repository = "https://github.com/liljencrantz/crush"
 rust-version = "1.95.0"
 
-# Additive: `src/main.rs` keeps building the ordinary `crush` binary exactly as
-# before, with its own private `mod lang; mod builtins; mod util;` tree. This
-# `[lib]` target compiles the same `src/lang` tree a second time as a real,
-# externally-usable library (`crush::lang::...`) -- see `src/lib.rs` -- so a
-# standalone native-command binary (a future, separate workspace member) can
-# depend on `crush` as an ordinary library crate to construct `Value`s and
-# speak the native-command wire protocol, without the binary itself changing
-# how it builds.
-[lib]
-name = "crush"
-path = "src/lib.rs"
+# No `[lib]` target (and no `src/lib.rs`): an earlier round added one so a future
+# native-command binary could depend on `crush` as an ordinary library crate to
+# construct `Value`s and speak the native-command wire protocol. That purpose has
+# since moved to the new `crush-lang` crate (see its own `Cargo.toml`/`src/lib.rs`)
+# -- the actual lean, externally-usable target such a binary should depend on,
+# since `crush` itself still carries every heavy, optional dependency `builtins`
+# needs (`tonic`, `ssh2`, `dbus`, ...) that a lean native-command binary has no use
+# for. `src/main.rs` is this crate's only compiled target now, same as any ordinary
+# binary-only crate.
 
 [profile.release]
 # Shaves a meaningful chunk off the shipped binary for no behavior change: strip drops
@@ -36,19 +34,13 @@ strip = true
 lto = true
 codegen-units = 1
 
-[build-dependencies.prost-build]
-version = "0.14.1"
-
-[build-dependencies.lalrpop]
-version = "0.22.2"
-features = ["lexer"]
-
 [workspace]
 members = [
     "signature",
     "test_finder",
     "ordered_map",
     "types",
+    "crush-lang",
     "grpc-service",
     "ssh-service",
     "dns-service",
@@ -66,15 +58,14 @@ path = "ordered_map"
 [dependencies.types]
 path = "types"
 
+[dependencies.crush-lang]
+path = "crush-lang"
+
 [dependencies]
-self_cell = "1.3.0"
 parking_lot = "0.12.5"
-lalrpop-util = { version = "0.22.2", features = [ "lexer"] }
 chrono = "0.4.45"
 regex = "1.13.1"
 reedline = "0.53.0"
-nu-ansi-term = "0.50.0"
-dirs = "6.0.0"
 serde_json = { version = "1.0.151", features = ["preserve_order"] }
 serde_yaml_ng = { version = "0.10.0" }
 toml = "0.8.23"
@@ -82,7 +73,6 @@ reqwest = { version = "0.13.5", features = ["blocking"] }
 crossbeam = "0.8.4"
 notify = "8.2.0"
 prost = "0.14.4"
-termion = "4.0.6"
 float-ord = "0.3.2"
 maplit = "1.0.2"
 ssh2 = "0.9.6"
@@ -91,7 +81,6 @@ battery = "0.7.8"
 nix = { version = "0.32.0", features = ["process", "user", "signal", "fs", "hostname", "term", "poll", "resource"] }
 sysinfo = "0.39.6"
 num-format = { version = "0.4.4", features = ["with-system-locale"] }
-unicode-width = "0.2.2"
 vt100 = "0.16"
 os_pipe = "1.2.3"
 trust-dns-client = "0.23.2"
@@ -111,7 +100,6 @@ prost-types = "0.14.4"
 prost-reflect = { version = "0.16.5", features = ["serde"] }
 bytes = "1.12.1"
 http = "1.5.0"
-const_format = "0.2.36"
 netstat2 = "0.11.2"
 arcstr = { version = "1.2.0", features = ["std"] }
 phf = { version = "0.14.0", features = ["macros"] }

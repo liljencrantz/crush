@@ -86,19 +86,49 @@ mod tests {
     use super::*;
     use crate::lang::ast::lexer::LanguageMode;
     use crate::lang::ast::source::{Source as AstSource, SourceType};
+    use crate::lang::errors::CrushResult;
     use crate::lang::parser::Parser;
-    use crate::lang::state::global_state::{GlobalState, RunMode};
+    use crate::lang::state::contexts::CommandContext;
+    use crate::lang::value::Value;
+    use signature::signature;
 
-    /// A minimal `GlobalState` for tests that need to `declare` the real builtins tree.
-    fn test_global_state() -> GlobalState {
-        let (printer, _handle) = crate::lang::printer::noop();
-        GlobalState::new(printer, RunMode::NonInteractive).unwrap()
+    fn fake_echo(_context: CommandContext) -> CrushResult<()> {
+        Ok(())
     }
 
-    /// A real root scope with every real builtin declared.
+    #[signature(fake_echo)]
+    struct FakeEchoSignature {}
+
+    fn r#let(_context: CommandContext) -> CrushResult<()> {
+        Ok(())
+    }
+
+    #[signature(var.r#let)]
+    struct FakeLetSignature {}
+
+    /// A root scope with just enough declared -- a stand-in `echo`, and a
+    /// stand-in `global.var.let` (the real path `$x := 5` sugar resolves
+    /// directly through, by its own absolute path, at parse time -- see
+    /// `declare.rs`'s own `var_path`) -- for these tests to parse their own
+    /// snippets. `check_module_root` itself never even looks at `env` (its own
+    /// parameter is `_env`), so there's no need for the *real* builtins tree
+    /// here, unlike `validate/mod.rs`'s/`declare.rs`'s own tests (now in
+    /// `crush`'s own test suite -- see their doc comments for why).
     fn root_with_builtins() -> Scope {
         let root = Scope::create_root();
-        crate::builtins::declare(&root, &test_global_state()).unwrap();
+        root.declare("echo", Value::Command(FakeEchoSignature::create_command()))
+            .unwrap();
+        root
+            .create_namespace(
+                "var",
+                "fake var namespace for module-root tests",
+                None,
+                Box::new(|env| {
+                    FakeLetSignature::declare(env)?;
+                    Ok(())
+                }),
+            )
+            .unwrap();
         root
     }
 

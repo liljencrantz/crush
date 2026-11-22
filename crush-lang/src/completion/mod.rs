@@ -675,18 +675,6 @@ mod tests {
         Parser::new()
     }
 
-    /// A minimal `GlobalState` for tests that need to `declare` the real builtins
-    /// tree -- `builtins::declare` now also discovers importable modules, which
-    /// needs one to warn through on a name collision.
-    fn test_global_state() -> crate::lang::state::global_state::GlobalState {
-        let (printer, _handle) = crate::lang::printer::noop();
-        crate::lang::state::global_state::GlobalState::new(
-            printer,
-            crate::lang::state::global_state::RunMode::NonInteractive,
-        )
-        .unwrap()
-    }
-
     // Serializes the one test below that overrides the real process-wide `$PATH` --
     // `cargo test`'s default multi-threaded runner would otherwise let it race against
     // any other test that reads `$PATH`.
@@ -919,23 +907,36 @@ mod tests {
         assert_eq!(&completions[0].complete(line), "$namespace.my_cmd ");
     }
 
-    /// A variable completed as an argument to a real builtin with an unnamed
-    /// `Vec<Value>` parameter (e.g. `echo`) must not be filtered out just because
-    /// its own type isn't a list. `echo`'s `values: Vec<Value>` collects zero or
-    /// more *separate* positional arguments, each individually of type `Value`
-    /// (i.e. `Any`) -- `echo 1 "a" $true` passes three unrelated arguments, not one
-    /// list -- but the signature macro's `value_type` (used only for completion/
-    /// help, see `signature/src/signature.rs`'s `vec_type_data`) used to say
-    /// `List(Any)` for this case regardless of named vs. unnamed, which made
-    /// `is_or_has_type` reject any candidate -- like a plain integer variable --
-    /// that wasn't itself a list. This uses the real root scope with real builtins
-    /// declared, not the minimal `scope_with_function()` scope the other tests in
-    /// this module use, specifically so `echo`'s real, macro-generated signature is
-    /// what gets exercised.
+    fn fake_echo_cmd(_context: CommandContext) -> CrushResult<()> {
+        Ok(())
+    }
+
+    #[signature(fake_echo_cmd)]
+    struct FakeEchoSignature {
+        #[unnamed()]
+        values: Vec<Value>,
+    }
+
+    /// A variable completed as an argument to a command with an unnamed
+    /// `Vec<Value>` parameter (shaped exactly like the real `echo`'s own
+    /// `values: Vec<Value>`) must not be filtered out just because its own type
+    /// isn't a list. `echo`'s `values: Vec<Value>` collects zero or more
+    /// *separate* positional arguments, each individually of type `Value` (i.e.
+    /// `Any`) -- `echo 1 "a" $true` passes three unrelated arguments, not one list
+    /// -- but the signature macro's `value_type` (used only for completion/help,
+    /// see `signature/src/signature.rs`'s `vec_type_data`) used to say `List(Any)`
+    /// for this case regardless of named vs. unnamed, which made `is_or_has_type`
+    /// reject any candidate -- like a plain integer variable -- that wasn't itself
+    /// a list. A fake, locally declared command of the same shape (not the real
+    /// `echo`, which would need `crate::builtins::declare` -- see
+    /// `check_builtin_command_completion_from_real_interactive_session_scope`'s
+    /// own doc comment for why that can't live here any more) exercises the exact
+    /// same `value_type`/`is_or_has_type` interaction.
     #[test]
     fn test_that_a_non_list_variable_completes_as_an_unnamed_vec_argument() {
         let root = crate::lang::state::scope::Scope::create_root();
-        crate::builtins::declare(&root, &test_global_state()).unwrap();
+        root.declare("echo", Value::Command(FakeEchoSignature::create_command()))
+            .unwrap();
         let s = root.create_child(&root, crate::lang::state::scope::ScopeType::Namespace);
         s.declare("foo", Value::Integer(5)).unwrap();
         let line = "echo $f";
@@ -1451,26 +1452,6 @@ mod tests {
         assert_eq!(&completions[0].complete(line), "$my_var ");
     }
 
-    /// End-to-end regression test against the real builtins tree, set up exactly the way
-    /// `main.rs` does for an interactive session (`declare` into a root scope, then hand
-    /// completion a *child* of it) -- so this fails the same way the reported bug did if
-    /// the root-scope-vs-child-scope distinction above is ever reintroduced.
-    #[test]
-    fn check_builtin_command_completion_from_real_interactive_session_scope() {
-        let root = Scope::create_root();
-        crate::builtins::declare(&root, &test_global_state()).unwrap();
-        let session_scope = root.create_child(&root, crate::lang::state::scope::ScopeType::Namespace);
-
-        let line = "wh";
-        let cursor = line.len();
-        let completions = complete(line, cursor, &session_scope, &parser(), &empty_lister()).unwrap();
-        assert!(
-            !completions.is_empty(),
-            "expected at least one builtin command completing `wh` (e.g. `which`)"
-        );
-        assert!(completions.iter().any(|c| c.display() == "which"));
-    }
-
     /// `complete_path_entries` only offers `$PATH` entries `is_runnable_as_command`
     /// considers valid: a real executable and a real directory, but not a plain,
     /// non-executable file -- exactly the same distinction the earlier syntax-
@@ -1583,58 +1564,6 @@ mod tests {
                 .any(|c| c.complete(&line).contains("probe_target_dir")),
             "expected a completion mentioning probe_target_dir, got {:?}",
             completions.iter().map(|c| c.complete(&line)).collect::<Vec<_>>()
-        );
-    }
-
-    /// Finds the real `git` on the test process's own (pre-`PathGuard`) `$PATH`, or
-    /// `None` if it isn't installed -- mirrors `find_real_fish`'s own reasoning.
-    fn find_real_git() -> Option<std::path::PathBuf> {
-        let path_var = std::env::var("PATH").ok()?;
-        for dir in path_var.split(':') {
-            let candidate = std::path::Path::new(dir).join("git");
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-        None
-    }
-
-    /// Regression test for the exact bug report this hook was built to fix: `git
-    /// com<cursor>` offered nothing at all. Root cause was in `parse.rs`, not here --
-    /// `command_name` was only ever extracted from a `Node::Identifier`, but a plain
-    /// bareword command name like `git` lexes as `Node::String(_, Unquoted)`, so
-    /// `command_name` silently stayed `None` and `complete_via_external_command_hook`
-    /// returned early before ever consulting fish. Deliberately distinct from
-    /// `fish_completes_external_command_arguments`: that test's absolute-path
-    /// argument is *also* a match for crush's own native `complete_file`, so it
-    /// could have passed even if this dispatch never fired at all. `commit` is not a
-    /// filename anywhere, so this one only passes if fish's own git-specific
-    /// completion script actually ran.
-    #[test]
-    fn fish_completes_git_subcommand_from_plain_bareword_command() {
-        let _lock = PATH_TEST_LOCK.lock();
-        let Some(real_fish) = find_real_fish() else {
-            eprintln!("skipping fish_completes_git_subcommand_from_plain_bareword_command: fish not installed");
-            return;
-        };
-        let Some(real_git) = find_real_git() else {
-            eprintln!("skipping fish_completes_git_subcommand_from_plain_bareword_command: git not installed");
-            return;
-        };
-        let dir = scratch_dir("fish_complete_git_subcommand");
-        std::os::unix::fs::symlink(&real_fish, dir.join("fish")).unwrap();
-        std::os::unix::fs::symlink(&real_git, dir.join("git")).unwrap();
-        let _guard = PathGuard::set(&dir);
-
-        let line = "git com";
-        let cursor = line.len();
-        let s = Scope::create_root();
-        crate::builtins::declare(&s, &test_global_state()).unwrap();
-        let completions = complete(line, cursor, &s, &parser(), &directory_lister()).unwrap();
-        assert!(
-            completions.iter().any(|c| c.complete(line) == "git commit "),
-            "expected a completion `git commit `, got {:?}",
-            completions.iter().map(|c| c.complete(line)).collect::<Vec<_>>()
         );
     }
 

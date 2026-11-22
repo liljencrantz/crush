@@ -1,9 +1,9 @@
-#[macro_use]
-extern crate lalrpop_util;
-
 mod builtins;
-mod lang;
-mod util;
+#[cfg(test)]
+mod lang_tests;
+use crush_lang as lang;
+use crush_lang::util;
+use crush_lang::value_literal;
 
 use crate::lang::errors::{CrushErrorType, CrushResult, command_error};
 use crate::lang::interactive;

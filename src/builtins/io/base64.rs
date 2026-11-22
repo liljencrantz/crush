@@ -39,9 +39,9 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
     let command_handle = context.command_handle().clone();
     let mut reader = BufReader::new(cfg.files.to_reader(context.input, &command_handle)?);
     let (pipe_reader, mut writer) = os_pipe::pipe()?;
-    context
-        .output
-        .send(Value::BinaryInputStream(Box::from(pipe_reader)))?;
+    context.output.send(Value::BinaryInputStream(Box::new(
+        crate::builtins::pipe_binary_reader::PipeBinaryReader::from(pipe_reader),
+    )))?;
     let mut done = false;
     let mut bufin = [0; 4096];
     let mut bufout = [0; 1024 * 3];

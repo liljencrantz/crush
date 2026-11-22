@@ -67,8 +67,14 @@ pub type BinaryInputStream = Box<dyn BinaryReader + Send + Sync>;
 /// allocating copy) wherever the text is a literal known at compile time.
 #[macro_export]
 macro_rules! value_literal {
+    // `$crate` always names the crate this macro is *defined* in (`crush-lang`
+    // itself), never the crate that invokes it (typically `crush`, where
+    // `crate::lang` is a `use crush_lang as lang;` alias back to this crate) -- so
+    // this has to spell out the path from `crush-lang`'s own crate root
+    // (`$crate::value::Value`), not through a `lang` module that only exists, as an
+    // alias, in a *different* crate that happens to invoke this macro.
     ($text:expr) => {
-        $crate::lang::value::Value::String(arcstr::literal!($text))
+        $crate::value::Value::String(arcstr::literal!($text))
     };
 }
 

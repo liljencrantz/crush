@@ -65,7 +65,13 @@ impl Iterator for RealIter {
     }
 }
 
-#[cfg(test)]
+// Not `#[cfg(test)]`: `crush`'s own `builtins::fs::rm`/`builtins::fs::walk` unit
+// tests use `FakeDirectoryLister` too, and a dependency's `#[cfg(test)]` items are
+// never visible to a downstream crate's own code at all (unlike before the
+// `lang`/`builtins` crate split, when both lived in one crate and one `cargo test`
+// compiled everything, this module included, with `--cfg test`). Compiling this
+// small, side-effect-free fake unconditionally costs nothing at runtime -- it's
+// simply never constructed outside a test.
 pub mod tests {
     use super::*;
     use ordered_map::{Entry, OrderedMap};
@@ -185,6 +191,10 @@ pub mod tests {
         }
     }
 
+    // These two helpers and the `#[test]` functions below them ARE `#[cfg(test)]`,
+    // unlike `FakeDirectoryLister` above: `crush`'s own tests construct the fake
+    // directly, but have no need to exercise *this* crate's own test functions.
+    #[cfg(test)]
     fn as_strs(it: FakeIter) -> Vec<String> {
         let mut res = it
             .map(|d| d.name.to_str().unwrap().to_string())
@@ -193,6 +203,7 @@ pub mod tests {
         res
     }
 
+    #[cfg(test)]
     fn as_strs_real(it: RealIter) -> Vec<String> {
         let mut res = it
             .map(|d| d.name.to_str().unwrap().to_string())
@@ -201,6 +212,7 @@ pub mod tests {
         res
     }
 
+    #[cfg(test)]
     #[test]
     fn check_fake() {
         let mut f = FakeDirectoryLister::new("/home/rabbit");
@@ -219,12 +231,16 @@ pub mod tests {
         assert_eq!(as_strs(f.list("a/baz").unwrap()), vec!["pix", "qux"]);
     }
 
+    #[cfg(test)]
     #[test]
     fn check_real() {
         let f = directory_lister();
-        assert_eq!(
-            as_strs_real(f.list("example_data/tree").unwrap()),
-            vec!["a", "sub"]
-        );
+        // Not a bare relative path: `cargo test`'s per-package working directory is
+        // this crate's own root (`crush-lang/`), not the workspace root `example_data/`
+        // actually lives under -- unlike before the `lang`/`builtins` crate split,
+        // when this test's crate root (then `crush` itself) and the workspace root
+        // were one and the same directory.
+        let tree = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../example_data/tree");
+        assert_eq!(as_strs_real(f.list(tree).unwrap()), vec!["a", "sub"]);
     }
 }
