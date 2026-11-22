@@ -26,6 +26,7 @@ enum Mode {
     Pup,
     File(PathBuf),
     Help,
+    NativeFixture(String),
 }
 
 struct Config {
@@ -36,14 +37,19 @@ fn parse_args() -> CrushResult<Config> {
     let args = std::env::args().collect::<Vec<_>>();
     let mut mode = Mode::Interactive;
     let mut all_files = false;
+    let mut native_fixture_next = false;
     for arg in &args[1..] {
         if all_files {
             mode = Mode::File(PathBuf::from(arg))
+        } else if native_fixture_next {
+            mode = Mode::NativeFixture(arg.to_string());
+            native_fixture_next = false;
         } else {
             match arg.as_str() {
                 "--pup" | "-p" => mode = Mode::Pup,
                 "--interactive" | "-i" => mode = Mode::Interactive,
                 "--help" | "-h" => mode = Mode::Help,
+                "--native-test-fixture" => native_fixture_next = true,
                 "--" => all_files = true,
                 file => {
                     if file.starts_with("-") {
@@ -126,10 +132,9 @@ fn run() -> CrushResult<i32> {
     let root_scope = state::scope::Scope::create_root();
     let local_scope = root_scope.create_child(&root_scope, Namespace);
 
-    let (printer, print_handle) = if config.mode == Mode::Pup {
-        printer::noop()
-    } else {
-        printer::init(Some(root_scope.clone()))
+    let (printer, print_handle) = match &config.mode {
+        Mode::Pup | Mode::NativeFixture(_) => printer::noop(),
+        _ => printer::init(Some(root_scope.clone())),
     };
     // Kept separate from `printer` itself (moved into `GlobalState::new` below,
     // without a clone) specifically so `shutdown()` can still be called on it at the
@@ -179,6 +184,10 @@ fn run() -> CrushResult<i32> {
         }
 
         Mode::Help => print_help(&global_state.printer()),
+
+        Mode::NativeFixture(scenario) => {
+            execute::native_fixture(&scenario, &global_state)?;
+        }
     }
     let status = global_state.exit_status().unwrap_or(0);
     global_state.threads().join(global_state.printer());

@@ -6,7 +6,10 @@ use crate::lang::command_invocation::CommandInvocation;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::job::Job;
 use crate::lang::pipe::{ValueSender, empty_channel, immediate_pipeline_value, pipe};
-use crate::lang::serialization::{deserialize_reader, deserialize_reader_sync, serialize_writer};
+use crate::lang::serialization::{
+    deserialize_reader, deserialize_reader_sync, read_native_request,
+    read_native_request_restricted, serialize_writer, write_native_response,
+};
 use crate::lang::state::contexts::JobContext;
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::handles::JobType;
@@ -104,6 +107,70 @@ pub fn pup(
     }
 }
 
+/// Hidden `crush --native-test-fixture <scenario>` CLI mode (see
+/// `main.rs`'s `Mode::NativeFixture`). This is *not* a real native command --
+/// the real targets (`ping`, `procs`) don't exist yet -- it exists purely so
+/// later tasks' tests have an actual, separately-spawned process to exercise
+/// the native-command wire protocol (`write_native_request`/
+/// `read_native_request`/`write_native_response`/`read_native_response`,
+/// plus the restricted-deserialization variant) against end-to-end, rather
+/// than only ever round-tripping those functions in-memory within a single
+/// test process. Mirrors `pup` above: reads a request off stdin, writes a
+/// response to stdout, and -- same reason `write_native_response` itself
+/// never writes the success value -- any `Ok` result value is written
+/// separately afterward via `serialize_writer`, since that needs an owned
+/// destination to support a real streaming result.
+///
+/// `scenario` selects the canned behavior:
+/// - `"echo"`: responds `Ok` with the input value if one was forwarded,
+///   otherwise the arguments struct it was given, unchanged -- so both the
+///   arguments-only and forwarded-input paths are exercisable.
+/// - `"restricted-echo"`: same as `"echo"`, but reads the request via the
+///   setuid-safe `read_native_request_restricted` instead of the plain one,
+///   to exercise that allowlist/size-cap end-to-end from a real spawned
+///   process.
+/// - `"fail"`: responds `Err(command_error("fixture failure"))` and exits
+///   the process non-zero.
+/// - `"crash"`: exits the process immediately via `std::process::exit(1)`
+///   without writing anything, to exercise the "native command exited
+///   without a response" path on the reading side.
+pub fn native_fixture(scenario: &str, global_state: &GlobalState) -> CrushResult<()> {
+    // Unused for now -- kept for signature symmetry with `pup`/`file`/`string`
+    // above, all of which take `&GlobalState`, and in case a future scenario
+    // needs it (e.g. to report a warning via `global_state.printer()`).
+    let _ = global_state;
+    let env = Scope::create_root();
+    match scenario {
+        "echo" => {
+            let (arguments, input) = read_native_request(std::io::stdin(), &env)?;
+            let value = input.unwrap_or(arguments);
+            write_native_response(Ok(value.clone()), &mut std::io::stdout())?;
+            serialize_writer(value, std::io::stdout())?.join()
+        }
+
+        "restricted-echo" => {
+            let (arguments, input) = read_native_request_restricted(std::io::stdin(), &env)?;
+            let value = input.unwrap_or(arguments);
+            write_native_response(Ok(value.clone()), &mut std::io::stdout())?;
+            serialize_writer(value, std::io::stdout())?.join()
+        }
+
+        "fail" => {
+            write_native_response(command_error("fixture failure"), &mut std::io::stdout())?;
+            command_error("fixture failure")
+        }
+
+        "crash" => {
+            std::process::exit(1);
+        }
+
+        other => command_error(format!(
+            "Unknown native-test-fixture scenario `{}`",
+            other
+        )),
+    }
+}
+
 pub fn string(
     global_env: &Scope,
     command: &str,
@@ -167,3 +234,4 @@ fn source(
     }
     Ok(())
 }
+
