@@ -1,9 +1,12 @@
-# Regression test: a `*.crush` file under a module directory becomes a lazily-loaded
-# namespace directly under `global`, named after the file (see src/lang/modules.rs).
-# Run against a *nested* crush process rather than this test's own: module discovery
-# happens once, at startup (see `builtins::declare`), so it has to be exercised by a
-# fresh process that starts up seeing the fixture's $XDG_CONFIG_HOME, not this one's
-# own already-built global scope.
+# Regression test: a `*.crush` file anywhere under a module directory becomes exactly
+# one command, named after the file, exported into whichever namespace its containing
+# directory maps to -- `modules/fnorp/greet.crush` becomes `$global.fnorp.greet`, and a
+# file sitting directly at the module root with no subdirectory becomes a top-level
+# command under `$global` (`modules/toplevel.crush` becomes `$global.toplevel`) -- see
+# src/lang/modules.rs. Run against a *nested* crush process rather than this test's
+# own: module discovery happens once, at startup (see `builtins::declare`), so it has
+# to be exercised by a fresh process that starts up seeing the fixture's
+# $XDG_CONFIG_HOME, not this one's own already-built global scope.
 $crush_bin := $($crush.env["CRUSH_BIN"])
 $crush.env["XDG_CONFIG_HOME"] = "tests/fixtures/xdg_config"
 cmd $crush_bin "tests/fixtures/module_autoload_inner.crush"

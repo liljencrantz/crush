@@ -1,10 +1,10 @@
-# A module (a `*.crush` file lazily loaded as a namespace, see src/lang/modules.rs) that
-# fails to load -- static validation rejects it, or it errors while running -- must
-# not crash the whole crush process: its error is reported once, as a warning, and the
-# module is left empty. And the documented class-method idiom
-# (`$Point.describe = {...}`, which compiles to a `__setattr__` call, not `var.set`)
-# counts as a declaration at a module's root. Run in a nested crush process, since
-# module discovery only happens at startup (see tests/module_autoload.crush).
+# A module command file (a `*.crush` file that's loaded as exactly one command, see
+# src/lang/modules.rs) that fails to load -- the new "exactly one bare closure
+# definition" validation rule rejects it, or its own signature fails to compile -- must
+# not crash the whole crush process: its error is reported once, as a warning, and that
+# one command is simply left unavailable (its sibling, if any, is unaffected). Run in a
+# nested crush process, since module discovery only happens at startup (see
+# tests/module_autoload.crush).
 $crush_bin := $($crush.env["CRUSH_BIN"])
 $crush.env["XDG_CONFIG_HOME"] = "tests/fixtures/xdg_config_module_errors"
 cmd $crush_bin "tests/fixtures/module_errors_inner.crush"

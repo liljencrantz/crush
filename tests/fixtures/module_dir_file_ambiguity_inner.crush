@@ -1,0 +1,7 @@
+# Run by tests/module_dir_file_ambiguity_is_rejected.crush with $XDG_CONFIG_HOME
+# pointed at tests/fixtures/xdg_config_dir_file_ambiguity, which defines both
+# `conflict.crush` (a command) and `conflict/member.crush` (a namespace) at the same
+# path -- ambiguous, so neither is loaded at all, reported once as a warning.
+$warnings := $($crush.warn.list | where {$message.starts_with "Module path `conflict`"} | count)
+assert ($warnings == 1) $("expected exactly one ambiguity warning for `conflict`, got {}".format $warnings)
+echo "ok"

@@ -1,2 +1,0 @@
-$x := 5
-echo "a module's top level may only contain declarations"

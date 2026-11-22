@@ -1,0 +1,8 @@
+# Regression test: a module command whose full path collides with an existing
+# builtin never shadows it -- the builtin always wins, and the module command is
+# simply never reachable under that name, with a warning logged once (see
+# src/lang/modules.rs's own doc comment). Run in a nested crush process, since module
+# discovery only happens at startup (see tests/module_autoload.crush).
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = "tests/fixtures/xdg_config_builtin_collision"
+cmd $crush_bin "tests/fixtures/module_builtin_collision_inner.crush"

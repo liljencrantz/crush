@@ -2699,7 +2699,7 @@ mod tests {
     // confirm `validate()` actually consults it, and only when `is_module_root` is true.
 
     #[test]
-    fn is_module_root_rejects_a_non_declaration_top_level_statement() {
+    fn is_module_root_rejects_a_non_closure_top_level_statement() {
         let env = root_with_builtins();
         let jobs = parse("echo \"side effect\"", &env);
         assert!(validate(jobs, &env, true).is_err());

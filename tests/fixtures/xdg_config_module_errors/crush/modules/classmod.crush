@@ -1,3 +1,0 @@
-$Point := $(class)
-$Point.describe = {|| "a point"}
-$Point.__short_help__ = "A point"

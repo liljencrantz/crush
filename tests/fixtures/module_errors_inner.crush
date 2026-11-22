@@ -1,22 +1,27 @@
 # Run by tests/module_validation_error_is_a_normal_error.crush with $XDG_CONFIG_HOME
 # pointed at tests/fixtures/xdg_config_module_errors.
 #
-# A module whose file fails to load -- rejected by validation (strayecho) or failing
-# while it runs (runtimefail, after already declaring `$x`) -- reports the failure once,
-# as a warning, and is then simply empty: touching one of its members is an ordinary
-# "missing field" error, however many times it happens.
+# A module command file that fails to load -- rejected by the new "exactly one bare
+# closure definition" validation rule (broken/notaclosure.crush, which is a plain
+# declaration instead), or failing while its own signature is being compiled
+# (broken/badsignature.crush, whose default value expression itself fails to
+# evaluate) -- reports the failure once, as a warning, and is then simply unavailable
+# under its own name: touching it again never re-attempts the load or repeats the
+# error. Both live under a shared `broken/` namespace rather than directly at the
+# module root: the namespace itself is still created even though every one of its own
+# members fails to load, so referencing a missing member here is an ordinary,
+# catchable "missing field" error, not a static "unresolved reference" one -- a
+# top-level file that fails to load leaves no stub behind at all, since it has no
+# enclosing namespace of its own to be a member of.
 $count_warnings := {|$module|
     $prefix := $("Module `{}`".format $module)
     $crush.warn.list | where {$message.starts_with $prefix} | count
 }
 for attempt=$(seq 2) {
-    try {$global.strayecho.x} catch {|$e| echo $e.message}
+    try {$global.broken.notaclosure} catch {|$e| echo $e.message}
 }
-echo $("strayecho: {} warning(s)".format $($count_warnings "strayecho"))
+echo $("notaclosure: {} warning(s)".format $($count_warnings "notaclosure"))
 for attempt=$(seq 2) {
-    try {$global.runtimefail.x} catch {|$e| echo $e.message}
+    try {$global.broken.badsignature} catch {|$e| echo $e.message}
 }
-echo $("runtimefail: {} warning(s)".format $($count_warnings "runtimefail"))
-# The class-method idiom at a module's root is a declaration, not a stray command.
-$p := $($global.classmod.Point.new)
-echo $($p.describe)
+echo $("badsignature: {} warning(s)".format $($count_warnings "badsignature"))

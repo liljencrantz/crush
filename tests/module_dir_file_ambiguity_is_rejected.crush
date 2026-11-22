@@ -1,0 +1,9 @@
+# Regression test: a module path that's a command (a `.crush` file) under one root
+# and a namespace (a directory) under the other -- or, within the same root, a file
+# and a directory of the same name side by side -- is ambiguous and is rejected
+# entirely (neither is loaded), with a warning (see src/lang/modules.rs's own doc
+# comment and `insert_entry`). Run in a nested crush process, since module discovery
+# only happens at startup (see tests/module_autoload.crush).
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = "tests/fixtures/xdg_config_dir_file_ambiguity"
+cmd $crush_bin "tests/fixtures/module_dir_file_ambiguity_inner.crush"

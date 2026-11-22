@@ -1,2 +1,2 @@
 $var.use $global.fnorp
-$greet
+echo $(greet)

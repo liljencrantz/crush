@@ -1,89 +1,84 @@
 /*!
-Module root-level restriction (Task 8): a module's own top level -- the job list a
-`*.crush` file lazily loaded as a namespace (`src/lang/modules.rs`'s own
-`execute::file(..., is_module_root: true)` call) runs directly against a fresh child
-scope, as opposed to an ordinary script, `source`d file, `eval`d string, or interactive
-line -- may only ever contain declarations (`var.let`/`var.set`/`var.let_destructure`/
-`var.set_destructure`/`var.use`, however written -- see `super::declare::as_declaration`).
-A module's whole purpose is to export names into a namespace; anything else at its own
-top level (an ordinary command call, a bare expression, any other side effect) has no
-runtime meaning there -- the module's own namespace is never itself invoked as a
-command, so nothing written to its stdout, or any other side effect, is ever visible to
-whatever later `var.use`s it.
+Module command-file restriction: a module command file (`src/lang/modules.rs`'s own
+one-command-per-file loader, `execute::file(..., is_module_root: true)`) must contain
+*exactly* one top-level expression -- a single closure definition, written bare, with
+no arguments (`{|| ...}`, `{|$x: $integer| ...}`, etc.) -- and nothing else. Its whole
+purpose is to *define* the command the file is named after; anything else at its own
+top level (a declaration, an ordinary command call, a second closure, a bare block
+with no signature at all) has no meaning there, since this job list is never actually
+run -- the loader extracts the closure definition itself as a value (see
+`modules.rs`'s own loading function) instead of evaluating this job the normal way,
+which would just *call* the closure with zero arguments rather than exporting it.
 
-Deliberately simple and non-recursive: only each top-level `Job`'s own *last*
-`CommandInvocation` matters (a job is a pipeline; the `:=`/`=` sugar, and a
-directly-written `var.let`/etc. call, always compile to a job whose last command is the
-declaration itself -- see `declare`'s own doc comment). Control flow (`if`/`for`/...)
-wrapping a declaration is deliberately *not* exempted: `if (1 == 1) { $x := 5 }` is
-rejected even though `$x := 5` alone would be accepted, since whether `$x` actually gets
-declared at all then depends on a runtime condition this pass has no way to evaluate --
-a module's own exports must be simple and unconditional enough to be read directly off
-its own top level, with no nested-closure/carve-out walk needed at all. The escape hatch
-for a genuinely conditional *value* is to compute it as a substitution nested inside the
-declaration's own value argument instead (`$x := $(if (1 == 1) {5} else {10})`) -- the
-declaration itself is still present, unconditionally, at the module's own top level; only
-the value it captures is conditional.
+Deliberately simple and non-recursive, same as the restriction this replaces: only the
+one top-level `Job`'s own single `CommandInvocation` matters. The closure's own body is
+still fully walked by the rest of the static validation pass (`validate()`'s own
+recursive `walk_jobs`), exactly as it would be for a closure literal written anywhere
+else -- this check only constrains the file's own *outer* shape.
 
-The one non-`var.*` form also accepted is attribute/item assignment on a name an
-*earlier* top-level declaration already declared -- `$Point.describe = {...}`/
-`$table["key"] = ...`, which compile to a `__setattr__`/`__setitem__` call on that name
-(`Node::compile_standalone_assignment`), not to `var.set`. This is the documented way to
-build a class (`docs/language_reference.md`, "Creating custom types"): its methods are
-attached one assignment at a time, so a module exporting a class can't be written any
-other way. It's still an unconditional, top-level part of building something the module
-exports -- only ever mutating a value the module itself declared, never anything else.
+`jobs` is assumed non-empty here: `modules.rs`'s loader (the only caller of
+`is_module_root: true`) checks for a completely empty file itself, before parsing ever
+reaches `validate()`, since there's no `Job` in that case to attach a location to.
 */
 
 use super::ValidationError;
-use super::declare::{DeclarationKind, as_declaration};
-use crate::lang::any_str::AnyStr;
-use crate::lang::command_invocation::CommandInvocation;
 use crate::lang::job::Job;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::ValueDefinition;
-use std::collections::HashSet;
 
-/// Whether `invocation` is an attribute/item assignment (`$name.attr = ...`/
-/// `$name[key] = ...`, i.e. a `__setattr__`/`__setitem__` call directly on a bare
-/// `$name`) on one of `declared` -- see this module's own doc comment.
-fn is_member_assignment_on(invocation: &CommandInvocation, declared: &HashSet<AnyStr>) -> bool {
+/// Checks that `jobs` -- a module command file's own top-level job list -- is exactly
+/// one bare closure definition, invoked with no arguments. Called by `validate()` only
+/// when `is_module_root` is true; `jobs` here is always a module command file's own
+/// top-level job list, never anything nested inside it.
+pub(super) fn check_module_root(jobs: &[Job], _env: &Scope) -> Vec<ValidationError> {
+    if jobs.len() != 1 {
+        // More than one top-level statement -- `modules.rs` already ruled out zero.
+        // `jobs[0]`'s own source is as good a place as any to point at: the file has
+        // too much in it, starting right after whatever's first.
+        return vec![ValidationError::new(
+            format!(
+                "A module command file must contain exactly one top-level expression (a single closure definition), found {}",
+                jobs.len()
+            ),
+            jobs[0].source(),
+        )];
+    }
+    let job = &jobs[0];
+    let Some(invocation) = job.commands().first() else {
+        // Not something the real parser produces (a job always has at least one
+        // command), but if it ever did, there's nothing here to call a closure
+        // definition either.
+        return vec![ValidationError::new(
+            "A module command file must contain exactly one closure definition",
+            job.source(),
+        )];
+    };
+    if job.commands().len() != 1 {
+        return vec![ValidationError::new(
+            "A module command file's closure definition must not be part of a pipeline",
+            job.source(),
+        )];
+    }
+    if !invocation.arguments().is_empty() {
+        return vec![ValidationError::new(
+            "A module command file's closure definition must be written bare, with no arguments -- \
+             it defines the command, it doesn't call it",
+            job.source(),
+        )];
+    }
     match invocation.command() {
-        ValueDefinition::GetAttr(parent, entry) => {
-            let method = entry.text();
-            (method.as_ref() as &str == "__setattr__" || method.as_ref() as &str == "__setitem__")
-                && matches!(parent.as_ref(), ValueDefinition::Identifier(name, _) if declared.contains(&name.text()))
-        }
-        _ => false,
+        ValueDefinition::ClosureDefinition { signature: Some(_), .. } => Vec::new(),
+        ValueDefinition::ClosureDefinition { signature: None, .. } => vec![ValidationError::new(
+            "A module command file's closure must declare a signature, even an empty one \
+             (`{|| ...}`), not a bare block (`{...}`)",
+            job.source(),
+        )],
+        _ => vec![ValidationError::new(
+            "A module command file must contain exactly one closure definition (e.g. `{|| ...}`), \
+             nothing else",
+            job.source(),
+        )],
     }
-}
-
-/// Checks that every top-level job in `jobs` -- a module's own top-level job list -- is a
-/// declaration (see this module's own doc comment). Called by `validate()` only when
-/// `is_module_root` is true; `jobs` here is always a module's own top-level job list,
-/// never anything nested inside it (closure bodies and substitutions are left alone --
-/// this check never recurses).
-pub(super) fn check_module_root(jobs: &[Job], env: &Scope) -> Vec<ValidationError> {
-    let mut errors = Vec::new();
-    let mut declared: HashSet<AnyStr> = HashSet::new();
-    for job in jobs {
-        // A zero-command job isn't something the real parser produces; nothing to check.
-        let Some(last) = job.commands().last() else {
-            continue;
-        };
-        match as_declaration(last, env) {
-            Some(DeclarationKind::Let(pairs)) => declared.extend(pairs.into_iter().map(|(name, _)| name)),
-            Some(DeclarationKind::LetDestructure(names, _)) => declared.extend(names),
-            Some(_) => {}
-            None if is_member_assignment_on(last, &declared) => {}
-            None => errors.push(ValidationError::new(
-                "A module's top level may only contain declarations \
-                 (`:=`/`=`/destructuring, or `var.use`), not an ordinary command",
-                job.source(),
-            )),
-        }
-    }
-    errors
 }
 
 #[cfg(test)]
@@ -94,17 +89,13 @@ mod tests {
     use crate::lang::parser::Parser;
     use crate::lang::state::global_state::{GlobalState, RunMode};
 
-    /// A minimal `GlobalState` for tests that need to `declare` the real builtins tree --
-    /// `builtins::declare` needs one to warn through on a name collision while
-    /// discovering importable modules.
+    /// A minimal `GlobalState` for tests that need to `declare` the real builtins tree.
     fn test_global_state() -> GlobalState {
         let (printer, _handle) = crate::lang::printer::noop();
         GlobalState::new(printer, RunMode::NonInteractive).unwrap()
     }
 
-    /// A real root scope with every real builtin declared, including `var` --
-    /// `as_declaration` has to identify the *real* `var.let`/etc. command `Arc`s, so a
-    /// stand-in scope wouldn't exercise anything.
+    /// A real root scope with every real builtin declared.
     fn root_with_builtins() -> Scope {
         let root = Scope::create_root();
         crate::builtins::declare(&root, &test_global_state()).unwrap();
@@ -117,7 +108,7 @@ mod tests {
         Parser::new().parse(&src, env, LanguageMode::Command).unwrap()
     }
 
-    /// Asserts `source` is accepted at a module's own top level.
+    /// Asserts `source` is accepted as a module command file's own top level.
     fn assert_accepted(source: &str) {
         let env = root_with_builtins();
         let job_list = jobs(source, &env);
@@ -130,7 +121,7 @@ mod tests {
         );
     }
 
-    /// Asserts `source` is rejected at a module's own top level.
+    /// Asserts `source` is rejected at a module command file's own top level.
     fn assert_rejected(source: &str) {
         let env = root_with_builtins();
         let job_list = jobs(source, &env);
@@ -139,28 +130,23 @@ mod tests {
     }
 
     #[test]
-    fn plain_let_sugar_is_accepted() {
-        assert_accepted("$x := 5");
+    fn a_bare_closure_with_empty_signature_is_accepted() {
+        assert_accepted("{|| \"hello\"}");
     }
 
     #[test]
-    fn directly_written_let_is_accepted() {
-        assert_accepted("$var.let x=5");
+    fn a_bare_closure_with_parameters_is_accepted() {
+        assert_accepted("{|$name: $string| \"hello {}\".format $name}");
     }
 
     #[test]
-    fn destructure_declare_is_accepted() {
-        assert_accepted("[$a $b] := $($list.of 1 2)");
+    fn a_bare_block_with_no_signature_is_rejected() {
+        assert_rejected("{\"hello\"}");
     }
 
     #[test]
-    fn use_is_accepted() {
-        assert_accepted("$var.use $fs");
-    }
-
-    #[test]
-    fn declaration_with_nested_pipeline_value_is_accepted() {
-        assert_accepted("$cfg := $(seq 1 4 | count)");
+    fn a_declaration_is_rejected() {
+        assert_rejected("$x := 5");
     }
 
     #[test]
@@ -169,34 +155,17 @@ mod tests {
     }
 
     #[test]
-    fn a_declaration_wrapped_in_control_flow_is_rejected() {
-        assert_rejected("if (1 == 1) { $x := 5 }");
+    fn two_top_level_statements_are_rejected() {
+        assert_rejected("{|| 1}\n{|| 2}");
     }
 
     #[test]
-    fn the_class_method_idiom_is_accepted() {
-        assert_accepted("$Point := $(class)\n$Point.describe = {|| \"a point\"}\n$Point.__short_help__ = \"A point\"");
+    fn a_closure_invoked_with_arguments_is_rejected() {
+        assert_rejected("{|$x: $integer| $x} 5");
     }
 
     #[test]
-    fn item_assignment_on_a_declared_name_is_accepted() {
-        assert_accepted("$d := $($dict.new $string $integer)\n$d[\"a\"] = 1");
-    }
-
-    #[test]
-    fn member_assignment_on_an_undeclared_name_is_rejected() {
-        // `$crush` is a real global, but not one this module declared.
-        assert_rejected("$crush.env[\"X\"] = \"y\"");
-        assert_rejected("$Point.describe = {|| \"a point\"}\n$Point := $(class)");
-    }
-
-    #[test]
-    fn a_last_command_declaration_after_a_pipeline_is_accepted() {
-        assert_accepted("echo \"noisy\" | $var.let x=5");
-    }
-
-    #[test]
-    fn a_declaration_with_a_conditional_substitution_value_is_accepted() {
-        assert_accepted("$x := $(if (1 == 1) {5} else {10})");
+    fn a_closure_piped_into_something_is_rejected() {
+        assert_rejected("{|| 5} | echo");
     }
 }

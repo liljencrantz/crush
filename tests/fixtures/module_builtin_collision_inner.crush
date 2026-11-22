@@ -1,0 +1,11 @@
+# Run by tests/module_builtin_collision_is_shadowed.crush with $XDG_CONFIG_HOME
+# pointed at tests/fixtures/xdg_config_builtin_collision, which defines a module
+# command file named `files.crush` -- the exact same name as the real `files`
+# builtin. The builtin must always win: `files` must still behave like the real
+# builtin (a table of this directory's own entries), never the module's own
+# `{|| "shadow attempt"}`, and the shadowing is reported once as a warning.
+$row_count := $(files | count)
+assert ($row_count > 0) "files must still be the real builtin, returning a table, not the module's own value"
+$warnings := $($crush.warn.list | where {$message.starts_with "Module `files`"} | count)
+assert ($warnings == 1) $("expected exactly one shadowing warning for `files`, got {}".format $warnings)
+echo "ok"

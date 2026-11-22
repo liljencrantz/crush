@@ -1,7 +1,6 @@
-Missing field `x` in value of type `scope`
-Missing field `x` in value of type `scope`
-strayecho: 1 warning(s)
-Missing field `x` in value of type `scope`
-Missing field `x` in value of type `scope`
-runtimefail: 1 warning(s)
-a point
+Missing field `notaclosure` in value of type `scope`
+Missing field `notaclosure` in value of type `scope`
+notaclosure: 1 warning(s)
+Missing field `badsignature` in value of type `scope`
+Missing field `badsignature` in value of type `scope`
+badsignature: 1 warning(s)

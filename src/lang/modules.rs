@@ -1,121 +1,443 @@
 /**
 Importable modules written in Crush itself.
 
-A `*.crush` file found in either module directory becomes a lazily-loaded namespace
-directly under `global`, named after the file (e.g. `fnorp.crush` becomes
-`$global.fnorp`), exactly like any other builtin namespace -- `help`/tab completion
-see the name immediately, but the file itself is only read and run the first time
-that specific namespace is actually touched.
+A module directory tree, found under either module root below, is walked recursively.
+Each directory level becomes a lazily-loaded namespace (exactly like any other builtin
+namespace -- `help`/tab completion see the name immediately, but nothing in it is
+actually read until something inside it is touched); each `*.crush` file anywhere in
+the tree becomes exactly one command, named after the file, exported into whichever
+namespace its containing directory maps to. `modules/greeter/hello.crush` becomes
+`$global.greeter.hello`; a file sitting directly at a module root with no subdirectory
+becomes a top-level command under `$global` the same way (e.g. `modules/fnorp.crush`
+becomes `$global.fnorp`), except -- having no enclosing namespace of its own to defer
+through -- it's compiled eagerly, at startup, rather than lazily.
 
-Two directories are searched, in this order -- the second one's files win on a name
-collision, the same precedence `$crush/config.crush`'s own two files already use
-(see `interactive::load_init`):
+A command file's own top level must be exactly one closure definition, written bare,
+with no arguments (`{|| ...}`, `{|$x: $integer| ...}`, ...) -- see
+`crate::lang::validate::module_root`'s own doc comment for why, and for what's
+rejected. The file is never *run* the normal way (that would just call the closure
+with zero arguments); its loader parses the file, confirms that shape, and extracts
+the closure definition as a value directly -- the same thing `$x := {...}` already
+does for a closure literal anywhere else in ordinary code.
+
+Two directories are searched -- the second one's entries win on a name collision, the
+same precedence `$crush/config.crush`'s own two files already use (see
+`interactive::load_init`):
 
 1. `sys_conf_dir().join("crush/modules")` -- `/etc/crush/modules`, for modules
    installed system-wide.
 2. `config_dir()?.join("modules")` -- `$XDG_CONFIG_HOME/crush/modules`, or
    `~/.config/crush/modules` if that variable isn't set, for the current user's own.
 
-A module name that collides with an existing builtin never shadows it -- the builtin
-always wins, and the module is simply never reachable under that name -- but is
-still worth a warning, since it's likely a mistake.
+Collision handling, at every level of the tree (not just the top): a command whose
+full path collides with an existing builtin never shadows it -- the builtin always
+wins, and the module command is simply never reachable under that name -- but is
+still worth a warning, since it's likely a mistake. A path that's a command (a
+`.crush` file) under one root and a namespace (a directory) under the other -- or,
+within the same root, a file and a directory of the same name side by side -- is
+ambiguous and is rejected entirely (neither is loaded), also with a warning.
 */
+use crate::lang::ast::lexer::LanguageMode;
+use crate::lang::ast::source::{Source, SourceType};
+use crate::lang::command::{Command, CrushCommand};
 use crate::lang::errors::{CrushResult, error};
-use crate::lang::execute;
 use crate::lang::interactive::{config_dir, sys_conf_dir};
-use crate::lang::pipe::black_hole;
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::scope::{Scope, ScopeLoader};
+use crate::lang::value::{Value, ValueDefinition};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-/// Lists `dir`'s `*.crush` files into `modules` (name -> path), without reading any
-/// of their contents -- just enough to learn each module's name and where its file
-/// lives. A missing or unreadable directory is silently treated as having no
-/// modules, exactly like `load_init` already does for a missing config file.
-fn discover(dir: PathBuf, modules: &mut HashMap<String, PathBuf>) {
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return;
+/// One entry of the merged module tree, keyed by name in whichever `HashMap` holds it.
+#[derive(Clone)]
+enum ModuleEntry {
+    /// A `.crush` file, not yet read.
+    Command(PathBuf),
+    /// A directory, with its own further entries.
+    Namespace(HashMap<String, ModuleEntry>),
+}
+
+/// Inserts `new_entry` under `name` into `into`, resolving a collision the same way
+/// regardless of whether both entries came from the very same directory listing (a
+/// file and a directory of the same name, side by side) or from merging a later
+/// module root's own discovered tree into an earlier one's (see `declare`'s own
+/// two-root precedence): a later/same-directory command overrides an earlier command
+/// of the same name; two namespaces of the same name are merged together, recursively,
+/// rather than one replacing the other outright, so entries from both that don't
+/// themselves collide are kept together; a command and a namespace at the same name
+/// are ambiguous, and neither is kept, with a warning.
+fn insert_entry(
+    into: &mut HashMap<String, ModuleEntry>,
+    name: String,
+    new_entry: ModuleEntry,
+    global_state: &GlobalState,
+) {
+    match into.entry(name.clone()) {
+        Entry::Vacant(v) => {
+            v.insert(new_entry);
+        }
+        Entry::Occupied(mut o) => match (o.get_mut(), new_entry) {
+            (ModuleEntry::Namespace(existing_children), ModuleEntry::Namespace(new_children)) => {
+                for (k, v) in new_children {
+                    insert_entry(existing_children, k, v, global_state);
+                }
+            }
+            (ModuleEntry::Command(existing_path), ModuleEntry::Command(new_path)) => {
+                *existing_path = new_path;
+            }
+            _ => {
+                global_state.warn(
+                    &error::<()>(format!(
+                        "Module path `{}` is both a command (a `.crush` file) and a namespace \
+                         (a directory) -- neither will be loaded.",
+                        name
+                    ))
+                    .err()
+                    .unwrap(),
+                );
+                o.remove();
+            }
+        },
+    }
+}
+
+/// Recursively scans `dir` into a fresh tree of `ModuleEntry`s -- just names and
+/// paths, nothing read yet. A file and a directory of the same name found side by
+/// side in the same listing go through `insert_entry` exactly like any other
+/// collision, rather than one silently overwriting the other depending on whatever
+/// order the OS happens to list them in.
+fn discover(dir: &Path, global_state: &GlobalState) -> HashMap<String, ModuleEntry> {
+    let mut result = HashMap::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return result;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().is_some_and(|e| e == "crush") {
-            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                modules.insert(stem.to_string(), path);
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            insert_entry(
+                &mut result,
+                name.to_string(),
+                ModuleEntry::Namespace(discover(&path, global_state)),
+                global_state,
+            );
+        } else if path.extension().is_some_and(|e| e == "crush") {
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            insert_entry(&mut result, stem.to_string(), ModuleEntry::Command(path), global_state);
+        }
+    }
+    result
+}
+
+/// Merges `new_tree` into `into`, in place -- see `insert_entry`'s own doc comment for
+/// exactly how each collision is resolved. `new_tree`'s own entries are the "later"
+/// side of every collision this produces.
+fn merge(into: &mut HashMap<String, ModuleEntry>, new_tree: HashMap<String, ModuleEntry>, global_state: &GlobalState) {
+    for (name, new_entry) in new_tree {
+        insert_entry(into, name, new_entry, global_state);
+    }
+}
+
+/// Parses `path`'s own content and, if its top level is exactly one bare closure
+/// definition (see `crate::lang::validate::module_root`), builds and returns the
+/// command it defines -- compiled against `parent_scope`, the same way any other
+/// closure literal is. Never actually *runs* the file: the closure definition is
+/// extracted as a value directly, the same thing `$x := {...}` already does for a
+/// closure literal written anywhere else in ordinary code, so loading a command file
+/// never has the side effect of calling it with zero arguments.
+fn load_command_file(path: &Path, parent_scope: &Scope, global_state: &GlobalState) -> CrushResult<Command> {
+    let text = fs::read_to_string(path)?;
+    if text.trim().is_empty() {
+        return error(format!(
+            "Module command file `{}` is empty; it must contain exactly one closure definition",
+            path.display()
+        ));
+    }
+    let source = Source::new(SourceType::File(Arc::from(path)), Arc::from(text));
+    let jobs = global_state
+        .parser()
+        .parse(&source, parent_scope, LanguageMode::Command)?;
+    let jobs = crate::lang::validate::validate(jobs, parent_scope, true)?;
+    // Guaranteed by `validate`'s own `check_module_root` (run above, since
+    // `is_module_root` is true): exactly one job, one command invocation, zero
+    // arguments, whose own `command()` is a `ClosureDefinition` with a signature.
+    match jobs[0].commands()[0].command() {
+        ValueDefinition::ClosureDefinition {
+            name,
+            signature: Some(signature),
+            jobs: body_jobs,
+            source,
+        } => <dyn CrushCommand>::closure_command(
+            name.clone(),
+            signature.clone(),
+            body_jobs.clone(),
+            parent_scope,
+            global_state,
+            source.clone(),
+        ),
+        _ => unreachable!("validated by check_module_root"),
+    }
+}
+
+/// Registers `children` -- one level of the merged module tree -- into `loader`'s own
+/// namespace. A `ModuleEntry::Command` is compiled lazily, the first time it's
+/// actually looked up (the same moment the namespace it lives in is first touched,
+/// since that's the granularity `ScopeLoader` itself offers -- looking up any one
+/// sibling command loads every command at this same directory level, not just that
+/// one). A `ModuleEntry::Namespace` becomes a further nested, independently lazy
+/// namespace, recursing into this same function. Every sibling command file at this
+/// level is compiled against one shared, throwaway scope (`create_temporary_namespace`
+/// -- the same mechanism, and the same reasoning, the original per-file loader this
+/// replaces already used): a command file's own top level can't declare anything into
+/// it (the new validation rule leaves nothing there to declare), so there's nothing
+/// for siblings to leak to each other, and nothing lost by sharing it.
+fn register_children(loader: &mut ScopeLoader, children: HashMap<String, ModuleEntry>, global_state: &GlobalState) {
+    let compile_scope = loader.create_temporary_namespace();
+    for (name, entry) in children {
+        match entry {
+            ModuleEntry::Command(path) => match load_command_file(&path, &compile_scope, global_state) {
+                Ok(command) => {
+                    if loader.declare(name.clone(), Value::Command(command)).is_err() {
+                        warn_shadowed(global_state, &name, &path);
+                    }
+                }
+                Err(err) => warn_load_failure(global_state, &name, &path, &err),
+            },
+            ModuleEntry::Namespace(grandchildren) => {
+                let my_name = name.clone();
+                let my_global_state = global_state.clone();
+                let result = loader.create_namespace(
+                    name.clone(),
+                    format!("The {} module namespace.", name),
+                    None,
+                    Box::new(move |nested_loader: &mut ScopeLoader| {
+                        register_children(nested_loader, grandchildren.clone(), &my_global_state);
+                        Ok(())
+                    }),
+                );
+                if result.is_err() {
+                    warn_shadowed_namespace(global_state, &my_name);
+                }
             }
         }
     }
 }
 
-/// Registers every discovered module as a lazily-loaded namespace directly under
-/// `root`. Must run before `root.read_only()` -- `create_namespace` declares
-/// directly into `root`, exactly like every other builtin namespace's own
-/// `declare()`.
-pub fn declare(root: &Scope, global_state: &GlobalState) -> CrushResult<()> {
-    let mut modules = HashMap::new();
-    discover(sys_conf_dir().join("crush").join("modules"), &mut modules);
-    discover(config_dir()?.join("modules"), &mut modules);
+fn warn_shadowed(global_state: &GlobalState, name: &str, path: &Path) {
+    global_state.warn(
+        &error::<()>(format!(
+            "Module `{}` ({}) is shadowed by an existing builtin of the same name and will not be loaded.",
+            name,
+            path.display()
+        ))
+        .err()
+        .unwrap(),
+    );
+}
 
-    for (name, path) in modules {
-        let my_global_state = global_state.clone();
-        let my_path = path.clone();
-        let my_name = name.clone();
-        let result = root.create_namespace(
-            name.clone(),
-            format!("The {} module.", name),
-            None,
-            Box::new(move |loader: &mut ScopeLoader| {
-                // A *separate* scope, not `loader`'s own -- `Scope::lock_for` holds
-                // that one locked for this entire closure call, so running the
-                // module file's `:=` statements directly against it (which would
-                // try to re-lock the same mutex this thread already holds) would
-                // deadlock. `loader.declare` below -- the staging area `lock_for`
-                // copies into the real scope only once this closure returns -- is
-                // what actually makes the module's declarations land in the right
-                // place.
-                let tmp = loader.create_temporary_namespace();
-                // A module file that fails -- rejected by the static validation pass
-                // (e.g. a stray command at its top level), or erroring while it runs --
-                // is reported once and then simply has no members: the loader still
-                // succeeds, so the namespace counts as loaded (and read-only) from here
-                // on, and touching it again never re-runs the file or repeats the
-                // error. Nothing it may have declared before failing is kept, so a
-                // half-run module never exports a half-built set of names.
-                if let Err(err) = execute::file(&tmp, &my_path, &black_hole(), &my_global_state, true) {
-                    let mut report = error::<()>(format!(
-                        "Module `{}` ({}) failed to load and has no members: {}",
-                        my_name,
-                        my_path.display(),
-                        err.message()
-                    ))
-                    .err()
-                    .unwrap();
-                    if let Some(source) = err.source() {
-                        report = report.with_source(source);
+fn warn_shadowed_namespace(global_state: &GlobalState, name: &str) {
+    global_state.warn(
+        &error::<()>(format!(
+            "Module namespace `{}` is shadowed by an existing builtin of the same name and will not be loaded.",
+            name
+        ))
+        .err()
+        .unwrap(),
+    );
+}
+
+/// A command file that fails to load -- rejected by the static validation pass (not
+/// exactly one bare closure definition), or erroring while being parsed/compiled -- is
+/// reported once, as a warning, and is then simply unavailable under its own name:
+/// touching it again never re-attempts the load or repeats the error. Nothing it may
+/// have declared is kept, since loading a command file was never able to declare
+/// anything in the first place.
+fn warn_load_failure(global_state: &GlobalState, name: &str, path: &Path, err: &crate::lang::errors::CrushError) {
+    let mut report = error::<()>(format!(
+        "Module `{}` ({}) failed to load and will not be available: {}",
+        name,
+        path.display(),
+        err.message()
+    ))
+    .err()
+    .unwrap();
+    if let Some(source) = err.source() {
+        report = report.with_source(source);
+    }
+    global_state.warn_always(&report);
+}
+
+/// Registers every discovered module command/namespace directly under `root`. Must
+/// run before `root.read_only()` -- `create_namespace` declares directly into `root`,
+/// exactly like every other builtin namespace's own `declare()`.
+pub fn declare(root: &Scope, global_state: &GlobalState) -> CrushResult<()> {
+    let mut tree = discover(&sys_conf_dir().join("crush").join("modules"), global_state);
+    merge(&mut tree, discover(&config_dir()?.join("modules"), global_state), global_state);
+
+    for (name, entry) in tree {
+        match entry {
+            // A file sitting directly at a module root has no enclosing namespace of
+            // its own to defer loading through, unlike everything nested under a
+            // subdirectory -- so, unlike those, it's compiled eagerly, right here.
+            ModuleEntry::Command(path) => match load_command_file(&path, root, global_state) {
+                Ok(command) => {
+                    if root.declare(name.clone(), Value::Command(command)).is_err() {
+                        warn_shadowed(global_state, &name, &path);
                     }
-                    my_global_state.warn_always(&report);
-                    return Ok(());
                 }
-                for (k, v) in tmp.export()?.mapping {
-                    loader.declare(k, v)?;
+                Err(err) => warn_load_failure(global_state, &name, &path, &err),
+            },
+            ModuleEntry::Namespace(children) => {
+                let my_name = name.clone();
+                let my_global_state = global_state.clone();
+                let result = root.create_namespace(
+                    name.clone(),
+                    format!("The {} module namespace.", name),
+                    None,
+                    Box::new(move |loader: &mut ScopeLoader| {
+                        register_children(loader, children.clone(), &my_global_state);
+                        Ok(())
+                    }),
+                );
+                if result.is_err() {
+                    warn_shadowed_namespace(global_state, &my_name);
                 }
-                Ok(())
-            }),
-        );
-        if result.is_err() {
-            // Already declared -- an existing builtin of the same name. The builtin
-            // wins; this module is simply never reachable under that name.
-            global_state.warn(
-                &error::<()>(format!(
-                    "Module `{}` ({}) is shadowed by an existing builtin of the same name and will not be loaded.",
-                    name,
-                    path.display()
-                ))
-                .err()
-                .unwrap(),
-            );
+            }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::state::global_state::RunMode;
+
+    fn test_global_state() -> GlobalState {
+        let (printer, _handle) = crate::lang::printer::noop();
+        GlobalState::new(printer, RunMode::NonInteractive).unwrap()
+    }
+
+    fn command(path: &str) -> ModuleEntry {
+        ModuleEntry::Command(PathBuf::from(path))
+    }
+
+    fn namespace(children: Vec<(&str, ModuleEntry)>) -> ModuleEntry {
+        ModuleEntry::Namespace(children.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+    }
+
+    fn assert_command(tree: &HashMap<String, ModuleEntry>, name: &str, expected_path: &str) {
+        match tree.get(name) {
+            Some(ModuleEntry::Command(p)) => assert_eq!(p, &PathBuf::from(expected_path)),
+            other => panic!("expected `{}` to be a command pointing at `{}`, got {:?}", name, expected_path, other.map(|_| "<entry>")),
+        }
+    }
+
+    #[test]
+    fn merging_two_commands_of_the_same_name_takes_the_later_one() {
+        let global_state = test_global_state();
+        let mut into = HashMap::new();
+        insert_entry(&mut into, "greet".to_string(), command("/sys/greet.crush"), &global_state);
+        insert_entry(&mut into, "greet".to_string(), command("/user/greet.crush"), &global_state);
+        assert_command(&into, "greet", "/user/greet.crush");
+        assert!(global_state.warnings().is_empty());
+    }
+
+    #[test]
+    fn merging_two_namespaces_of_the_same_name_combines_their_children() {
+        let global_state = test_global_state();
+        let mut into = HashMap::new();
+        insert_entry(
+            &mut into,
+            "greeter".to_string(),
+            namespace(vec![("hello", command("/sys/greeter/hello.crush"))]),
+            &global_state,
+        );
+        insert_entry(
+            &mut into,
+            "greeter".to_string(),
+            namespace(vec![("goodbye", command("/user/greeter/goodbye.crush"))]),
+            &global_state,
+        );
+        match into.get("greeter") {
+            Some(ModuleEntry::Namespace(children)) => {
+                assert_command(children, "hello", "/sys/greeter/hello.crush");
+                assert_command(children, "goodbye", "/user/greeter/goodbye.crush");
+            }
+            other => panic!("expected `greeter` to be a namespace, got {:?}", other.map(|_| "<entry>")),
+        }
+        assert!(global_state.warnings().is_empty());
+    }
+
+    #[test]
+    fn merging_a_namespace_child_with_the_same_name_as_a_sibling_command_overrides_it() {
+        // Within one namespace level, a later root's command for the same child name
+        // still simply overrides the earlier one -- the ambiguity case is only ever
+        // "command vs namespace", never "command vs command" or "namespace vs
+        // namespace" at the very same path.
+        let global_state = test_global_state();
+        let mut into = HashMap::new();
+        insert_entry(
+            &mut into,
+            "greeter".to_string(),
+            namespace(vec![("hello", command("/sys/greeter/hello.crush"))]),
+            &global_state,
+        );
+        insert_entry(
+            &mut into,
+            "greeter".to_string(),
+            namespace(vec![("hello", command("/user/greeter/hello.crush"))]),
+            &global_state,
+        );
+        match into.get("greeter") {
+            Some(ModuleEntry::Namespace(children)) => {
+                assert_command(children, "hello", "/user/greeter/hello.crush");
+            }
+            other => panic!("expected `greeter` to be a namespace, got {:?}", other.map(|_| "<entry>")),
+        }
+        assert!(global_state.warnings().is_empty());
+    }
+
+    #[test]
+    fn a_command_colliding_with_a_namespace_is_dropped_with_a_warning() {
+        let global_state = test_global_state();
+        let mut into = HashMap::new();
+        insert_entry(&mut into, "conflict".to_string(), command("/a/conflict.crush"), &global_state);
+        insert_entry(
+            &mut into,
+            "conflict".to_string(),
+            namespace(vec![("x", command("/a/conflict/x.crush"))]),
+            &global_state,
+        );
+        assert!(!into.contains_key("conflict"));
+        let warnings = global_state.warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].message().contains("conflict"));
+    }
+
+    #[test]
+    fn a_namespace_colliding_with_a_command_is_dropped_with_a_warning() {
+        // Same case, opposite order -- the namespace arrives first this time.
+        let global_state = test_global_state();
+        let mut into = HashMap::new();
+        insert_entry(
+            &mut into,
+            "conflict".to_string(),
+            namespace(vec![("x", command("/a/conflict/x.crush"))]),
+            &global_state,
+        );
+        insert_entry(&mut into, "conflict".to_string(), command("/a/conflict.crush"), &global_state);
+        assert!(!into.contains_key("conflict"));
+        assert_eq!(global_state.warnings().len(), 1);
+    }
 }
