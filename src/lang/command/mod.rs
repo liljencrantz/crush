@@ -1,4 +1,7 @@
 mod closure;
+mod native_signature;
+
+pub use native_signature::{value_type_from_json, value_type_to_json};
 
 use crate::lang::any_sequence::AnySequence;
 use crate::lang::any_str::AnyStr;
