@@ -1,4 +1,5 @@
 mod closure;
+mod native;
 mod native_signature;
 
 pub use native_signature::{
@@ -23,7 +24,9 @@ use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueDefinition, ValueType};
 use closure::Closure;
+use native::NativeCommand;
 use std::fmt::{Display, Formatter};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 pub type Command = Arc<dyn CrushCommand + Send + Sync>;
@@ -246,6 +249,19 @@ impl dyn CrushCommand {
 
     pub fn closure_block(job_definitions: Arc<[Job]>, env: &Scope, source: Source) -> Command {
         Arc::from(Closure::block(job_definitions, env, source))
+    }
+
+    /// Builds a `Command` wrapping a `NativeCommand` -- the `CrushCommand` for an
+    /// external executable discovered as a `.exec`/`.signature` pair. `signature` is the
+    /// already-parsed `.signature` file content (`parse_signature`); `exec_path` is the
+    /// `.exec` file's own path, not yet used by anything (a later task wires up actually
+    /// spawning it).
+    pub fn native_command(
+        name: AnyStr,
+        signature: NativeSignature,
+        exec_path: PathBuf,
+    ) -> Command {
+        Arc::from(NativeCommand::native_command(name, signature, exec_path))
     }
 
     /// `closure_command`'s side-effect-free sibling: resolves `signature`'s own
