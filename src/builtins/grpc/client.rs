@@ -722,7 +722,7 @@ impl GrpcClient {
         let (tx, rx) = mpsc::channel::<DynamicMessage>(16);
         let request_stream = ReceiverStream::new(rx);
 
-        grpc_client.ready().await.to_crush("GrpcError")?;
+        grpc_client.ready().await.to_crush("TonicTransportError")?;
 
         let timeout = self.timeout;
         let global_state = global_state.clone();
