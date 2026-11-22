@@ -1386,6 +1386,10 @@ mod tests {
 
     #[test]
     fn check_method_completion() {
+        // Needs a real `string.format` method-table entry to complete against --
+        // see `value_type::test_support`'s own doc comment for why this crate's own
+        // standalone tests need a fake `FieldsResolver` installed for this at all.
+        crate::lang::value::value_type::test_support::install_fake_fields_resolver();
         let line = "\"\".f";
         let cursor = line.len();
 
@@ -1402,6 +1406,9 @@ mod tests {
     /// unwrap, unlike every other literal kind it already handles directly.
     #[test]
     fn check_method_completion_on_parenthesized_literal() {
+        // Needs a real `duration.seconds` method-table entry to complete against --
+        // see `value_type::test_support`'s own doc comment for why.
+        crate::lang::value::value_type::test_support::install_fake_fields_resolver();
         let line = "(1h).s";
         let cursor = line.len();
 

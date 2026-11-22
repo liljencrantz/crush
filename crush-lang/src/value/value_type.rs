@@ -34,9 +34,13 @@ pub type FieldsResolver = fn(&ValueType) -> &'static OrderedMap<AnyStr, Command>
 /// `fields()`'s own doc comment below for why this indirection exists at all.
 static FIELDS_RESOLVER: OnceLock<FieldsResolver> = OnceLock::new();
 
-/// Installs the function `fields()` dispatches every lookup through. Called exactly
-/// once, by `crush`'s own `builtins::types::declare()`, before any script runs (and
-/// before any test that needs real method tables, via `builtins::declare()`) --
+/// Installs the function `fields()` dispatches every lookup through. Called once, by
+/// `crush`'s own `#[ctor] install_fields_resolver` in `builtins::types::mod`, which
+/// runs before `main` (and so before any script, and before any test that needs real
+/// method tables) in any binary that links that module -- not by `declare()` itself,
+/// so it works even in narrow unit tests that call `.fields()` directly without ever
+/// calling `builtins::declare()`. See that `#[ctor]` function's own doc comment for
+/// why a static initializer is used instead of a call from `declare()`.
 /// `crush-lang` can't depend on `crush`'s `builtins` crate directly (that dependency
 /// runs the other way: `crush` depends on `crush-lang`, not vice versa) even though
 /// resolving `$value.method()` at runtime fundamentally needs each type's real,
@@ -81,8 +85,10 @@ impl ValueTypeExt for ValueType {
     /// cannot depend on `crush`'s `builtins`, so it can no longer name those
     /// functions here directly). Falls back to `empty_methods()` if nothing has
     /// called `set_fields_resolver` yet -- in practice this never happens on any
-    /// real path, since `builtins::declare()` (the only real caller) always installs
-    /// the resolver before anything else runs.
+    /// real path that links `crush`'s `builtins` crate, since its `#[ctor]
+    /// install_fields_resolver` always installs the resolver before anything else
+    /// runs. It genuinely does happen for a binary built purely on `crush-lang`
+    /// that never links `builtins` -- see this crate's own `lib.rs` doc comment.
     fn fields(&self) -> &OrderedMap<AnyStr, Command> {
         match FIELDS_RESOLVER.get() {
             Some(resolver) => resolver(self),
@@ -444,5 +450,94 @@ accepts any one of several types:
 fn long_help_methods(fields: &Vec<(&AnyStr, &Command)>, lines: &mut Vec<String>) {
     for (k, v) in fields {
         lines.push(format!(" * `{}` {}", k, v.short_help()));
+    }
+}
+
+/// A tiny fake `FieldsResolver`, installed on demand by a handful of this crate's own
+/// `#[cfg(test)]` unit tests (in `command::closure`/`completion`) that need real
+/// method-table entries to exist for a few specific builtin types -- `integer.__add__`,
+/// `string.format`, `duration.seconds` -- in order to exercise their actual "resolve a
+/// method's output type (or existence) through `ValueType::fields()`" logic, rather
+/// than weakening those tests into tautologies. In a real `crush` process this is
+/// installed by `builtins::types::mod`'s `#[ctor] install_fields_resolver` instead,
+/// pointing at the real, full per-type method tables -- this crate can't link that
+/// (`crush` depends on `crush-lang`, not the other way around; see
+/// `set_fields_resolver`'s own doc comment above), and even a dev-dependency cycle back
+/// onto `crush` just for this crate's own test binary is unworkable (see this crate's
+/// `Cargo.toml` for why).
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use crate::lang::command::OutputType::Known;
+    use crate::lang::state::contexts::CommandContext;
+    use signature::signature;
+
+    // Each handler fn's own name must be the exact method name the tests look up
+    // (`__add__`/`format`/`seconds`) -- `#[signature(...)]` uses the bare identifier
+    // given as both the generated command's name (the `OrderedMap` key
+    // `declare_method` inserts under) and the literal function it calls.
+
+    fn __add__(_context: CommandContext) -> CrushResult<()> {
+        Ok(())
+    }
+
+    // Declared statically (`output = Known(ValueType::Integer)`) rather than via a real
+    // `dynamic_output` function, unlike the real builtin `integer.__add__` (which
+    // preserves whichever numeric type its argument was actually given, via
+    // `arithmetic_dynamic_output`) -- the tests that need this fake only ever resolve
+    // it against an `integer` term, so a plain static `Known(Integer)` reaches the
+    // exact same answer through the exact same `ValueTypeExt::fields()` ->
+    // `Command::output_type()` path those tests are actually exercising.
+    #[signature(__add__, output = Known(ValueType::Integer))]
+    struct FakeAdd {}
+
+    fn format(_context: CommandContext) -> CrushResult<()> {
+        Ok(())
+    }
+
+    // Only needs to exist and be named `format` -- the tests that need this fake only
+    // check that method *completion* finds it, never its output type.
+    #[signature(format, output = Known(ValueType::String))]
+    struct FakeFormat {}
+
+    fn seconds(_context: CommandContext) -> CrushResult<()> {
+        Ok(())
+    }
+
+    // Likewise only needs to exist and be named `seconds`.
+    #[signature(seconds, output = Known(ValueType::Integer))]
+    struct FakeSeconds {}
+
+    fn resolve_fake_fields(value_type: &ValueType) -> &'static OrderedMap<AnyStr, Command> {
+        static INTEGER: OnceLock<OrderedMap<AnyStr, Command>> = OnceLock::new();
+        static STRING: OnceLock<OrderedMap<AnyStr, Command>> = OnceLock::new();
+        static DURATION: OnceLock<OrderedMap<AnyStr, Command>> = OnceLock::new();
+        match value_type {
+            ValueType::Integer => INTEGER.get_or_init(|| {
+                let mut methods = OrderedMap::new();
+                FakeAdd::declare_method(&mut methods);
+                methods
+            }),
+            ValueType::String => STRING.get_or_init(|| {
+                let mut methods = OrderedMap::new();
+                FakeFormat::declare_method(&mut methods);
+                methods
+            }),
+            ValueType::Duration => DURATION.get_or_init(|| {
+                let mut methods = OrderedMap::new();
+                FakeSeconds::declare_method(&mut methods);
+                methods
+            }),
+            _ => empty_methods(),
+        }
+    }
+
+    /// Installs `resolve_fake_fields` as the real dispatcher `ValueType::fields()`
+    /// calls through, if nothing has installed one yet in this process (idempotent,
+    /// same as `set_fields_resolver` itself). Safe to call from every test that needs
+    /// it -- cargo's default multi-threaded test runner may run several of them
+    /// concurrently, all racing to install the same resolver, which is harmless.
+    pub(crate) fn install_fake_fields_resolver() {
+        set_fields_resolver(resolve_fake_fields);
     }
 }

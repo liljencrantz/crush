@@ -389,10 +389,10 @@ pub struct Closure {
 
 /// Whether `value_def` is the exact, hardcoded `$global.control.return` reference every
 /// bare `return` keyword compiles to (see `Node::control_expr` in
-/// `src/lang/ast/node.rs`) -- never a generic bareword lookup, so this is a plain
+/// `crush-lang/src/ast/node.rs`) -- never a generic bareword lookup, so this is a plain
 /// structural match, the same technique `Node::is_val_ref` uses for `$global.types.val`.
 /// `return` is a reserved word (`RESERVED_DECLARATION_NAMES`,
-/// `src/lang/state/scope.rs`) that can never be locally shadowed, so there's no need to
+/// `crush-lang/src/state/scope.rs`) that can never be locally shadowed, so there's no need to
 /// resolve this through `parent_scope` at all.
 fn is_return_ref(value_def: &ValueDefinition) -> bool {
     match value_def {
@@ -500,7 +500,7 @@ fn param_seeds(signature_data: &[Parameter]) -> Vec<(AnyStr, Option<ValueType>)>
 /// The `(name, type)` seeds a row-binding caller's own column schema contributes --
 /// `select`/`where`/`each`/`fold`/`any_match`/`all_match` all inject each of their
 /// own input stream's columns as a plain named argument, by column name, into
-/// whatever closure they're given (confirmed by `src/lang/validate/mod.rs`'s own
+/// whatever closure they're given (confirmed by `crush-lang/src/validate/mod.rs`'s own
 /// `handle_row_binding_body` doc comment, which this mirrors for the same reason
 /// that one exists: these names aren't declared parameters and aren't bound in the
 /// real `Scope` either, so there's nothing to seed them from except the caller's own
@@ -2064,6 +2064,11 @@ mod tests {
         // so the cached, construction-time `return_type` can't know it at all;
         // `output_type`'s own `input` parameter, carrying the preceding stage's
         // real column schema, is what makes this resolvable in the first place.
+        //
+        // Needs a real `integer.__add__` method-table entry to resolve through --
+        // see `value_type::test_support`'s own doc comment for why this crate's own
+        // standalone tests need a fake `FieldsResolver` installed for this at all.
+        crate::lang::value::value_type::test_support::install_fake_fields_resolver();
         let env = Scope::create_root();
         let jobs: Arc<[Job]> = Arc::from(vec![job(vec![invocation(
             get_attr(identifier("size"), "__add__"),
@@ -2099,11 +2104,15 @@ mod tests {
     fn closure_return_type_resolves_via_an_annotated_parameters_own_seed() {
         // Mirrors `{|$sss: $integer| $sss + 1}`'s own desugared shape -- `$sss + 1`
         // compiles to a `GetAttr($sss, "__add__")` invocation with `1` as its
-        // argument (`operator_method`, `src/lang/ast/mod.rs`). `$sss` isn't bound in
+        // argument (`operator_method`, `crush-lang/src/ast/mod.rs`). `$sss` isn't bound in
         // `env` at all (a closure's own parameters only bind when it's actually
         // called), so without its own seed from `param_seeds` this would resolve to
         // `None`, same as `closure_return_type_resolves_via_an_annotated_parameters_
         // own_seed`'s absence used to before parameter seeding existed.
+        //
+        // Needs a real `integer.__add__` method-table entry to resolve through --
+        // see `value_type::test_support`'s own doc comment for why.
+        crate::lang::value::value_type::test_support::install_fake_fields_resolver();
         let env = Scope::create_root();
         let seeds = param_seeds(&[int_param("sss")]);
         let jobs = vec![job(vec![invocation(
