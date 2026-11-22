@@ -441,6 +441,16 @@ git commit -m "feat: add native-command wire protocol read/write helpers"
 
 - [ ] **Step 1: Write the failing tests**
 
+Note: Task 5's own functions ended up with corrected signatures, different
+from what this plan originally specified (see the ledger's own Task 5
+ruling) -- `write_native_request(arguments: Value, has_input: bool,
+destination: &mut dyn Write)` no longer takes the input value itself; a
+caller that wants to send one writes it *separately*, via a direct
+`serialize_writer(input_value, owned_destination)` call afterward, exactly
+like `src/builtins/users.rs`'s own `do` implementation does for
+`write_pup_command`. The test code below is already written against that
+corrected shape.
+
 ```rust
 #[test]
 fn allowed_scalar_types_pass_through() {
@@ -449,7 +459,7 @@ fn allowed_scalar_types_pass_through() {
         ("n", Value::from(5i128)), ("s", Value::from("ok")),
     ], None));
     let mut buf = Vec::new();
-    write_native_request(args.clone(), None, &mut buf).unwrap();
+    write_native_request(args.clone(), false, &mut buf).unwrap();
     let (read_args, _) = read_native_request_restricted(Cursor::new(buf), &env).unwrap();
     assert_eq!(read_args, args);
 }
@@ -461,7 +471,7 @@ fn a_list_argument_is_rejected() {
         ("l", List::new(ValueType::Integer, vec![Value::from(1i128)]).into()),
     ], None));
     let mut buf = Vec::new();
-    write_native_request(args, None, &mut buf).unwrap();
+    write_native_request(args, false, &mut buf).unwrap();
     assert!(read_native_request_restricted(Cursor::new(buf), &env).is_err());
 }
 
@@ -474,7 +484,14 @@ fn a_closure_argument_is_rejected() {
 #[test]
 fn a_stream_input_is_rejected() {
     // A table_input_stream as the *input* value (not an argument field) must
-    // also be rejected in restricted mode.
+    // also be rejected in restricted mode. Since write_native_request no
+    // longer carries the input value itself, build this request the same
+    // two-step way a real caller would: write_native_request(args, true,
+    // &mut buf), then separately serialize_writer(the_stream_value, ...)
+    // into the same buffer (see Task 5's own SharedBuf-style test helper for
+    // writing two things into one in-memory buffer across an owned/borrowed
+    // split), then confirm read_native_request_restricted rejects it once it
+    // reaches the input value.
 }
 
 #[test]
@@ -484,7 +501,7 @@ fn a_payload_over_1024_bytes_is_rejected() {
         ("s", Value::from("x".repeat(2000))),
     ], None));
     let mut buf = Vec::new();
-    write_native_request(args, None, &mut buf).unwrap();
+    write_native_request(args, false, &mut buf).unwrap();
     assert!(read_native_request_restricted(Cursor::new(buf), &env).is_err());
 }
 ```
@@ -537,8 +554,14 @@ git commit -m "feat: add setuid-safe restricted deserialization for native comma
   native_fixture(scenario: &str, global_state: &GlobalState) -> CrushResult<()>`
   in `src/lang/execute.rs` that reads a request from stdin via Task 5's
   `read_native_request` (or Task 6's restricted variant, if `scenario` says
-  so -- see below) and writes a response to stdout via Task 5's
-  `write_native_response`, picking behavior by `scenario`:
+  so -- see below) and writes a response to stdout, picking behavior by
+  `scenario`. Note Task 5's own `write_native_response(result, destination)`
+  only ever writes the `NativeCommandResponse` header frame itself now (see
+  the ledger's Task 5 ruling) -- for a scenario that responds `Ok` with a
+  real value, call it with a `destination: &mut dyn Write` for the header,
+  then separately call `serialize_writer(value, stdout_owned)?.join()?` for
+  the actual result value, exactly like `write_native_request`'s own two-step
+  shape on the request side.
   - `"echo"`: respond `Ok` with the arguments struct it was given, unchanged
     (or the input value, if one was sent, so both paths are exercisable).
   - `"fail"`: respond `Err(command_error("fixture failure"))`.
@@ -900,9 +923,14 @@ Expected: FAIL -- still hits Task 8's `"not yet implemented"` stub.
 - [ ] **Step 3: Implement the real `NativeCommand::eval`**
 
 Bind arguments (`bind_native_arguments`) -> `verify_exec_file` +
-`spawn_native_command` (Task 9) -> `write_native_request` (Task 5) on the
-child's stdin, closing it to signal EOF -> spawn the wait/control thread
-described above -> read the response via `read_native_response` (crush's
+`spawn_native_command` (Task 9) -> on the child's stdin: `write_native_request(
+arguments, context.input.is_pipeline(), &mut stdin)` (Task 5's own corrected,
+header-only signature -- see the ledger's Task 5 ruling), then, if
+`context.input.is_pipeline()`, separately `serialize_writer(context.input.recv()?,
+stdin)?.join()?` for the actual input value (the two-step split Task 5 ended
+up with, mirroring `users.rs`'s own `do` implementation exactly) -> close
+stdin to signal EOF -> spawn the wait/control thread described above -> read
+the response via `read_native_response` (crush's
 own calling side always uses the ordinary, unrestricted reader here --
 Task 6's restricted variant is for the *native command's own* receiving
 side, never crush's, since output is never restricted per the Global
