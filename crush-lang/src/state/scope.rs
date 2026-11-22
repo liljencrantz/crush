@@ -499,17 +499,26 @@ impl Scope {
     /// Builds a lazily-loaded namespace scope exactly like `create_namespace`,
     /// except it is **not** declared anywhere -- the caller is responsible for
     /// making it reachable itself, typically by attaching it to some other scope
-    /// with `r#use`. `calling_scope` is still set to `self`, purely for
-    /// bookkeeping (e.g. `full_path` on the rare caller that still has a path to
-    /// one of these); nothing about this scope's own members comes from `self`.
+    /// with `r#use`. `calling_scope` is set to `self`, purely for bookkeeping
+    /// (e.g. `full_path` on the rare caller that still has a path to one of
+    /// these); nothing about this scope's own members comes from `self`. `self`
+    /// need not be the same scope the result is later `use`d from -- a caller
+    /// may deliberately pick a *different* `self` so the loader (run the first
+    /// time anything in the returned scope is looked up, see `Scope::lock_for`)
+    /// compiles its own contents against a specific, chosen scope chain, rather
+    /// than whichever scope happens to end up `use`ing the result (see
+    /// `crate::modules::merge_into_existing_namespace`'s own doc comment for why
+    /// that distinction matters there: compiling against the namespace that will
+    /// `use` the result, once that `use` has already been wired up, can deadlock).
     ///
     /// Used by `crate::modules::declare` to build the part of a module-discovered
     /// namespace that doesn't collide with anything already in an existing
     /// namespace of the same name, so it can be merged in via `use` instead of
     /// replacing the existing namespace outright -- which a plain
-    /// `create_namespace` can't do, since the name is already taken in `self`'s
-    /// own mapping (or reachable through `self`'s own `uses`), and declaring
-    /// *this* namespace under that same name would just fail the same way.
+    /// `create_namespace` can't do, since the name is already taken in the
+    /// existing namespace's own mapping (or reachable through its own `uses`),
+    /// and declaring *this* namespace under that same name would just fail the
+    /// same way.
     pub fn create_detached_namespace(
         &self,
         name: impl Into<AnyStr>,
@@ -1166,35 +1175,59 @@ impl Scope {
 
     pub fn dump(&self) -> CrushResult<OrderedMap<AnyStr, ValueType>> {
         let mut res = OrderedMap::new();
-        self.dump_internal(&mut res, true)?;
-        Ok(res)
+        self.collect_internal(&mut res, true)?;
+        Ok(res.drain().map(|(k, v)| (k, v.value_type())).collect())
     }
 
+    /// Every member reachable from this scope without walking `parent_scope` --
+    /// this scope's own `mapping`, plus (recursively) everything reachable
+    /// through a `use`d scope. The latter is *not* gated behind `recurse`
+    /// (unlike `parent_scope`): a member merged into a namespace via
+    /// `crate::modules::merge_into_existing_namespace` is exactly as "local" to
+    /// it as one it declared directly (see `get_locally_visible`'s own doc
+    /// comment for the same distinction) -- so this must include it too, the
+    /// same way `dump`/completion's own `Value::fields()` (which already
+    /// recurses into `uses` on its own path to `dump`) already did, or a merged
+    /// member goes missing from `$scope.local`/`ScopeReader` (`$scope | ...`)/
+    /// `help $scope` alone, inconsistently with everything else that lists a
+    /// namespace's members.
     pub fn dump_local(&self) -> CrushResult<OrderedMap<AnyStr, ValueType>> {
         let mut res = OrderedMap::new();
-        self.dump_internal(&mut res, false)?;
-        Ok(res)
+        self.collect_internal(&mut res, false)?;
+        Ok(res.drain().map(|(k, v)| (k, v.value_type())).collect())
     }
 
-    fn dump_internal(
-        &self,
-        map: &mut OrderedMap<AnyStr, ValueType>,
-        recurse: bool,
-    ) -> CrushResult<()> {
-        if recurse {
+    /// Like `dump_local`, but keeps each member's actual `Value` rather than
+    /// collapsing it to its `ValueType` -- needed by `Help::long_help`, which
+    /// calls `short_help()` on every member's value, not just its type. Used by
+    /// nothing else, so it stays private.
+    fn local_value_pairs(&self) -> CrushResult<Vec<(AnyStr, Value)>> {
+        let mut map = OrderedMap::new();
+        self.collect_internal(&mut map, false)?;
+        Ok(map.drain().collect())
+    }
+
+    /// Shared implementation behind `dump`/`dump_local`/`local_value_pairs`:
+    /// collects every (name, Value) pair reachable from this scope, in `Scope::
+    /// get`'s own precedence order (own `mapping` wins over `uses`, which wins
+    /// over `parent_scope`) -- `recurse_parent` gates only the `parent_scope`
+    /// step, never the `uses` step; see `dump_local`'s own doc comment for why.
+    fn collect_internal(&self, map: &mut OrderedMap<AnyStr, Value>, recurse_parent: bool) -> CrushResult<()> {
+        if recurse_parent {
             let p = self.lock()?.parent_scope.clone();
             if let Some(p) = p {
-                p.dump_internal(map, true)?;
-            }
-
-            let u = self.lock()?.uses.clone();
-            for u in u.iter().rev() {
-                u.dump_internal(map, true)?;
+                p.collect_internal(map, true)?;
             }
         }
+
+        let u = self.lock()?.uses.clone();
+        for u in u.iter().rev() {
+            u.collect_internal(map, true)?;
+        }
+
         let data = self.lock()?;
         for (k, v) in data.mapping.iter() {
-            map.insert(k.clone(), v.value_type());
+            map.insert(k.clone(), v.clone());
         }
         Ok(())
     }
@@ -1212,12 +1245,32 @@ impl Scope {
         Ok(self.lock()?.is_readonly)
     }
 
+    /// This scope's own name, if it has one -- read directly off the raw mutex
+    /// (never forcing a lazily-loaded namespace to actually load, unlike
+    /// `self.lock()`/`lock_for`): `name` is fixed at construction time (see
+    /// `ScopeData::lazy_namespace`) and never mutated afterward, so there's
+    /// nothing a load could tell this that isn't already known, and nothing
+    /// here that a failing loader should be able to turn into a panic (e.g.
+    /// `crate::modules::merge_into_existing_namespace`'s own warning path,
+    /// reporting *why* a namespace that itself can't load couldn't be merged
+    /// into -- calling what used to be `self.lock().unwrap()` here would
+    /// re-run that exact same failing loader and panic right back).
     pub fn name(&self) -> Option<AnyStr> {
-        self.lock().unwrap().name.clone()
+        self.data.lock().name.clone()
     }
 
+    /// This scope's own `uses` list, read directly off the raw mutex -- like
+    /// `name()`, never forcing a lazily-loaded namespace to actually load:
+    /// `uses` is only ever populated by `r#use`/`unuse` explicitly adding to
+    /// it, never as a side effect of the loader running (a `ScopeLoader` has
+    /// no way to reach it at all -- see `register_children`'s own `loader:
+    /// &mut ScopeLoader`), so there's nothing a load could tell this that a
+    /// load-independent read doesn't already see, and (same reasoning as
+    /// `name()`) nothing here that a failing loader should be able to turn
+    /// into a panic -- e.g. simply confirming that a namespace whose own
+    /// load failed was left with no new `use` attached to it at all.
     pub fn get_use(&self) -> Vec<Scope> {
-        self.lock().unwrap().uses.clone()
+        self.data.lock().uses.clone()
     }
 
     pub fn export(&self) -> CrushResult<ScopeData> {
@@ -1247,7 +1300,7 @@ impl Display for Scope {
         // A lazily-loaded namespace whose loader fails (e.g. a module file that doesn't
         // load) can't list its members. `fmt::Error` would make every `to_string()` of
         // it panic, so say what happened instead.
-        if let Err(e) = self.dump_internal(&mut map, false) {
+        if let Err(e) = self.collect_internal(&mut map, false) {
             return write!(f, "<failed to load: {}>", e.message());
         }
 
@@ -1298,18 +1351,20 @@ impl Help for Scope {
             "".to_string(),
         ];
 
-        let data = self.lock().unwrap();
-        if !data.long_help.is_empty() {
-            lines.insert(0, "".to_string());
-            lines.insert(0, data.long_help.to_string());
+        {
+            let data = self.lock().unwrap();
+            if !data.long_help.is_empty() {
+                lines.insert(0, "".to_string());
+                lines.insert(0, data.long_help.to_string());
+            }
         }
-        let mut keys: Vec<_> = data
-            .mapping
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
+        // `local_value_pairs`, not this scope's own `mapping` directly: a
+        // member merged in via `Scope::r#use` (see
+        // `crate::modules::merge_into_existing_namespace`) is listed here too,
+        // consistent with completion/`$scope.all` (`Scope::dump`), which
+        // already included it -- see `dump_local`'s own doc comment.
+        let mut keys: Vec<_> = self.local_value_pairs().unwrap_or_default();
         keys.sort_by(|x, y| x.0.cmp(&y.0));
-        drop(data);
         long_help_methods(&mut keys, &mut lines);
         Some(lines.join("\n"))
     }
@@ -1330,14 +1385,13 @@ impl ScopeReader {
     pub fn new(s: Scope) -> ScopeReader {
         ScopeReader {
             idx: 0,
-            rows: s
-                .dump_local()
-                .unwrap()
-                .drain()
-                .map(|(k, _t)| (k.clone(), s.get_local(&k)))
-                .filter(|(_k, v)| if let Ok(Some(_v)) = v { true } else { false })
-                .map(|(k, v)| (k, v.unwrap().unwrap()))
-                .collect(),
+            // `local_value_pairs`, not `dump_local` + a separate `get_local` per
+            // name: a member merged into this namespace via `Scope::r#use` (see
+            // `crate::modules::merge_into_existing_namespace`) is listed by
+            // `dump_local` (see its own doc comment) but invisible to
+            // `get_local`, which never consults `uses` -- that combination used
+            // to filter every merged member straight back out here.
+            rows: s.local_value_pairs().unwrap_or_default(),
         }
     }
 }
@@ -1534,6 +1588,99 @@ mod tests {
         // unrelated full load has already happened to run first.
         let expected = lazy_ns.get("lazy_val")?.map(|v| (v, true));
         assert!(lazy_ns.get_with_read_only_origin("lazy_val")? == expected);
+
+        Ok(())
+    }
+
+    /// `dump_local` used to only ever look at this scope's own `mapping`, never its
+    /// `uses` -- unlike `dump` (recurse=true, used by completion/`$scope.all`), which
+    /// already walked `uses` on its own path. A member merged into a namespace via
+    /// `Scope::r#use` (see `crate::modules::merge_into_existing_namespace`) is exactly
+    /// as "local" to it as a directly-declared one (`get_locally_visible`'s own
+    /// resolution order), so `dump_local` (and anything built on it -- `$scope.local`,
+    /// `ScopeReader`/`$scope | ...`) must include it too.
+    #[test]
+    fn dump_local_includes_a_member_reachable_only_through_use() -> CrushResult<()> {
+        let root = Scope::create_root();
+        let own = root.create_namespace("test_dump_local_own", "d", None, Box::new(|env| {
+            env.declare("own_member", Value::from(1))
+        }))?;
+        let used = root.create_namespace("test_dump_local_used", "d", None, Box::new(|env| {
+            env.declare("used_member", Value::from(2))
+        }))?;
+        own.r#use(&used);
+
+        let local = own.dump_local()?;
+        assert!(local.contains_key("own_member"));
+        assert!(
+            local.contains_key("used_member"),
+            "expected dump_local to include a member reachable only through `uses`, got {:?}",
+            local.iter().map(|(k, _)| k.to_string()).collect::<Vec<_>>()
+        );
+
+        // Not inherited from `parent_scope`, unlike `dump` -- `dump_local` still draws
+        // the line there, same as before.
+        let child = own.create_child(&own, ScopeType::Block);
+        assert!(!child.dump_local()?.contains_key("own_member"));
+
+        Ok(())
+    }
+
+    /// `ScopeReader` (`$scope | ...`) used to pair `dump_local`'s own keys with a
+    /// separate `get_local` lookup per key, which -- unlike `dump_local` itself --
+    /// never consulted `uses`, silently filtering every merged member back out. It
+    /// must see the actual value of a member reachable only through `uses`, not just
+    /// its name.
+    #[test]
+    fn scope_reader_includes_a_member_reachable_only_through_use() -> CrushResult<()> {
+        let root = Scope::create_root();
+        let own = root.create_namespace("test_scope_reader_own", "d", None, Box::new(|env| {
+            env.declare("own_member", Value::from(1))
+        }))?;
+        let used = root.create_namespace("test_scope_reader_used", "d", None, Box::new(|env| {
+            env.declare("used_member", Value::from(2))
+        }))?;
+        own.r#use(&used);
+
+        let mut reader = ScopeReader::new(own);
+        let mut names = Vec::new();
+        while let Ok(row) = reader.read() {
+            if let Value::String(s) = &row.cells()[0] {
+                names.push(s.to_string());
+            }
+        }
+        assert!(names.contains(&"own_member".to_string()));
+        assert!(
+            names.contains(&"used_member".to_string()),
+            "expected ScopeReader to include a member reachable only through `uses`, got {:?}",
+            names
+        );
+
+        Ok(())
+    }
+
+    /// `help $<namespace>` (`Help::long_help`) used to list only this scope's own
+    /// `mapping`, the same gap `dump_local` had -- a member merged in via `Scope::
+    /// r#use` must show up here too, consistent with completion/`$scope.all`, which
+    /// already included it.
+    #[test]
+    fn long_help_includes_a_member_reachable_only_through_use() -> CrushResult<()> {
+        let root = Scope::create_root();
+        let own = root.create_namespace("test_long_help_own", "d", None, Box::new(|env| {
+            env.declare("own_member", Value::from(1))
+        }))?;
+        let used = root.create_namespace("test_long_help_used", "d", None, Box::new(|env| {
+            env.declare("used_member", Value::from(2))
+        }))?;
+        own.r#use(&used);
+
+        let help = own.long_help().expect("expected long help");
+        assert!(help.contains("own_member"));
+        assert!(
+            help.contains("used_member"),
+            "expected long_help to list a member reachable only through `uses`:\n{}",
+            help
+        );
 
         Ok(())
     }
