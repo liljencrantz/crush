@@ -11,6 +11,10 @@
 #
 # Run against a *nested* crush process rather than this test's own: module discovery
 # happens once, at startup -- see tests/native_command_is_discovered.crush for why.
+#
+# Checked against a `.crush.output` file (`"ok\n"`) rather than left unchecked -- see
+# tests/native_command_is_discovered.crush's own comment for why: `cmd`'s own exit
+# status never reflects whether the *inner* script's own assertions actually passed.
 $crush_bin := $($crush.env["CRUSH_BIN"])
 $crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
 cmd $crush_bin "tests/fixtures/native_command_large_payload_round_trip_inner.crush"

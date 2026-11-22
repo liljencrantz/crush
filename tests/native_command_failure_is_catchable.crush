@@ -9,6 +9,11 @@
 #
 # Run against a *nested* crush process rather than this test's own: module discovery
 # happens once, at startup -- see `tests/native_command_is_discovered.crush` for why.
+#
+# Checked against a `.crush.output` file (`"reached\n"`) rather than left unchecked --
+# see that test's own comment for why: `cmd`'s own exit status never reflects whether
+# the *inner* script's own try/catch assertions actually passed, so without this, a
+# wrong error message here would go unnoticed.
 $crush_bin := $($crush.env["CRUSH_BIN"])
 $crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
 $crush.env["CRUSH_NATIVE_TEST_SCENARIO"] = "fail"

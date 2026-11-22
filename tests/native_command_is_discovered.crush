@@ -6,6 +6,15 @@
 # happens once, at startup (see `builtins::declare`), so it has to be exercised by a
 # fresh process that starts up seeing the fixture's $XDG_CONFIG_HOME, not this one's
 # own already-built global scope. Mirrors `tests/module_autoload.crush`'s own wrapping.
+#
+# This outer process's own stdout is checked against a `.crush.output` file (`"ok\n"`)
+# rather than left unchecked: `cmd`'s own exit status never reflects whether the
+# *inner* script's own assertions actually passed -- a nested-`cmd`-wrapped golden
+# test that never checks real content gives false confidence (see the
+# final-review-fix-round-2 report for the full story: reverting an unrelated, real
+# bug in the native-command exec path left this test passing regardless, before this
+# `.crush.output` existed). The inner script's own trailing `echo "ok"` -- reachable
+# only if every assertion above it passed -- is what this actually verifies.
 $crush_bin := $($crush.env["CRUSH_BIN"])
 # Must be absolute: `NativeCommand::eval` (Task 11) runs every `.exec` file through
 # `verify_exec_file`, which refuses a relative exec path outright (see

@@ -58,3 +58,8 @@ while {(($tries < 40) and $still_alive)} {
     }
 }
 assert (!$still_alive) "the native command's own spawned child process should have been killed by terminate"
+
+# Reachable only if every assertion above actually passed -- see
+# tests/native_command_terminate_kills_child.crush for why this is checked against a
+# `.crush.output` file on the *outer* test rather than left unchecked.
+echo "ok"

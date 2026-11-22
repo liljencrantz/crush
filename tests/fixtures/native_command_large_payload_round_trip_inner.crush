@@ -16,3 +16,8 @@ assert ($($large.len) > 200000) "sanity: the test payload should actually exceed
 
 $result := $($net.ping $large)
 assert ($result.host == $large) "the native command's echoed response should match the large argument sent to it"
+
+# Reachable only if every assertion above actually passed -- see
+# tests/native_command_large_payload_round_trip.crush for why this is checked against
+# a `.crush.output` file on the *outer* test rather than left unchecked.
+echo "ok"

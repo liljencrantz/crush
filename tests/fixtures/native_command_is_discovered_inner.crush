@@ -15,3 +15,9 @@ assert ($help_text =~ ^(Sends ICMP echo requests to a host\.))
 
 $result := $($net.ping "x")
 assert ($result.host == "x")
+
+# Reachable only if every assertion above actually passed -- see
+# tests/native_command_is_discovered.crush for why this is checked against a
+# `.crush.output` file on the *outer* test rather than left unchecked: `cmd`'s own
+# exit status never reflects whether this inner script's own assertions passed.
+echo "ok"

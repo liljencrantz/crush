@@ -15,6 +15,10 @@
 # fresh process that starts up seeing the fixture's own $XDG_CONFIG_HOME, not this
 # one's own already-built global scope -- mirrors `tests/native_command_is_discovered.
 # crush`'s own wrapping (see that test for why $XDG_CONFIG_HOME must be absolute).
+#
+# Checked against a `.crush.output` file (`"ok\n"`) rather than left unchecked -- see
+# tests/native_command_is_discovered.crush's own comment for why: `cmd`'s own exit
+# status never reflects whether the *inner* script's own assertions actually passed.
 $crush_bin := $($crush.env["CRUSH_BIN"])
 $crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
 $crush.env["CRUSH_NATIVE_TEST_SCENARIO"] = "sleep"
