@@ -211,6 +211,17 @@ pub(crate) fn has_setuid_bit(mode: u32) -> bool {
     mode & 0o4000 != 0
 }
 
+/// Is `path`'s own final component itself a symlink? Uses `symlink_metadata`
+/// (never following a final-component symlink, unlike every other stat call in
+/// this module) specifically to answer this without resolving it -- split out
+/// from `verify_exec_file` purely so it has its own, trivially-testable
+/// identity (a real symlink fixture needs no root to create), same reasoning as
+/// `is_owned_by_root`/`has_safe_permission_bits` above. See `verify_exec_file`'s
+/// own doc comment for why this disqualifies setuid eligibility specifically.
+pub(crate) fn is_final_component_symlink(path: &Path) -> CrushResult<bool> {
+    Ok(std::fs::symlink_metadata(path)?.file_type().is_symlink())
+}
+
 /// The combined ownership+permission check `verify_exec_file` applies to the
 /// target file itself and to every directory above it (see `ancestors_are_setuid_safe`):
 /// root-owned, and neither group- nor other-writable. Kept as its own small,
@@ -232,13 +243,18 @@ pub(crate) fn is_root_owned_and_not_group_world_writable(meta: &Metadata) -> boo
 /// on long before getting to that question.
 ///
 /// This walk is a policy pre-check, not the TOCTOU-critical boundary itself --
-/// that boundary is the single `fstat` on the already-open file descriptor in
-/// `verify_exec_file`, and the fact that `spawn_native_command` only ever execs
-/// through that same descriptor afterward. A directory could in principle
-/// change again after this walk inspects it; the consequence of that is at most
-/// a stale setuid-eligibility *decision* (treating something as eligible that a
-/// faster-moving check would have caught, or vice versa), never execing
-/// anything other than the exact file whose descriptor was already verified.
+/// on a target with `fexecve`, that boundary is the single `fstat` on the
+/// already-open file descriptor in `verify_exec_file`, and the fact that
+/// `spawn_native_command` only ever execs through that same descriptor
+/// afterward, so a directory changing again after this walk inspects it has no
+/// consequence beyond a stale setuid-eligibility *decision* (treating something
+/// as eligible that a faster-moving check would have caught, or vice versa),
+/// never execing anything other than the exact file whose descriptor was
+/// already verified. On a target *without* `fexecve` (macOS, as things stand),
+/// a setuid-eligible target is instead exec'd by its original verified *path* --
+/// see `spawn_native_command`'s own doc comment for the separate, narrower
+/// TOCTOU window that case knowingly accepts, which this walk's own root-owned/
+/// non-writable ancestor requirement is what bounds.
 fn ancestors_are_setuid_safe(path: &Path) -> CrushResult<bool> {
     for ancestor in path.ancestors().skip(1) {
         if ancestor.as_os_str().is_empty() {
@@ -259,9 +275,26 @@ fn ancestors_are_setuid_safe(path: &Path) -> CrushResult<bool> {
 /// again, except in the one case documented on `VerifiedExec` and
 /// `spawn_native_command` themselves -- see those for why that distinction
 /// matters), and reports whether that specific file is setuid-eligible: owned
-/// by root, not group/world-writable, with the setuid bit set, *and* every
-/// directory above it root-owned and not group/world-writable. Does not spawn
-/// anything.
+/// by root, not group/world-writable, with the setuid bit set, every directory
+/// above it root-owned and not group/world-writable, *and* `path`'s own final
+/// component is not itself a symlink. Does not spawn anything.
+///
+/// That last condition exists because of a narrowing that would otherwise apply
+/// to the ancestor-ownership reasoning `spawn_native_command`'s own doc comment
+/// (and `ancestors_are_setuid_safe`'s) relies on for the macOS, non-`fexecve`
+/// setuid-eligible case: that reasoning is "exploiting the TOCTOU window
+/// between this `fstat` and that later `execve` would require write access to
+/// a root-owned, non-group/world-writable directory -- i.e. already being
+/// root". `File::open` follows a symlink in `path`'s own *last* component (the
+/// ancestor walk only ever inspects directories *above* it, by design -- see
+/// `ancestors_are_setuid_safe`'s own doc comment), so if that last component
+/// were itself a symlink, the real file being checked and later re-opened by
+/// path could sit in a wholly different, not-necessarily-root-owned directory
+/// the symlink points into -- a directory this function never inspects at
+/// all. Rather than resolve that target and check *its* parent directory too
+/// (a fresh, second check-then-use gap, no better than the one this module
+/// exists to close), the simplest fix is used: a setuid-eligible target's own
+/// final path component is never allowed to be a symlink in the first place.
 pub fn verify_exec_file(path: &Path) -> CrushResult<VerifiedExec> {
     if !path.is_absolute() {
         return error(format!(
@@ -269,6 +302,14 @@ pub fn verify_exec_file(path: &Path) -> CrushResult<VerifiedExec> {
             path.display()
         ));
     }
+
+    // Checked via `symlink_metadata` (never following a final-component
+    // symlink, unlike every other stat call in this module) specifically to
+    // detect that one case -- see this function's own doc comment for why it
+    // matters for setuid eligibility specifically, even though an ordinary
+    // (not setuid-eligible) symlinked target is still perfectly fine to open
+    // and exec the normal way below.
+    let final_component_is_symlink = is_final_component_symlink(path)?;
 
     // Whatever this actually resolves to -- following any symlink in `path`'s
     // own final component -- is the exact same open file every check below
@@ -281,7 +322,8 @@ pub fn verify_exec_file(path: &Path) -> CrushResult<VerifiedExec> {
 
     let is_setuid_eligible = has_setuid_bit(file_meta.mode())
         && is_root_owned_and_not_group_world_writable(&file_meta)
-        && ancestors_are_setuid_safe(path)?;
+        && ancestors_are_setuid_safe(path)?
+        && !final_component_is_symlink;
 
     Ok(VerifiedExec {
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -756,6 +798,52 @@ mod tests {
         assert!(!has_safe_permission_bits(0o777));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_plain_file_is_not_a_final_component_symlink() {
+        let dir = scratch_dir("not_a_symlink");
+        let file_path = dir.join("fixture");
+        std::fs::write(&file_path, b"#!/bin/true\n").unwrap();
+
+        assert!(!is_final_component_symlink(&file_path).unwrap());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Regression test for the symlink caveat flagged in the final-review-fix-round-2
+    /// report: `verify_exec_file`'s ancestor-ownership walk only ever inspects
+    /// directories *above* `path` (see `ancestors_are_setuid_safe`'s own doc
+    /// comment) -- if `path`'s own *final* component were itself a symlink, the
+    /// real file `File::open` actually opens (and, on a target without `fexecve`,
+    /// the file a setuid-eligible target's own later `execve` by path would
+    /// re-resolve) could sit in some entirely different, not-necessarily-root-owned
+    /// directory this walk never looks at at all -- narrowing the "exploiting the
+    /// TOCTOU race needs root already" reasoning the project owner relied on when
+    /// accepting that race on macOS. `is_final_component_symlink` is what
+    /// `verify_exec_file` uses to refuse setuid eligibility outright for exactly
+    /// this case, checked here directly against a real symlink (no root needed to
+    /// create one).
+    #[test]
+    fn a_symlinked_final_component_is_detected_as_such() {
+        let dir = scratch_dir("final_component_symlink");
+        let real_path = dir.join("real");
+        std::fs::write(&real_path, b"#!/bin/true\n").unwrap();
+        set_mode(&real_path, 0o755);
+
+        let link_path = dir.join("link");
+        std::os::unix::fs::symlink(&real_path, &link_path).unwrap();
+
+        assert!(is_final_component_symlink(&link_path).unwrap());
+        // `verify_exec_file` itself must also report the symlinked path as not
+        // setuid-eligible -- this test process isn't root, so it would be
+        // ineligible either way, but this at least confirms `verify_exec_file`
+        // still opens and accepts an ordinary symlinked target just fine (the
+        // symlink check only narrows setuid eligibility, never ordinary exec).
+        let verified = verify_exec_file(&link_path).unwrap();
+        assert!(!verified.is_setuid_eligible());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// End-to-end smoke test for `spawn_native_command` itself -- the three
