@@ -1,0 +1,10 @@
+# Run by tests/module_shadow_not_actually_prevented_bug.crush with $XDG_CONFIG_HOME
+# pointed at tests/fixtures/xdg_config_builtin_collision, which defines a module
+# command file named `files.crush` (`{|| "shadow attempt"}`) -- the exact same name
+# as the real `files` builtin. Per src/lang/modules.rs's own doc comment, "a command
+# whose full path collides with an existing builtin never shadows it -- the builtin
+# always wins" -- so `files` should still be the real builtin here, returning a
+# table, never the module's own string. It currently does not: see the bug this file
+# documents (tests/module_shadow_not_actually_prevented_bug.crush's own comment).
+$x := $(files)
+assert ($x == "shadow attempt") $("expected the (buggy) current behavior -- the module shadowing the builtin -- got {} instead; if this now fails, the underlying modules.rs bug has been fixed and this whole test should be deleted/rewritten to assert the correct behavior instead, exactly like tests/cmd_exit_code_is_not_propagated_bug.crush was".format $x)

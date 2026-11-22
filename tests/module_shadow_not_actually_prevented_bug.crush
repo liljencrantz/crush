@@ -1,0 +1,28 @@
+# Known bug, found incidentally while assessing the regression blast radius of the
+# `cmd` nonzero-exit-code fix (see tests/cmd_nonzero_exit_raises_external_command_error.crush
+# and todo.md) -- not fixed by this task, and out of scope for it: src/lang/modules.rs's
+# own doc comment promises "a command whose full path collides with an existing
+# builtin never shadows it -- the builtin always wins", but a module command file
+# (tests/fixtures/xdg_config_builtin_collision/crush/modules/files.crush, named
+# `files` -- the same name as the real `files` builtin) actually DOES shadow the
+# builtin: calling `files` inside that config runs the module's own closure instead
+# of the real builtin.
+#
+# This was previously fully masked by `cmd`'s own now-fixed bug (see the test above):
+# tests/module_builtin_collision_is_shadowed.crush exercises exactly this scenario
+# via a nested `cmd $crush_bin ...` call whose inner script's own `assert` genuinely
+# fails (the module's own string, not the builtin's table, reaches `files | count`,
+# which errors outright) -- but since the inner process's nonzero exit was discarded
+# by the old `cmd` bug, the *outer* test still reported success.
+#
+# Per this project's CLAUDE.md convention ("write a repro test ... even before it's
+# fixed"), this documents the bug directly, asserting the current (buggy) behavior --
+# see tests/fixtures/module_shadow_not_actually_prevented_bug_inner.crush. When
+# modules.rs's shadow-prevention is eventually fixed, this test (and
+# tests/module_builtin_collision_is_shadowed.crush, which will then need no further
+# changes of its own) will start failing -- that's the signal to delete or rewrite
+# this file to assert the correct behavior instead, exactly as this task's own
+# cmd_exit_code_is_not_propagated_bug.crush was.
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = "tests/fixtures/xdg_config_builtin_collision"
+cmd $crush_bin "tests/fixtures/module_shadow_not_actually_prevented_bug_inner.crush"
