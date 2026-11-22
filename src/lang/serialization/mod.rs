@@ -5,7 +5,7 @@ use crate::lang::data::dict::Dict;
 use crate::lang::data::list::List;
 use crate::lang::data::r#struct::Struct;
 use crate::lang::data::table::{ColumnType, Row};
-use crate::lang::errors::{CrushResult, data_error, error};
+use crate::lang::errors::{CrushResult, command_error, data_error, error};
 use crate::lang::pipe::streams;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
@@ -398,6 +398,108 @@ pub fn deserialize_reader_sync(source: &mut dyn Read, env: &Scope) -> CrushResul
     }
 }
 
+/// Writes a native command's own request frame to `destination`: a small
+/// `NativeCommandRequest{has_input}` header saying whether a forwarded
+/// pipeline-input value follows, then the already-bound `arguments` struct
+/// (always a `Value::Struct`, never a stream, so `serialize_writer_sync` is
+/// exactly right for it), then, if `input` is `Some`, that value too.
+///
+/// Unlike `write_pup_command` (which only ever writes its own small command
+/// value and leaves any forwarded input for the caller to write separately,
+/// directly to the owned, `Send + 'static` destination it's actually
+/// holding), this function is handed only a borrowed `&mut dyn Write` and so
+/// writes the input value itself, synchronously, via `serialize_writer_sync`
+/// rather than `serialize_writer` -- a borrowed, non-`'static` destination
+/// can't be handed to `serialize_writer`'s own background-thread path (the
+/// one case that actually needs `Send + 'static`, for a top-level
+/// `table_input_stream`/`binary_stream`), so a genuine stream value here
+/// surfaces `serialize_writer_sync`'s own "can't synchronously serialize a
+/// stream" error, same as it would for `arguments`.
+pub fn write_native_request(
+    arguments: Value,
+    input: Option<Value>,
+    destination: &mut dyn Write,
+) -> CrushResult<()> {
+    let request = model::NativeCommandRequest {
+        has_input: input.is_some(),
+    };
+    write_length_delimited(destination, &request)?;
+    serialize_writer_sync(arguments, destination)?;
+    if let Some(input) = input {
+        serialize_writer_sync(input, destination)?;
+    }
+    Ok(())
+}
+
+/// The receiving-side counterpart to `write_native_request` -- what a real
+/// native command implementation does on startup: read the
+/// `NativeCommandRequest` frame, then the arguments struct, then, if
+/// `has_input` said so, the forwarded pipeline-input value (which, unlike the
+/// writing side above, *is* read via the full `deserialize_reader`, since
+/// the reading side owns `source` outright and so can take the
+/// background-thread path for a genuine stream).
+pub fn read_native_request(
+    mut source: impl Read + Send + 'static,
+    env: &Scope,
+) -> CrushResult<(Value, Option<Value>)> {
+    let Some(request) = read_length_delimited::<model::NativeCommandRequest>(&mut source)?
+    else {
+        return data_error("Empty native command request");
+    };
+    let arguments = deserialize_reader_sync(&mut source, env)?;
+    let input = if request.has_input {
+        Some(deserialize_reader(source, env)?)
+    } else {
+        None
+    };
+    Ok((arguments, input))
+}
+
+/// Writes a native command's own response frame to `destination`: on
+/// `Ok(v)`, a `NativeCommandResponse{outcome: Ok(true)}` header followed by
+/// `v` itself (via `serialize_writer_sync`, for the same borrowed-destination
+/// reason `write_native_request` uses it above); on `Err(e)`, a
+/// `NativeCommandResponse{outcome: Error(e.message())}` header and nothing
+/// further -- there is no result value to send.
+pub fn write_native_response(result: CrushResult<Value>, destination: &mut dyn Write) -> CrushResult<()> {
+    match result {
+        Ok(v) => {
+            let response = model::NativeCommandResponse {
+                outcome: Some(model::native_command_response::Outcome::Ok(true)),
+            };
+            write_length_delimited(destination, &response)?;
+            serialize_writer_sync(v, destination)
+        }
+        Err(e) => {
+            let response = model::NativeCommandResponse {
+                outcome: Some(model::native_command_response::Outcome::Error(e.message())),
+            };
+            write_length_delimited(destination, &response)
+        }
+    }
+}
+
+/// The receiving-side counterpart to `write_native_response`. On an `error`
+/// outcome, turns it directly into a `command_error` -- there is never a
+/// result value to read in that case. On an `ok` outcome, reads the result
+/// value via `deserialize_reader` (this side owns `source` outright, so a
+/// genuine stream result value is fully supported here even though the
+/// writing side above can't produce one). A clean EOF before even the
+/// response frame itself (the native command's own process exited without
+/// writing anything at all) is reported as its own named error, not a bare,
+/// confusing I/O error.
+pub fn read_native_response(mut source: impl Read + Send + 'static, env: &Scope) -> CrushResult<Value> {
+    let Some(response) = read_length_delimited::<model::NativeCommandResponse>(&mut source)?
+    else {
+        return data_error("Native command exited without writing a response");
+    };
+    match response.outcome {
+        Some(model::native_command_response::Outcome::Error(msg)) => command_error(msg),
+        Some(model::native_command_response::Outcome::Ok(_)) => deserialize_reader(source, env),
+        None => data_error("Native command response had neither an ok nor an error outcome"),
+    }
+}
+
 fn read_table_stream(
     header: model::TableStreamHeader,
     mut source: Box<dyn Read + Send>,
@@ -520,6 +622,71 @@ impl Serializable<ArcStr> for ArcStr {
         state: &mut SerializationState,
     ) -> CrushResult<usize> {
         Value::String(self.clone()).serialize(elements, state)
+    }
+}
+
+// `Value` implements `PartialEq` but deliberately not `Debug` (several of its
+// variants -- `Scope`, `Command`, a cyclic `Struct`/`Dict`/`List` -- can't
+// support a sensible, terminating `{:?}` in general), so these tests compare
+// with plain `==`/`match` rather than `assert_eq!`/`unwrap_err()`, both of
+// which would otherwise require `Value: Debug` to format a failure message.
+#[cfg(test)]
+mod native_command_tests {
+    use super::*;
+    use crate::lang::errors::command_error;
+    use std::io::Cursor;
+
+    #[test]
+    fn a_request_with_no_input_round_trips() {
+        let env = Scope::create_root();
+        let args = Value::Struct(Struct::new(vec![("host", Value::from("example.com"))], None));
+        let mut buf = Vec::new();
+        write_native_request(args.clone(), None, &mut buf).unwrap();
+        let (read_args, read_input) = read_native_request(Cursor::new(buf), &env).unwrap();
+        assert!(read_args == args);
+        assert!(read_input.is_none());
+    }
+
+    #[test]
+    fn a_request_with_input_round_trips() {
+        let env = Scope::create_root();
+        let args = Value::Struct(Struct::new(Vec::<(&str, Value)>::new(), None));
+        let input = Value::from("piped in");
+        let mut buf = Vec::new();
+        write_native_request(args.clone(), Some(input.clone()), &mut buf).unwrap();
+        let (_, read_input) = read_native_request(Cursor::new(buf), &env).unwrap();
+        assert!(read_input == Some(input));
+    }
+
+    #[test]
+    fn a_successful_response_round_trips() {
+        let env = Scope::create_root();
+        let mut buf = Vec::new();
+        write_native_response(Ok(Value::from(42i128)), &mut buf).unwrap();
+        let result = read_native_response(Cursor::new(buf), &env).unwrap();
+        assert!(result == Value::from(42i128));
+    }
+
+    #[test]
+    fn a_failure_response_becomes_a_crush_result_err() {
+        let env = Scope::create_root();
+        let mut buf = Vec::new();
+        write_native_response(command_error("boom"), &mut buf).unwrap();
+        let err = match read_native_response(Cursor::new(buf), &env) {
+            Err(e) => e,
+            Ok(_) => panic!("expected a command_error, got a value"),
+        };
+        assert_eq!(err.message(), "boom");
+    }
+
+    #[test]
+    fn a_completely_empty_response_is_a_crush_result_err_not_a_panic() {
+        let env = Scope::create_root();
+        let err = match read_native_response(Cursor::new(Vec::new()), &env) {
+            Err(e) => e,
+            Ok(_) => panic!("expected an error, got a value"),
+        };
+        assert!(err.message().len() > 0); // exact wording is this task's own call
     }
 }
 
