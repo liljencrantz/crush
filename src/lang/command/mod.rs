@@ -1,5 +1,6 @@
 mod closure;
 mod native;
+mod native_exec;
 mod native_signature;
 
 pub use native_signature::{
