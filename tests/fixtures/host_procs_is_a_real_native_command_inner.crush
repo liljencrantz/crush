@@ -1,12 +1,16 @@
 # Run by tests/host_procs_is_a_real_native_command.crush with $XDG_CONFIG_HOME
 # pointed at tests/fixtures/xdg_config_native -- see that directory's
 # `crush/modules/host_native/procs.exec`'s own comment for why this discovers
-# `$host_native.procs` rather than the real, intended `$host.procs` (crush's
-# module system shadows an entire module namespace outright when its name
-# collides with an existing builtin one -- `$host` already is one in this test
-# binary -- rather than merging the two; `host_native` is a differently-named
-# copy of the exact same real, compiled `native-procs` binary, used only so
-# this suite can still exercise it end-to-end).
+# `$host_native.procs` rather than the real, intended `$host.procs`. crush's
+# module system now merges a module-discovered namespace into an existing
+# builtin one of the same name per child name, rather than shadowing the
+# whole thing outright (`$host` already exists as a builtin namespace in
+# this test binary -- see crush-lang/src/modules.rs's `merge_into_existing_
+# namespace`); `host_native` is kept as a stable, never-colliding namespace
+# name regardless, so this test's own behavior doesn't depend on exactly how
+# such a merge resolves -- it's a differently-named copy of the exact same
+# real, compiled `native-procs` binary, used only so this suite can still
+# exercise it end-to-end).
 #
 # This is the actual migration this project set out to prove: not just that the
 # wire protocol round-trips a value (tests/native_command_echo_round_trip.crush,

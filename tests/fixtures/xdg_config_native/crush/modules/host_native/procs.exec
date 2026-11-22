@@ -7,16 +7,17 @@
 # under `host_native/` rather than `host/`: `host/procs.exec` is the real,
 # intended production module path, but `$host` already exists as a builtin
 # namespace in this test binary (host.rs's own `declare()`, which still
-# declares `name`/`uptime`/`memory`/`battery`/`os`/`cpu`/`threads`/`signal`),
-# and crush's own module system shadows an entire module namespace outright
-# the moment its name collides with an existing builtin one -- it does not
-# merge the two (see src/lang/modules.rs's own doc comment: "a module command
-# whose full path collides with an existing builtin never shadows it -- the
-# builtin always wins", applied here at whole-namespace granularity). So
-# `$host.procs` itself can never resolve in any build that keeps `$host`'s
-# other builtins, and this `host_native/` copy exists purely so this project's
-# own test suite can still exercise the real binary/wire-protocol/discovery
-# path end-to-end, under a namespace name that doesn't collide.
+# declares `name`/`uptime`/`memory`/`battery`/`os`/`cpu`/`threads`/`signal`).
+# crush's own module system now merges a module-discovered namespace into an
+# existing builtin one of the same name per child name, rather than
+# shadowing the whole thing outright (see crush-lang/src/modules.rs's
+# `merge_into_existing_namespace`) -- so `$host.procs` specifically would
+# very likely resolve correctly even in this test binary today, since `procs`
+# doesn't collide with any of `$host`'s own existing members. This
+# `host_native/` copy is kept anyway, as a stable fixture whose own namespace
+# name never collides with anything, so this project's own test suite can
+# exercise the real binary/wire-protocol/discovery path end-to-end without
+# depending on exactly how a `$host.procs` merge resolves.
 #
 # `$NATIVE_PROCS_BIN` is inherited from this process's own environment --
 # `spawn_native_command` passes a non-setuid-eligible `.exec` file like this
