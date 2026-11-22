@@ -88,8 +88,13 @@ how much they shaped this design:
 - Every native command invocation (setuid or not) is protected against a
   swapped-out-after-validation binary (TOCTOU) and doesn't leak unrelated open
   file descriptors into the child.
-- A setuid native command additionally runs with an allowlisted environment, a
-  fixed working directory, and resource limits.
+- A setuid native command's own real defense against a malicious or buggy
+  caller is the independent, receiving-side restricted-deserialization check
+  described above, not any caller-side (crush's own) environment/working-
+  directory/rlimit hardening -- see the per-invocation hardening section
+  below for why that caller-side hardening was designed out rather than
+  implemented: it's trivially bypassable by invoking the setuid binary
+  directly, so it would add no real security value.
 - The wire protocol is documented precisely enough that a native command can be
   implemented in any language, not just Rust/crush.
 - A native command's own failure is a real, catchable `CrushResult::Err` --
@@ -526,20 +531,33 @@ spawns `<name>.exec`:
   exec, so the child never inherits a socket, log file, or another job's
   pipe crush itself happened to have open.
 
-*Only when the open-file-descriptor check (above) confirms the binary is
-setuid* (its own file mode has the setuid bit set -- this is checked
-*before* spawning, so crush knows to apply these without waiting for the
-child to report its own uid back):
+**No additional caller-side hardening is applied even when the open-file-
+descriptor check confirms the binary is setuid.** An earlier version of this
+design additionally applied a fixed environment allowlist, a fixed working
+directory (`chdir`), and conservative rlimits for exactly that case. That was
+removed from the actual implementation: an attacker with direct execute
+access to a setuid binary can simply invoke it directly, bypassing crush (and
+any hardening crush applies on its own invocation path) entirely, so none of
+that caller-side hardening provides real security value -- the real defense
+has to live in the binary itself, independent of this process, which is
+exactly what the restricted-deserialization check in the previous section
+does. A setuid-eligible target is instead exec'd the ordinary way, with this
+process's own inherited environment, working directory, and rlimits, same as
+any other native command.
 
-- **Environment allowlist**: exec with a short, fixed environment crush
-  constructs itself (e.g. `PATH`/`LANG` set to known-safe values), never the
-  invoking user's own inherited environment.
-- **Fixed working directory**: `chdir` to a known-safe directory (e.g. `/`)
-  before the exec, so the binary is never influenced by whatever directory
-  the invoking shell happened to be in.
-- **Resource limits**: apply conservative rlimits (memory, CPU) before the
-  exec, as a backstop against a buggy or wedged setuid process, independent
-  of the input-size cap above.
+One exec-mechanism detail does still differ for a setuid-eligible target, on
+a platform without a working fd-based exec primitive (macOS, as things
+stand -- see the implementation's own `native_exec.rs` for the full
+reasoning): such a target is exec'd by its original, already-verified *path*
+directly, rather than through the copy-and-exec-by-path fallback used for an
+ordinary target (a copy made by crush's own unprivileged process can never
+carry real root/setuid privilege no matter what mode bits it's given, so
+that fallback was always a dead end for a setuid-eligible target). This
+knowingly re-accepts a narrow TOCTOU window between the ownership check above
+and that `execve` call -- reasoned to be safe because exploiting it would
+require write access to a directory already required to be root-owned and
+non-group/world-writable for the target to be considered setuid-eligible at
+all, i.e. already being root.
 
 ### 8. Directory/trust model
 
@@ -566,12 +584,18 @@ directory is, by definition, not root. This is a consequence of the
 permission check, not a separate rule to implement.
 
 A `.exec` file that fails this check still *loads and runs fine* -- it's
-simply never granted the setuid-specific hardening (environment allowlist/cwd/
-rlimits) above, and, if its own file mode somehow had the setuid bit set
-despite failing the ownership/writability check, the exec step itself should
-refuse to honor that bit at all (treat it as a plain, unprivileged binary)
-rather than silently running it setuid without the matching hardening in
-place.
+simply never treated as setuid-eligible, and, if its own file mode somehow had
+the setuid bit set despite failing the ownership/writability check, the exec
+step itself refuses to honor that bit at all (treats it as a plain,
+unprivileged binary) rather than silently running it setuid regardless.
+Likewise, a target whose own final path component is itself a symlink is
+never treated as setuid-eligible either, however its ownership/permissions
+otherwise look: the ancestor-ownership walk above only ever inspects
+directories *above* the target, so a symlinked final component could point at
+a file sitting in some entirely different, not-necessarily-root-owned
+directory this check never looks at at all -- narrowing the "exploiting the
+TOCTOU race needs root already" reasoning the per-invocation hardening
+section above relies on.
 
 **The sibling `.signature` file needs the identical check**, not just
 `.exec`. The signature itself is never trusted for the setuid binary's own
@@ -627,7 +651,8 @@ around.
   `/proc/self/fd` trick isn't available there either, since macOS has no
   `/proc`, so a different TOCTOU-safe mechanism, e.g. `fhopen`-style APIs or
   accepting a narrower guarantee on that platform, may be needed).
-- The precise rlimit values applied to a setuid native command, and the
-  precise fixed environment (which variables, which values) -- "conservative"
-  and "minimal" are the requirements; the exact numbers are an implementation
-  judgment call.
+- ~~The precise rlimit values applied to a setuid native command, and the
+  precise fixed environment (which variables, which values)~~ -- moot: the
+  actual implementation applies no caller-side environment/rlimit hardening
+  at all, setuid-eligible or not (see the Security model section above for
+  why). Settled, not still open.
