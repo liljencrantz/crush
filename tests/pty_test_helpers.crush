@@ -6,6 +6,16 @@
 # itself source-able literal code, not a file path, see `source`'s own `BinaryInput`
 # argument type) near the top of a test, then call these like any other command
 # (`pty_spawn`, not `$pty_spawn`).
+#
+# `$pty_child_pid` below uses `$host_native.procs`, not the real `$host.procs` (the
+# process-table native command migrated out of src/builtins/host.rs): `$host`
+# already exists as a builtin namespace in this test binary, and crush's module
+# system shadows an entire module namespace outright once its name collides with
+# an existing builtin one, rather than merging the two -- so `$host.procs` itself
+# can never resolve here. `$host_native.procs` is the exact same real, compiled
+# `native-procs` binary, discovered under a differently-named, non-colliding
+# namespace instead -- see tests/system.rs's own `TESTS_NEEDING_HOST_NATIVE_PROCS`/
+# `host_native_xdg_config_home` for how every test that sources this file gets it.
 
 # Spawns a nested crush session and waits for its first prompt. Replaces the
 # "$crush_bin := $($crush.env[\"CRUSH_BIN\"]); $t := $($pty.create $crush_bin);
@@ -20,20 +30,20 @@ $pty_spawn := {||
 
 # The pid of the one child process of the nested session $t whose command name
 # matches $name_pattern (a plain string for exact match, or a glob/regex -- see
-# `$host.procs`'s own `name` column and the `=~` operator), asserting exactly one
+# `$host_native.procs`'s own `name` column and the `=~` operator), asserting exactly one
 # match. Replaces writing "$my_pid := $($crush.pid)" *into* the nested session and
-# scraping it back off the rendered screen just to filter `$host.procs` by parent
+# scraping it back off the rendered screen just to filter `$host_native.procs` by parent
 # pid -- `$t.pid()` already is that pid, queryable directly out here, no round
 # trip through the screen needed.
 $pty_child_pid := {|$t $name_pattern|
-    # `$host.procs | where {...}` is a one-shot stream -- reading it once (e.g. via
+    # `$host_native.procs | where {...}` is a one-shot stream -- reading it once (e.g. via
     # `count`) drains it, leaving nothing for a second read -- so it's materialized
     # into a reusable `$list.collect`ed list of pids before being read twice below.
     #
     # Retries (up to 5s total, same budget as `pty_assert_job_status`/
     # `pty_assert_no_thread` below) rather than checking once: the real external
     # process a backgrounded `cmd ... &` starts isn't necessarily visible in a fresh
-    # `$host.procs` scan yet at the exact instant this is called -- `cmd`'s own
+    # `$host_native.procs` scan yet at the exact instant this is called -- `cmd`'s own
     # `std::process::Command::spawn()` call happens inside that job's worker thread,
     # some unknown amount of real time after the backgrounding statement's own prompt
     # already returned (which only proves the *crush-side* job was created and
@@ -49,7 +59,7 @@ $pty_child_pid := {|$t $name_pattern|
     $match_count := 0
     $tries := 0
     while {(($tries < 100) and ($match_count != 1))} {
-        $pids = $($host.procs | where {(($ppid == ($t.pid())) and ($name =~ $name_pattern))} | select pid | $list.collect pid)
+        $pids = $($host_native.procs | where {(($ppid == ($t.pid())) and ($name =~ $name_pattern))} | select pid | $list.collect pid)
         $match_count = $($pids | count)
         if (($match_count) != 1) {
             sleep 50ms

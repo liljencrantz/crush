@@ -12,7 +12,7 @@
 # pty_test_helpers.crush) instead of a bare `wait_for "# "` plus a settle delay -- see
 # that file for why a bare `wait_for "# "` proves nothing about whether a just-written
 # command has actually finished. `pty_child_pid` (also counted-retry, not a fixed delay)
-# finds the backgrounded `sleep`'s pid without round-tripping a `$host.procs` query
+# finds the backgrounded `sleep`'s pid without round-tripping a `$host_native.procs` query
 # through the nested session's own screen.
 source tests/pty_test_helpers.crush
 $t := $(pty_spawn)

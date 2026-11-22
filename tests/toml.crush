@@ -66,7 +66,7 @@ assert $scalar_errored "a bare scalar can't be a TOML document root and should e
 
 $table_errored := $false
 try {
-    $t := $($host.procs | head 2 | materialize)
+    $t := $($fs.files | head 2 | materialize)
     val $t | $toml.to
 } catch {|$e|
     $table_errored = $true

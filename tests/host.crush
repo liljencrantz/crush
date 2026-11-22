@@ -32,14 +32,11 @@ assert ($load.one >= 0.0) "$host.cpu.load one-minute average should be non-negat
 assert ($load.five >= 0.0) "$host.cpu.load five-minute average should be non-negative"
 assert ($load.fifteen >= 0.0) "$host.cpu.load fifteen-minute average should be non-negative"
 
-# There's always at least one process running (this crush process itself, if nothing
-# else), and every row should have the columns $host.procs documents.
-assert ($($host.procs | count) > 0) "$host.procs should list at least one process"
-$proc_columns := $($host.procs | members | select name | $list.collect name)
-for col=$($list.of pid ppid user rss vms cpu name) {
-    $found := $($proc_columns | any_match {($value == $col)})
-    assert $found $("$host.procs should have a column called {}".format $col)
-}
+# $host.procs was migrated out of src/builtins/host.rs into its own real, standalone
+# native-command binary (native-procs/src/main.rs) and is no longer part of this
+# builtin's own API -- see tests/host_procs_is_a_real_native_command.crush for its
+# coverage now (a real, compiled binary, not a builtin, so it isn't exercised here
+# alongside host.rs's own remaining builtins).
 
 # $host.battery is legitimately empty on hosts with no battery (desktops, most CI
 # runners) -- only check that it doesn't error and reports the right column shape when

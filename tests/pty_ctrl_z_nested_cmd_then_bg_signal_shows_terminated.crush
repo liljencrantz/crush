@@ -37,12 +37,12 @@
 # returns immediately, well before `cmd.rs`'s worker thread actually gets around to
 # delivering the real `SIGSTOP` to the external process (see `wait_for_child_inner`'s
 # `Pause` arm in control/cmd.rs). So the external process's own OS-level state
-# (exposed by `$host.procs`'s `status` column, backed by `sysinfo::Process::status`)
+# (exposed by `$host_native.procs`'s `status` column, backed by `sysinfo::Process::status`)
 # only ever flips to "Stopped" *after* `GlobalState::pause`'s synchronous status flip
 # has already happened -- waiting for it, directly from out here with no round trip
 # through the nested session's own `jobs` table at all, is a strictly later but
 # sufficient, OS-observable proxy for "this pause has genuinely landed," confirmed
-# directly: `kill -STOP`/`kill -CONT` on a plain background process flip `$host.procs`'s
+# directly: `kill -STOP`/`kill -CONT` on a plain background process flip `$host_native.procs`'s
 # `status` between "Runnable" and "Stopped" exactly as expected.
 source tests/pty_test_helpers.crush
 $t := $(pty_spawn)
@@ -59,7 +59,7 @@ $target_pid := $pid
 $os_status := ""
 $tries := 0
 while {(($tries < 20) and ($os_status != "Stopped"))} {
-    $os_status = ($($host.procs | where {($pid == $target_pid)} | select status | $list.collect status))[0]
+    $os_status = ($($host_native.procs | where {($pid == $target_pid)} | select status | $list.collect status))[0]
     if (($os_status) != "Stopped") {
         sleep 50ms
         $tries = ($tries + 1)

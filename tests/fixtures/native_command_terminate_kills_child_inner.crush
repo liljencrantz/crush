@@ -7,14 +7,14 @@ $my_pid := $($crush.pid)
 $job_id := $($net.ping "x" &)
 
 # The real OS process `NativeCommand::eval` spawned for the backgrounded job above
-# isn't necessarily visible in a fresh `$host.procs` scan the instant this runs --
+# isn't necessarily visible in a fresh `$host_native.procs` scan the instant this runs --
 # same bounded-retry reasoning as `pty_terminate_and_signal_external_job.crush`'s own
 # lookup. Found via `$ppid == $my_pid` (this script's own pid, the spawned child's
 # direct parent) and `name =~ ^(.*crush)` (the real exec target is the `crush` binary
 # itself: `ping.exec` is a `#!/bin/sh` wrapper the kernel transparently re-execs
 # through `/bin/sh`, which then `exec`s straight into `$CRUSH_BIN`, so this nested
 # session's own backgrounded child ends up running as `crush`, not `sh`).
-# Initialized from a real `$host.procs`-flavored value (not a bare `0` literal) so
+# Initialized from a real `$host_native.procs`-flavored value (not a bare `0` literal) so
 # the reassignment inside the loop below doesn't trip crush's own, stricter-than-
 # `typeof`-equality check on a variable's concrete representation -- confirmed
 # directly: reassigning a `0`-declared `integer` variable with a `pid` column's own
@@ -31,7 +31,7 @@ while {((!$child_found) and ($tries < 40))} {
     # Collected into a real `list` (via `$list.collect`), not left as a `table_
     # input_stream` -- a stream is single-use, and this needs to both count it and
     # (once non-empty) index into it, which `count` alone would already have drained.
-    $found := $($host.procs | where {(($ppid == $my_pid) and ($name =~ ^(.*crush)))} | select pid | $list.collect pid)
+    $found := $($host_native.procs | where {(($ppid == $my_pid) and ($name =~ ^(.*crush)))} | select pid | $list.collect pid)
     if ($($found | count) > 0) {
         $child_pid = $found[0]
         $child_found = $true
@@ -50,7 +50,7 @@ terminate $job_id
 $still_alive := $true
 $tries = 0
 while {(($tries < 40) and $still_alive)} {
-    $found := $($host.procs | where {($pid == $child_pid)} | select pid | $list.collect pid)
+    $found := $($host_native.procs | where {($pid == $child_pid)} | select pid | $list.collect pid)
     $still_alive = ($($found | count) > 0)
     if $still_alive {
         sleep 50ms

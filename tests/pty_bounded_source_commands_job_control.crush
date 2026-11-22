@@ -40,9 +40,9 @@ $n = $(pty_run $t $n "$r := $($host.battery | count &)")
 $n = $(pty_run $t $n "echo $(\"__RESULT__{}\".format $(fg))")
 assert ($t.contents() =~ ^(__RESULT__-?[0-9]+)) "$host.battery did not produce a real result"
 
-$n = $(pty_run $t $n "$r := $($host.procs | count &)")
+$n = $(pty_run $t $n "$r := $($host_native.procs | count &)")
 $n = $(pty_run $t $n "echo $(\"__RESULT__{}\".format $(fg))")
-assert ($t.contents() =~ ^(__RESULT__-?[0-9]+)) "$host.procs did not produce a real result"
+assert ($t.contents() =~ ^(__RESULT__-?[0-9]+)) "$host_native.procs did not produce a real result"
 
 $n = $(pty_run $t $n "$r := $($host.threads | count &)")
 $n = $(pty_run $t $n "echo $(\"__RESULT__{}\".format $(fg))")
