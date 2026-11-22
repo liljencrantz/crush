@@ -2815,7 +2815,7 @@ foreground the way <a href="#control-fg"><code>fg</code></a> would.</p>
 <h3 class="cmd-title"><code>$control.cmd</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$control.cmd</span> <span class="tok-string_literal">command</span><span class="tok-operator">=</span><span class="tok-string_literal">file</span> <span class="tok-operator">[</span><span class="tok-error">&lt;any&gt;=any...] [arguments=any...]</span></code></pre>
 <p>Execute an external command.</p>
-<p>Globs are file-expanded. Argument and switch order is preserved.</p>
+<p>Globs are file-expanded. Argument and switch order is preserved. If the spawned process exits with a nonzero status, raises a catchable ExternalCommandError.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>

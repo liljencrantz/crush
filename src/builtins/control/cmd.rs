@@ -5,7 +5,7 @@ use crate::lang::command_invocation::resolve_external_command;
 use crate::lang::completion::Completion;
 use crate::lang::completion::parse::{LastArgument, PartialCommandResult};
 use crate::lang::data::binary::BinaryReader;
-use crate::lang::errors::{CrushError, command_error, terminate};
+use crate::lang::errors::{CrushError, command_error, external_command_error, terminate};
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::ordered_string_map::OrderedStringMap;
 use crate::lang::state::global_state::RunMode;
@@ -32,7 +32,7 @@ use std::process::{Child, Stdio};
 #[signature(
     control.cmd,
     short = "Execute an external command.",
-    long = "Globs are file-expanded. Argument and switch order is preserved.",
+    long = "Globs are file-expanded. Argument and switch order is preserved. If the spawned process exits with a nonzero status, raises a catchable ExternalCommandError.",
     output = Known(ValueType::BinaryInputStream),
     can_block = true,
     complete = fish_complete_cmd,
@@ -307,6 +307,7 @@ fn wait_for_child(
 fn spawn_child_wait(
     context: &CommandContext,
     child: Child,
+    command_name: String,
 ) -> CrushResult<Receiver<ChildEvent>> {
     let (event_sender, event_receiver) = bounded(8);
     let pid = Pid::from_raw(child.id() as i32);
@@ -327,7 +328,10 @@ fn spawn_child_wait(
             loop {
                 let event = match waitpid(pid, Some(WaitPidFlag::WUNTRACED)) {
                     Ok(WaitStatus::Stopped(_, _)) => ChildEvent::Stopped,
-                    Ok(WaitStatus::Exited(_, _)) => ChildEvent::Done(Ok(())),
+                    Ok(WaitStatus::Exited(_, 0)) => ChildEvent::Done(Ok(())),
+                    Ok(WaitStatus::Exited(_, code)) => ChildEvent::Done(external_command_error(
+                        format!("`{}` exited with status {}", command_name, code),
+                    )),
                     Ok(WaitStatus::Signaled(_, _, _)) => {
                         // The child died because it received a real OS signal directly
                         // (e.g. via `$host.signal ... SIGKILL`, or a pipeline stage
@@ -622,7 +626,7 @@ fn cmd_internal(
         let holds_terminal = context.foreground
             && matches!(context.global_state.run_mode(), RunMode::Interactive)
             && tcsetpgrp(&std::io::stdin(), pid).is_ok();
-        let events = spawn_child_wait(&context, child)?;
+        let events = spawn_child_wait(&context, child, file.display().to_string())?;
         wait_for_child(pid, &events, &control_receiver, &context, holds_terminal)?;
         context.output.send(Value::Empty)
     } else {
@@ -716,7 +720,7 @@ fn cmd_internal(
         )?;
 
         let pid = Pid::from_raw(child.id() as i32);
-        let events = spawn_child_wait(&context, child)?;
+        let events = spawn_child_wait(&context, child, file.display().to_string())?;
         let wait_result = wait_for_child(pid, &events, &control_receiver, &context, false);
         // Unconditionally, before propagating any error from `wait_for_child` (e.g. a
         // real `Terminate`, which several job-control tests exercise directly): the

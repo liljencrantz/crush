@@ -824,6 +824,7 @@ triggers them:
 | `InvalidArgument` | A command was called with arguments it can't accept. |
 | `InvalidData` | A value was correctly typed but held a bad or unexpected value. |
 | `AssertionError` | Raised by `assert` when its condition is false -- its own type, distinct from `InvalidArgument`, specifically so `catch` can filter on failed assertions alone. |
+| `ExternalCommandError` | Raised by `cmd` when the external process it spawned exits with a nonzero status -- its own type so a `catch` can filter on a failed external command's exit code alone, without depending on message wording. Not raised when the process is instead killed by a signal (e.g. `SIGPIPE` from a downstream consumer like `head` closing early) -- that's normal, not a command failure. |
 | `InvalidJump` | `break`, `continue`, or `return` was used somewhere it doesn't apply. |
 | `Terminate` | Raised internally when `terminate` is sent to a job. Avoid filtering `catch` on this -- catching it defeats job control. |
 
