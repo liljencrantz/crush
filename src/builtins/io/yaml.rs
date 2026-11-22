@@ -6,6 +6,7 @@ use std::io::{BufReader, Write};
 use crate::lang::command::OutputType::Unknown;
 use crate::lang::data::dict::Dict;
 use crate::lang::data::table::ColumnType;
+use crate::builtins::external_error::ToCrushError;
 use crate::lang::errors::{CrushResult, error};
 use crate::lang::signature::binary_input::BinaryInput;
 use crate::lang::signature::files;
@@ -150,7 +151,7 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
         FromSignature::parse(context.remove_arguments(), &context.global_state.printer())?;
     let command_handle = context.command_handle().clone();
     let reader = BufReader::new(cfg.files.to_reader(context.input, &command_handle)?);
-    let serde_value = serde_yaml_ng::from_reader(reader)?;
+    let serde_value = serde_yaml_ng::from_reader(reader).to_crush("SerdeYamlError")?;
     let crush_value = from_yaml(&serde_value)?;
     context.output.send(crush_value)
 }
@@ -177,7 +178,7 @@ fn to(mut context: CommandContext) -> CrushResult<()> {
     let mut writer = files::writer(cfg.file, context.output, &command_handle)?;
     let value = context.input.recv()?;
     let yaml_value = to_yaml(value)?;
-    writer.write(serde_yaml_ng::to_string(&yaml_value)?.as_bytes())?;
+    writer.write(serde_yaml_ng::to_string(&yaml_value).to_crush("SerdeYamlError")?.as_bytes())?;
     Ok(())
 }
 

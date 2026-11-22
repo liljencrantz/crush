@@ -21,6 +21,7 @@ use crate::lang::data::dict::Dict;
 use crate::lang::data::list::List;
 use crate::lang::data::r#struct::Struct;
 use crate::lang::data::table::{ColumnType, Row};
+use crate::builtins::external_error::ToCrushError;
 use crate::lang::errors::{CrushResult, command_error, data_error, eof_error, error};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::{Scope, ScopeLoader};
@@ -311,8 +312,8 @@ impl Bus {
 
     fn connect(&self) -> CrushResult<Connection> {
         Ok(match self {
-            Bus::System => Connection::new_system()?,
-            Bus::Session => Connection::new_session()?,
+            Bus::System => Connection::new_system().to_crush("DbusError")?,
+            Bus::Session => Connection::new_session().to_crush("DbusError")?,
         })
     }
 
@@ -320,8 +321,8 @@ impl Bus {
     /// their match rules go away with them.
     fn connect_local(&self) -> CrushResult<LocalConnection> {
         Ok(match self {
-            Bus::System => LocalConnection::new_system()?,
-            Bus::Session => LocalConnection::new_session()?,
+            Bus::System => LocalConnection::new_system().to_crush("DbusError")?,
+            Bus::Session => LocalConnection::new_session().to_crush("DbusError")?,
         })
     }
 
@@ -338,7 +339,12 @@ impl Bus {
             if !connection.channel().is_connected() {
                 connections.remove(self);
             }
-            Ok(res?)
+            // Not the generic `.to_crush()` adapter (which renders a `dbus::Error` via its
+            // `Display` impl, i.e. `e.to_string()`): `dbus::Error`'s own `Display` differs
+            // from the text its former dedicated `CrushErrorType::DbusError` variant's
+            // `message()` arm actually rendered (`e.message().unwrap_or("")`), so this
+            // replicates that exact text directly instead, to keep the message unchanged.
+            res.map_err(|e| crate::lang::errors::to_crush_error("DbusError", e.message().unwrap_or("")))
         })
     }
 
@@ -440,7 +446,8 @@ fn parse_introspection(xml: &str) -> CrushResult<IntrospectedNode> {
             allow_dtd: true,
             ..Default::default()
         },
-    )?;
+    )
+    .to_crush("Roxmltree")?;
     let root = doc.root_element();
     if root.tag_name().name() != "node" {
         return data_error("Invalid D-Bus introspection data: root element is not a node");

@@ -2,6 +2,7 @@ use crate::lang::command::OutputType::Known;
 use crate::lang::data::r#struct::Struct;
 use crate::lang::data::table::ColumnFormat;
 use crate::lang::data::table::ColumnType;
+use crate::builtins::external_error::ToCrushError;
 use crate::lang::errors::CrushResult;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Entry;
@@ -70,10 +71,10 @@ fn time_to_duration(tm: Option<battery::units::Time>) -> Value {
 }
 
 fn battery(context: CommandContext) -> CrushResult<()> {
-    let manager = battery::Manager::new()?;
+    let manager = battery::Manager::new().to_crush("BatteryError")?;
     let output = context.initialize_output(&BATTERY_OUTPUT_TYPE)?;
-    for battery in manager.batteries()? {
-        let battery = battery?;
+    for battery in manager.batteries().to_crush("BatteryError")? {
+        let battery = battery.to_crush("BatteryError")?;
         output.send(Row::new(vec![
             battery.vendor().map(Value::from).unwrap_or(Value::Empty),
             battery.model().map(Value::from).unwrap_or(Value::Empty),

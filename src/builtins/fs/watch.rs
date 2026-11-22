@@ -1,5 +1,6 @@
 use crate::lang::command::OutputType::Known;
 use crate::lang::data::table::{ColumnType, Row};
+use crate::builtins::external_error::ToCrushError;
 use crate::lang::errors::{CrushResult, command_error, terminate};
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::signature::files::Files;
@@ -52,7 +53,7 @@ pub fn watch(mut context: CommandContext) -> CrushResult<()> {
     let (event_sender, event_receiver) = unbounded();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let _ = event_sender.send(res);
-    })?;
+    }).to_crush("NotifyError")?;
     watcher.watch(
         &paths[0],
         if cfg.recursive {
@@ -60,7 +61,7 @@ pub fn watch(mut context: CommandContext) -> CrushResult<()> {
         } else {
             RecursiveMode::NonRecursive
         },
-    )?;
+    ).to_crush("NotifyError")?;
 
     let (control_sender, control_receiver) = bounded(1);
     let control = Arc::from(ChannelBasedController::new(control_sender));

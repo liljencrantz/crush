@@ -1,3 +1,4 @@
+use crate::builtins::external_error::ToCrushError;
 use crate::lang::signature::binary_input::ToReader;
 use crate::lang::state::contexts::CommandContext;
 use crate::{
@@ -106,7 +107,7 @@ fn from(mut context: CommandContext) -> CrushResult<()> {
 
     reader.read_to_end(&mut v)?;
     let v = match std::str::from_utf8(&v) {
-        Ok(s) => Ok::<toml::Value, CrushError>(toml::from_str(s)?),
+        Ok(s) => Ok::<toml::Value, CrushError>(toml::from_str(s).to_crush("SerdeTomlError")?),
         Err(e) => Err(e.into()),
     }?;
     let crush_value = from_toml(&v)?;
@@ -194,7 +195,7 @@ fn to(mut context: CommandContext) -> CrushResult<()> {
     // toml::to_string is the document-level serializer, emitting `key = value` lines
     // (and `[section]` headers for nested tables) the way a parseable top-level TOML
     // file actually needs to look.
-    let serialized = toml::to_string(&toml_value)?;
+    let serialized = toml::to_string(&toml_value).to_crush("SerdeTomlSerError")?;
     writer.write(serialized.as_bytes())?;
     Ok(())
 }

@@ -2,6 +2,7 @@ use crate::data::table::Row;
 use crate::lang::command::OutputType::Known;
 use crate::lang::data::table::ColumnFormat;
 use crate::lang::data::table::ColumnType;
+use crate::builtins::external_error::ToCrushError;
 use crate::lang::errors::CrushResult;
 use crate::lang::value::{Value, ValueType};
 use crate::state::contexts::CommandContext;
@@ -30,7 +31,7 @@ fn mounts(mut context: CommandContext) -> CrushResult<()> {
     let _cfg: Mounts = Mounts::parse(context.remove_arguments(), &context.global_state.printer())?;
     let output = context.initialize_output(&OUTPUT_TYPE)?;
 
-    for m in mountinfos()? {
+    for m in mountinfos().to_crush("MountpointsError")? {
         let usage = match (m.size, m.avail) {
             (Some(size), Some(avail)) => Value::from(if size == 0 {
                 0.0

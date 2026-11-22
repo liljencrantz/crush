@@ -1,17 +1,21 @@
 use prost::DecodeError;
-use prost_reflect::DescriptorError;
 /// Crush error handling type.
 ///
 /// Because Crush has a very large number of builtins, many of which use a third party library
 /// that implements its own Error handling, the `CrushErrorType` is insanely large.
 /// It doesn't do anything that is weird or unusual, it's just big.
+///
+/// Not every third-party error type gets its own dedicated variant, though: this type lives
+/// in the `crush-lang` crate, which is deliberately kept free of the heavy, optional
+/// dependencies (`tonic`, `ssh2`, `trust-dns-client`, `reqwest`, `battery`, `dbus`,
+/// `systemd`, ...) that only `crush`'s own `builtins` actually need -- see that crate's own
+/// docs. A third-party error type whose crate isn't otherwise needed here uses the generic
+/// `External` variant instead of a dedicated one -- see `external_error`/`to_crush_error`.
 use crate::lang::ast::location::Location;
 use crate::lang::ast::source::Source;
 use crate::lang::ast::token;
 use crate::lang::state::scope::Scope;
 use CrushErrorType::*;
-use reqwest::header::ToStrError;
-use tonic::Status;
 
 #[derive(Debug)]
 pub enum CrushErrorType {
@@ -65,39 +69,35 @@ pub enum CrushErrorType {
     OutOfRangeError(chrono::OutOfRangeError),
     VarError(std::env::VarError),
     ByteUnitError(String),
-    ResolveConfParseError(resolv_conf::ParseError),
-    DnsProtoError(trust_dns_client::proto::error::ProtoError),
-    DnsClientError(trust_dns_client::error::ClientError),
-    MountpointsError(mountpoints::Error),
-    BatteryError(battery::Error),
     NixError(nix::errno::Errno),
-    ReqwestError(reqwest::Error),
     Utf8Error(std::str::Utf8Error),
     SerdeJsonError(serde_json::Error),
-    SerdeTomlError(toml::de::Error),
-    SerdeTomlSerError(toml::ser::Error),
-    SerdeYamlError(serde_yaml_ng::Error),
-    SSH2Error(ssh2::Error),
     ChronoParseError(chrono::ParseError),
     LoginsError(String),
     CharTryFromError(std::char::CharTryFromError),
     SerializationError(String),
     InvalidJump(String),
-    #[cfg(target_os = "linux")]
-    DbusError(dbus::Error),
-    #[cfg(target_os = "linux")]
-    Roxmltree(roxmltree::Error),
     AddrParseError(std::net::AddrParseError),
-    ToStrError(ToStrError),
     Message(markdown::message::Message),
-    FromHexError(hex::FromHexError),
-    GrpcError(Status),
-    TonicTransportError(tonic::transport::Error),
     ProstDecodeError(DecodeError),
-    ProstDescriptorError(prost_reflect::DescriptorError),
-    InvalidUri(http::uri::InvalidUri),
-    Netstat2Error(netstat2::error::Error),
-    NotifyError(notify::Error),
+    /// A third-party error type that isn't worth `CrushErrorType` giving a dedicated
+    /// variant for -- most of them: `tonic`, `ssh2`, `trust-dns-client`, `reqwest`,
+    /// `battery`, `dbus`, `systemd`, `notify`, `mountpoints`, `netstat2`, `http`,
+    /// `prost-reflect`, `toml`, `serde_yaml_ng`, `roxmltree`, `hex`, ... -- giving each of
+    /// those its own variant (as this type once did) would mean this crate needing every
+    /// one of those crates as a real dependency just to spell out the variant's field
+    /// type, which defeats the entire point of splitting `crush-lang` out as its own
+    /// lean crate (see the module doc comment above). Carries the same stable type-name
+    /// label `type_name()`/`$e.type` used to expose for that type's own former dedicated
+    /// variant (e.g. `"NotifyError"`), and that error's own `Display` text -- exactly
+    /// what `message()` rendered for every other variant below (always `e.to_string()`)
+    /// -- so this is a representation change only, not a behavior change: a script
+    /// catching on `$e.type`/reading `$e.message` sees the exact same values either way.
+    /// Built via `external_error`/`to_crush_error`; a builtin in a crate that still
+    /// depends on one of these third-party crates constructs one explicitly instead of
+    /// relying on `?`'s automatic `From` conversion, since `CrushError` can no longer
+    /// implement `From` for a type from a crate `crush-lang` itself doesn't depend on.
+    External(&'static str, String),
 }
 
 impl CrushErrorType {
@@ -108,6 +108,9 @@ impl CrushErrorType {
     pub fn type_name(&self) -> String {
         if let Thrown(error_type, _) = self {
             return error_type.clone();
+        }
+        if let External(type_name, _) = self {
+            return type_name.to_string();
         }
         format!("{:?}", self)
             .chars()
@@ -179,39 +182,18 @@ impl CrushError {
             OutOfRangeError(e) => e.to_string(),
             VarError(e) => e.to_string(),
             ByteUnitError(e) => e.to_string(),
-            ResolveConfParseError(e) => e.to_string(),
-            DnsProtoError(e) => e.to_string(),
-            DnsClientError(e) => e.to_string(),
-            MountpointsError(e) => e.to_string(),
-            BatteryError(e) => e.to_string(),
             NixError(e) => e.to_string(),
-            ReqwestError(e) => e.to_string(),
             Utf8Error(e) => e.to_string(),
             SerdeJsonError(e) => e.to_string(),
-            SerdeTomlError(e) => e.to_string(),
-            SerdeTomlSerError(e) => e.to_string(),
-            SerdeYamlError(e) => e.to_string(),
-            SSH2Error(e) => e.to_string(),
             ChronoParseError(e) => e.to_string(),
             LoginsError(e) => e.to_string(),
             CharTryFromError(e) => e.to_string(),
             SerializationError(e) => e.to_string(),
             InvalidJump(e) => e.to_string(),
             AddrParseError(e) => e.to_string(),
-            ToStrError(e) => e.to_string(),
             Message(m) => m.to_string(),
-            FromHexError(e) => e.to_string(),
-            GrpcError(e) => e.to_string(),
-            #[cfg(target_os = "linux")]
-            DbusError(e) => e.message().unwrap_or("").to_string(),
-            #[cfg(target_os = "linux")]
-            Roxmltree(e) => e.to_string(),
-            TonicTransportError(e) => e.to_string(),
             ProstDecodeError(e) => e.to_string(),
-            ProstDescriptorError(e) => e.to_string(),
-            InvalidUri(e) => e.to_string(),
-            Netstat2Error(e) => e.to_string(),
-            NotifyError(e) => e.to_string(),
+            External(_, message) => message.clone(),
         }
     }
 
@@ -317,12 +299,6 @@ impl From<regex::Error> for CrushError {
     }
 }
 
-impl From<hex::FromHexError> for CrushError {
-    fn from(e: hex::FromHexError) -> Self {
-        FromHexError(e).into()
-    }
-}
-
 impl From<std::num::ParseIntError> for CrushError {
     fn from(e: std::num::ParseIntError) -> Self {
         ParseIntError(e).into()
@@ -338,26 +314,6 @@ impl From<std::num::ParseFloatError> for CrushError {
 impl From<std::net::AddrParseError> for CrushError {
     fn from(e: std::net::AddrParseError) -> Self {
         AddrParseError(e).into()
-    }
-}
-
-impl From<ToStrError> for CrushError {
-    fn from(e: ToStrError) -> Self {
-        ToStrError(e).into()
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl From<dbus::Error> for CrushError {
-    fn from(e: dbus::Error) -> Self {
-        DbusError(e).into()
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl From<roxmltree::Error> for CrushError {
-    fn from(e: roxmltree::Error) -> Self {
-        Roxmltree(e).into()
     }
 }
 
@@ -458,45 +414,9 @@ impl From<std::env::VarError> for CrushError {
     }
 }
 
-impl From<resolv_conf::ParseError> for CrushError {
-    fn from(e: resolv_conf::ParseError) -> Self {
-        ResolveConfParseError(e).into()
-    }
-}
-
-impl From<trust_dns_client::proto::error::ProtoError> for CrushError {
-    fn from(e: trust_dns_client::proto::error::ProtoError) -> Self {
-        DnsProtoError(e).into()
-    }
-}
-
-impl From<trust_dns_client::error::ClientError> for CrushError {
-    fn from(e: trust_dns_client::error::ClientError) -> Self {
-        DnsClientError(e).into()
-    }
-}
-
-impl From<mountpoints::Error> for CrushError {
-    fn from(e: mountpoints::Error) -> Self {
-        MountpointsError(e).into()
-    }
-}
-
-impl From<battery::Error> for CrushError {
-    fn from(e: battery::Error) -> Self {
-        BatteryError(e).into()
-    }
-}
-
 impl From<nix::errno::Errno> for CrushError {
     fn from(e: nix::errno::Errno) -> Self {
         NixError(e).into()
-    }
-}
-
-impl From<reqwest::Error> for CrushError {
-    fn from(e: reqwest::Error) -> Self {
-        ReqwestError(e).into()
     }
 }
 
@@ -509,30 +429,6 @@ impl From<std::str::Utf8Error> for CrushError {
 impl From<serde_json::Error> for CrushError {
     fn from(e: serde_json::Error) -> Self {
         SerdeJsonError(e).into()
-    }
-}
-
-impl From<toml::de::Error> for CrushError {
-    fn from(e: toml::de::Error) -> Self {
-        SerdeTomlError(e).into()
-    }
-}
-
-impl From<toml::ser::Error> for CrushError {
-    fn from(e: toml::ser::Error) -> Self {
-        SerdeTomlSerError(e).into()
-    }
-}
-
-impl From<serde_yaml_ng::Error> for CrushError {
-    fn from(e: serde_yaml_ng::Error) -> Self {
-        SerdeYamlError(e).into()
-    }
-}
-
-impl From<ssh2::Error> for CrushError {
-    fn from(e: ssh2::Error) -> Self {
-        SSH2Error(e).into()
     }
 }
 
@@ -572,49 +468,23 @@ impl From<markdown::message::Message> for CrushError {
     }
 }
 
-impl From<Status> for CrushError {
-    fn from(s: Status) -> Self {
-        GrpcError(s).into()
-    }
-}
-
-impl From<tonic::transport::Error> for CrushError {
-    fn from(s: tonic::transport::Error) -> Self {
-        TonicTransportError(s).into()
-    }
-}
-
 impl From<DecodeError> for CrushError {
     fn from(s: DecodeError) -> Self {
         ProstDecodeError(s).into()
     }
 }
 
-impl From<DescriptorError> for CrushError {
-    fn from(s: DescriptorError) -> Self {
-        ProstDescriptorError(s).into()
-    }
-}
-
-impl From<http::uri::InvalidUri> for CrushError {
-    fn from(s: http::uri::InvalidUri) -> Self {
-        InvalidUri(s).into()
-    }
-}
-
-impl From<netstat2::error::Error> for CrushError {
-    fn from(s: netstat2::error::Error) -> Self {
-        Netstat2Error(s).into()
-    }
-}
-
-impl From<notify::Error> for CrushError {
-    fn from(s: notify::Error) -> Self {
-        NotifyError(s).into()
-    }
-}
-
 pub type CrushResult<T> = Result<T, CrushError>;
+
+/// Builds a `CrushError` from a third-party error type whose crate `crush-lang` doesn't
+/// depend on (see `CrushErrorType::External`'s own doc comment) -- e.g.
+/// `foo().map_err(|e| to_crush_error("NotifyError", e))?` in a builtin that still depends
+/// on `notify` itself. `type_name` should match that type's own former dedicated variant
+/// name (if it had one before this existed) so a script's `$e.type` check keeps working
+/// unchanged; `message` is typically just the error's own `Display`/`ToString` text.
+pub fn to_crush_error(type_name: &'static str, message: impl Into<String>) -> CrushError {
+    CrushError::from(External(type_name, message.into()))
+}
 
 /// Emit this error when a stream is unexpectedly closed.
 pub fn eof_error<T>() -> CrushResult<T> {

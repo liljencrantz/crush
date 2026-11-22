@@ -1,4 +1,5 @@
 use crate::lang::command::OutputType::Known;
+use crate::builtins::external_error::ToCrushError;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::signature::binary_input::BinaryInput;
 use crate::lang::signature::binary_input::ToReader;
@@ -40,7 +41,7 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
         if read == 0 {
             break;
         }
-        hex::decode_to_slice(&bufin[0..read], &mut bufout[0..read / 2])?;
+        hex::decode_to_slice(&bufin[0..read], &mut bufout[0..read / 2]).to_crush("FromHexError")?;
         writer.write(&bufout[0..read / 2])?;
     }
     Ok(())
@@ -68,12 +69,12 @@ pub fn to(mut context: CommandContext) -> CrushResult<()> {
         Value::String(str) => {
             let input = str.as_bytes();
             let mut buf = vec![0; input.len() * 2];
-            hex::encode_to_slice(input, &mut buf)?;
+            hex::encode_to_slice(input, &mut buf).to_crush("FromHexError")?;
             out.write(&buf)?;
         }
         Value::Binary(input) => {
             let mut buf = vec![0; input.len() * 2];
-            hex::encode_to_slice(input, &mut buf)?;
+            hex::encode_to_slice(input, &mut buf).to_crush("FromHexError")?;
             out.write(&buf)?;
         }
         Value::BinaryInputStream(mut stream) => {
@@ -84,7 +85,7 @@ pub fn to(mut context: CommandContext) -> CrushResult<()> {
                 if read == 0 {
                     break;
                 }
-                hex::encode_to_slice(&buf[0..read], &mut buf2[0..read * 2])?;
+                hex::encode_to_slice(&buf[0..read], &mut buf2[0..read * 2]).to_crush("FromHexError")?;
                 out.write(&buf2[0..read * 2])?;
             }
         }

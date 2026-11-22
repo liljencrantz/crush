@@ -1,5 +1,4 @@
 use crate::lang::any_str::AnyStr;
-use crate::builtins::types;
 /// All the different types a value can have.
 ///
 /// The type itself, along with its self-contained methods and `Display` impl, now lives in
@@ -19,15 +18,36 @@ use itertools::Itertools;
 use ordered_map::OrderedMap;
 use regex::Regex;
 use std::sync::{Arc, OnceLock};
-// `::types` (leading `::`), not `types` -- this file's `use crate::builtins::types;` above
-// (needed by `fields()` below) shadows the bare name `types` with that local module, so an
-// unqualified `types::ValueType` would try to resolve inside `crate::builtins::types`
-// instead of the external `types` crate this type now actually lives in.
 pub use ::types::ValueType;
 
 pub fn empty_methods() -> &'static OrderedMap<AnyStr, Command> {
     static CELL: OnceLock<OrderedMap<AnyStr, Command>> = OnceLock::new();
     CELL.get_or_init(|| OrderedMap::new())
+}
+
+/// The function signature `fields()` below dispatches through -- a `ValueType` to the
+/// `&'static OrderedMap` of builtin methods for it (e.g. `ValueType::List(_)` to
+/// `crate::builtins::types::list::methods()`).
+pub type FieldsResolver = fn(&ValueType) -> &'static OrderedMap<AnyStr, Command>;
+
+/// Set once, at startup, to the real per-`ValueType` method-table dispatcher -- see
+/// `fields()`'s own doc comment below for why this indirection exists at all.
+static FIELDS_RESOLVER: OnceLock<FieldsResolver> = OnceLock::new();
+
+/// Installs the function `fields()` dispatches every lookup through. Called exactly
+/// once, by `crush`'s own `builtins::types::declare()`, before any script runs (and
+/// before any test that needs real method tables, via `builtins::declare()`) --
+/// `crush-lang` can't depend on `crush`'s `builtins` crate directly (that dependency
+/// runs the other way: `crush` depends on `crush-lang`, not vice versa) even though
+/// resolving `$value.method()` at runtime fundamentally needs each type's real,
+/// builtin-defined method table. This free function is the seam that breaks the
+/// cycle: `crush-lang` only needs to know the *shape* of the dispatcher
+/// (`FieldsResolver`), not the heavy `builtins` crate that implements it. A second
+/// call is a harmless no-op (`OnceLock::set` on an already-set cell): every real
+/// entry point calls `builtins::declare()` exactly once, but more than one test in
+/// the same process might each call it again against their own fresh `Scope`.
+pub fn set_fields_resolver(resolver: FieldsResolver) {
+    let _ = FIELDS_RESOLVER.set(resolver);
 }
 
 impl From<ValueType> for Value {
@@ -54,27 +74,19 @@ pub trait ValueTypeExt {
 }
 
 impl ValueTypeExt for ValueType {
+    /// Dispatches to the real per-type method table via `FIELDS_RESOLVER` -- see
+    /// `set_fields_resolver`'s own doc comment for why this is an indirection rather
+    /// than a direct `match` into `crate::builtins::types::*::methods()` (which is
+    /// what this used to be, before the `lang`/`builtins` crate split: `crush-lang`
+    /// cannot depend on `crush`'s `builtins`, so it can no longer name those
+    /// functions here directly). Falls back to `empty_methods()` if nothing has
+    /// called `set_fields_resolver` yet -- in practice this never happens on any
+    /// real path, since `builtins::declare()` (the only real caller) always installs
+    /// the resolver before anything else runs.
     fn fields(&self) -> &OrderedMap<AnyStr, Command> {
-        match self {
-            ValueType::List(_) => &types::list::methods(),
-            ValueType::Dict(_, _) => &types::dict::methods(),
-            ValueType::String => &types::string::methods(),
-            ValueType::File => &types::file::methods(),
-            ValueType::Regex => &types::re::methods(),
-            ValueType::Glob => &types::glob::methods(),
-            ValueType::Integer => &types::integer::methods(),
-            ValueType::Float => &types::float::methods(),
-            ValueType::Duration => &types::duration::methods(),
-            ValueType::Time => &types::time::methods(),
-            ValueType::Table(_) => &types::table::methods(),
-            ValueType::TableInputStream(_) => &types::table_input_stream::methods(),
-            ValueType::TableOutputStream(_) => &types::table_output_stream::methods(),
-            ValueType::Binary => &types::binary::methods(),
-            ValueType::Scope => &types::scope::methods(),
-            ValueType::Struct => &types::r#struct::methods(),
-            ValueType::OneOf(_) => &types::one_of::methods(),
-            ValueType::Type => &types::r#type::methods(),
-            _ => empty_methods(),
+        match FIELDS_RESOLVER.get() {
+            Some(resolver) => resolver(self),
+            None => empty_methods(),
         }
     }
 

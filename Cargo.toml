@@ -115,6 +115,7 @@ const_format = "0.2.36"
 netstat2 = "0.11.2"
 arcstr = { version = "1.2.0", features = ["std"] }
 phf = { version = "0.14.0", features = ["macros"] }
+ctor = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9.7"
@@ -124,9 +125,6 @@ systemd = "0.10.0"
 [target.'cfg(target_os = "macos")'.dependencies]
 mach2 = "0.4.1"
 libproc = "0.14.10"
-
-[dev-dependencies]
-ctor = "0.2"
 
 [[test]]
 name = "system"

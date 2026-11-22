@@ -3,6 +3,7 @@ use crate::lang::data::dict::Dict;
 use crate::lang::data::list::List;
 use crate::lang::data::r#struct::Struct;
 use crate::lang::data::table::{ColumnType, Row};
+use crate::builtins::external_error::ToCrushError;
 use crate::lang::errors::CrushErrorType::GenericError;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::pipe::{Stream, ValueSender};
@@ -52,17 +53,17 @@ async fn connect_channel(
         port
     );
 
-    let mut endpoint = Endpoint::from_shared(uri)?.timeout(
+    let mut endpoint = Endpoint::from_shared(uri).to_crush("TonicTransportError")?.timeout(
         timeout
             .to_std()
             .unwrap_or(std::time::Duration::from_secs(5)),
     );
 
     if !plaintext {
-        endpoint = endpoint.tls_config(tonic::transport::ClientTlsConfig::new())?;
+        endpoint = endpoint.tls_config(tonic::transport::ClientTlsConfig::new()).to_crush("TonicTransportError")?;
     }
 
-    Ok(endpoint.connect().await?)
+    Ok(endpoint.connect().await.to_crush("TonicTransportError")?)
 }
 
 impl GrpcClient {
@@ -135,12 +136,14 @@ impl GrpcClient {
 
         let response = client
             .server_reflection_info(tokio_stream::once(req))
-            .await?;
+            .await
+            .to_crush("GrpcError")?;
 
         let mut stream = response.into_inner();
         let msg = stream
             .message()
-            .await?
+            .await
+            .to_crush("GrpcError")?
             .ok_or_else(|| GenericError("Empty reflection response".to_string()))?;
 
         Ok(msg.message_response.ok_or_else(|| {
@@ -177,7 +180,7 @@ impl GrpcClient {
                     let fd = prost_types::FileDescriptorProto::decode(&fd_bytes[..])?;
                     fds.file.push(fd);
                 }
-                Ok(DescriptorPool::from_file_descriptor_set(fds)?)
+                Ok(DescriptorPool::from_file_descriptor_set(fds).to_crush("ProstDescriptorError")?)
             }
             _ => command_error("Unexpected reflection response type"),
         }
@@ -707,7 +710,7 @@ impl GrpcClient {
         let decode_desc = method_desc.output();
 
         let grpc_path = format!("/{}/{}", service_name, method_name);
-        let path = http::uri::PathAndQuery::try_from(grpc_path)?;
+        let path = http::uri::PathAndQuery::try_from(grpc_path).to_crush("InvalidUri")?;
 
         let codec = DynamicMessageCodec {
             decode_desc: decode_desc.clone(),
@@ -719,7 +722,7 @@ impl GrpcClient {
         let (tx, rx) = mpsc::channel::<DynamicMessage>(16);
         let request_stream = ReceiverStream::new(rx);
 
-        grpc_client.ready().await?;
+        grpc_client.ready().await.to_crush("GrpcError")?;
 
         let timeout = self.timeout;
         let global_state = global_state.clone();
@@ -741,12 +744,13 @@ impl GrpcClient {
 
         let mut response = grpc_client
             .streaming(Request::new(request_stream), path, codec)
-            .await?
+            .await
+            .to_crush("GrpcError")?
             .into_inner();
 
         let output = output.initialize(&output_signature)?;
 
-        while let Some(response_message) = response.message().await? {
+        while let Some(response_message) = response.message().await.to_crush("GrpcError")? {
             let row = Self::message_to_row(&decode_desc, &response_message)?;
             output.send(row)?;
         }

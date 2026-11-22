@@ -4,6 +4,7 @@ use signature::signature;
 use crate::lang::command::OutputType::Known;
 use crate::lang::data::list::List;
 use crate::lang::data::table::{ColumnType, Row};
+use crate::builtins::external_error::ToCrushError;
 use crate::lang::errors::CrushResult;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Entry;
@@ -34,7 +35,7 @@ fn tcp(mut context: CommandContext) -> CrushResult<()> {
 
     let af_flags = AddressFamilyFlags::IPV4 | AddressFamilyFlags::IPV6;
     let proto_flags = ProtocolFlags::TCP;
-    let sockets_info = get_sockets_info(af_flags, proto_flags)?;
+    let sockets_info = get_sockets_info(af_flags, proto_flags).to_crush("Netstat2Error")?;
 
     for si in sockets_info {
         match si.protocol_socket_info {
@@ -73,7 +74,7 @@ fn udp(mut context: CommandContext) -> CrushResult<()> {
 
     let af_flags = AddressFamilyFlags::IPV4 | AddressFamilyFlags::IPV6;
     let proto_flags = ProtocolFlags::UDP;
-    let sockets_info = get_sockets_info(af_flags, proto_flags)?;
+    let sockets_info = get_sockets_info(af_flags, proto_flags).to_crush("Netstat2Error")?;
 
     for si in sockets_info {
         match si.protocol_socket_info {

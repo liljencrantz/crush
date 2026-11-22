@@ -14,6 +14,7 @@ use crate::lang::state::scope::Scope;
 use crate::lang::state::this::This;
 use crate::lang::value::ValueType;
 use crate::lang::value::value_type::ValueTypeExt;
+use ordered_map::OrderedMap;
 use crate::lang::{data::r#struct::Struct, value::Value};
 use signature::signature;
 
@@ -575,6 +576,61 @@ static TYPES_ENTRIES: phf::Map<&'static str, Entry> = phf::phf_map! {
     "struct" => Entry::Value(|| Ok(ValueType::Struct.into())),
     "one_of" => Entry::Value(|| Ok(ValueType::OneOf(std::borrow::Cow::Borrowed(&[])).into())),
 };
+
+/// The real per-`ValueType` builtin method table dispatcher -- see
+/// `crate::lang::value::value_type::set_fields_resolver`'s own doc comment for why
+/// `ValueType::fields()` can't just `match` into these functions directly any more
+/// (it did, before the `lang`/`builtins` crate split). Exactly the same match this
+/// crate's own `ValueTypeExt::fields()` used to contain.
+fn resolve_fields(value_type: &ValueType) -> &'static OrderedMap<AnyStr, Command> {
+    match value_type {
+        ValueType::List(_) => list::methods(),
+        ValueType::Dict(_, _) => dict::methods(),
+        ValueType::String => string::methods(),
+        ValueType::File => file::methods(),
+        ValueType::Regex => re::methods(),
+        ValueType::Glob => glob::methods(),
+        ValueType::Integer => integer::methods(),
+        ValueType::Float => float::methods(),
+        ValueType::Duration => duration::methods(),
+        ValueType::Time => time::methods(),
+        ValueType::Table(_) => table::methods(),
+        ValueType::TableInputStream(_) => table_input_stream::methods(),
+        ValueType::TableOutputStream(_) => table_output_stream::methods(),
+        ValueType::Binary => binary::methods(),
+        ValueType::Scope => scope::methods(),
+        ValueType::Struct => r#struct::methods(),
+        ValueType::OneOf(_) => one_of::methods(),
+        ValueType::Type => r#type::methods(),
+        _ => crate::lang::value::value_type::empty_methods(),
+    }
+}
+
+/// Installs `resolve_fields` as the real dispatcher `ValueType::fields()` (in
+/// `crush-lang`) calls through -- see `set_fields_resolver`'s own doc comment.
+///
+/// A `#[ctor]` static initializer, not a call from `declare()`: before the
+/// `lang`/`builtins` crate split, `ValueType::fields()` dispatched straight into
+/// `crate::builtins::types::*::methods()`, each independently lazily initialized on
+/// first access (its own `OnceLock`) -- so it worked correctly in *any* process that
+/// merely linked this code, including a narrow unit test that calls `.fields()`
+/// directly and never calls `builtins::declare()` at all (e.g.
+/// `src/builtins/control/if.rs`'s own tests). Installing the resolver from
+/// `declare()` instead would silently break exactly that case: a `.fields()` call
+/// in a test (or any future caller) that runs before any test in the same process
+/// happens to call `declare()` would see `empty_methods()`, by test-ordering luck,
+/// not the real method tables.
+///
+/// `#[ctor]` preserves the old guarantee instead: it is woven into every binary
+/// that links this module's object file -- `crush` itself, each of its test
+/// binaries (`cargo test --lib`/`--bin`), and later a real `procs` binary that
+/// links `crush`'s `builtins` only to re-run its own fixtures -- and runs before
+/// that binary's own `main` (and so before any `#[test]`), regardless of whether
+/// `declare()` is ever called at all.
+#[ctor::ctor]
+fn install_fields_resolver() {
+    crate::lang::value::value_type::set_fields_resolver(resolve_fields);
+}
 
 pub fn declare(root: &Scope) -> CrushResult<()> {
     let e = root.create_lazy_namespace(

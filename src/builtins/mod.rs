@@ -14,6 +14,7 @@ mod crush;
 #[cfg(target_os = "linux")]
 mod dbus;
 mod dns;
+mod external_error;
 mod fs;
 mod groups;
 mod grpc;

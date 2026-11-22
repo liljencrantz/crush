@@ -4,6 +4,7 @@ use crate::data::table::{ColumnType, Row};
 use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::command::OutputType::Known;
 use crate::lang::command::{OutputType, PipeInputType};
+use crate::builtins::external_error::ToCrushError;
 use crate::lang::errors::{command_error, data_error};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Entry;
@@ -206,7 +207,7 @@ fn parse_resolv_conf() -> CrushResult<resolv_conf::Config> {
     let mut buf = Vec::with_capacity(8192);
     let mut f = File::open("/etc/resolv.conf")?;
     f.read_to_end(&mut buf)?;
-    Ok(resolv_conf::Config::parse(&buf)?)
+    Ok(resolv_conf::Config::parse(&buf).to_crush("ResolveConfParseError")?)
 }
 
 fn perform_query(
@@ -218,7 +219,11 @@ fn perform_query(
     process_record_callback: fn(&Record) -> CrushResult<Row>,
     depth: u32,
 ) -> CrushResult<()> {
-    let response = client.query(&Name::from_str(&cfg.name)?, DNSClass::IN, query_record_type)?;
+    let response = client.query(
+        &Name::from_str(&cfg.name).to_crush("DnsProtoError")?,
+        DNSClass::IN,
+        query_record_type,
+    ).to_crush("DnsClientError")?;
 
     if let Some(answer) = response.answers().first() {
         if let Some(RData::CNAME(cname)) = answer.data() {
@@ -451,10 +456,10 @@ fn query(mut context: CommandContext) -> CrushResult<()> {
         .map(|us| core::time::Duration::from_nanos(us as u64))
         .ok_or("Out of bounds timeout")?;
     if cfg.tcp {
-        let conn = TcpClientConnection::with_timeout(address, t)?;
+        let conn = TcpClientConnection::with_timeout(address, t).to_crush("DnsClientError")?;
         query_internal(cfg, context, SyncClient::new(conn), 0)
     } else {
-        let conn = UdpClientConnection::with_timeout(address, t)?;
+        let conn = UdpClientConnection::with_timeout(address, t).to_crush("DnsClientError")?;
         query_internal(cfg, context, SyncClient::new(conn), 0)
     }
 }
@@ -507,13 +512,13 @@ fn query_reverse(mut context: CommandContext) -> CrushResult<()> {
         query_reverse_internal(
             cfg,
             context,
-            SyncClient::new(TcpClientConnection::with_timeout(address, t)?),
+            SyncClient::new(TcpClientConnection::with_timeout(address, t).to_crush("DnsClientError")?),
         )
     } else {
         query_reverse_internal(
             cfg,
             context,
-            SyncClient::new(UdpClientConnection::with_timeout(address, t)?),
+            SyncClient::new(UdpClientConnection::with_timeout(address, t).to_crush("DnsClientError")?),
         )
     }
 }
@@ -529,7 +534,7 @@ fn query_reverse_internal(
         Name::from(Ipv6Addr::from_str(&cfg.address)?)
     };
 
-    let response = client.query(&name, DNSClass::IN, RecordType::PTR)?;
+    let response = client.query(&name, DNSClass::IN, RecordType::PTR).to_crush("DnsClientError")?;
 
     match response.answers().first() {
         None => Ok(()),

@@ -1,3 +1,4 @@
+use crate::builtins::external_error::ToCrushError;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::signature::binary_input;
 use crate::lang::signature::binary_input::BinaryInput;
@@ -87,7 +88,7 @@ fn http(mut context: CommandContext) -> CrushResult<()> {
         request = request.body(buf);
     }
 
-    let mut b = request.send()?;
+    let mut b = request.send().to_crush("ReqwestError")?;
 
     let status: StatusCode = b.status();
     let header_map: &HeaderMap = b.headers();
@@ -101,7 +102,7 @@ fn http(mut context: CommandContext) -> CrushResult<()> {
             .map(|(n, v)| {
                 Ok(Row::new(vec![
                     Value::from(n.as_str()),
-                    Value::from(v.to_str()?),
+                    Value::from(v.to_str().to_crush("ToStrError")?),
                 ]))
             })
             .collect::<CrushResult<Vec<_>>>()?,
@@ -115,6 +116,6 @@ fn http(mut context: CommandContext) -> CrushResult<()> {
         ],
         None,
     )))?;
-    b.copy_to(output.as_mut())?;
+    b.copy_to(output.as_mut()).to_crush("ReqwestError")?;
     Ok(())
 }

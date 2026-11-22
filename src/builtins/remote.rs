@@ -3,6 +3,7 @@ use crate::lang::command::OutputType::Known;
 use crate::lang::completion::Completion;
 use crate::lang::completion::parse::{LastArgument, PartialCommandResult};
 use crate::lang::data::table::{ColumnType, Row};
+use crate::builtins::external_error::ToCrushError;
 use crate::lang::errors::{CrushError, CrushResult, CrushResultExtra, error, terminate};
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::state::global_state::GlobalState;
@@ -203,14 +204,14 @@ fn run_remote(
     // host component directly -- hostname, IPv4, or bare IPv6 literal -- with no
     // string-level ambiguity at all.
     let tcp = TcpStream::connect((host.as_str(), port))?;
-    let mut sess = Session::new()?;
+    let mut sess = Session::new().to_crush("SSH2Error")?;
 
     sess.set_tcp_stream(tcp);
-    sess.handshake()?;
+    sess.handshake().to_crush("SSH2Error")?;
 
     if !ignore_host_file {
-        let mut known_hosts = sess.known_hosts()?;
-        known_hosts.read_file(host_file, KnownHostFileKind::OpenSSH)?;
+        let mut known_hosts = sess.known_hosts().to_crush("SSH2Error")?;
+        known_hosts.read_file(host_file, KnownHostFileKind::OpenSSH).to_crush("SSH2Error")?;
         let (key, key_type) = sess
             .host_key()
             .ok_or(&format!("Could not fetch host key for {}", host))?;
@@ -222,8 +223,8 @@ fn run_remote(
                     return error(&format!("Host {} missing from known host file", host));
                 } else {
                     let key_format: KnownHostKeyFormat = key_type.into();
-                    known_hosts.add(&host, key, "Added by Crush", key_format)?;
-                    known_hosts.write_file(host_file, KnownHostFileKind::OpenSSH)?;
+                    known_hosts.add(&host, key, "Added by Crush", key_format).to_crush("SSH2Error")?;
+                    known_hosts.write_file(host_file, KnownHostFileKind::OpenSSH).to_crush("SSH2Error")?;
                 }
             }
             CheckResult::Failure => return error("Host validation check failure"),
@@ -231,15 +232,15 @@ fn run_remote(
     }
 
     if let Some(pass) = password {
-        sess.userauth_password(&username, pass)?
+        sess.userauth_password(&username, pass).to_crush("SSH2Error")?
     } else {
-        sess.userauth_agent(&username)?;
+        sess.userauth_agent(&username).to_crush("SSH2Error")?;
     }
 
-    let mut channel = sess.channel_session()?;
-    channel.exec("crush --pup")?;
+    let mut channel = sess.channel_session().to_crush("SSH2Error")?;
+    channel.exec("crush --pup").to_crush("SSH2Error")?;
     channel.write(cmd)?;
-    channel.send_eof()?;
+    channel.send_eof().to_crush("SSH2Error")?;
 
     // A plain channel.read_to_end() here would be uninterruptible, exactly like a plain
     // std::thread::sleep() would be in `sleep` (see the comment there) -- so register a
@@ -324,7 +325,7 @@ fn run_remote(
     // `Cursor` over an owned `Vec<u8>` satisfies `deserialize_reader`'s `Read + Send +
     // 'static` bound.
     let res = deserialize_reader(std::io::Cursor::new(out_buf), env)?;
-    channel.wait_close()?;
+    channel.wait_close().to_crush("SSH2Error")?;
     Ok(res)
 }
 
@@ -351,12 +352,12 @@ fn ssh_host_complete(
     _scope: &Scope,
     res: &mut Vec<Completion>,
 ) -> CrushResult<()> {
-    let session = Session::new()?;
-    let mut known_hosts = session.known_hosts()?;
+    let session = Session::new().to_crush("SSH2Error")?;
+    let mut known_hosts = session.known_hosts().to_crush("SSH2Error")?;
     let host_file = home()?.join(".ssh/known_hosts");
 
-    known_hosts.read_file(&host_file, KnownHostFileKind::OpenSSH)?;
-    for host in known_hosts.iter()? {
+    known_hosts.read_file(&host_file, KnownHostFileKind::OpenSSH).to_crush("SSH2Error")?;
+    for host in known_hosts.iter().to_crush("SSH2Error")? {
         match &cmd.last_argument {
             LastArgument::Unknown => {
                 let completion = escape(host.name().unwrap_or(""));
@@ -578,13 +579,13 @@ struct Identity {}
 
 fn identity(context: CommandContext) -> CrushResult<()> {
     let output = context.initialize_output(&IDENTITY_OUTPUT_TYPE)?;
-    let sess = Session::new()?;
-    let mut agent = sess.agent()?;
+    let sess = Session::new().to_crush("SSH2Error")?;
+    let mut agent = sess.agent().to_crush("SSH2Error")?;
 
-    agent.connect()?;
-    agent.list_identities()?;
+    agent.connect().to_crush("SSH2Error")?;
+    agent.list_identities().to_crush("SSH2Error")?;
 
-    for identity in agent.identities()? {
+    for identity in agent.identities().to_crush("SSH2Error")? {
         output.send(Row::new(vec![
             Value::from(identity.comment().to_string()),
             Value::from(identity.blob()),
@@ -611,15 +612,15 @@ mod host {
     fn list(mut context: CommandContext) -> CrushResult<()> {
         let cfg: List = List::parse(context.remove_arguments(), &context.global_state.printer())?;
         let output = context.initialize_output(&HOST_OUTPUT_TYPE)?;
-        let session = Session::new()?;
+        let session = Session::new().to_crush("SSH2Error")?;
 
-        let mut known_hosts = session.known_hosts()?;
+        let mut known_hosts = session.known_hosts().to_crush("SSH2Error")?;
 
         // Initialize the known hosts with a global known hosts file
         let host_file =
             crate::lang::signature::files::path(cfg.host_file, home()?.join(".ssh/known_hosts"))?;
-        known_hosts.read_file(&host_file, KnownHostFileKind::OpenSSH)?;
-        for host in known_hosts.iter()? {
+        known_hosts.read_file(&host_file, KnownHostFileKind::OpenSSH).to_crush("SSH2Error")?;
+        for host in known_hosts.iter().to_crush("SSH2Error")? {
             output.send(Row::new(vec![
                 host.name().map(Value::from).unwrap_or(Value::Empty),
                 Value::from(host.key()),
@@ -650,11 +651,11 @@ mod host {
         let host_file =
             crate::lang::signature::files::path(cfg.host_file, home()?.join(".ssh/known_hosts"))?;
 
-        let session = Session::new()?;
-        let mut known_hosts = session.known_hosts()?;
+        let session = Session::new().to_crush("SSH2Error")?;
+        let mut known_hosts = session.known_hosts().to_crush("SSH2Error")?;
 
-        known_hosts.read_file(&host_file, KnownHostFileKind::OpenSSH)?;
-        let all_hosts = known_hosts.hosts()?;
+        known_hosts.read_file(&host_file, KnownHostFileKind::OpenSSH).to_crush("SSH2Error")?;
+        let all_hosts = known_hosts.hosts().to_crush("SSH2Error")?;
         let victims = all_hosts
             .iter()
             .filter(|host| cfg.host.test(host.name().unwrap_or("")))
@@ -662,9 +663,9 @@ mod host {
             .collect::<Vec<_>>();
         let victim_count = victims.len();
         for v in victims {
-            known_hosts.remove(v)?;
+            known_hosts.remove(v).to_crush("SSH2Error")?;
         }
-        known_hosts.write_file(&host_file, KnownHostFileKind::OpenSSH)?;
+        known_hosts.write_file(&host_file, KnownHostFileKind::OpenSSH).to_crush("SSH2Error")?;
         context.output.send(Value::Integer(victim_count as i128))
     }
 }
