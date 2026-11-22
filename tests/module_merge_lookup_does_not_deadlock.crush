@@ -1,0 +1,10 @@
+# Regression test: merging a module-discovered namespace into an existing
+# builtin namespace (crush-lang/src/modules.rs's `merge_into_existing_namespace`)
+# used to deadlock the instant the merged command's own body did a real name
+# lookup (e.g. `echo "hi"`), rather than a plain literal -- see
+# tests/fixtures/module_merge_lookup_does_not_deadlock_inner.crush's own
+# comment for the exact mechanism. Run in a nested crush process, since module
+# discovery only happens at startup (see tests/module_autoload.crush).
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = "tests/fixtures/xdg_config_namespace_merge_lookup"
+cmd $crush_bin "tests/fixtures/module_merge_lookup_does_not_deadlock_inner.crush"

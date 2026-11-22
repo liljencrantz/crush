@@ -1,0 +1,9 @@
+# Regression test: merging a module-discovered namespace into one of root's
+# own `use`d builtin namespaces must not silently shadow an unrelated
+# builtin reachable from root through a *different* `use`d namespace -- see
+# tests/fixtures/module_merge_does_not_reopen_root_shadowing_inner.crush's
+# own comment for the exact mechanism. Run in a nested crush process, since
+# module discovery only happens at startup (see tests/module_autoload.crush).
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = "tests/fixtures/xdg_config_root_shadow_collision"
+cmd $crush_bin "tests/fixtures/module_merge_does_not_reopen_root_shadowing_inner.crush"

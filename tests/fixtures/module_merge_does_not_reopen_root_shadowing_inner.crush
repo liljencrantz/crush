@@ -1,0 +1,42 @@
+# Run by tests/module_merge_does_not_reopen_root_shadowing.crush with
+# $XDG_CONFIG_HOME pointed at
+# tests/fixtures/xdg_config_root_shadow_collision, which defines two module
+# command files, each one placed inside one of root's own `use`d builtin
+# namespaces (see each namespace's own `declare()` -- `root.r#use(&e)` --
+# in src/builtins/control/mod.rs and src/builtins/fs/mod.rs):
+#
+#   - `control/files.crush`: doesn't collide with anything `$control` itself
+#     declares, but `files` is the real `$fs.files` builtin, reachable from
+#     root via `fs`'s own `use`. Since `control` is *also* `use`d by root,
+#     merging this module command into `$control` would make the bare name
+#     `files` resolve through `$control` too -- silently shadowing the real
+#     builtin with zero warning.
+#   - `fs/echo.crush`: same shape, the other direction -- `echo` is the real
+#     `io.echo` builtin, and `fs` is also one of root's own `use`d
+#     namespaces.
+#
+# This is the exact bug class crush-lang/src/modules.rs's whole per-child
+# merge mechanism (`merge_into_existing_namespace`) exists to prevent,
+# reopened through a different path: the collision check only looked at
+# whether a child collided with something already in the namespace it was
+# being merged into, never at whether that namespace's own members are
+# *also* reachable as bare names at root (see this module's own doc comment,
+# "Collision handling"). Both `files` and `echo` must keep behaving like the
+# real builtins, and both collisions must be reported as warnings.
+
+$row_count := $(files | count)
+assert ($row_count > 0) "files must still be the real builtin, returning a table, not the module's own value"
+
+$files_warnings := $($crush.warn.list | where {$message.starts_with "Module `files`"} | count)
+assert ($files_warnings == 1) $("expected exactly one shadowing warning for `files`, got {}".format $files_warnings)
+
+# Each module file's own body is a zero-parameter closure (`{|| "shadow
+# attempt"}`). If `echo` had actually been shadowed by it, passing an
+# argument here would error out (a zero-parameter closure rejects any
+# argument) instead of printing it -- so the real builtin resolving
+# correctly is exactly what makes this line reach stdout at all. See
+# tests/module_merge_does_not_reopen_root_shadowing.crush.output.
+echo "real echo ran"
+
+$echo_warnings := $($crush.warn.list | where {$message.starts_with "Module `echo`"} | count)
+assert ($echo_warnings == 1) $("expected exactly one shadowing warning for `echo`, got {}".format $echo_warnings)

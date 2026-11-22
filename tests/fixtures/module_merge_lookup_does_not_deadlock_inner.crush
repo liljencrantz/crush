@@ -1,0 +1,25 @@
+# Run by tests/module_merge_lookup_does_not_deadlock.crush with $XDG_CONFIG_HOME
+# pointed at tests/fixtures/xdg_config_namespace_merge_lookup, which defines a
+# module command `host/greet.crush` that collides, at the namespace level,
+# with the real, existing `$host` builtin namespace (host.rs's own
+# `declare()` -- `name`/`uptime`/`memory`/`battery`/`os`/`cpu`/`threads`/
+# `signal`, no `greet` of its own) -- the per-child merge path
+# crush-lang/src/modules.rs's own `merge_into_existing_namespace` exists for.
+#
+# Its body is `{|| echo "merged host greet"}` -- a real name lookup (`echo`),
+# not a plain literal like every other module fixture in this suite uses.
+# That used to deadlock the whole process the instant anything forced the
+# detached subtree holding the merged entries to actually load: compiling
+# this command's body resolved `echo` by walking back through `$host`'s own
+# `uses`, which by then already included that same, still-loading subtree,
+# re-locking its own already-held mutex. Confirmed directly against the
+# pre-fix code (reverting the fix hangs this exact test, caught by
+# tests/system.rs's own 90s per-test timeout rather than wedging the whole
+# suite).
+#
+# `echo` prints directly to this process's own stdout regardless of whether
+# its return value is used, so simply invoking `$host.greet` here is enough
+# to prove both that the merge didn't hang *and* that `echo` resolved to the
+# real builtin correctly (not to nothing, and not falling back to an external
+# process) -- see tests/module_merge_lookup_does_not_deadlock.crush.output.
+$host.greet
