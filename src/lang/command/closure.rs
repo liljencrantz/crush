@@ -130,242 +130,250 @@ impl ClosureType {
                 Ok(())
             }
             ClosureType::Command { signature_data, .. } => {
-                let closure_name = self.name();
-                let mut named = None;
-                let mut unnamed = VecDeque::new();
-                let mut arg_data = OrderedMap::new();
-                let mut unnamed_remainder = None;
-                let mut named_remainder = None;
-                for param in signature_data {
-                    if param.named {
-                        named = Some(OrderedMap::new());
-                        named_remainder = Some((param.name.clone(), param.value_type.clone()));
-                        continue;
-                    }
-                    if param.unnamed {
-                        unnamed_remainder = Some((param.name.clone(), param.value_type.clone()));
-                        continue;
-                    }
-                    arg_data.insert(
-                        param.name.clone(),
-                        ArgumentData {
-                            value: None,
-                            default: param.default.clone(),
-                            value_type: param.value_type.clone(),
-                        },
-                    )
-                }
+                bind_arguments(signature_data, &self.name(), source, arguments, context)
+            }
+        }
+    }
+}
 
-                for arg in arguments.drain(..) {
-                    match arg.argument_type {
-                        Some(argument_name) => match arg_data.entry(argument_name.clone().into())
-                        {
-                            Entry::Vacant(_) => {
-                                if let Some(nn) = &mut named {
-                                    let (_, value_type) = named_remainder.as_ref().unwrap();
-                                    if value_type.is(&arg.value) {
-                                        nn.insert(Value::from(argument_name.clone()), arg.value);
-                                    } else {
-                                        return argument_error(
-                                            format!(
-                                                "`{}`: Wrong type `{}` for named argument `{}`, expected `{}`.",
-                                                closure_name,
-                                                arg.value.value_type(),
-                                                argument_name,
-                                                value_type,
-                                            ),
-                                            &arg.source,
-                                        );
-                                    }
-                                } else {
-                                    return argument_error(
-                                        format!(
-                                            "`{}`: Unknown named argument `{}`.",
-                                            closure_name, argument_name
-                                        ),
-                                        &arg.source,
-                                    );
-                                }
-                            }
-                            Entry::Occupied(mut e) => {
-                                if let ValueType::List(subtype) = &e.value().value_type {
-                                    let list = match &e.value().value {
-                                        Some(Value::List(l)) => l.clone(),
-                                        None => {
-                                            let l = Arc::new(List::new((**subtype).clone(), vec![]));
-                                            e.insert(ArgumentData {
-                                                value: Some(Value::List(l.clone())),
-                                                value_type: ValueType::List(subtype.clone()),
-                                                default: None,
-                                            });
-                                            l
-                                        }
-                                        _ => {
-                                            return argument_error(
-                                                format!(
-                                                    "`{}`: Invalid state during argument parsing for named argument `{}`.",
-                                                    closure_name, argument_name
-                                                ),
-                                                source,
-                                            );
-                                        }
-                                    };
-                                    if let Value::List(arg_as_list) = arg.value {
-                                        if list
-                                            .element_type()
-                                            .is_compatible_with(&arg_as_list.element_type())
-                                        {
-                                            list.append(&mut arg_as_list.iter().collect())?;
-                                        } else {
-                                            return argument_error(
-                                                format!(
-                                                    "`{}`: List of elements of type `{}` can't be inserted into list of type `{}`.",
-                                                    closure_name,
-                                                    arg_as_list.element_type(),
-                                                    list.element_type()
-                                                ),
-                                                &arg.source,
-                                            );
-                                        }
-                                    } else {
-                                        if list
-                                            .element_type()
-                                            .is_compatible_with(&arg.value.value_type())
-                                        {
-                                            list.append(&mut vec![arg.value])?;
-                                        } else {
-                                            return argument_error(
-                                                format!(
-                                                    "`{}`: Wrong type for argument `{}`, expected `{}`, got `{}`.",
-                                                    closure_name,
-                                                    argument_name,
-                                                    list.element_type(),
-                                                    arg.value.value_type()
-                                                ),
-                                                &arg.source,
-                                            );
-                                        }
-                                    }
-                                } else {
-                                    if e.value().value_type.is(&arg.value) {
-                                        let vt = e.value().value_type.clone();
-                                        e.insert(ArgumentData {
-                                            value: Some(arg.value),
-                                            value_type: vt,
-                                            default: None,
-                                        });
-                                    } else {
-                                        return argument_error(
-                                            format!(
-                                                "`{}`: Wrong type `{}` for argument `{}`, expected `{}`.",
-                                                closure_name,
-                                                arg.value.value_type(),
-                                                argument_name,
-                                                e.value().value_type,
-                                            ),
-                                            &arg.source,
-                                        );
-                                    }
-                                }
-                            }
-                        },
-                        None => unnamed.push_back(arg),
-                    };
-                }
+pub(crate) fn bind_arguments(
+    signature_data: &[Parameter],
+    closure_name: &AnyStr,
+    source: &Source,
+    mut arguments: Vec<Argument>,
+    context: &mut EvalContext,
+) -> CrushResult<()> {
+    let mut named = None;
+    let mut unnamed = VecDeque::new();
+    let mut arg_data = OrderedMap::new();
+    let mut unnamed_remainder = None;
+    let mut named_remainder = None;
+    for param in signature_data {
+        if param.named {
+            named = Some(OrderedMap::new());
+            named_remainder = Some((param.name.clone(), param.value_type.clone()));
+            continue;
+        }
+        if param.unnamed {
+            unnamed_remainder = Some((param.name.clone(), param.value_type.clone()));
+            continue;
+        }
+        arg_data.insert(
+            param.name.clone(),
+            ArgumentData {
+                value: None,
+                default: param.default.clone(),
+                value_type: param.value_type.clone(),
+            },
+        )
+    }
 
-                for data in arg_data {
-                    match (data.1.value, data.1.default) {
-                        (Some(v), _) => {
-                            context.env.redeclare(data.0, v)?;
+    for arg in arguments.drain(..) {
+        match arg.argument_type {
+            Some(argument_name) => match arg_data.entry(argument_name.clone().into()) {
+                Entry::Vacant(_) => {
+                    if let Some(nn) = &mut named {
+                        let (_, value_type) = named_remainder.as_ref().unwrap();
+                        if value_type.is(&arg.value) {
+                            nn.insert(Value::from(argument_name.clone()), arg.value);
+                        } else {
+                            return argument_error(
+                                format!(
+                                    "`{}`: Wrong type `{}` for named argument `{}`, expected `{}`.",
+                                    closure_name,
+                                    arg.value.value_type(),
+                                    argument_name,
+                                    value_type,
+                                ),
+                                &arg.source,
+                            );
                         }
-                        (None, Some(default)) => {
-                            context.env.redeclare(data.0, default.clone())?;
-                        }
-                        (None, None) => {
-                            if let Some(arg) = unnamed.pop_front() {
-                                if data.1.value_type.is(&arg.value) {
-                                    context.env.redeclare(data.0, arg.value)?;
-                                } else {
-                                    return argument_error(
-                                        format!(
-                                            "`{}`: Wrong type `{}` for argument `{}`, expected `{}`.",
-                                            closure_name,
-                                            arg.value.value_type(),
-                                            data.0,
-                                            data.1.value_type
-                                        ),
-                                        &arg.source,
-                                    );
-                                }
-                            } else {
+                    } else {
+                        return argument_error(
+                            format!(
+                                "`{}`: Unknown named argument `{}`.",
+                                closure_name, argument_name
+                            ),
+                            &arg.source,
+                        );
+                    }
+                }
+                Entry::Occupied(mut e) => {
+                    if let ValueType::List(subtype) = &e.value().value_type {
+                        let list = match &e.value().value {
+                            Some(Value::List(l)) => l.clone(),
+                            None => {
+                                let l = Arc::new(List::new((**subtype).clone(), vec![]));
+                                e.insert(ArgumentData {
+                                    value: Some(Value::List(l.clone())),
+                                    value_type: ValueType::List(subtype.clone()),
+                                    default: None,
+                                });
+                                l
+                            }
+                            _ => {
                                 return argument_error(
                                     format!(
-                                        "`{}`: No argument supplied for parameter `{}`.",
-                                        closure_name, data.0
+                                        "`{}`: Invalid state during argument parsing for named argument `{}`.",
+                                        closure_name, argument_name
                                     ),
                                     source,
                                 );
                             }
-                        }
-                    }
-                }
-
-                match unnamed_remainder {
-                    None => {
-                        if let Some(argument) = &unnamed.pop_front() {
-                            return argument_error(
-                                format!("`{}`: Stray unnamed argument.", closure_name),
-                                &argument.source,
-                            );
-                        }
-                    }
-                    Some((name, value_type)) => {
-                        let mut values = Vec::with_capacity(unnamed.len());
-                        for a in unnamed.drain(..) {
-                            if value_type.is(&a.value) {
-                                values.push(a.value);
+                        };
+                        if let Value::List(arg_as_list) = arg.value {
+                            if list
+                                .element_type()
+                                .is_compatible_with(&arg_as_list.element_type())
+                            {
+                                list.append(&mut arg_as_list.iter().collect())?;
                             } else {
                                 return argument_error(
                                     format!(
-                                        "`{}`: Wrong type `{}` for unnamed argument `{}`, expected `{}`.",
+                                        "`{}`: List of elements of type `{}` can't be inserted into list of type `{}`.",
                                         closure_name,
-                                        a.value.value_type(),
-                                        name,
-                                        value_type,
+                                        arg_as_list.element_type(),
+                                        list.element_type()
                                     ),
-                                    &a.source,
+                                    &arg.source,
+                                );
+                            }
+                        } else {
+                            if list
+                                .element_type()
+                                .is_compatible_with(&arg.value.value_type())
+                            {
+                                list.append(&mut vec![arg.value])?;
+                            } else {
+                                return argument_error(
+                                    format!(
+                                        "`{}`: Wrong type for argument `{}`, expected `{}`, got `{}`.",
+                                        closure_name,
+                                        argument_name,
+                                        list.element_type(),
+                                        arg.value.value_type()
+                                    ),
+                                    &arg.source,
                                 );
                             }
                         }
-                        context.env.redeclare(name, List::new(value_type, values).into())?;
+                    } else {
+                        if e.value().value_type.is(&arg.value) {
+                            let vt = e.value().value_type.clone();
+                            e.insert(ArgumentData {
+                                value: Some(arg.value),
+                                value_type: vt,
+                                default: None,
+                            });
+                        } else {
+                            return argument_error(
+                                format!(
+                                    "`{}`: Wrong type `{}` for argument `{}`, expected `{}`.",
+                                    closure_name,
+                                    arg.value.value_type(),
+                                    argument_name,
+                                    e.value().value_type,
+                                ),
+                                &arg.source,
+                            );
+                        }
                     }
                 }
+            },
+            None => unnamed.push_back(arg),
+        };
+    }
 
-                match (named, named_remainder) {
-                    (None, None) => {}
-                    (Some(_), None) => {
-                        argument_error(
-                            format!("`{}`: Unknown named arguments.", closure_name),
-                            source,
-                        )?;
+    for data in arg_data {
+        match (data.1.value, data.1.default) {
+            (Some(v), _) => {
+                context.env.redeclare(data.0, v)?;
+            }
+            (None, Some(default)) => {
+                context.env.redeclare(data.0, default.clone())?;
+            }
+            (None, None) => {
+                if let Some(arg) = unnamed.pop_front() {
+                    if data.1.value_type.is(&arg.value) {
+                        context.env.redeclare(data.0, arg.value)?;
+                    } else {
+                        return argument_error(
+                            format!(
+                                "`{}`: Wrong type `{}` for argument `{}`, expected `{}`.",
+                                closure_name,
+                                arg.value.value_type(),
+                                data.0,
+                                data.1.value_type
+                            ),
+                            &arg.source,
+                        );
                     }
-                    (None, Some((name, value_type))) => {
-                        context.env.redeclare(
-                            name,
-                            Dict::new(ValueType::String, value_type)?.into(),
-                        )?;
-                    }
-                    (Some(map), Some((name, value_type))) => {
-                        context.env.redeclare(
-                            name,
-                            Dict::new_with_data(ValueType::String, value_type, map)?.into(),
-                        )?;
-                    }
+                } else {
+                    return argument_error(
+                        format!(
+                            "`{}`: No argument supplied for parameter `{}`.",
+                            closure_name, data.0
+                        ),
+                        source,
+                    );
                 }
-                Ok(())
             }
         }
     }
+
+    match unnamed_remainder {
+        None => {
+            if let Some(argument) = &unnamed.pop_front() {
+                return argument_error(
+                    format!("`{}`: Stray unnamed argument.", closure_name),
+                    &argument.source,
+                );
+            }
+        }
+        Some((name, value_type)) => {
+            let mut values = Vec::with_capacity(unnamed.len());
+            for a in unnamed.drain(..) {
+                if value_type.is(&a.value) {
+                    values.push(a.value);
+                } else {
+                    return argument_error(
+                        format!(
+                            "`{}`: Wrong type `{}` for unnamed argument `{}`, expected `{}`.",
+                            closure_name,
+                            a.value.value_type(),
+                            name,
+                            value_type,
+                        ),
+                        &a.source,
+                    );
+                }
+            }
+            context.env.redeclare(name, List::new(value_type, values).into())?;
+        }
+    }
+
+    match (named, named_remainder) {
+        (None, None) => {}
+        (Some(_), None) => {
+            argument_error(
+                format!("`{}`: Unknown named arguments.", closure_name),
+                source,
+            )?;
+        }
+        (None, Some((name, value_type))) => {
+            context.env.redeclare(
+                name,
+                Dict::new(ValueType::String, value_type)?.into(),
+            )?;
+        }
+        (Some(map), Some((name, value_type))) => {
+            context.env.redeclare(
+                name,
+                Dict::new_with_data(ValueType::String, value_type, map)?.into(),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 pub struct Closure {
