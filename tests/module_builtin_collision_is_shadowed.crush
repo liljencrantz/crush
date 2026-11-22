@@ -3,6 +3,14 @@
 # simply never reachable under that name, with a warning logged once (see
 # src/lang/modules.rs's own doc comment). Run in a nested crush process, since module
 # discovery only happens at startup (see tests/module_autoload.crush).
+#
+# KNOWN, TRACKED, PARKED BUG (see todo.md): this currently FAILS for real -- the
+# module command actually does shadow the builtin, contradicting the doc comment
+# above. This was discovered incidentally while fixing `cmd`'s own exit-code-
+# discarding bug (see tests/cmd_nonzero_exit_raises_external_command_error.crush),
+# which had been silently masking this failure. Deliberately left failing, not
+# patched or weakened, as the visible reminder that modules.rs's shadow-prevention
+# needs fixing -- do not "fix" this test without fixing the real bug in modules.rs.
 $crush_bin := $($crush.env["CRUSH_BIN"])
 $crush.env["XDG_CONFIG_HOME"] = "tests/fixtures/xdg_config_builtin_collision"
 cmd $crush_bin "tests/fixtures/module_builtin_collision_inner.crush"
