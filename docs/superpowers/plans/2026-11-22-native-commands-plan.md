@@ -933,7 +933,7 @@ Expected: PASS.
 - [ ] **Step 7: Commit**
 
 ```bash
-git add src/lang/command/native.rs tests/fixtures/xdg_config_native/crush/modules/net/ping.exec tests/native_command_echo_round_trip.crush tests/native_command_echo_round_trip.crush.output tests/native_command_terminate_kills_child.crush src/main.rs src/lang/execute.rs
+git add src/lang/command/native.rs tests/fixtures/xdg_config_native/crush/modules/net/ping.exec tests/native_command_echo_round_trip.crush tests/native_command_echo_round_trip.crush.output tests/native_command_terminate_kills_child.crush
 git commit -m "feat: wire NativeCommand::eval to spawn and talk to a real process"
 ```
 
