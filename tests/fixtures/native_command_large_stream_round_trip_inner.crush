@@ -1,0 +1,18 @@
+# See tests/native_command_large_stream_round_trip.crush: run in a nested process so
+# this sees the fixture's own $XDG_CONFIG_HOME at module-discovery time (module
+# discovery happens once, at startup -- see src/lang/modules.rs).
+#
+# 20000 rows, forwarded as this native command's own pipeline input, comfortably
+# exceeds the lazy response value's own internal 128-row bounded channel (`streams()`
+# in src/lang/pipe.rs) -- the deadlock this test exists to catch. The `echo` fixture
+# scenario of the hidden `--native-test-fixture` CLI mode (see
+# src/lang/execute.rs's native_fixture) echoes a forwarded pipeline-input value back
+# unchanged, over the real wire protocol both directions, so collecting the actual
+# values back out the other end and checking them confirms the real content
+# round-tripped correctly -- not just that the pipeline didn't hang.
+$rows := $(seq 20000 | $net.ping "x" | $list.collect value)
+assert ($($rows | count) == 20000) "every row sent in should come back out"
+assert ($rows[0] == 0) "the first row's value should round-trip exactly"
+assert ($rows[9999] == 9999) "a middle row's value should round-trip exactly"
+assert ($rows[19999] == 19999) "the last row's value should round-trip exactly"
+echo "ok"

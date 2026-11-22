@@ -10,14 +10,20 @@
 //! spawns the `.exec` file via Task 9's TOCTOU-safe `verify_exec_file`/
 //! `spawn_native_command`, and talks the wire protocol (Task 5's `write_native_request`/
 //! `read_native_response`) over the child's stdin/stdout. Writing the request (and any
-//! forwarded pipeline input) and reading the response run concurrently, on their own
-//! threads, rather than one sequentially gated behind the other -- see the comments in
-//! `eval` itself for why: a child whose response is larger than the OS pipe buffer, or
-//! whose own input is, deadlocks otherwise. Meanwhile `eval`'s own thread races the
-//! child's exit against crush's job control (`StreamControlMessage`) via
-//! `wait_for_native_child` below, concurrently with both of those -- see that
-//! function's own doc comment for how it relates to (and deliberately differs from)
-//! `cmd.rs`'s own `wait_for_child_inner`.
+//! forwarded pipeline input) runs on its own thread, concurrently with reading the
+//! response -- see the comments in `eval` itself for why: a child whose own input is
+//! larger than the OS pipe buffer deadlocks otherwise. The response, once read, is
+//! forwarded downstream *immediately* -- still potentially before the child itself has
+//! exited, for a lazy stream value whose own background thread is still draining the
+//! child's stdout -- rather than only once the child has exited: gating the forward on
+//! the child's exit deadlocks for real on a streamed response larger than that lazy
+//! value's own bounded internal channel (nothing downstream can start draining it
+//! until it's actually received). `wait_with_control` below is the shared plumbing
+//! both of `eval`'s waits (for the response, and separately, afterward, for the
+//! child's actual exit) use to race crush's own job control (`StreamControlMessage`)
+//! against whatever they're each actually waiting for -- see that function's own doc
+//! comment for how it relates to (and deliberately differs from) `cmd.rs`'s own
+//! `wait_for_child_inner`.
 
 use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{Argument, ArgumentDefinition};
@@ -90,9 +96,10 @@ pub fn bind_native_arguments(
     Ok(Value::Struct(Struct::new(fields, None)))
 }
 
-/// Races `exit` (the dedicated thread `spawn_native_command` already started, which
-/// owns the real child process and reports its eventual exit -- `Ok(())`, or `Err` if
-/// waiting on it itself failed at the OS level) against `control` (the
+/// Races `done` (any channel reporting the real, final outcome of whatever this call
+/// is actually waiting for -- either the child's own exit, via `spawn_native_command`'s
+/// dedicated wait thread, or a native command response becoming available, via the
+/// dedicated response-reading thread `eval` spawns below) against `control` (the
 /// `StreamControlMessage` channel `NativeCommand::eval` registers against this
 /// command's own job), mapping `Pause`/`Resume`/`Terminate` onto
 /// `SIGSTOP`/`SIGCONT`/`SIGKILL` sent directly to `pid` -- mirroring `cmd.rs`'s own
@@ -105,13 +112,22 @@ pub fn bind_native_arguments(
 /// (not a `WUNTRACED` `waitpid`, unlike `cmd.rs`'s own waiter), which blocks straight
 /// through a `SIGSTOP` this function itself might send and only ever reports a true,
 /// final exit.
-fn wait_for_native_child(
+///
+/// Generic over `T` (and over `done`'s own element type, `CrushResult<T>`) precisely
+/// so `eval` below can reuse this one function for both of its two genuinely
+/// independent waits -- waiting for the child's response (`T = Value`) and waiting
+/// for the child's actual exit (`T = ()`) -- each racing the *same* `control` channel
+/// against a different "done" signal, rather than duplicating this whole
+/// Pause/Resume/Terminate dance a second time. See `eval`'s own comment for why those
+/// two waits are kept separate (and in that order) rather than combined into one
+/// three-way race.
+fn wait_with_control<T>(
     pid: Pid,
-    exit: &Receiver<CrushResult<()>>,
+    done: &Receiver<CrushResult<T>>,
     control: &Receiver<StreamControlMessage>,
-) -> CrushResult<()> {
+) -> CrushResult<T> {
     select! {
-        recv(exit) -> res => match res {
+        recv(done) -> res => match res {
             Ok(r) => r,
             Err(err) => Err(err.into()),
         },
@@ -121,7 +137,7 @@ fn wait_for_native_child(
                 terminate()
             }
             Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) => {
-                wait_for_native_child(pid, exit, control)
+                wait_with_control(pid, done, control)
             }
             Ok(StreamControlMessage::Pause) => {
                 let _ = signal::kill(pid, signal::Signal::SIGSTOP);
@@ -139,11 +155,25 @@ fn wait_for_native_child(
                         Err(err) => return Err(err.into()),
                     }
                 }
-                wait_for_native_child(pid, exit, control)
+                wait_with_control(pid, done, control)
             }
             Err(err) => Err(err.into()),
         },
     }
+}
+
+/// `eval`'s own wait for the child's real exit, once its response has already been
+/// forwarded downstream -- purely job-control bookkeeping at this point (so
+/// `terminate`/`pause`/`resume` keep working against a child that may still be
+/// writing more stream frames), never a precondition for anything downstream seeing
+/// the result. A thin wrapper around `wait_with_control` so call sites read the same
+/// way they did before that function was generalized.
+fn wait_for_native_child(
+    pid: Pid,
+    exit: &Receiver<CrushResult<()>>,
+    control: &Receiver<StreamControlMessage>,
+) -> CrushResult<()> {
+    wait_with_control(pid, exit, control)
 }
 
 /// A `CrushCommand` backed by an external executable, found as a `.exec`/`.signature`
@@ -272,13 +302,13 @@ impl CrushCommand for NativeCommand {
 
         // Writing the request (and any forwarded input) and reading the response are
         // each run on their own thread, concurrently with each other and with
-        // `wait_for_native_child` below -- never one gated sequentially behind
-        // another. Writing everything first and only then blocking on the child's
-        // exit before ever reading its response (the previous structure) deadlocks
-        // for real whenever either direction's payload is larger than the OS pipe
-        // buffer and the child doesn't fully drain/produce until the other side has
-        // also started moving (a classic two-pipe deadlock) -- confirmed to actually
-        // hang with a realistic ~200KB argument value, see
+        // whatever this function's own thread does below -- never one gated
+        // sequentially behind another. Writing everything first and only then
+        // blocking on the child's exit before ever reading its response (the
+        // original structure) deadlocks for real whenever either direction's payload
+        // is larger than the OS pipe buffer and the child doesn't fully drain/produce
+        // until the other side has also started moving (a classic two-pipe deadlock)
+        // -- confirmed to actually hang with a realistic ~200KB argument value, see
         // `tests/native_command_large_payload_round_trip.crush`.
         let write_handle = std::thread::Builder::new()
             .name("native-command:write-input".to_string())
@@ -298,25 +328,59 @@ impl CrushCommand for NativeCommand {
                 }
             })?;
 
+        // Reported through a channel (not just the thread's own `JoinHandle`)
+        // specifically so it can be raced against `control_receiver` below via
+        // `wait_with_control`, exactly like `exit_receiver` already is -- a child
+        // that never produces a response at all (e.g. hangs reading its own stdin)
+        // must still be `terminate`-able while this is waiting on it, not just once
+        // `wait_for_native_child` below gets a turn.
+        let (response_sender, response_receiver) = bounded(1);
         let response_scope = context.scope.clone();
-        let read_handle = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("native-command:read-response".to_string())
-            .spawn(move || read_native_response(stdout, &response_scope))?;
+            .spawn(move || {
+                // Dropping the sender without a send (a panic unwinding through this
+                // closure) disconnects the channel, which `wait_with_control` already
+                // turns into an ordinary `CrushResult::Err` via `Receiver::recv`'s own
+                // `RecvError` -- no separate panic-detecting `join()` needed here, the
+                // way the old structure had for this exact thread.
+                let _ = response_sender.send(read_native_response(stdout, &response_scope));
+            })?;
 
-        // Runs concurrently with both threads above: this is what actually reacts to
-        // a `Pause`/`Resume`/`Terminate` job-control message by signaling `pid`
-        // directly, for as long as the child is alive, independent of whether the
-        // write/read threads above have made any progress yet.
+        // Waits for the response to become available -- racing `control_receiver` the
+        // whole time, so a `Terminate` arriving before the child has produced anything
+        // still kills it promptly -- then forwards it downstream *immediately*,
+        // deliberately *before* waiting for the child to actually exit below. The
+        // previous structure gated this forward on `wait_for_native_child` returning
+        // first, which deadlocks for real on a streamed (lazy `TableInputStream`/
+        // `BinaryInputStream`) response larger than its own bounded internal channel:
+        // `read_native_response` returns such a value as soon as its *header* frame is
+        // read, having already started a background thread draining the child's
+        // stdout into that bounded channel -- but nothing downstream can start pulling
+        // rows back out of it until this function actually hands the value to
+        // `context.output`. Gate that on the child's exit instead, and once the
+        // channel fills, the draining thread blocks, the pipe backs up, the child
+        // blocks writing more, and the child never exits -- see
+        // `tests/native_command_large_stream_round_trip.crush` for the confirmed
+        // repro. Sending as soon as the response itself is ready (which, for exactly
+        // this kind of lazy value, is well before the child need have exited at all)
+        // lets whatever's downstream start draining concurrently with everything
+        // below.
+        let value = wait_with_control(pid, &response_receiver, &control_receiver)?;
+        context.output.send(value)?;
+
+        // Only now wait for the child to actually exit -- purely job-control
+        // bookkeeping at this point (`terminate`/`pause`/`resume` still need to reach
+        // a child that may still be alive, e.g. still writing more frames of the
+        // stream value already forwarded above), never a precondition for anything
+        // downstream seeing the result anymore.
         wait_for_native_child(pid, &exit_receiver, &control_receiver)?;
 
-        let value = read_handle
-            .join()
-            .map_err(|_| CrushError::from("native command response reader thread panicked".to_string()))??;
         write_handle
             .join()
             .map_err(|_| CrushError::from("native command input writer thread panicked".to_string()))??;
 
-        context.output.send(value)
+        Ok(())
     }
 
     fn might_block(&self, _arguments: &[ArgumentDefinition]) -> bool {

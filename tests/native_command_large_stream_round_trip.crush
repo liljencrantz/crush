@@ -1,0 +1,33 @@
+# Regression test: `NativeCommand::eval` must not deadlock when the *response* it
+# reads back from a native command's own stdout is a lazy stream (a
+# `table_input_stream`/`binary_stream` value) whose row count exceeds its own internal
+# bounded channel (128 rows -- see `streams()` in `src/lang/pipe.rs`). The structure
+# fixed by the large-payload test (write input and read the response concurrently,
+# rather than one gated behind the other) still deadlocked for this case specifically:
+# `read_native_response` returns such a value as soon as its own header frame is read,
+# having already started a background thread draining the child's stdout into that
+# bounded channel -- but the old `NativeCommand::eval` only ever forwarded that value
+# downstream *after* the child had fully exited. Past 128 rows, the draining thread
+# blocks pushing into the now-full channel (nothing downstream has started pulling rows
+# back out of it yet), the pipe backs up, the child blocks writing more, and the child
+# never exits -- four things each waiting on the next, closing the loop. See
+# `tests/fixtures/native_command_large_stream_round_trip_inner.crush` for the actual
+# assertions, which check real row values (not just "did this not hang") round-tripped
+# correctly; a hang here is caught by this suite's own 90s per-test timeout
+# (`tests/system.rs`'s `run_system_test`) rather than hanging the whole suite forever --
+# the same mechanism `tests/join_large_stream_deadlock.crush` already relies on for an
+# analogous class of deadlock.
+#
+# Run against a *nested* crush process rather than this test's own: module discovery
+# happens once, at startup -- see `tests/native_command_is_discovered.crush` for why.
+#
+# The outer process's own stdout is checked against a `.crush.output` file (`"ok\n"`)
+# rather than left unchecked: `cmd`'s own exit status never reflects whether the
+# *inner* script's assertions actually passed (see the final-review-fix-round-2 report
+# for the full story -- a nested-`cmd`-wrapped golden test that never checks real
+# content gives false confidence), so the inner script's own trailing `echo "ok"`
+# -- reachable only if every assertion above it passed -- is what this outer test
+# actually verifies.
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
+cmd $crush_bin "tests/fixtures/native_command_large_stream_round_trip_inner.crush"
