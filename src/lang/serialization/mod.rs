@@ -611,12 +611,33 @@ fn check_restricted_scalar(value: &Value) -> CrushResult<()> {
 /// (it's how `bind_native_arguments` hands arguments over, not something a
 /// caller can choose), so only its own fields -- one level deep, since
 /// nothing allowed can nest -- are checked individually.
+///
+/// Before checking fields, this also rejects outright if the struct has a
+/// `parent` link at all. `Value::Struct` supports an inheritance-style
+/// `parent: Option<Struct>` (see `src/lang/data/struct.rs`), and pup
+/// deserialization faithfully reconstructs an attacker-supplied parent
+/// struct from the wire (`Struct::deserialize` in `struct_serializer.rs`;
+/// see its own test `struct_parent_survives_pup_round_trip` confirming the
+/// round trip). A parent's fields stay reachable through the struct's
+/// ordinary accessors -- `Struct::get()` and `Struct::map()`/`fill_map()`
+/// both walk the parent chain -- so without this check, a crafted request
+/// could carry an innocuous local field (passing the loop below trivially)
+/// while hiding a `Command`/`List`/stream value in its parent, invisible to
+/// `local_elements()` but handed back unchecked to any caller that reads it
+/// by name afterward. The trusted binding path (`bind_native_arguments`)
+/// never sets a parent on the arguments struct it builds, so this costs
+/// nothing for an honest caller.
 fn check_restricted_arguments(arguments: &Value) -> CrushResult<()> {
     let Value::Struct(s) = arguments else {
         return data_error(
             "Native command restricted deserialization: arguments value must be a struct",
         );
     };
+    if s.parent().is_some() {
+        return data_error(
+            "Native command restricted deserialization: arguments struct must not have a parent",
+        );
+    }
     for (name, field_value) in s.local_elements() {
         if let Err(e) = check_restricted_scalar(&field_value) {
             return data_error(format!("argument `{}`: {}", name, e.message()));
@@ -1044,6 +1065,59 @@ mod restricted_native_request_tests {
         assert!(read_native_request_restricted(Cursor::new(shared.take()), &env).is_err());
     }
 
+    /// Regression test for a Fix round 2 finding: the arguments struct's own
+    /// `parent` chain is a wire-constructible bypass of
+    /// `check_restricted_arguments`'s field loop. `Value::Struct` supports an
+    /// inheritance-style `parent: Option<Struct>` link, and pup
+    /// deserialization faithfully reconstructs an attacker-supplied parent
+    /// from the wire (see `struct_serializer::struct_parent_survives_pup_round_trip`).
+    /// Once deserialized, the parent's fields stay reachable through the
+    /// struct's ordinary `get()`/`map()` accessors even though
+    /// `local_elements()` (what `check_restricted_arguments` used to check
+    /// exclusively) never sees them. This builds a struct with an innocuous
+    /// local `Integer` field and a parent carrying a `Command` (closure) --
+    /// exactly the shape that passed the old field-only check cleanly -- and
+    /// confirms `read_native_request_restricted` rejects it outright.
+    #[test]
+    fn a_struct_with_a_disallowed_parent_is_rejected() {
+        let env = Scope::create_root();
+        let closure = <dyn CrushCommand>::closure_block(
+            Arc::from(Vec::<Job>::new()),
+            &env,
+            Source::new(SourceType::Input, ""),
+        );
+        let parent = Struct::new(vec![("c", Value::Command(closure))], None);
+        let args = Value::Struct(Struct::new(
+            vec![("n", Value::from(5i128))],
+            Some(parent),
+        ));
+        let mut buf = Vec::new();
+        write_native_request(args, false, &mut buf).unwrap();
+        assert!(read_native_request_restricted(Cursor::new(buf), &env).is_err());
+    }
+
+    /// Same bypass shape as above, but with a `List` in the parent instead
+    /// of a `Command`, to confirm the fix isn't accidentally narrow to one
+    /// disallowed type.
+    #[test]
+    fn a_struct_with_a_list_in_its_parent_is_rejected() {
+        let env = Scope::create_root();
+        let parent = Struct::new(
+            vec![(
+                "l",
+                List::new(ValueType::Integer, vec![Value::from(1i128)]).into(),
+            )],
+            None,
+        );
+        let args = Value::Struct(Struct::new(
+            vec![("n", Value::from(5i128))],
+            Some(parent),
+        ));
+        let mut buf = Vec::new();
+        write_native_request(args, false, &mut buf).unwrap();
+        assert!(read_native_request_restricted(Cursor::new(buf), &env).is_err());
+    }
+
     #[test]
     fn a_payload_over_1024_bytes_is_rejected() {
         let env = Scope::create_root();
@@ -1066,10 +1140,26 @@ mod restricted_native_request_tests {
     /// no payload bytes at all -- if the fix regressed back to checking only
     /// after allocating, this would either hang/abort attempting a 10 GiB
     /// allocation, or at best spend a very long time truncated-read-failing
-    /// on a 10 GiB `read_exact` that can never succeed from an empty buffer;
-    /// the `elapsed` assertion below is a coarse but real guard against
-    /// either of those regressing silently, on top of the `is_err()` check
-    /// and direct code-path reasoning in this task's own report.
+    /// on a 10 GiB `read_exact` that can never succeed from an empty buffer.
+    ///
+    /// A bare `is_err()` plus an elapsed-time bound, as this test originally
+    /// had, does *not* actually distinguish the fix from a reversion: with
+    /// virtual-memory overcommit, `vec![0u8; 10_GiB]` itself returns near-
+    /// instantly (the pages are never actually touched), and an unpopulated
+    /// `Cursor` already returns `UnexpectedEof` immediately from the
+    /// `read_exact` that follows, regardless of whether the length check
+    /// in `read_length_delimited` runs before or after the allocation -- so
+    /// the old assertions would pass identically even with the max-length
+    /// check deleted. This asserts on the *specific* rejection reason
+    /// instead: the exact message `read_length_delimited`'s own `max_len`
+    /// check produces (see its `format!` call above --
+    /// "pup frame length {len} exceeds the {max}-byte restricted-
+    /// deserialization limit"). A reversion that instead fails later, for a
+    /// different reason (e.g. a downstream `UnexpectedEof` from
+    /// `read_exact`, which is what a reverted build actually produces here),
+    /// now produces a different, distinguishable message and this test
+    /// fails loudly instead of accidentally passing. The `elapsed` bound is
+    /// kept as a secondary, coarse guard on top of that.
     #[test]
     fn a_huge_length_prefix_is_rejected_before_allocating() {
         let env = Scope::create_root();
@@ -1101,7 +1191,21 @@ mod restricted_native_request_tests {
         let result = read_native_request_restricted(Cursor::new(buf), &env);
         let elapsed = start.elapsed();
 
-        assert!(result.is_err());
+        let err = match result {
+            Err(e) => e,
+            Ok(_) => panic!("expected a huge claimed length to be rejected, got Ok"),
+        };
+        let msg = err.message();
+        assert!(
+            msg.contains("exceeds the") && msg.contains("restricted-deserialization limit"),
+            "expected the pre-allocation max-length check's own rejection message \
+             (\"pup frame length N exceeds the 1024-byte restricted-deserialization \
+             limit\"), got: {:?} -- a reversion to checking only after allocating would \
+             instead surface a different error (e.g. an UnexpectedEof from read_exact on \
+             the empty payload, or an allocation failure), which this assertion is meant \
+             to catch",
+            msg
+        );
         assert!(
             elapsed < std::time::Duration::from_secs(5),
             "rejecting an oversized length prefix took {:?} -- suspiciously long for a check \
