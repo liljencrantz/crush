@@ -1,0 +1,16 @@
+# Regression test: `NativeCommand::eval` must not deadlock when either direction of
+# the native-command wire protocol (the request written to the child's stdin, or the
+# response read back from its stdout) carries a payload larger than a typical OS pipe
+# buffer. The previous structure -- write all input synchronously, *then* block waiting
+# for the child to exit, *then* read the response -- deadlocked for real whenever the
+# child didn't exit until it had fully produced a response larger than the pipe buffer
+# (nothing was draining stdout while `eval` blocked on the child's exit). See
+# tests/fixtures/native_command_large_payload_round_trip_inner.crush for the actual
+# assertions; a hang here is caught by this suite's own 90s per-test timeout
+# (tests/system.rs's `run_system_test`) rather than hanging the whole suite forever.
+#
+# Run against a *nested* crush process rather than this test's own: module discovery
+# happens once, at startup -- see tests/native_command_is_discovered.crush for why.
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
+cmd $crush_bin "tests/fixtures/native_command_large_payload_round_trip_inner.crush"

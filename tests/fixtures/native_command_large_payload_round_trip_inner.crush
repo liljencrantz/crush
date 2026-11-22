@@ -1,0 +1,18 @@
+# See tests/native_command_large_payload_round_trip.crush: run in a nested process so
+# this sees the fixture's own $XDG_CONFIG_HOME at module-discovery time (which happens
+# once, at startup -- see src/lang/modules.rs).
+#
+# A real pipe buffer is typically 64KB (Linux/macOS); 250000 bytes comfortably exceeds
+# that in either direction crush's own wire protocol moves bytes across (the argument
+# struct written to the child's stdin as part of the request, and the child's own
+# response -- the `echo` fixture scenario's own unchanged echo of it -- written back
+# over its stdout). Before NativeCommand::eval ran the write and the read concurrently,
+# this would hang forever: the child's own `write_native_response`/`serialize_writer`
+# call blocks trying to write a response this large into a pipe nobody is draining,
+# since `eval` was still blocked waiting for the child to *exit* before ever reading
+# any of its stdout.
+$large := $("0123456789".repeat 25000)
+assert ($($large.len) > 200000) "sanity: the test payload should actually exceed a typical pipe buffer"
+
+$result := $($net.ping $large)
+assert ($result.host == $large) "the native command's echoed response should match the large argument sent to it"

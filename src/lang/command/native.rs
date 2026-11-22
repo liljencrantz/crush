@@ -8,11 +8,16 @@
 //!
 //! `eval` binds arguments (shared with `Closure`, see `bind_native_arguments` below),
 //! spawns the `.exec` file via Task 9's TOCTOU-safe `verify_exec_file`/
-//! `spawn_native_command`, talks the wire protocol (Task 5's `write_native_request`/
-//! `read_native_response`) over the child's stdin/stdout, and races the child's own
-//! exit against crush's job control (`StreamControlMessage`) via
-//! `wait_for_native_child` below -- see that function's own doc comment for how it
-//! relates to (and deliberately differs from) `cmd.rs`'s own `wait_for_child_inner`.
+//! `spawn_native_command`, and talks the wire protocol (Task 5's `write_native_request`/
+//! `read_native_response`) over the child's stdin/stdout. Writing the request (and any
+//! forwarded pipeline input) and reading the response run concurrently, on their own
+//! threads, rather than one sequentially gated behind the other -- see the comments in
+//! `eval` itself for why: a child whose response is larger than the OS pipe buffer, or
+//! whose own input is, deadlocks otherwise. Meanwhile `eval`'s own thread races the
+//! child's exit against crush's job control (`StreamControlMessage`) via
+//! `wait_for_native_child` below, concurrently with both of those -- see that
+//! function's own doc comment for how it relates to (and deliberately differs from)
+//! `cmd.rs`'s own `wait_for_child_inner`.
 
 use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{Argument, ArgumentDefinition};
@@ -23,7 +28,7 @@ use crate::lang::command::{
     BoundCommand, Command, CrushCommand, NativeSignature, OutputType, Parameter,
 };
 use crate::lang::data::r#struct::Struct;
-use crate::lang::errors::{CrushResult, error, serialization_error, terminate};
+use crate::lang::errors::{CrushError, CrushResult, error, serialization_error, terminate};
 use crate::lang::help::Help;
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::serialization::SerializationState;
@@ -247,26 +252,70 @@ impl CrushCommand for NativeCommand {
         let (pid, mut stdin, stdout, exit_receiver) = spawn_native_command(verified, &context)?;
         let pid = Pid::from_raw(pid as i32);
 
-        write_native_request(arguments, has_input, &mut stdin)?;
-        if has_input {
-            let input_value = context.input.recv()?;
-            serialize_writer(input_value, stdin)?.join()?;
-        } else {
-            // Nothing else to write -- closes the pipe (EOF) immediately, rather than
-            // waiting for `stdin` to merely go out of scope at the end of this
-            // function, which could otherwise leave the child waiting on more input
-            // that will never come for however long the rest of this function takes.
-            drop(stdin);
-        }
-
+        // Registered *before* the write/read phase below starts -- not after -- so a
+        // child that never finishes reading its own input (and so never produces a
+        // response either) can still be `terminate`d through the normal job-control
+        // mechanism, rather than being unreachable until this function would otherwise
+        // have gotten around to checking for it.
         let (control_sender, control_receiver) = bounded(1);
         context
             .next_command_handle()
             .register(Arc::from(ChannelBasedController::new(control_sender)));
 
+        // Fetched up front -- an ordinary, already-materialized channel receive, not
+        // something that itself needs to run concurrently with anything below.
+        let input_value = if has_input {
+            Some(context.input.recv()?)
+        } else {
+            None
+        };
+
+        // Writing the request (and any forwarded input) and reading the response are
+        // each run on their own thread, concurrently with each other and with
+        // `wait_for_native_child` below -- never one gated sequentially behind
+        // another. Writing everything first and only then blocking on the child's
+        // exit before ever reading its response (the previous structure) deadlocks
+        // for real whenever either direction's payload is larger than the OS pipe
+        // buffer and the child doesn't fully drain/produce until the other side has
+        // also started moving (a classic two-pipe deadlock) -- confirmed to actually
+        // hang with a realistic ~200KB argument value, see
+        // `tests/native_command_large_payload_round_trip.crush`.
+        let write_handle = std::thread::Builder::new()
+            .name("native-command:write-input".to_string())
+            .spawn(move || -> CrushResult<()> {
+                write_native_request(arguments, has_input, &mut stdin)?;
+                match input_value {
+                    Some(v) => serialize_writer(v, stdin)?.join(),
+                    None => {
+                        // Closes the pipe (EOF) immediately, rather than waiting for
+                        // `stdin` to merely go out of scope once this closure
+                        // returns, which could otherwise leave the child waiting on
+                        // more input that will never come for however long reading
+                        // the response takes.
+                        drop(stdin);
+                        Ok(())
+                    }
+                }
+            })?;
+
+        let response_scope = context.scope.clone();
+        let read_handle = std::thread::Builder::new()
+            .name("native-command:read-response".to_string())
+            .spawn(move || read_native_response(stdout, &response_scope))?;
+
+        // Runs concurrently with both threads above: this is what actually reacts to
+        // a `Pause`/`Resume`/`Terminate` job-control message by signaling `pid`
+        // directly, for as long as the child is alive, independent of whether the
+        // write/read threads above have made any progress yet.
         wait_for_native_child(pid, &exit_receiver, &control_receiver)?;
 
-        let value = read_native_response(stdout, &context.scope)?;
+        let value = read_handle
+            .join()
+            .map_err(|_| CrushError::from("native command response reader thread panicked".to_string()))??;
+        write_handle
+            .join()
+            .map_err(|_| CrushError::from("native command input writer thread panicked".to_string()))??;
+
         context.output.send(value)
     }
 
