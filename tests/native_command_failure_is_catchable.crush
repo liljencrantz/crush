@@ -1,0 +1,15 @@
+# Regression test: a native command that fails -- the `fail` scenario of the hidden
+# `--native-test-fixture` CLI mode (see `src/lang/execute.rs`'s `native_fixture`), which
+# writes a `NativeCommandResponse{outcome: Error("fixture failure")}` and exits non-zero
+# -- must surface to crush script as an ordinary, catchable error, not abort the whole
+# script and not come through mangled/wrapped. See
+# `tests/fixtures/native_command_failure_is_catchable_inner.crush` for the actual
+# try/catch assertions; a bare non-zero exit status here (this process's own) would mean
+# the inner script's own `assert` failed or the error wasn't caught at all.
+#
+# Run against a *nested* crush process rather than this test's own: module discovery
+# happens once, at startup -- see `tests/native_command_is_discovered.crush` for why.
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
+$crush.env["CRUSH_NATIVE_TEST_SCENARIO"] = "fail"
+cmd $crush_bin "tests/fixtures/native_command_failure_is_catchable_inner.crush"

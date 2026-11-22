@@ -1,0 +1,18 @@
+# See tests/native_command_failure_is_catchable.crush -- run in a nested process so this
+# sees the fixture's own $XDG_CONFIG_HOME (module discovery happens once, at startup) and
+# $CRUSH_NATIVE_TEST_SCENARIO (selecting the `fail` scenario of `--native-test-fixture`,
+# which responds with a structured `NativeCommandResponse{outcome: Error("fixture
+# failure")}` and exits non-zero -- see `src/lang/execute.rs`'s `native_fixture`).
+#
+# Confirms `NativeCommand::eval` turns that wire-level error response into an ordinary
+# crush error a `try`/`catch` can intercept -- the job must not abort the whole script,
+# and the caught error's own message must be exactly the fixture's message, not some
+# wrapped/truncated/generic variant of it.
+try {
+    $net.ping "x"
+    assert $false "expected $net.ping to fail for the `fail` scenario"
+} catch {
+    |$error| assert ($error.message == "fixture failure")
+}
+
+echo "reached"

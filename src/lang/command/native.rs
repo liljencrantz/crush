@@ -174,7 +174,17 @@ impl NativeCommand {
                 .collect::<Vec<_>>()
                 .join(" "),
         );
-        let long_help = signature.long_help.join("\n\n");
+        // Joined with a single newline, not a blank line, matching the convention a
+        // builtin's own `#[signature(..., long = "...")]` repeated-attribute long help
+        // already uses (`metadata.long_description.join("\n")` in `signature/src/lib.
+        // rs`): each array entry here is one word-wrapped *line* of a single flowing
+        // paragraph (see the design spec's own worked example, where four consecutive
+        // entries form one sentence spanning "and" -> "reports..."), not four separate
+        // paragraphs -- an explicit blank `""` entry is how a `.signature` file would
+        // ask for an actual paragraph break, exactly like a builtin's own `long = ""`.
+        // Joining with `"\n\n"` here previously rendered every wrapped line as its own
+        // paragraph.
+        let long_help = signature.long_help.join("\n");
         NativeCommand {
             name,
             signature_data: signature.parameters,

@@ -1,0 +1,12 @@
+# Regression test: a native command's `.signature` file round-trips, *in full*, through
+# `NativeCommand`'s `Help` impl into `help`'s markdown rendering -- not just the short
+# help's first line, which `tests/native_command_is_discovered.crush` already checks.
+# This is the design spec's own "A full worked example" (`docs/superpowers/specs/
+# 2026-11-22-native-commands-design.md`), reused verbatim as
+# `tests/fixtures/xdg_config_native/crush/modules/net/ping.signature` by Task 10.
+#
+# Run against a *nested* crush process rather than this test's own: module discovery
+# happens once, at startup -- see `tests/native_command_is_discovered.crush` for why.
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
+cmd $crush_bin "tests/fixtures/native_command_full_signature_round_trip_inner.crush"
