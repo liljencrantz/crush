@@ -1,0 +1,41 @@
+{
+  "short_help": "Sends ICMP echo requests to a host.",
+  "long_help": [
+    "Sends a fixed number of ICMP echo request packets to the given host and",
+    "reports round-trip timing. Requires a raw socket, which is why this",
+    "command is installed setuid-root rather than requiring crush itself to",
+    "run with elevated privilege."
+  ],
+  "output": {
+    "kind": "known",
+    "type": {
+      "table_input_stream": [
+        {"name": "seq", "type": "integer", "description": "the echo request's own sequence number"},
+        {"name": "time", "type": "duration", "description": "round-trip time for this reply"}
+      ]
+    }
+  },
+  "examples": [
+    "# Ping a host 10 times, 500ms apart",
+    "$net.ping example.com count=10 interval=500ms"
+  ],
+  "parameters": [
+    {
+      "name": "host",
+      "type": "string",
+      "description": "the hostname or IP address to ping"
+    },
+    {
+      "name": "count",
+      "type": "integer",
+      "description": "number of echo requests to send",
+      "default": 4
+    },
+    {
+      "name": "interval",
+      "type": "duration",
+      "description": "delay between echo requests",
+      "default": "1s"
+    }
+  ]
+}

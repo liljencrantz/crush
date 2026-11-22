@@ -37,8 +37,10 @@ still worth a warning, since it's likely a mistake. A path that's a command (a
 within the same root, a file and a directory of the same name side by side -- is
 ambiguous and is rejected entirely (neither is loaded), also with a warning.
 */
+use crate::lang::any_str::AnyStr;
 use crate::lang::ast::lexer::LanguageMode;
 use crate::lang::ast::source::{Source, SourceType};
+use crate::lang::command::native_exec::{has_setuid_bit, is_root_owned_and_not_group_world_writable};
 use crate::lang::command::{Command, CrushCommand};
 use crate::lang::errors::{CrushResult, error};
 use crate::lang::interactive::{config_dir, sys_conf_dir};
@@ -48,6 +50,7 @@ use crate::lang::value::{Value, ValueDefinition};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -58,6 +61,12 @@ enum ModuleEntry {
     Command(PathBuf),
     /// A directory, with its own further entries.
     Namespace(HashMap<String, ModuleEntry>),
+    /// A same-stem `.exec`/`.signature` pair, discovered side by side in one directory
+    /// listing -- an external executable, not yet read/parsed (see
+    /// `load_native_command_file`). Both halves are required for this variant to exist
+    /// at all: `discover` never inserts one with either path missing, since an unpaired
+    /// `.exec` or `.signature` is a load failure for that stem, not a partial entry.
+    Native { exec: PathBuf, signature: PathBuf },
 }
 
 /// Inserts `new_entry` under `name` into `into`, resolving a collision the same way
@@ -88,11 +97,21 @@ fn insert_entry(
             (ModuleEntry::Command(existing_path), ModuleEntry::Command(new_path)) => {
                 *existing_path = new_path;
             }
+            (
+                ModuleEntry::Native { exec: existing_exec, signature: existing_signature },
+                ModuleEntry::Native { exec: new_exec, signature: new_signature },
+            ) => {
+                *existing_exec = new_exec;
+                *existing_signature = new_signature;
+            }
             _ => {
+                // Any cross-kind pairing (command vs. namespace, native vs. namespace,
+                // native vs. command) is equally ambiguous -- only two entries of the
+                // very same kind at the same path ever merge/override cleanly above.
                 global_state.warn(
                     &error::<()>(format!(
-                        "Module path `{}` is both a command (a `.crush` file) and a namespace \
-                         (a directory) -- neither will be loaded.",
+                        "Module path `{}` resolves to more than one kind of module entry (a \
+                         command, a native command, or a namespace) -- neither will be loaded.",
                         name
                     ))
                     .err()
@@ -109,8 +128,18 @@ fn insert_entry(
 /// side in the same listing go through `insert_entry` exactly like any other
 /// collision, rather than one silently overwriting the other depending on whatever
 /// order the OS happens to list them in.
+///
+/// A `.exec` and a same-stem `.signature` file, found anywhere in this one listing,
+/// are paired up into a single `ModuleEntry::Native` -- gathered in `native_scratch`
+/// as the listing is scanned (since the two halves can arrive in either order, or on
+/// different `fs::read_dir` entries entirely) and resolved only once the whole
+/// directory has been seen. An unpaired `.exec` or `.signature` (the other half never
+/// showing up in this same directory) is a load failure for that stem -- reported via
+/// `warn_load_failure`, exactly like a `.crush` file that fails to parse -- not
+/// inserted into the tree at all, so it can never collide with anything.
 fn discover(dir: &Path, global_state: &GlobalState) -> HashMap<String, ModuleEntry> {
     let mut result = HashMap::new();
+    let mut native_scratch: HashMap<String, (Option<PathBuf>, Option<PathBuf>)> = HashMap::new();
     let Ok(entries) = fs::read_dir(dir) else {
         return result;
     };
@@ -134,6 +163,50 @@ fn discover(dir: &Path, global_state: &GlobalState) -> HashMap<String, ModuleEnt
                 continue;
             };
             insert_entry(&mut result, stem.to_string(), ModuleEntry::Command(path), global_state);
+        } else if path.extension().is_some_and(|e| e == "exec") {
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else {
+                continue;
+            };
+            native_scratch.entry(stem).or_default().0 = Some(path);
+        } else if path.extension().is_some_and(|e| e == "signature") {
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else {
+                continue;
+            };
+            native_scratch.entry(stem).or_default().1 = Some(path);
+        }
+    }
+    for (stem, halves) in native_scratch {
+        match halves {
+            (Some(exec), Some(signature)) => {
+                insert_entry(&mut result, stem, ModuleEntry::Native { exec, signature }, global_state);
+            }
+            (Some(exec), None) => {
+                warn_load_failure(
+                    global_state,
+                    &stem,
+                    &exec,
+                    &error::<()>(format!(
+                        "native command `{}` has a `.exec` file but no matching `.signature` file",
+                        stem
+                    ))
+                    .err()
+                    .unwrap(),
+                );
+            }
+            (None, Some(signature)) => {
+                warn_load_failure(
+                    global_state,
+                    &stem,
+                    &signature,
+                    &error::<()>(format!(
+                        "native command `{}` has a `.signature` file but no matching `.exec` file",
+                        stem
+                    ))
+                    .err()
+                    .unwrap(),
+                );
+            }
+            (None, None) => unreachable!("a stem is never inserted into native_scratch without setting at least one half"),
         }
     }
     result
@@ -189,6 +262,50 @@ fn load_command_file(path: &Path, parent_scope: &Scope, global_state: &GlobalSta
     }
 }
 
+/// Parses `signature`'s own content (Task 4's `parse_signature`) and, if that
+/// succeeds, builds the `NativeCommand` (Task 8's `<dyn CrushCommand>::native_command`)
+/// it describes, with `exec`'s own path as its `exec_path`. `name` is the stem the pair
+/// was discovered under, used only for this function's own error messages (the actual
+/// command name comes from wherever this gets declared, same as `load_command_file`).
+///
+/// Before trusting `signature` at all, checks whether `exec`'s own file mode has the
+/// setuid bit set (a plain `std::fs::metadata` call -- *not* the TOCTOU-safe open-fd
+/// dance `verify_exec_file` performs at real invocation time, which is deliberately not
+/// needed here: see this module's own doc comment for why a discovery-time, do-it-once
+/// check is the right level of paranoia for this specific risk). If it does, `signature`
+/// itself is required to be root-owned and not group/world-writable too
+/// (`is_root_owned_and_not_group_world_writable`, Task 9's helper) -- refusing to load
+/// the whole command, as a load failure, if it isn't. A `.signature` an unprivileged
+/// user could edit would otherwise let that user silently rewrite crush's own
+/// client-side understanding of a setuid binary's argument list/types/defaults, even
+/// though the setuid binary itself stays independently safe either way (Task 6's own
+/// restricted-deserialization check, unrelated to this).
+fn load_native_command_file(name: &str, exec: &Path, signature: &Path) -> CrushResult<Command> {
+    let json_text = fs::read_to_string(signature)?;
+    let parsed_signature = crate::lang::command::parse_signature(&json_text)?;
+
+    let exec_meta = fs::metadata(exec)?;
+    if has_setuid_bit(exec_meta.mode()) {
+        let signature_meta = fs::metadata(signature)?;
+        if !is_root_owned_and_not_group_world_writable(&signature_meta) {
+            return error(format!(
+                "Native command `{}`'s `.signature` file (`{}`) must be root-owned and not \
+                 group/world-writable, since its `.exec` file (`{}`) has the setuid bit set \
+                 -- refusing to trust it.",
+                name,
+                signature.display(),
+                exec.display()
+            ));
+        }
+    }
+
+    Ok(<dyn CrushCommand>::native_command(
+        AnyStr::from(name.to_string()),
+        parsed_signature,
+        exec.to_path_buf(),
+    ))
+}
+
 /// Registers `children` -- one level of the merged module tree -- into `loader`'s own
 /// namespace. A `ModuleEntry::Command` is compiled lazily, the first time it's
 /// actually looked up (the same moment the namespace it lives in is first touched,
@@ -213,6 +330,16 @@ fn register_children(loader: &mut ScopeLoader, children: HashMap<String, ModuleE
                 }
                 Err(err) => warn_load_failure(global_state, &name, &path, &err),
             },
+            ModuleEntry::Native { exec, signature } => {
+                match load_native_command_file(&name, &exec, &signature) {
+                    Ok(command) => {
+                        if loader.declare(name.clone(), Value::Command(command)).is_err() {
+                            warn_shadowed(global_state, &name, &exec);
+                        }
+                    }
+                    Err(err) => warn_load_failure(global_state, &name, &exec, &err),
+                }
+            }
             ModuleEntry::Namespace(grandchildren) => {
                 let my_name = name.clone();
                 let my_global_state = global_state.clone();
@@ -297,6 +424,18 @@ pub fn declare(root: &Scope, global_state: &GlobalState) -> CrushResult<()> {
                 }
                 Err(err) => warn_load_failure(global_state, &name, &path, &err),
             },
+            // Same reasoning as the `Command` arm just above: no enclosing namespace to
+            // defer loading through, so it's parsed/built eagerly, right here.
+            ModuleEntry::Native { exec, signature } => {
+                match load_native_command_file(&name, &exec, &signature) {
+                    Ok(command) => {
+                        if root.declare(name.clone(), Value::Command(command)).is_err() {
+                            warn_shadowed(global_state, &name, &exec);
+                        }
+                    }
+                    Err(err) => warn_load_failure(global_state, &name, &exec, &err),
+                }
+            }
             ModuleEntry::Namespace(children) => {
                 let my_name = name.clone();
                 let my_global_state = global_state.clone();
@@ -340,6 +479,26 @@ mod tests {
         match tree.get(name) {
             Some(ModuleEntry::Command(p)) => assert_eq!(p, &PathBuf::from(expected_path)),
             other => panic!("expected `{}` to be a command pointing at `{}`, got {:?}", name, expected_path, other.map(|_| "<entry>")),
+        }
+    }
+
+    fn native(exec: &str, signature: &str) -> ModuleEntry {
+        ModuleEntry::Native { exec: PathBuf::from(exec), signature: PathBuf::from(signature) }
+    }
+
+    fn assert_native(tree: &HashMap<String, ModuleEntry>, name: &str, expected_exec: &str, expected_signature: &str) {
+        match tree.get(name) {
+            Some(ModuleEntry::Native { exec, signature }) => {
+                assert_eq!(exec, &PathBuf::from(expected_exec));
+                assert_eq!(signature, &PathBuf::from(expected_signature));
+            }
+            other => panic!(
+                "expected `{}` to be a native command pointing at `{}`/`{}`, got {:?}",
+                name,
+                expected_exec,
+                expected_signature,
+                other.map(|_| "<entry>")
+            ),
         }
     }
 
@@ -439,5 +598,103 @@ mod tests {
         insert_entry(&mut into, "conflict".to_string(), command("/a/conflict.crush"), &global_state);
         assert!(!into.contains_key("conflict"));
         assert_eq!(global_state.warnings().len(), 1);
+    }
+
+    #[test]
+    fn merging_two_native_commands_of_the_same_name_takes_the_later_one() {
+        let global_state = test_global_state();
+        let mut into = HashMap::new();
+        insert_entry(
+            &mut into,
+            "ping".to_string(),
+            native("/sys/net/ping.exec", "/sys/net/ping.signature"),
+            &global_state,
+        );
+        insert_entry(
+            &mut into,
+            "ping".to_string(),
+            native("/user/net/ping.exec", "/user/net/ping.signature"),
+            &global_state,
+        );
+        assert_native(&into, "ping", "/user/net/ping.exec", "/user/net/ping.signature");
+        assert!(global_state.warnings().is_empty());
+    }
+
+    #[test]
+    fn a_native_command_colliding_with_a_namespace_is_dropped_with_a_warning() {
+        let global_state = test_global_state();
+        let mut into = HashMap::new();
+        insert_entry(
+            &mut into,
+            "conflict".to_string(),
+            native("/a/conflict.exec", "/a/conflict.signature"),
+            &global_state,
+        );
+        insert_entry(
+            &mut into,
+            "conflict".to_string(),
+            namespace(vec![("x", command("/a/conflict/x.crush"))]),
+            &global_state,
+        );
+        assert!(!into.contains_key("conflict"));
+        let warnings = global_state.warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].message().contains("conflict"));
+    }
+
+    #[test]
+    fn a_native_command_colliding_with_a_crush_command_is_dropped_with_a_warning() {
+        let global_state = test_global_state();
+        let mut into = HashMap::new();
+        insert_entry(
+            &mut into,
+            "conflict".to_string(),
+            native("/a/conflict.exec", "/a/conflict.signature"),
+            &global_state,
+        );
+        insert_entry(&mut into, "conflict".to_string(), command("/a/conflict.crush"), &global_state);
+        assert!(!into.contains_key("conflict"));
+        assert_eq!(global_state.warnings().len(), 1);
+    }
+
+    /// A fresh scratch directory under the OS temp dir, unique per test (by name) and
+    /// per process -- mirrors `native_exec.rs`'s own test helper of the same name.
+    fn scratch_dir(test_name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("crush_modules_test_{}_{}", test_name, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(path).unwrap().permissions();
+        perms.set_mode(mode);
+        fs::set_permissions(path, perms).unwrap();
+    }
+
+    /// The `.signature` trust pre-check: a `.exec` file with the setuid bit set (no real
+    /// root needed just to set the *bit* on a file this test process owns) requires its
+    /// sibling `.signature` to be root-owned and not group/world-writable
+    /// (`is_root_owned_and_not_group_world_writable`) -- a group-writable `.signature`
+    /// must make `load_native_command_file` refuse to load the pair at all, rather than
+    /// silently trusting a signature an unprivileged user could tamper with for a
+    /// setuid-eligible executable.
+    #[test]
+    fn a_setuid_exec_with_a_tamperable_signature_is_refused() {
+        let dir = scratch_dir("tamperable_signature");
+
+        let exec_path = dir.join("ping.exec");
+        fs::write(&exec_path, b"#!/bin/sh\n").unwrap();
+        set_mode(&exec_path, 0o4755); // setuid bit set
+
+        let signature_path = dir.join("ping.signature");
+        fs::write(&signature_path, br#"{"short_help": "t", "parameters": []}"#).unwrap();
+        set_mode(&signature_path, 0o664); // group-writable
+
+        let result = load_native_command_file("ping", &exec_path, &signature_path);
+        assert!(result.is_err());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

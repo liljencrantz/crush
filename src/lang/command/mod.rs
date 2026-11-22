@@ -1,6 +1,11 @@
 mod closure;
 mod native;
-mod native_exec;
+// `pub(crate)`, not private, so `crate::lang::modules`'s own discovery-time `.signature`
+// trust pre-check (see that module's `load_native_command_file`) can reuse
+// `is_root_owned_and_not_group_world_writable`/`has_setuid_bit` directly instead of
+// duplicating them -- the only two items in here it needs; everything else about real
+// invocation-time exec stays internal to this crate the same way it always has.
+pub(crate) mod native_exec;
 mod native_signature;
 
 pub use native_signature::{

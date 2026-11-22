@@ -1,0 +1,11 @@
+# Regression test: a same-stem `.exec`/`.signature` pair anywhere under a module
+# directory is discovered as a native command, named after the pair and exported into
+# whichever namespace its containing directory maps to -- `modules/net/ping.exec` +
+# `modules/net/ping.signature` becomes `$global.net.ping` -- see src/lang/modules.rs.
+# Run against a *nested* crush process rather than this test's own: module discovery
+# happens once, at startup (see `builtins::declare`), so it has to be exercised by a
+# fresh process that starts up seeing the fixture's $XDG_CONFIG_HOME, not this one's
+# own already-built global scope. Mirrors `tests/module_autoload.crush`'s own wrapping.
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = "tests/fixtures/xdg_config_native"
+cmd $crush_bin "tests/fixtures/native_command_is_discovered_inner.crush"

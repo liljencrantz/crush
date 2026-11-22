@@ -1,0 +1,17 @@
+# Regression test: a same-stem `.exec`/`.signature` pair anywhere under a module
+# directory becomes exactly one native command, named after the pair, exported into
+# whichever namespace its containing directory maps to -- see src/lang/modules.rs.
+# `help` confirms the command was actually discovered and its metadata parsed from the
+# `.signature` file (`format="markdown"` returns the rendered help as a plain string,
+# instead of `help`'s default of printing straight to the terminal); the `try`/`catch`
+# below confirms dispatch reaches `NativeCommand::eval` (still stubbed, Task 8) rather
+# than failing to resolve the name at all -- its fixed "not yet implemented" error is
+# expected here, not a bug.
+$help_text := $(help $net.ping format="markdown")
+assert ($help_text =~ ^(Sends ICMP echo requests to a host\.))
+
+try {
+    $net.ping "x"
+} catch {
+    |$e| echo $e.message
+}
