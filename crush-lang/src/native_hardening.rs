@@ -21,7 +21,7 @@
 //! hygiene for *any* native command, since a bug in one is still a bug whether or
 //! not the binary is ever installed setuid-root by an administrator.
 
-use crate::errors::{CrushError, CrushResult, error};
+use crate::errors::{CrushResult, error};
 use nix::libc;
 use std::mem::MaybeUninit;
 
@@ -44,14 +44,37 @@ use std::mem::MaybeUninit;
 /// of thousands, sometimes unlimited).
 pub const MAX_OPEN_FILES: libc::rlim_t = 128;
 
-/// Maximum number of simultaneous processes (this binary's own child
-/// processes, plus itself) a native command is allowed after hardening.
-///
-/// No native command that exists today forks at all. 16 is small enough to
-/// make a fork-bomb-style exploit pointless, while still leaving room for a
-/// future native command that legitimately spawns a small, bounded number of
-/// helper processes.
-pub const MAX_PROCESSES: libc::rlim_t = 16;
+// Deliberately no `RLIMIT_NPROC` here: an earlier revision of this module lowered
+// it to 16, reasoning that no native command forks and a low cap makes a
+// fork-bomb-style exploit pointless. That reasoning doesn't survive contact with
+// Linux. Two independent problems, either one fatal on its own:
+//
+// - On Linux, `RLIMIT_NPROC` counts *threads belonging to the real uid*, not
+//   descendants of this process -- it is not a process-tree limit at all. An
+//   ordinary, non-root user already owns far more than 16 threads system-wide
+//   (every other process they're running) before `native-procs` ever starts, so
+//   this limit was being hit immediately, by construction, for every normal
+//   invocation -- not just some adversarial corner case. Concretely,
+//   `native-procs` itself spawns its own response-writer thread
+//   (`serialize_writer`) and row-producer thread (`build_result`), and the
+//   second or third thread spawn after a low `RLIMIT_NPROC` was already in force
+//   failed with `EAGAIN` and panicked. Confirmed in a real Linux container: works
+//   as root (root is exempt, see below), panics as an ordinary non-root user who
+//   already owns ~25 threads before `native-procs` even starts.
+// - Separately, and independently fatal to this limit's own stated purpose: root
+//   is entirely exempt from `RLIMIT_NPROC` on Linux (`man 2 setrlimit`:
+//   `RLIMIT_NPROC` is not enforced for processes with `CAP_SYS_RESOURCE` /
+//   `CAP_SYS_ADMIN`, which a setuid-root process has). The exact scenario this
+//   limit was supposedly defending -- a native command installed setuid-root --
+//   is the one scenario in which this limit provides *zero* protection at all.
+//
+// So this limit breaks the common case and doesn't protect the threat model it
+// was added for. Rather than picking a "safer" number or special-casing it per
+// platform, the finding is that an `RLIMIT_NPROC` clamp doesn't achieve anything
+// useful here at all, so it's simply not one of the limits this module lowers.
+// `RLIMIT_CORE`/`RLIMIT_MEMLOCK`/`RLIMIT_AS`/`RLIMIT_FSIZE`/`RLIMIT_NOFILE` remain
+// -- none of them share either problem (none are counted per-real-uid across the
+// whole system, and none exempt root).
 
 /// Maximum virtual address space (in bytes) a native command is allowed to
 /// map after hardening: 2 GiB.
@@ -67,15 +90,31 @@ pub const MAX_PROCESSES: libc::rlim_t = 16;
 /// observed in practice.
 ///
 /// This limit (`RLIMIT_AS`) is the one entry in this module's table that
-/// genuinely can't be enforced on every platform this project supports:
-/// macOS's kernel (XNU) refuses every attempt to set it at all, always
-/// failing with `EINVAL` -- confirmed directly against a real machine (even
-/// the shell's own `ulimit -v`, which calls the identical `setrlimit(2)`
-/// under the hood, fails the same way there). `harden_resource_limits`
-/// handles that exactly the way its own doc comment says any single
-/// unsupported limit should be handled: the failure is recorded and
-/// surfaced, but every *other* limit is still applied regardless. On Linux,
-/// where the kernel does enforce it, this cap takes effect for real.
+/// genuinely can't be enforced on every platform this project supports --
+/// and, unlike every other limit here, `harden_resource_limits` doesn't even
+/// *attempt* it on macOS at all (see that function's own `#[cfg(not(target_os
+/// = "macos"))]` guard). An earlier revision of this doc comment claimed
+/// macOS's kernel (XNU) "refuses every attempt to set it at all, always
+/// failing with EINVAL" -- that claim was wrong about the actual mechanism,
+/// confirmed by a real review: XNU's `setrlimit` only rejects an `RLIMIT_AS`
+/// value *below the process's own current mapped virtual size*, not every
+/// value unconditionally (the shell's own `ulimit -v`, which calls the
+/// identical `setrlimit(2)` under the hood, demonstrates the same thing: it
+/// fails for a low target, not for every target). In practice, though, that
+/// distinction doesn't help this module any: an ordinary native command's
+/// mapped virtual size (dynamic linker, loaded shared libraries, thread
+/// stacks, ...) is reliably already well above any ceiling that would
+/// actually be "low" in the sense this module cares about, so this call
+/// would predictably fail here regardless -- and doing so on *every single*
+/// `$host.procs` invocation on macOS (this project's primary dev platform)
+/// produced constant, expected, and therefore uninformative warning noise.
+/// Since the failure is both expected and unavoidable for any choice of
+/// target this module would plausibly make, skipping the attempt entirely on
+/// macOS is simpler and quieter than attempting it and then having to
+/// recognize and suppress its one, already-understood failure mode. On
+/// Linux, where the kernel does enforce `RLIMIT_AS` against this module's
+/// chosen target without that caveat, this cap is attempted and takes effect
+/// for real.
 pub const MAX_ADDRESS_SPACE_BYTES: libc::rlim_t = 2 * 1024 * 1024 * 1024;
 
 /// Maximum size (in bytes) of a single file a native command is allowed to
@@ -97,7 +136,17 @@ pub const MAX_LOCKED_MEMORY_BYTES: libc::rlim_t = 0;
 /// requested -- never a hard limit above whatever hard limit is already in
 /// force (an unprivileged process can never raise its own hard limit, so
 /// asking for one above the current value would just fail outright), and
-/// never a soft limit above the hard limit that results.
+/// never a soft limit above the hard limit that results -- and, just as
+/// importantly, never a soft limit *above whatever soft limit the caller
+/// already had in force*: only `current`'s hard limit was considered here
+/// until a real review found this function could actually *raise* an
+/// inherited, deliberately-lower soft limit (e.g. a caller that had already
+/// soft-limited `RLIMIT_FSIZE` to 1 MiB would have that raised to this
+/// module's own, much larger, 256 MiB target) -- exactly backwards from the
+/// entire point of this module, which is to only ever shrink limits, never
+/// grow them. The computed soft limit is therefore the minimum of three
+/// things: the desired target, the resulting target hard limit, and
+/// whatever soft limit was already in force.
 ///
 /// Split out from `lower_rlimit` specifically so this clamping logic has its
 /// own plain, deterministic identity that a test can exercise with made-up
@@ -111,9 +160,9 @@ pub const MAX_LOCKED_MEMORY_BYTES: libc::rlim_t = 0;
 /// its life once actually lowered -- confirmed the hard way during this
 /// module's own development, when calling `harden_resource_limits` for real
 /// from inside a `#[test]` intermittently broke an unrelated, otherwise
-/// passing test elsewhere in the same binary (`RLIMIT_NOFILE`/`RLIMIT_NPROC`
-/// clamped down to this module's own low production values starved whatever
-/// that other test needed). See
+/// passing test elsewhere in the same binary (`RLIMIT_NOFILE` clamped down
+/// to this module's own low production value starved whatever that other
+/// test needed). See
 /// `harden_resource_limits_actually_lowers_every_limit_it_claims_to`'s own
 /// doc comment for how the one test that *does* need to confirm the real
 /// syscall path works end-to-end avoids that same trap.
@@ -121,47 +170,82 @@ fn clamp_target(
     current: (libc::rlim_t, libc::rlim_t),
     desired: (libc::rlim_t, libc::rlim_t),
 ) -> (libc::rlim_t, libc::rlim_t) {
-    let (_, current_hard) = current;
+    let (current_soft, current_hard) = current;
     let (soft, hard) = desired;
     let target_hard = if current_hard == libc::RLIM_INFINITY {
         hard
     } else {
         hard.min(current_hard)
     };
-    let target_soft = soft.min(target_hard);
+    let mut target_soft = soft.min(target_hard);
+    // Same `RLIM_INFINITY`-is-a-sentinel treatment as `target_hard` above: a
+    // current soft limit of "infinity" means "no ceiling in force", not a
+    // literal huge number to clamp against (even though its bit pattern
+    // would happen to produce the same answer via a plain `.min()` here too
+    // -- see `clamp_target_treats_rlim_infinity_as_no_ceiling_at_all`'s own
+    // comment for why that's treated as an accident, not a guarantee, to
+    // rely on).
+    if current_soft != libc::RLIM_INFINITY {
+        target_soft = target_soft.min(current_soft);
+    }
     (target_soft, target_hard)
 }
 
-/// Lowers a single resource limit to `(soft, hard)`, via `clamp_target`
-/// above, against whatever hard limit the process already has.
-fn lower_rlimit(resource: libc::c_int, soft: libc::rlim_t, hard: libc::rlim_t) -> CrushResult<()> {
-    let mut current = MaybeUninit::<libc::rlimit>::uninit();
-    // Safety: `resource` is always one of the `libc::RLIMIT_*` constants below,
-    // and `current` is a valid, properly-sized, properly-aligned
-    // `MaybeUninit<libc::rlimit>` whose pointer is passed as the required
-    // out-parameter -- exactly `getrlimit(2)`'s documented contract.
-    let res = unsafe { libc::getrlimit(resource, current.as_mut_ptr()) };
-    if res != 0 {
-        return Err(CrushError::from(std::io::Error::last_os_error()));
-    }
-    // Safety: `getrlimit` returned success above, so the kernel has fully
-    // initialized `current`.
-    let current = unsafe { current.assume_init() };
-
-    let (target_soft, target_hard) =
-        clamp_target((current.rlim_cur, current.rlim_max), (soft, hard));
-
-    let new_limit = libc::rlimit {
-        rlim_cur: target_soft,
-        rlim_max: target_hard,
-    };
-    // Safety: same contract as `getrlimit` above, but for the in-parameter
-    // `setrlimit(2)` takes instead.
-    let res = unsafe { libc::setrlimit(resource, &new_limit) };
-    if res != 0 {
-        return Err(CrushError::from(std::io::Error::last_os_error()));
-    }
-    Ok(())
+/// Attempts to lower a single resource limit (one of the `libc::RLIMIT_*`
+/// constants) to `(soft, hard)`, via `clamp_target` above, against whatever
+/// hard (and now soft -- see `clamp_target`'s own doc comment) limit the
+/// process already has; on any failure, pushes a `"<name>: <error>"` string
+/// onto `failures` (from the enclosing `harden_resource_limits` call) instead
+/// of returning a `Result`, matching every call site's own "record and keep
+/// trying the rest" behavior.
+///
+/// This is a macro, not a function, specifically so `$resource`'s type is
+/// never written out by hand anywhere in this module: a macro's substituted
+/// expression is type-checked only after expansion, separately at each call
+/// site, against whatever `libc::getrlimit`/`libc::setrlimit` actually
+/// require on the platform being compiled for -- there is no function
+/// signature left for a hand-typed annotation to drift out of sync with.
+/// That distinction is real, not stylistic: glibc declares
+/// `getrlimit`/`setrlimit`'s resource parameter as `__rlimit_resource_t` (a
+/// `c_uint`), while macOS/BSD/musl declare it as a plain `c_int`. An earlier
+/// revision of this module was a plain `fn` hand-typing this parameter as
+/// `libc::c_int`, which happened to be correct on macOS (this project's
+/// primary dev platform) but failed to compile on Linux/glibc at all (8x
+/// `E0308`, one per call site, confirmed in a real `rust:latest` container).
+/// Each `libc::RLIMIT_*` constant passed in below is already declared, by
+/// `libc` itself, with exactly the type `getrlimit`/`setrlimit` want on
+/// whatever platform is being compiled for -- so simply never naming that
+/// type at all, and letting each expansion site's own ordinary inference
+/// pick it up from the constant, is both simpler and impossible to drift out
+/// of sync again.
+macro_rules! try_lower {
+    ($failures:expr, $name:expr, $resource:expr, $soft:expr, $hard:expr) => {{
+        let mut current = MaybeUninit::<libc::rlimit>::uninit();
+        // Safety: `current` is a valid, properly-sized, properly-aligned
+        // `MaybeUninit<libc::rlimit>` whose pointer is passed as the
+        // required out-parameter -- exactly `getrlimit(2)`'s documented
+        // contract.
+        let res = unsafe { libc::getrlimit($resource, current.as_mut_ptr()) };
+        if res != 0 {
+            $failures.push(format!("{}: {}", $name, std::io::Error::last_os_error()));
+        } else {
+            // Safety: `getrlimit` returned success above, so the kernel has
+            // fully initialized `current`.
+            let current = unsafe { current.assume_init() };
+            let (target_soft, target_hard) =
+                clamp_target((current.rlim_cur, current.rlim_max), ($soft, $hard));
+            let new_limit = libc::rlimit {
+                rlim_cur: target_soft,
+                rlim_max: target_hard,
+            };
+            // Safety: same contract as `getrlimit` above, but for the
+            // in-parameter `setrlimit(2)` takes instead.
+            let res = unsafe { libc::setrlimit($resource, &new_limit) };
+            if res != 0 {
+                $failures.push(format!("{}: {}", $name, std::io::Error::last_os_error()));
+            }
+        }
+    }};
 }
 
 /// Clamps this process's own resource limits down to low, safe defaults,
@@ -199,45 +283,45 @@ fn lower_rlimit(resource: libc::c_int, soft: libc::rlim_t, hard: libc::rlim_t) -
 /// some unusual host is a worse failure mode for an ordinary, non-setuid
 /// invocation than running slightly less hardened.
 pub fn harden_resource_limits() -> CrushResult<()> {
-    let mut failures = Vec::new();
-
-    let mut try_lower = |name: &str, resource: libc::c_int, soft: libc::rlim_t, hard: libc::rlim_t| {
-        if let Err(e) = lower_rlimit(resource, soft, hard) {
-            failures.push(format!("{}: {}", name, e.message()));
-        }
-    };
+    let mut failures: Vec<String> = Vec::new();
 
     // Non-negotiable, no exceptions: see this function's own doc comment.
-    try_lower("RLIMIT_CORE", libc::RLIMIT_CORE, 0, 0);
-    try_lower(
+    try_lower!(failures, "RLIMIT_CORE", libc::RLIMIT_CORE, 0, 0);
+    try_lower!(
+        failures,
         "RLIMIT_NOFILE",
         libc::RLIMIT_NOFILE,
         MAX_OPEN_FILES,
-        MAX_OPEN_FILES,
+        MAX_OPEN_FILES
     );
-    try_lower(
-        "RLIMIT_NPROC",
-        libc::RLIMIT_NPROC,
-        MAX_PROCESSES,
-        MAX_PROCESSES,
-    );
-    try_lower(
+    // No `RLIMIT_NPROC` here -- see the doc comment just above
+    // `MAX_OPEN_FILES`'s own declaration for why a thread/process-count
+    // limit was deliberately removed rather than just re-tuned.
+    //
+    // `RLIMIT_AS` is skipped entirely on macOS -- see `MAX_ADDRESS_SPACE_BYTES`'s
+    // own doc comment for why attempting it there is pointless rather than
+    // merely "sometimes fails".
+    #[cfg(not(target_os = "macos"))]
+    try_lower!(
+        failures,
         "RLIMIT_AS",
         libc::RLIMIT_AS,
         MAX_ADDRESS_SPACE_BYTES,
-        MAX_ADDRESS_SPACE_BYTES,
+        MAX_ADDRESS_SPACE_BYTES
     );
-    try_lower(
+    try_lower!(
+        failures,
         "RLIMIT_FSIZE",
         libc::RLIMIT_FSIZE,
         MAX_FILE_SIZE_BYTES,
-        MAX_FILE_SIZE_BYTES,
+        MAX_FILE_SIZE_BYTES
     );
-    try_lower(
+    try_lower!(
+        failures,
         "RLIMIT_MEMLOCK",
         libc::RLIMIT_MEMLOCK,
         MAX_LOCKED_MEMORY_BYTES,
-        MAX_LOCKED_MEMORY_BYTES,
+        MAX_LOCKED_MEMORY_BYTES
     );
 
     if failures.is_empty() {
@@ -282,8 +366,12 @@ mod tests {
         // special-case it explicitly (an `.min()` against it would otherwise
         // happen to work numerically too, but relying on that would be an
         // accident of `RLIM_INFINITY`'s specific bit pattern, not a
-        // documented guarantee).
-        let (soft, hard) = clamp_target((0, libc::RLIM_INFINITY), (64, 64));
+        // documented guarantee). Both current soft and hard are "infinity"
+        // here -- i.e. no current ceiling on either -- specifically so this
+        // test exercises only the hard-limit "no ceiling" handling, not the
+        // separate current-soft-limit floor `clamp_target_never_raises_an_
+        // inherited_lower_soft_limit` below covers.
+        let (soft, hard) = clamp_target((libc::RLIM_INFINITY, libc::RLIM_INFINITY), (64, 64));
         assert_eq!(soft, 64);
         assert_eq!(hard, 64);
     }
@@ -297,6 +385,31 @@ mod tests {
         let (soft, hard) = clamp_target((u64::MAX, u64::MAX), (500, 100));
         assert_eq!(hard, 100);
         assert_eq!(soft, 100);
+    }
+
+    #[test]
+    fn clamp_target_never_raises_an_inherited_lower_soft_limit() {
+        // A real review found this function could actually RAISE a soft
+        // limit the caller had deliberately set lower than this module's own
+        // target -- e.g. a caller that already soft-limited `RLIMIT_FSIZE`
+        // to 1 MiB, with this module's own target at 256 MiB, previously got
+        // that soft limit raised to 256 MiB: exactly backwards from the
+        // entire point of this module, which is to only ever shrink limits,
+        // never grow them. The current hard limit is "infinity" here (no
+        // ceiling from that side) specifically so the only thing constraining
+        // the result is the inherited soft limit itself, isolating the
+        // regression this test guards against.
+        let one_mib = 1024 * 1024;
+        let two_fifty_six_mib = 256 * 1024 * 1024;
+        let (soft, hard) = clamp_target(
+            (one_mib, libc::RLIM_INFINITY),
+            (two_fifty_six_mib, two_fifty_six_mib),
+        );
+        assert_eq!(
+            soft, one_mib,
+            "the caller's own, already-lower soft limit was raised instead of preserved"
+        );
+        assert_eq!(hard, two_fifty_six_mib);
     }
 
     /// `harden_resource_limits` genuinely mutates this *process's* own real,
@@ -328,11 +441,50 @@ mod tests {
     /// `std::process::exit` directly with the verdict -- never returning
     /// into libtest's own pass/fail reporting for that recursive run at all,
     /// and, crucially, never touching any other test's shared process.
+    /// Sentinel line `run_as_isolated_child` prints to stdout right before
+    /// exiting 0, and the outer, parent-side half of this test greps for in
+    /// addition to checking the child's exit status.
+    ///
+    /// This closes a real gap a review found in an earlier revision: the
+    /// parent only asserted `output.status.success()`, having spawned the
+    /// child via `--exact <a hardcoded test-name string>`. If that hardcoded
+    /// name ever stopped matching any real test (e.g. after a rename, or a
+    /// typo), libtest's own response to `--exact <nothing matches>` is to
+    /// print "running 0 tests ... ok" and exit *successfully* -- so the
+    /// parent's exit-status-only check would keep passing even though the
+    /// real check inside `run_as_isolated_child` never ran at all. A plain
+    /// exit-status comparison can't tell "ran and passed" apart from "ran
+    /// nothing and that's considered a pass" by itself; this sentinel can,
+    /// since it's only ever printed from inside a real, executed run of
+    /// `run_as_isolated_child`, never by libtest's own harness output for a
+    /// zero-tests-matched run.
+    const CHILD_RAN_SENTINEL: &str = "CRUSH_LANG_HARDEN_TEST_CHILD_ACTUALLY_RAN";
+
     #[test]
     fn harden_resource_limits_actually_lowers_every_limit_it_claims_to() {
         const CHILD_ENV_VAR: &str = "CRUSH_LANG_HARDEN_TEST_IS_CHILD";
-        const TEST_NAME: &str =
-            "native_hardening::tests::harden_resource_limits_actually_lowers_every_limit_it_claims_to";
+        // Built from `module_path!()` plus this test's own function name,
+        // rather than a fully hand-typed literal, so the name passed to
+        // `--exact` can't silently drift out of sync with this test's real
+        // location if either is ever renamed -- one of the two things a
+        // real review flagged about this test's old, fully-hand-typed name
+        // (the other, the sentinel below, covers the case where the name
+        // drifts anyway, e.g. because this constant itself wasn't updated).
+        // `module_path!()` includes this crate's own name as its first
+        // segment (e.g. `crush_lang::native_hardening::tests`), which
+        // libtest's own test identifiers (and therefore `--exact`) don't --
+        // confirmed directly (`cargo test -p crush-lang --lib -- --list`
+        // shows this test as `native_hardening::tests::...`, with no
+        // `crush_lang::` prefix) -- so that leading segment is stripped here
+        // before use.
+        let module_path_without_crate_name = module_path!()
+            .split_once("::")
+            .map(|(_crate_name, rest)| rest)
+            .unwrap_or(module_path!());
+        let test_name = format!(
+            "{}::harden_resource_limits_actually_lowers_every_limit_it_claims_to",
+            module_path_without_crate_name
+        );
 
         if std::env::var_os(CHILD_ENV_VAR).is_some() {
             run_as_isolated_child();
@@ -343,7 +495,7 @@ mod tests {
 
         let exe = std::env::current_exe().expect("current_exe");
         let output = std::process::Command::new(exe)
-            .args(["--exact", TEST_NAME, "--nocapture"])
+            .args(["--exact", &test_name, "--nocapture"])
             .env(CHILD_ENV_VAR, "1")
             .output()
             .expect("failed to spawn isolated child process for rlimit test");
@@ -355,22 +507,42 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains(CHILD_RAN_SENTINEL),
+            "isolated child process exited 0 but never printed its own \
+             completion sentinel -- this is exactly the failure mode a real \
+             review found: `--exact {:?}` matching zero tests (e.g. after a \
+             rename) also exits 0 (libtest prints \"running 0 tests ... ok\"), \
+             which an exit-status-only check can't tell apart from the real \
+             check actually having run. stdout was: {}",
+            test_name,
+            stdout
+        );
     }
 
-    /// Reads back `(soft, hard)` for `resource` via a direct `getrlimit(2)`
+    /// Reads back `(soft, hard)` for `$resource` via a direct `getrlimit(2)`
     /// call, for `run_as_isolated_child`'s own use -- it never uses the
     /// ordinary `assert!`/panic machinery (see that function's own doc
-    /// comment for why), so a plain tuple return rather than an
-    /// assertion-bearing helper is what it actually needs here.
-    fn current_rlimit(resource: libc::c_int) -> (libc::rlim_t, libc::rlim_t) {
-        let mut current = MaybeUninit::<libc::rlimit>::uninit();
-        let res = unsafe { libc::getrlimit(resource, current.as_mut_ptr()) };
-        if res != 0 {
-            eprintln!("getrlimit failed: {}", std::io::Error::last_os_error());
-            std::process::exit(1);
-        }
-        let current = unsafe { current.assume_init() };
-        (current.rlim_cur, current.rlim_max)
+    /// comment for why), so a plain tuple expression is what it actually
+    /// needs here.
+    ///
+    /// A macro, not a function, for the same reason `try_lower!` above is:
+    /// `$resource`'s type is never written out by hand, so it can't drift
+    /// out of sync with whatever `libc::getrlimit` actually requires on the
+    /// platform being compiled for.
+    macro_rules! current_rlimit {
+        ($resource:expr) => {{
+            let mut current = MaybeUninit::<libc::rlimit>::uninit();
+            let res = unsafe { libc::getrlimit($resource, current.as_mut_ptr()) };
+            if res != 0 {
+                eprintln!("getrlimit failed: {}", std::io::Error::last_os_error());
+                std::process::exit(1);
+            }
+            let current = unsafe { current.assume_init() };
+            (current.rlim_cur, current.rlim_max)
+        }};
     }
 
     /// The real body of `harden_resource_limits_actually_lowers_every_limit_it_claims_to`,
@@ -395,10 +567,10 @@ mod tests {
             };
         }
 
-        let (soft, hard) = current_rlimit(libc::RLIMIT_CORE);
+        let (soft, hard) = current_rlimit!(libc::RLIMIT_CORE);
         check!(soft == 0 && hard == 0, "RLIMIT_CORE not zeroed: ({}, {})", soft, hard);
 
-        let (soft, hard) = current_rlimit(libc::RLIMIT_NOFILE);
+        let (soft, hard) = current_rlimit!(libc::RLIMIT_NOFILE);
         check!(
             soft <= MAX_OPEN_FILES && hard <= MAX_OPEN_FILES,
             "RLIMIT_NOFILE not lowered: ({}, {})",
@@ -406,15 +578,11 @@ mod tests {
             hard
         );
 
-        let (soft, hard) = current_rlimit(libc::RLIMIT_NPROC);
-        check!(
-            soft <= MAX_PROCESSES && hard <= MAX_PROCESSES,
-            "RLIMIT_NPROC not lowered: ({}, {})",
-            soft,
-            hard
-        );
+        // Deliberately no `RLIMIT_NPROC` check here -- `harden_resource_limits`
+        // no longer touches it at all, see the doc comment above
+        // `MAX_OPEN_FILES`'s own declaration for why.
 
-        let (soft, hard) = current_rlimit(libc::RLIMIT_FSIZE);
+        let (soft, hard) = current_rlimit!(libc::RLIMIT_FSIZE);
         check!(
             soft <= MAX_FILE_SIZE_BYTES && hard <= MAX_FILE_SIZE_BYTES,
             "RLIMIT_FSIZE not lowered: ({}, {})",
@@ -422,37 +590,47 @@ mod tests {
             hard
         );
 
-        let (soft, hard) = current_rlimit(libc::RLIMIT_MEMLOCK);
+        let (soft, hard) = current_rlimit!(libc::RLIMIT_MEMLOCK);
         check!(soft == 0 && hard == 0, "RLIMIT_MEMLOCK not zeroed: ({}, {})", soft, hard);
 
-        // RLIMIT_AS gets one documented exception: macOS/XNU's kernel refuses
-        // to enforce a virtual-memory limit at all -- confirmed directly
-        // against a real machine (even the shell's own `ulimit -v`, the same
-        // `setrlimit(2)` call under a different name, fails with EINVAL
-        // there). That's precisely the "a particular limit can't be lowered
-        // on some platform" case `harden_resource_limits`'s own doc comment
-        // describes: every other limit above must still have changed
-        // regardless, and the aggregate result is allowed to be `Err` only
-        // if every failure it names is `RLIMIT_AS`.
-        let (as_soft, as_hard) = current_rlimit(libc::RLIMIT_AS);
+        // `RLIMIT_AS` is platform-dependent, but no longer "attempted and
+        // sometimes fails" -- `harden_resource_limits` now skips attempting
+        // it on macOS entirely (see `MAX_ADDRESS_SPACE_BYTES`'s own doc
+        // comment for why), so the expectation here is simply "untouched on
+        // macOS, actually lowered everywhere else" -- not a special-cased
+        // failure to tolerate.
+        let (as_soft, as_hard) = current_rlimit!(libc::RLIMIT_AS);
         let as_actually_lowered =
             as_soft <= MAX_ADDRESS_SPACE_BYTES && as_hard <= MAX_ADDRESS_SPACE_BYTES;
-        match &result {
-            Err(e) => {
-                check!(
-                    e.message().contains("RLIMIT_AS"),
-                    "harden_resource_limits failed for a reason other than the known \
-                     RLIMIT_AS platform limitation: {}",
-                    e.message()
-                );
-                check!(
-                    !as_actually_lowered,
-                    "RLIMIT_AS was reported as failed but was actually lowered anyway"
-                );
-            }
-            Ok(()) => check!(as_actually_lowered, "RLIMIT_AS not lowered despite Ok result"),
-        }
+        #[cfg(target_os = "macos")]
+        check!(
+            !as_actually_lowered,
+            "RLIMIT_AS was supposedly skipped entirely on macOS, but was lowered anyway: \
+             ({}, {})",
+            as_soft,
+            as_hard
+        );
+        #[cfg(not(target_os = "macos"))]
+        check!(
+            as_actually_lowered,
+            "RLIMIT_AS not lowered on a platform expected to enforce it: ({}, {})",
+            as_soft,
+            as_hard
+        );
 
+        // With `RLIMIT_NPROC` removed and `RLIMIT_AS` no longer attempted (as
+        // opposed to attempted-and-tolerated-if-it-fails) on macOS, nothing
+        // this function does is expected to fail on any platform this
+        // project supports -- so, unlike the old `RLIMIT_AS`-tolerant
+        // version of this check, the aggregate result itself must simply be
+        // `Ok`.
+        check!(
+            result.is_ok(),
+            "harden_resource_limits returned an unexpected failure: {}",
+            result.as_ref().err().map(|e| e.message()).unwrap_or_default()
+        );
+
+        println!("{}", CHILD_RAN_SENTINEL);
         std::process::exit(0)
     }
 }
