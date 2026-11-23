@@ -14,7 +14,8 @@ use chrono::Duration;
 use ordered_map::OrderedMap;
 use std::fmt::{Display, Formatter};
 use std::sync::Arc;
-use parking_lot::{Mutex, MutexGuard};
+use std::thread::ThreadId;
+use parking_lot::{Condvar, Mutex, MutexGuard};
 
 /// Names `Scope::declare` (i.e. the `:=` operator, and its destructuring form) refuses to
 /// bind a new variable to -- either a bare-word control-flow keyword (`if`, `for`, ...;
@@ -47,6 +48,15 @@ little wonky and cumbersome.
 #[derive(Clone)]
 pub struct Scope {
     data: Arc<Mutex<ScopeData>>,
+
+    /// Paired with `ScopeData::loading_thread` -- a thread blocked in `lock_for`
+    /// because some *other* thread is currently running this scope's loader waits
+    /// on this condvar (releasing `data`'s lock while parked) until that load
+    /// finishes, instead of busy-polling. Woken by whichever thread clears
+    /// `loading_thread` back to `None` (see `lock_for`). Lives next to `data`
+    /// rather than inside it since a `Condvar` is paired with a `Mutex`, not with
+    /// the data the mutex guards.
+    load_cv: Arc<Condvar>,
 }
 
 /**
@@ -113,6 +123,7 @@ impl Entry {
                     AnyStr::Borrowed(long_help),
                     Loader::Table(table),
                 ))),
+                load_cv: Arc::new(Condvar::new()),
             })),
         }
     }
@@ -177,6 +188,7 @@ impl ScopeLoader {
                 long_help.unwrap_or(AnyStr::Borrowed("")),
                 loader,
             ))),
+            load_cv: Arc::new(Condvar::new()),
         };
         self.declare(name, Value::Scope(res.clone()))?;
         Ok(res)
@@ -198,6 +210,7 @@ impl ScopeLoader {
                 AnyStr::Borrowed(""),
                 AnyStr::Borrowed(""),
             ))),
+            load_cv: Arc::new(Condvar::new()),
         }
     }
 }
@@ -306,6 +319,21 @@ pub struct ScopeData {
 
     /// Lazy loading initializer
     loader: Option<Loader>,
+
+    /// The id of the thread currently running this scope's `Loader::Closure`
+    /// loader, if any -- `None` otherwise (including once loading finishes,
+    /// whether it succeeded or failed). Set and cleared only by `Scope::lock_for`,
+    /// which drops this scope's own lock for the duration of the loader call (the
+    /// loader runs arbitrary user code -- compiling/validating a module file --
+    /// that may itself look up a name that resolves back through this very
+    /// scope). While this is `Some`, `lock_for` on a *different* thread blocks on
+    /// `Scope::load_cv` until it goes back to `None`; `lock_for` on *this* same
+    /// thread (necessarily a reentrant call, further down this thread's own call
+    /// stack, since the thread recorded here is mid-`lock_for` itself) instead
+    /// returns immediately, reporting the scope as not-yet-loaded, rather than
+    /// trying to block (which would deadlock, since only this same thread can
+    /// ever clear this field) or recursing into the loader a second time.
+    loading_thread: Option<ThreadId>,
 }
 
 impl ScopeData {
@@ -331,6 +359,7 @@ impl ScopeData {
             long_help,
             is_loaded: true,
             loader: None,
+            loading_thread: None,
         }
     }
 
@@ -356,6 +385,7 @@ impl ScopeData {
             long_help,
             is_loaded: false,
             loader: Some(loader),
+            loading_thread: None,
         }
     }
 }
@@ -376,6 +406,7 @@ impl Clone for ScopeData {
             long_help: self.long_help.clone(),
             is_loaded: true,
             loader: None,
+            loading_thread: None,
         }
     }
 }
@@ -395,6 +426,7 @@ impl Scope {
                 AnyStr::Borrowed("The root of all scopes. All scopes directly or indirectly inherit from the root scope."),
                 AnyStr::Borrowed(""),
             ))),
+            load_cv: Arc::new(Condvar::new()),
         }
     }
 
@@ -435,7 +467,9 @@ impl Scope {
                 }),
                 is_loaded: true,
                 loader: None,
+                loading_thread: None,
             })),
+            load_cv: Arc::new(Condvar::new()),
         }
     }
 
@@ -449,6 +483,7 @@ impl Scope {
                 AnyStr::Borrowed(STACK_FRAME_DESCRIPTION),
                 AnyStr::Borrowed(STACK_FRAME_LONG_HELP),
             ))),
+            load_cv: Arc::new(Condvar::new()),
         }
     }
 
@@ -491,6 +526,7 @@ impl Scope {
                 long_help.unwrap_or(AnyStr::Borrowed("")),
                 loader,
             ))),
+            load_cv: Arc::new(Condvar::new()),
         };
         self.declare(name, Value::Scope(res.clone()))?;
         Ok(res)
@@ -536,6 +572,7 @@ impl Scope {
                 long_help.unwrap_or(AnyStr::Borrowed("")),
                 Loader::Closure(loader),
             ))),
+            load_cv: Arc::new(Condvar::new()),
         }
     }
 
@@ -666,21 +703,51 @@ impl Scope {
     }
 
     fn lock_for(&self, want: Option<&str>) -> CrushResult<MutexGuard<'_, ScopeData>> {
+        let this_thread = std::thread::current().id();
         let mut data = self.data.lock();
-        if data.is_loaded {
-            return Ok(data);
-        }
 
-        drop(data);
-
-        data = self.data.lock();
-        if data.is_loaded {
-            return Ok(data);
+        // Wait out (if some *other* thread is loading this scope) or short-circuit
+        // (if *this* thread is already loading it, further up its own call stack)
+        // before ever touching the loader. See `ScopeData::loading_thread`'s doc
+        // comment for the full reasoning.
+        loop {
+            if data.is_loaded {
+                return Ok(data);
+            }
+            match data.loading_thread {
+                None => break,
+                Some(tid) if tid == this_thread => {
+                    // Re-entrant: this exact scope is already being loaded, further
+                    // down this same thread's call stack (e.g. a module file being
+                    // compiled/validated as part of this namespace's own load
+                    // refers to a sibling name in the same namespace, and that
+                    // lookup resolves back through here). Recursing into the
+                    // loader again would run it a second time, concurrently with
+                    // itself, on one thread; blocking would deadlock, since the
+                    // only thread that could ever clear `loading_thread` back to
+                    // `None` is this very one, lower in the stack. From this call's
+                    // point of view the scope genuinely isn't populated yet, so
+                    // just report that -- the same as if this lookup had simply
+                    // arrived before the load started.
+                    return Ok(data);
+                }
+                Some(_) => {
+                    // A *different* thread is loading this scope right now. Block
+                    // until it finishes -- `wait` releases `data` while parked (so
+                    // the loading thread can make progress) and re-locks it before
+                    // returning -- then loop back and re-check `is_loaded` against
+                    // the fresh state (the load may have failed, leaving this scope
+                    // for whoever gets here next -- possibly this thread -- to
+                    // retry).
+                    self.load_cv.wait(&mut data);
+                    continue;
+                }
+            }
         }
 
         // Copy the loader's own `&'static` payload out (both variants are Copy: a
-        // phf::Map reference, or -- for the closure case, taken via as_ref() right
-        // where it's used below -- a reference) so the match doesn't hold a borrow of
+        // phf::Map reference, or -- for the closure case, taken via `data.loader.take()`
+        // right below -- an owned `Loader`) so the match doesn't hold a borrow of
         // `data.loader` across the `data.mapping` mutations that follow.
         let table = match data.loader.as_ref().ok_or("Missing module loader")? {
             Loader::Table(t) => Some(*t),
@@ -689,22 +756,79 @@ impl Scope {
 
         match table {
             None => {
+                // Closure loader. Mark this scope as being loaded by this thread,
+                // then DROP the lock before running the loader: it runs arbitrary
+                // user-supplied code (compiling/validating a module file), and
+                // nothing about that is safe to run while holding this scope's own
+                // lock -- any lookup it performs that resolves back through this
+                // same scope, on this same thread, must come back through the
+                // reentrant branch above instead of deadlocking against this very
+                // lock. A genuinely different thread calling `lock_for` while
+                // `loading_thread` is set instead blocks on `load_cv` above,
+                // functionally the same as if this lock were still held.
+                data.loading_thread = Some(this_thread);
+                let parent = data.calling_scope.as_ref().unwrap().clone();
+                // Take the loader out (rather than just borrowing it) so it isn't
+                // reachable through `data`, which we're about to drop, while it
+                // runs. Put back below -- always, success or failure -- so a
+                // failed load can still be retried and `reload()` keeps working,
+                // exactly like before this change.
+                let taken_loader = data.loader.take();
+                drop(data);
+
+                // Always restores the loader and clears `loading_thread` (waking
+                // any waiters), on *every* exit path -- the early return from
+                // `f(&mut tmp)?` below on error, or even a panic inside it.
+                struct RestoreGuard<'s> {
+                    scope: &'s Scope,
+                    loader: Option<Loader>,
+                }
+                impl<'s> Drop for RestoreGuard<'s> {
+                    fn drop(&mut self) {
+                        let mut data = self.scope.data.lock();
+                        data.loader = self.loader.take();
+                        data.loading_thread = None;
+                        // Notified while still holding the lock: `Condvar::wait`
+                        // re-locks before returning, so a waiter is guaranteed to
+                        // observe this exact, fully-settled state -- never
+                        // `loading_thread == None` paired with a stale `is_loaded
+                        // == false`, since a successful load's results are
+                        // committed (see below) before this guard ever runs.
+                        self.scope.load_cv.notify_all();
+                    }
+                }
+                let guard = RestoreGuard {
+                    scope: self,
+                    loader: taken_loader,
+                };
+
                 let mut tmp = ScopeLoader {
                     mapping: OrderedMap::new(),
-                    parent: data.calling_scope.as_ref().unwrap().clone(),
+                    parent,
                     scope: self.clone(),
                 };
-                // The loader is kept rather than consumed, and the scope is only marked as
-                // loaded once the loader succeeds. A loader that fails (e.g. because it talks
-                // to an external service that is temporarily unavailable) is retried the next
-                // time the scope is used, instead of leaving behind a permanently empty scope.
-                let Loader::Closure(f) = data.loader.as_ref().unwrap() else {
+                // The loader is kept rather than consumed (restored by `RestoreGuard`
+                // above), and the scope is only marked as loaded once the loader
+                // succeeds. A loader that fails (e.g. because it talks to an external
+                // service that is temporarily unavailable) is retried the next time the
+                // scope is used, instead of leaving behind a permanently empty scope.
+                let Some(Loader::Closure(f)) = guard.loader.as_ref() else {
                     unreachable!()
                 };
                 f(&mut tmp)?;
+
+                // Success: commit the results while we still exclusively "own" this
+                // load (`loading_thread` is still `this_thread`, so no one else can
+                // be mid-load of this same scope), *then* drop `guard` -- so any
+                // thread waking from `load_cv.wait` always finds `is_loaded ==
+                // true` already, never a stale `false`.
+                data = self.data.lock();
                 tmp.copy_into(&mut data.mapping);
                 data.is_loaded = true;
                 data.is_readonly = true;
+                drop(data);
+                drop(guard);
+                data = self.data.lock();
             }
             Some(table) => {
                 // `table.len()` is the namespace's exact eventual membership, known
@@ -1504,6 +1628,84 @@ mod tests {
     fn reload_fails_for_regular_scope() {
         let root = Scope::create_root();
         assert!(root.reload().is_err());
+    }
+
+    /// The correctness property the whole `loading_thread`/`load_cv` mechanism in
+    /// `lock_for` exists to guarantee: a lookup from a genuinely *different* thread
+    /// must correctly BLOCK while this scope is loading, then see the real,
+    /// fully-loaded result -- never race ahead to a wrong "not found" answer, and
+    /// never hang either.
+    ///
+    /// Uses a real `std::thread::spawn` for both the loading thread and the
+    /// observing thread, plus a `Barrier` to force the race deterministically: the
+    /// loader itself only reaches the barrier *after* `lock_for` has already
+    /// recorded it as the loading thread (see `lock_for`'s own closure branch), and
+    /// the observing thread only starts its own lookup *after* that same barrier
+    /// releases -- so the observing thread's lookup can never win a race to become
+    /// the loader itself, only ever either see the scope already loaded or
+    /// correctly block waiting for it.
+    #[test]
+    fn a_different_thread_blocks_until_the_load_finishes_then_sees_the_loaded_result() {
+        use std::sync::Barrier;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let root = Scope::create_root();
+        let barrier = Arc::new(Barrier::new(2));
+        let loader_entered = Arc::new(AtomicBool::new(false));
+
+        let barrier_in_loader = barrier.clone();
+        let loader_entered_in_loader = loader_entered.clone();
+        let ns = root
+            .create_namespace(
+                "test_cross_thread_block",
+                "short description",
+                None,
+                Box::new(move |env| {
+                    loader_entered_in_loader.store(true, Ordering::SeqCst);
+                    // Only reached once this thread is already recorded as the
+                    // loader (`lock_for` sets `loading_thread` and drops its lock
+                    // *before* ever calling into this closure) -- so releasing the
+                    // observer thread's own `wait()` below never races this one to
+                    // become the loader instead.
+                    barrier_in_loader.wait();
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    env.declare("x", Value::from(42))
+                }),
+            )
+            .unwrap();
+
+        let ns_for_observer = ns.clone();
+        let barrier_for_observer = barrier.clone();
+        let (done_tx, done_rx) = crossbeam::channel::bounded(1);
+        std::thread::spawn(move || {
+            barrier_for_observer.wait();
+            // At this point the loading thread is guaranteed to already be
+            // recorded as this scope's `loading_thread` (see the barrier
+            // reasoning above), and is about to sleep for 200ms before
+            // committing `x` -- so this call can only either block (correct) or
+            // hang (a regression); it can never legitimately observe "not
+            // loaded yet" the way the *same*-thread reentrant case does.
+            let result = ns_for_observer.get_local("x");
+            let _ = done_tx.send(result);
+        });
+
+        // Drives the actual load, on its own dedicated thread (never the test's
+        // main thread, which needs to stay free to enforce the bounded wait below).
+        let loading_thread = std::thread::spawn(move || ns.get_local("x"));
+
+        match done_rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(Ok(Some(Value::Integer(42)))) => {}
+            Ok(Ok(other)) => panic!(
+                "expected the *other* thread to block until the load finished and then see \
+                 the real result, got {:?} instead",
+                other.map(|v| v.value_type())
+            ),
+            Ok(Err(e)) => panic!("other thread's lookup failed: {}", e.message()),
+            Err(_) => panic!("other thread's lookup hung instead of correctly blocking and returning"),
+        }
+
+        assert!(loader_entered.load(Ordering::SeqCst));
+        assert!(matches!(loading_thread.join().unwrap(), Ok(Some(Value::Integer(42)))));
     }
 
     #[test]
