@@ -720,8 +720,6 @@ dependencies = [
  "hex",
  "http",
  "itertools 0.14.0",
- "libproc",
- "mach2",
  "maplit",
  "markdown",
  "mountpoints",
@@ -795,6 +793,17 @@ dependencies = [
  "termion",
  "types",
  "unicode-width",
+]
+
+[[package]]
+name = "crush-native-wire"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crush-lang",
+ "prost",
+ "prost-build",
+ "regex",
 ]
 
 [[package]]
@@ -2381,7 +2390,20 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "crush-lang",
+ "crush-native-wire",
  "sysinfo",
+]
+
+[[package]]
+name = "native-threads"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crush-lang",
+ "crush-native-wire",
+ "libproc",
+ "mach2",
+ "nix 0.32.0",
 ]
 
 [[package]]

@@ -195,140 +195,6 @@ mod cpu {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod macos {
-    use super::*;
-    use libproc::proc_pid::{ListThreads, listpidinfo, pidinfo};
-    use libproc::processes::{ProcFilter, pids_by_type};
-    use libproc::task_info::TaskAllInfo;
-    use libproc::thread_info::ThreadInfo;
-    use mach2::mach_time::mach_timebase_info;
-
-    static THREADS_OUTPUT_TYPE: [ColumnType; 6] = [
-        ColumnType::new("tid", ValueType::Integer, "the thread id."),
-        ColumnType::new("pid", ValueType::Integer, "the id of the process this thread belongs to."),
-        ColumnType::new("priority", ValueType::Integer, "the thread's scheduling priority."),
-        ColumnType::new("user", ValueType::Duration, "the CPU time the thread has spent in user mode."),
-        ColumnType::new("system", ValueType::Duration, "the CPU time the thread has spent in kernel mode."),
-        ColumnType::new("name", ValueType::String, "the thread's name."),
-    ];
-
-    #[signature(
-        host.threads,
-        can_block = true,
-        short = "Return a table stream containing information on all running threads on this host.",
-        output = Known(ValueType::table_input_stream(& THREADS_OUTPUT_TYPE)),
-        long = "$host.threads accepts no arguments.")]
-    pub struct Threads {}
-
-    fn threads(context: CommandContext) -> CrushResult<()> {
-        let mut base_procs = Vec::new();
-
-        let output = context.initialize_output(&THREADS_OUTPUT_TYPE)?;
-
-        let mut info: mach_timebase_info = mach_timebase_info { numer: 0, denom: 0 };
-        unsafe {
-            mach_timebase_info(std::ptr::addr_of_mut!(info));
-        }
-
-        if let Ok(procs) = pids_by_type(ProcFilter::All) {
-            for p in procs {
-                base_procs.push(p);
-            }
-        }
-
-        for pid in base_procs {
-            if let Ok(curr_task) = pidinfo::<TaskAllInfo>(pid as i32, 0) {
-                let threadids =
-                    listpidinfo::<ListThreads>(pid as i32, curr_task.ptinfo.pti_threadnum as usize);
-                let mut curr_threads = Vec::new();
-                if let Ok(threadids) = threadids {
-                    for t in threadids {
-                        if let Ok(thread) = pidinfo::<ThreadInfo>(pid as i32, t) {
-                            let name = String::from_utf8(
-                                thread
-                                    .pth_name
-                                    .iter()
-                                    .map(|c| i8::cast_unsigned(*c))
-                                    .filter(|c| *c > 0u8)
-                                    .collect(),
-                            )
-                            .unwrap_or_else(|_| "<Invalid>".to_string());
-                            output.send(Row::new(vec![
-                                Value::from(t),
-                                Value::from(pid),
-                                Value::from(thread.pth_priority),
-                                Value::from(Duration::nanoseconds(
-                                    i64::try_from(thread.pth_user_time)? * i64::from(info.numer)
-                                        / i64::from(info.denom),
-                                )),
-                                Value::from(Duration::nanoseconds(
-                                    i64::try_from(thread.pth_system_time)? * i64::from(info.numer)
-                                        / i64::from(info.denom),
-                                )),
-                                Value::from(name),
-                            ]))?;
-
-                            curr_threads.push(thread);
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-#[cfg(target_os = "linux")]
-mod linux {
-    use super::*;
-    use crate::util::user_map::create_user_map;
-    use sysinfo::System;
-
-    static THREADS_OUTPUT_TYPE: [ColumnType; 7] = [
-        ColumnType::new("tid", ValueType::Integer, "the thread id."),
-        ColumnType::new("pid", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::Integer, ValueType::Empty])), "the id of the process this thread belongs to, if known."),
-        ColumnType::new("user", ValueType::String, "the name of the user running the thread's process."),
-        ColumnType::new_with_format("rss", ColumnFormat::ByteUnit, ValueType::Integer, "the thread's resident set size, i.e. physical memory in use."),
-        ColumnType::new_with_format("vms", ColumnFormat::ByteUnit, ValueType::Integer, "the thread's virtual memory size."),
-        ColumnType::new("cpu", ValueType::Duration, "the total CPU time the thread has used."),
-        ColumnType::new("name", ValueType::String, "the thread's name."),
-    ];
-
-    #[signature(
-        host.threads,
-        can_block = true,
-        short = "Return a table stream containing information on all running threads on this host.",
-        output = Known(ValueType::table_input_stream(& THREADS_OUTPUT_TYPE)),
-        long = "$host.threads accepts no arguments.")]
-    pub struct Threads {}
-
-    fn threads(mut context: CommandContext) -> CrushResult<()> {
-        let mut sys = System::new_all();
-        sys.refresh_all();
-        let output = context.initialize_output(&THREADS_OUTPUT_TYPE)?;
-        let users = create_user_map()?;
-
-        for (pid, proc) in sys.processes() {
-            if proc.thread_kind().is_some() {
-                output.send(Row::new(vec![
-                    Value::from(pid.as_u32()),
-                    proc.parent().map(|i| Value::from(i.as_u32())).unwrap_or(Value::Empty),
-                    proc.user_id()
-                        .and_then(|uid| users.get(uid))
-                        .map(|s| Value::from(s))
-                        .unwrap_or_else(|| crate::value_literal!("?")),
-                    Value::from(proc.memory()),
-                    Value::from(proc.virtual_memory()),
-                    Value::from(Duration::milliseconds(proc.accumulated_cpu_time() as i64)),
-                    Value::from(proc.name().to_str().unwrap_or("<Invalid>")),
-                ]))?;
-            }
-        }
-        Ok(())
-    }
-}
-
 #[signature(
     host.signal,
     can_block = false,
@@ -364,16 +230,6 @@ fn signal(mut context: CommandContext) -> CrushResult<()> {
     context.output.empty()
 }
 
-#[cfg(target_os = "macos")]
-fn threads_command() -> Value {
-    Value::Command(macos::Threads::create_command())
-}
-
-#[cfg(target_os = "linux")]
-fn threads_command() -> Value {
-    Value::Command(linux::Threads::create_command())
-}
-
 static OS_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
     "name" => Entry::Value(|| Ok(Value::Command(os::Name::create_command()))),
     "version" => Entry::Value(|| Ok(Value::Command(os::Version::create_command()))),
@@ -390,7 +246,6 @@ static HOST_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
     "memory" => Entry::Value(|| Ok(Value::Command(Memory::create_command()))),
     "name" => Entry::Value(|| Ok(Value::Command(Name::create_command()))),
     "uptime" => Entry::Value(|| Ok(Value::Command(Uptime::create_command()))),
-    "threads" => Entry::Value(|| Ok(threads_command())),
     "signal" => Entry::Value(|| Ok(Value::Command(Signal::create_command()))),
     "os" => Entry::Namespace {
         description: "Metadata about the operating system this host is running.",

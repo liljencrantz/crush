@@ -45,6 +45,8 @@ members = [
     "ssh-service",
     "dns-service",
     "native-procs",
+    "native-threads",
+    "crush-native-wire",
 ]
 # This workspace root has its own `[package]` (it's `crush` itself, not a virtual
 # manifest), so cargo's default target set for a bare `cargo build`/`cargo test` run
@@ -132,10 +134,6 @@ ctor = "0.2"
 dbus = "0.9.7"
 roxmltree = "0.20.0"
 systemd = "0.10.0"
-
-[target.'cfg(target_os = "macos")'.dependencies]
-mach2 = "0.4.1"
-libproc = "0.14.10"
 
 [[test]]
 name = "system"

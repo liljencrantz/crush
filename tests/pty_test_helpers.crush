@@ -18,8 +18,8 @@
 # session `$t`) has its own `$XDG_CONFIG_HOME` pointed at a module directory
 # containing a `host/procs.{exec,signature}` pair -- module discovery only
 # ever runs once, at process startup, and a plain `cargo test` run doesn't set
-# that by default -- see tests/system.rs's own `TESTS_NEEDING_HOST_PROCS`/
-# `host_procs_xdg_config_home` for how every test that sources this file gets it.
+# that by default -- see tests/system.rs's own `test_needs_host_native_xdg_config`/
+# `host_native_xdg_config_home` for how every test that sources this file gets it.
 
 # Spawns a nested crush session and waits for its first prompt. Replaces the
 # "$crush_bin := $($crush.env[\"CRUSH_BIN\"]); $t := $($pty.create $crush_bin);

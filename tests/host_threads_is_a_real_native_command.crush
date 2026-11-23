@@ -1,0 +1,21 @@
+# The sibling migration to tests/host_procs_is_a_real_native_command.crush:
+# `$host.threads` (formerly a builtin, the separate `macos`/`linux` `Threads`
+# modules in src/builtins/host.rs) is now a real, standalone native-command
+# binary (native-threads/src/main.rs), discovered and dispatched the same way
+# `$host.procs` is.
+#
+# Run against a *nested* crush process, same as every other native-command test:
+# module discovery happens once, at startup, so it has to be exercised by a fresh
+# process that starts up seeing the fixture's own $XDG_CONFIG_HOME.
+#
+# Discovered here as the real `$host.threads`, at the real, intended production
+# module path (`crush/modules/host/threads.{exec,signature}`): `$host` already
+# exists as a real builtin namespace in this test binary (host.rs's own
+# `declare()` still declares `name`/`uptime`/`memory`/`battery`/`os`/`cpu`/
+# `signal`). `threads` doesn't collide with anything `$host` already declares,
+# so it merges in cleanly -- the inner script below also re-checks one of
+# `$host`'s remaining builtins (`$host.memory`) in the same nested process, to
+# prove the merge didn't disturb it either.
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
+cmd $crush_bin "tests/fixtures/host_threads_is_a_real_native_command_inner.crush"

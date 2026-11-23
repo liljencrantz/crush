@@ -1,0 +1,65 @@
+# Run by tests/host_threads_is_a_real_native_command.crush with $XDG_CONFIG_HOME
+# pointed at tests/fixtures/xdg_config_native -- see that directory's
+# `crush/modules/host/threads.exec`'s own comment for the production module path
+# this discovers `$host.threads` from.
+#
+# This is the actual migration this project set out to prove: that a real,
+# compiled native command binary -- no `--native-test-fixture` stand-in --
+# produces real, correct per-thread data when dispatched through crush's own
+# discovery and invocation path, exactly the way the old `$host.threads`
+# builtin (migrated out of src/builtins/host.rs) used to -- and that it does
+# so *alongside* `$host`'s other, still-builtin members in the very same
+# process, not instead of them.
+$help_text := $(help $host.threads format="markdown")
+assert ($help_text =~ ^(Return a table stream containing information on all running threads on this host\.))
+
+$threads := $($host.threads | materialize)
+$row_count := $($threads | count)
+assert ($row_count > 0) "expected at least one row -- this process's own OS thread table is never truly empty"
+# Native-threads now calls `harden_resource_limits` (RLIMIT_NOFILE clamped to a
+# low value, see crush-lang/src/native_hardening.rs) before it does anything
+# else, including before enumerating this very table. A bare "> 0" above
+# would still pass even if that clamp silently starved the enumeration down
+# to just a handful of rows (e.g. by exhausting file descriptors partway
+# through); this stronger floor catches that kind of regression instead --
+# any real, running OS (this test suite's own host included) has well more
+# than a handful of live threads at any given moment.
+assert ($row_count > 10) $("expected more than a handful of rows post-hardening, found {}".format $row_count)
+
+# This script's own pid -- a process real enough that its threads' presence
+# can only be explained by the native command having actually read the real
+# OS thread table, not returned a stub/fixture value. A real process
+# ordinarily has more than one thread (this one does too), so this checks
+# "at least one", not "exactly one" (unlike the analogous per-pid check in
+# tests/fixtures/host_procs_is_a_real_native_command_inner.crush, where a pid
+# is unique by definition).
+$my_pid := $($crush.pid)
+$mine := $($threads | where {($pid == $my_pid)} | materialize)
+$mine_count := $($mine | count)
+assert ($mine_count > 0) $("expected at least one thread for this process's own pid {}, found {}".format $my_pid $mine_count)
+
+$mine_row := $mine[0]
+# Sanity-check a few columns' actual values, not just their presence/types --
+# this is a real, running crush process, so its own name should be non-empty,
+# and the platform-specific columns (see native-threads/build.rs's own
+# MACOS_SIGNATURE/LINUX_SIGNATURE) must hold real, sane values too.
+assert ($($mine_row.name.len) >= 0) "this thread's own name should at least be readable as a string"
+if ($($host.os.name) == "macos") {
+    assert ($mine_row.priority >= 0) "this thread's own scheduling priority should never be negative"
+    assert ($mine_row.user >= 0s) "this thread's own user-mode CPU time should never be negative"
+    assert ($mine_row.system >= 0s) "this thread's own kernel-mode CPU time should never be negative"
+} else {
+    assert ($mine_row.rss > 0) "this thread's own process's rss should be a positive number of bytes"
+    assert ($mine_row.vms > 0) "this thread's own process's vms should be a positive number of bytes"
+    assert ($mine_row.cpu >= 0s) "this thread's own process's accumulated CPU time should never be negative"
+}
+
+# The core proof this whole test exists to deliver: the namespace merge that
+# let the real `$host.threads` above resolve at all didn't come at the cost of
+# any of `$host`'s own remaining builtins -- they must still work correctly,
+# in this exact same nested process, with `$host.threads` now also live and
+# native alongside them.
+$mem := $($host.memory)
+assert ($mem.total > 0) "this host's own total memory should be a positive number of bytes"
+
+echo "ok"

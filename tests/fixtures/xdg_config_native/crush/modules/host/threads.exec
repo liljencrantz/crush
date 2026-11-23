@@ -1,0 +1,19 @@
+#!/bin/sh
+# A real, compiled native-command binary (`native-threads`, see
+# native-threads/src/main.rs) -- the full migration of the old `$host.threads`
+# builtin into its own process, following the exact same pattern as
+# procs.exec (see that file's own comment for the full story).
+#
+# This lives at the real, intended *production* module path
+# (crush/modules/host/threads.{exec,signature}), the same way procs.exec
+# does, and is exercised end-to-end by
+# tests/host_threads_is_a_real_native_command.crush.
+#
+# Delegates to the real, just-built native-threads binary via
+# $NATIVE_THREADS_BIN, an environment variable this process just inherits
+# unchanged (spawn_native_command passes a non-setuid-eligible `.exec` file
+# like this one the caller's full inherited environment, see
+# native_exec.rs). tests/system.rs sets NATIVE_THREADS_BIN to the real,
+# just-built binary's own path for every test process, exactly the way it
+# already does for NATIVE_PROCS_BIN/CRUSH_BIN.
+exec "$NATIVE_THREADS_BIN"

@@ -7,8 +7,11 @@
 # already exists as a builtin namespace in this test binary -- see
 # crush-lang/src/modules.rs's `merge_into_existing_namespace`); `procs` is a
 # discovered child name that doesn't collide with any of `$host`'s own
-# existing builtins (`name`/`uptime`/`memory`/`battery`/`os`/`cpu`/`threads`/
-# `signal`), so it merges in and becomes reachable as the real `$host.procs`.
+# remaining builtins (`name`/`uptime`/`memory`/`battery`/`os`/`cpu`/
+# `signal` -- `threads` was itself migrated out to its own native command,
+# `native-threads`, the same way `procs` was; see
+# tests/host_threads_is_a_real_native_command.crush for its own coverage),
+# so it merges in and becomes reachable as the real `$host.procs`.
 #
 # This is the actual migration this project set out to prove: not just that the
 # wire protocol round-trips a value (tests/native_command_echo_round_trip.crush,
@@ -54,14 +57,10 @@ assert ($mine_row.cpu >= 0s) "this process's own accumulated CPU time should nev
 
 # The core proof this whole test exists to deliver: the namespace merge that
 # let the real `$host.procs` above resolve at all didn't come at the cost of
-# any of `$host`'s own pre-existing builtins -- they must still work
-# correctly, in this exact same nested process, with `$host.procs` now also
-# live and native alongside them.
+# any of `$host`'s own remaining builtins -- they must still work correctly,
+# in this exact same nested process, with `$host.procs` now also live and
+# native alongside them.
 $mem := $($host.memory)
 assert ($mem.total > 0) "this host's own total memory should be a positive number of bytes"
-
-$my_threads := $($host.threads | where {($pid == $my_pid)} | materialize)
-$my_thread_count := $($my_threads | count)
-assert ($my_thread_count > 0) $("expected at least one thread for this process's own pid {}, found {}".format $my_pid $my_thread_count)
 
 echo "ok"

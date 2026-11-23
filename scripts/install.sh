@@ -135,7 +135,11 @@ install_native_command() {
     pkg_name=$(toml_get "$manifest" "package" "name")
     name="${pkg_name#native-}"
     signature_path="$crate_path/$name.signature"
-    [ -f "$signature_path" ] || die "missing signature file: $signature_path"
+    # Checked after the build below, not here: most crates' own .signature
+    # file is a static, checked-in file that already exists either way, but
+    # a crate whose output schema genuinely differs by platform (e.g.
+    # native-threads, see its own build.rs) generates it fresh as part of
+    # that same build -- it may not exist yet on a clean checkout.
 
     # Mirrors crush's own per-user config-dir resolution (config_dir() in
     # crush-lang/src/interactive/mod.rs).
@@ -157,6 +161,7 @@ install_native_command() {
         | grep -o '"executable":"[^"]*"' | sed -E 's/^"executable":"//; s/"$//' | head -n1)
     rm -f "$json_file"
     [ -n "$bin_path" ] || die "could not find a built \"bin\" target executable for $pkg_name in cargo's own output"
+    [ -f "$signature_path" ] || die "missing signature file: $signature_path (if this crate's own build.rs generates it, the build above should have just created it)"
 
     local exec_dest="$module_dir/$name.exec" signature_dest="$module_dir/$name.signature"
     cp "$bin_path" "$exec_dest"

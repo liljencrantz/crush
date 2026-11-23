@@ -43,34 +43,34 @@ fn drain_to_string(mut pipe: impl std::io::Read) -> String {
 /// `run_system_test`-spawned one -- not a nested `cmd $crush_bin ...` session that
 /// already sets its own), before module discovery runs at its own startup (module
 /// discovery only ever runs once, at process startup; a script can't retroactively
-/// enable it for the process already running it, see `HOST_PROCS_XDG_CONFIG_HOME`'s
+/// enable it for the process already running it, see `HOST_NATIVE_XDG_CONFIG_HOME`'s
 /// own doc comment for the full story).
 ///
 /// Computed from each script's own source text rather than a hand-maintained
-/// allowlist: every script that calls `$host.procs` directly, or `source`s
-/// `tests/pty_test_helpers.crush` (whether or not it actually calls that file's
-/// `pty_child_pid`, which does), needs this. The `source` case isn't optional for a
-/// script that merely defines-but-never-calls `pty_child_pid`: `$host` already
+/// allowlist: every script that calls `$host.procs` or `$host.threads` directly, or
+/// `source`s `tests/pty_test_helpers.crush` (whether or not it actually calls that
+/// file's `pty_child_pid`, which does), needs this. The `source` case isn't optional
+/// for a script that merely defines-but-never-calls `pty_child_pid`: `$host` already
 /// exists as a real, statically-known builtin namespace in this test binary (host.rs's
 /// own `declare()` still declares `name`/`uptime`/`memory`/`battery`/`os`/`cpu`/
-/// `threads`/`signal`), so referencing `$host.procs` anywhere in a sourced file is
-/// eagerly validated against that known namespace at compile time -- regardless of
+/// `signal`), so referencing `$host.procs`/`$host.threads` anywhere in a sourced file
+/// is eagerly validated against that known namespace at compile time -- regardless of
 /// whether the closure referencing it is ever actually invoked -- and fails validation
-/// with "Missing field procs in value of type scope" unless this process's own `$host`
-/// already has `procs` merged in by the time that validation runs. Confirmed directly:
-/// an earlier, hand-maintained version of this allowlist only covered scripts that
-/// actually *called* `pty_child_pid`, and every other script that merely `source`d the
-/// helper file (including the helper file itself, auto-discovered as its own test)
-/// failed for exactly this reason once the helper switched from a never-resolving
-/// `$host_native.procs` (quietly left unvalidated, since `$host_native` itself was
-/// never a known namespace to eagerly validate anything against) to the real,
-/// now-resolvable `$host.procs`.
+/// with "Missing field procs in value of type scope" (or the same for `threads`)
+/// unless this process's own `$host` already has that name merged in by the time that
+/// validation runs. Confirmed directly: an earlier, hand-maintained version of this
+/// allowlist only covered scripts that actually *called* `pty_child_pid`, and every
+/// other script that merely `source`d the helper file (including the helper file
+/// itself, auto-discovered as its own test) failed for exactly this reason once the
+/// helper switched from a never-resolving `$host_native.procs` (quietly left
+/// unvalidated, since `$host_native` itself was never a known namespace to eagerly
+/// validate anything against) to the real, now-resolvable `$host.procs`.
 ///
 /// crush's module system merges a module-discovered namespace into an existing
 /// builtin one of the same name per child name, rather than shadowing the whole thing
 /// outright (see crush-lang/src/modules.rs's own `merge_into_existing_namespace`), and
-/// `procs` doesn't collide with any of `$host`'s own existing members, so it merges in
-/// cleanly and `$host.procs` resolves as the real native command once this is set.
+/// neither `procs` nor `threads` collides with any of `$host`'s own existing members,
+/// so both merge in cleanly and resolve as real native commands once this is set.
 ///
 /// Not a blanket default for every test, still: enabling module discovery at all
 /// (even where nothing it discovers collides with anything) is reported via
@@ -79,13 +79,15 @@ fn drain_to_string(mut pipe: impl std::io::Read) -> String {
 /// here, but it would silently break `tests/warnings.crush`'s own exact-count
 /// assertions (and similar exact-count checks elsewhere) if applied to every test
 /// process instead of just the ones that actually need it.
-fn test_needs_host_procs_xdg_config(path: &Path) -> bool {
+fn test_needs_host_native_xdg_config(path: &Path) -> bool {
     if path.file_name().and_then(|f| f.to_str()) == Some("pty_test_helpers.crush") {
         return true;
     }
     match fs::read_to_string(path) {
         Ok(contents) => {
-            contents.contains("$host.procs") || contents.contains("source tests/pty_test_helpers.crush")
+            contents.contains("$host.procs")
+                || contents.contains("$host.threads")
+                || contents.contains("source tests/pty_test_helpers.crush")
         }
         Err(_) => false,
     }
@@ -94,9 +96,9 @@ fn test_needs_host_procs_xdg_config(path: &Path) -> bool {
 fn run_system_test(name: &Path) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_crush"));
     command.args(&[name.to_str().unwrap()]);
-    if test_needs_host_procs_xdg_config(name) {
-        let xdg = std::env::var("HOST_PROCS_XDG_CONFIG_HOME")
-            .expect("HOST_PROCS_XDG_CONFIG_HOME should have been set by start_test_servers");
+    if test_needs_host_native_xdg_config(name) {
+        let xdg = std::env::var("HOST_NATIVE_XDG_CONFIG_HOME")
+            .expect("HOST_NATIVE_XDG_CONFIG_HOME should have been set by start_test_servers");
         command.env("XDG_CONFIG_HOME", xdg);
     }
     let mut child = command
@@ -300,66 +302,98 @@ fn build_siblings_and_locate(name: &str) -> std::path::PathBuf {
             "ssh-service",
             "-p",
             "native-procs",
+            "-p",
+            "native-threads",
         ])
         .arg("--target-dir")
         .arg(target_dir)
         .status()
-        .expect("failed to invoke cargo to build dns-service/grpc-service/ssh-service/native-procs");
+        .expect(
+            "failed to invoke cargo to build dns-service/grpc-service/ssh-service/native-procs/native-threads",
+        );
     assert!(
         status.success(),
-        "cargo build -p dns-service -p grpc-service -p ssh-service -p native-procs failed"
+        "cargo build -p dns-service -p grpc-service -p ssh-service -p native-procs -p native-threads failed"
     );
 
     crush_bin.with_file_name(name)
 }
 
-/// Builds a private, per-process `$XDG_CONFIG_HOME` directory containing just a
-/// `crush/modules/host/procs.{exec,signature}` pair -- a real native
-/// command wired up to the real, just-built `native-procs` binary (via
-/// `NATIVE_PROCS_BIN`, read by the checked-in `.exec` wrapper this writes), for
-/// `TESTS_NEEDING_HOST_PROCS` to point their own `XDG_CONFIG_HOME` at.
+/// Builds a private, per-process `$XDG_CONFIG_HOME` directory containing a
+/// `crush/modules/host/` with both `procs.{exec,signature}` and
+/// `threads.{exec,signature}` pairs -- real native commands wired up to the
+/// real, just-built `native-procs`/`native-threads` binaries (via
+/// `NATIVE_PROCS_BIN`/`NATIVE_THREADS_BIN`, read by the checked-in `.exec`
+/// wrappers this writes), for `test_needs_host_native_xdg_config` to point
+/// its callers' own `XDG_CONFIG_HOME` at.
 ///
 /// Named after the real, intended production module path, `host/`: `$host`
 /// already exists as a real builtin namespace in this test binary (host.rs's
 /// own `declare()` still declares `name`/`uptime`/`memory`/`battery`/`os`/
-/// `cpu`/`threads`/`signal`), and crush's module system merges a
-/// module-discovered namespace into an existing builtin one of the same name
-/// per child name, rather than shadowing the whole thing outright (see
+/// `cpu`/`signal`), and crush's module system merges a module-discovered
+/// namespace into an existing builtin one of the same name per child name,
+/// rather than shadowing the whole thing outright (see
 /// crush-lang/src/modules.rs's own `merge_into_existing_namespace`) --
-/// `procs` doesn't collide with any of `$host`'s own existing members, so it
-/// merges in cleanly and `$host.procs` resolves correctly here, confirmed
-/// directly (see tests/host_procs_is_a_real_native_command.crush, which
-/// exercises the exact same checked-in fixture pair this mirrors, under
-/// tests/fixtures/xdg_config_native/crush/modules/host/procs.{exec,signature}).
+/// neither `procs` nor `threads` collides with any of `$host`'s own existing
+/// members, so both merge in cleanly and `$host.procs`/`$host.threads`
+/// resolve correctly here, confirmed directly (see
+/// tests/host_procs_is_a_real_native_command.crush and
+/// tests/host_threads_is_a_real_native_command.crush, which exercise the
+/// exact same checked-in fixture pairs this mirrors, under
+/// tests/fixtures/xdg_config_native/crush/modules/host/).
 ///
 /// Written to a fresh directory under `std::env::temp_dir()`, suffixed with this
 /// test harness process's own pid -- never into the checked-in fixture tree under
 /// tests/fixtures/ -- for the same reason tests/pty_history_persists_across_
 /// sessions.crush's own `$history_dir` uses a `/tmp/..._{pid}` path instead of a
-/// checked-in directory: every one of `TESTS_NEEDING_HOST_PROCS` spawns at
-/// least one real *interactive* nested session (`$pty.create`/`pty_spawn`), and
-/// an interactive session writes a real `history` file under its own
-/// `$XDG_CONFIG_HOME/crush/` (see `crush_history_file` in
-/// crush-lang/src/interactive/mod.rs) -- writing that into a shared, checked-in
-/// fixture directory would both corrupt it across concurrent `cargo test` runs
-/// and leave untracked litter in the actual git worktree.
-fn host_procs_xdg_config_home() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("crush-test-host-procs-xdg-{}", std::process::id()));
+/// checked-in directory: every test this is pointed at spawns at least one real
+/// *interactive* nested session (`$pty.create`/`pty_spawn`), and an interactive
+/// session writes a real `history` file under its own `$XDG_CONFIG_HOME/crush/`
+/// (see `crush_history_file` in crush-lang/src/interactive/mod.rs) -- writing
+/// that into a shared, checked-in fixture directory would both corrupt it
+/// across concurrent `cargo test` runs and leave untracked litter in the actual
+/// git worktree.
+fn host_native_xdg_config_home() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("crush-test-host-native-xdg-{}", std::process::id()));
     let modules_dir = dir.join("crush").join("modules").join("host");
     fs::create_dir_all(&modules_dir)
         .unwrap_or_else(|e| panic!("failed to create {}: {}", modules_dir.display(), e));
 
-    let exec_path = modules_dir.join("procs.exec");
+    write_native_command_fixture(&modules_dir, "procs", "NATIVE_PROCS_BIN", &Path::new(env!("CARGO_MANIFEST_DIR")).join("native-procs").join("procs.signature"));
+    write_native_command_fixture(&modules_dir, "threads", "NATIVE_THREADS_BIN", &Path::new(env!("CARGO_MANIFEST_DIR")).join("native-threads").join("threads.signature"));
+
+    dir
+}
+
+/// Writes one `<name>.exec`/`<name>.signature` pair into `modules_dir`, shared by
+/// `host_native_xdg_config_home`'s own `procs`/`threads` entries. The `.exec`
+/// wrapper delegates to the real, just-built binary via `bin_env_var`, an
+/// environment variable this process just inherits unchanged -- mirroring the
+/// checked-in `tests/fixtures/xdg_config_native/crush/modules/host/<name>.exec`
+/// wrappers exactly. The signature is copied straight from each crate's own
+/// canonical file (`native-<name>/<name>.signature`) instead of embedding a
+/// second, separately maintained literal here -- this function's own
+/// predecessor used to embed its own abbreviated copy of the procs JSON inline,
+/// which had already drifted from the real one by the time that was noticed.
+fn write_native_command_fixture(
+    modules_dir: &Path,
+    name: &str,
+    bin_env_var: &str,
+    canonical_signature: &Path,
+) {
+    let exec_path = modules_dir.join(format!("{name}.exec"));
     fs::write(
         &exec_path,
-        "#!/bin/sh\n\
-         # Written fresh by tests/system.rs's own host_procs_xdg_config_home() -- see\n\
-         # that function's own doc comment. Mirrors the checked-in\n\
-         # tests/fixtures/xdg_config_native/crush/modules/host/procs.exec wrapper\n\
-         # exactly: delegates to the real, just-built native-procs binary via\n\
-         # $NATIVE_PROCS_BIN, an environment variable this process just inherits\n\
-         # unchanged.\n\
-         exec \"$NATIVE_PROCS_BIN\"\n",
+        format!(
+            "#!/bin/sh\n\
+             # Written fresh by tests/system.rs's own write_native_command_fixture() --\n\
+             # see host_native_xdg_config_home()'s own doc comment. Mirrors the\n\
+             # checked-in tests/fixtures/xdg_config_native/crush/modules/host/{name}.exec\n\
+             # wrapper exactly: delegates to the real, just-built native-{name} binary\n\
+             # via ${bin_env_var}, an environment variable this process just inherits\n\
+             # unchanged.\n\
+             exec \"${bin_env_var}\"\n",
+        ),
     )
     .unwrap_or_else(|e| panic!("failed to write {}: {}", exec_path.display(), e));
     {
@@ -372,30 +406,16 @@ fn host_procs_xdg_config_home() -> std::path::PathBuf {
             .unwrap_or_else(|e| panic!("failed to chmod {}: {}", exec_path.display(), e));
     }
 
-    // Copied straight from the crate's own canonical, checked-in signature file
-    // (native-procs/procs.signature) instead of embedding a second, separately
-    // maintained literal here -- this function used to embed its own abbreviated
-    // copy of that JSON inline, which had already drifted from the real one (a
-    // shorter `long_help`, a shorter `status` description) by the time this was
-    // noticed. `tests/fixtures/xdg_config_native/crush/modules/host/procs.signature`
-    // (the other checked-in copy, used by the tests that point `$XDG_CONFIG_HOME`
-    // directly at that static fixture tree) is now a symlink to the very same
-    // canonical file, for the same reason.
-    let canonical_signature = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("native-procs")
-        .join("procs.signature");
-    let signature_contents = fs::read_to_string(&canonical_signature).unwrap_or_else(|e| {
+    let signature_contents = fs::read_to_string(canonical_signature).unwrap_or_else(|e| {
         panic!(
             "failed to read canonical signature {}: {}",
             canonical_signature.display(),
             e
         )
     });
-    let signature_path = modules_dir.join("procs.signature");
+    let signature_path = modules_dir.join(format!("{name}.signature"));
     fs::write(&signature_path, signature_contents)
         .unwrap_or_else(|e| panic!("failed to write {}: {}", signature_path.display(), e));
-
-    dir
 }
 
 #[ctor]
@@ -413,6 +433,7 @@ fn start_test_servers() {
     let grpc_service = target_dir.join("grpc-service");
     let ssh_service = target_dir.join("ssh-service");
     let native_procs = target_dir.join("native-procs");
+    let native_threads = target_dir.join("native-threads");
 
     let (dns_child, dns_port) = spawn_and_read_port(dns_service.to_str().unwrap(), &[]);
     children.push(dns_child);
@@ -447,15 +468,16 @@ fn start_test_servers() {
         // (pty:create $(crush:env["CRUSH_BIN"])) instead of relying on a `crush` found on
         // $PATH -- which during `cargo test` is not guaranteed to be this build at all.
         std::env::set_var("CRUSH_BIN", env!("CARGO_BIN_EXE_crush"));
-        // Read by tests/fixtures/xdg_config_native/crush/modules/host/procs.exec,
+        // Read by tests/fixtures/xdg_config_native/crush/modules/host/{procs,threads}.exec,
         // the same way CRUSH_BIN above is read by tests/fixtures/.../net/ping.exec
-        // -- lets that static, checked-in `.exec` wrapper delegate to the real,
-        // just-built native-procs binary without needing to know its path (which
-        // depends on the target directory in use) at commit time.
+        // -- lets those static, checked-in `.exec` wrappers delegate to the real,
+        // just-built native-procs/native-threads binaries without needing to know
+        // their paths (which depend on the target directory in use) at commit time.
         std::env::set_var("NATIVE_PROCS_BIN", &native_procs);
+        std::env::set_var("NATIVE_THREADS_BIN", &native_threads);
         std::env::set_var(
-            "HOST_PROCS_XDG_CONFIG_HOME",
-            host_procs_xdg_config_home(),
+            "HOST_NATIVE_XDG_CONFIG_HOME",
+            host_native_xdg_config_home(),
         );
     }
 
@@ -520,8 +542,8 @@ fn stop_test_servers() {
 #[test]
 fn host_procs_downstream_early_stop_prints_no_broken_pipe_noise() {
     let script = Path::new("tests/host_procs_downstream_early_stop_does_not_print_broken_pipe_noise.crush");
-    let xdg = std::env::var("HOST_PROCS_XDG_CONFIG_HOME")
-        .expect("HOST_PROCS_XDG_CONFIG_HOME should have been set by start_test_servers");
+    let xdg = std::env::var("HOST_NATIVE_XDG_CONFIG_HOME")
+        .expect("HOST_NATIVE_XDG_CONFIG_HOME should have been set by start_test_servers");
 
     let output = Command::new(env!("CARGO_BIN_EXE_crush"))
         .arg(script.to_str().unwrap())

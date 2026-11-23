@@ -4,3 +4,8 @@
 !.dockerignore
 *.iml
 src/lang/serialization/model.rs
+# Generated at build time by native-threads/build.rs -- its own schema
+# genuinely differs by platform (see that file's own doc comment), so it's
+# a build artifact here, not a checked-in source file like
+# native-procs/procs.signature.
+native-threads/threads.signature

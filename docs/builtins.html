@@ -876,12 +876,6 @@ footer {
     "kind": "command"
   },
   {
-    "path": "$host.threads",
-    "anchor": "host-threads",
-    "short": "Return a table stream containing information on all running threads on this host.",
-    "kind": "command"
-  },
-  {
     "path": "$host.uptime",
     "anchor": "host-uptime",
     "short": "uptime of this host",
@@ -2537,7 +2531,7 @@ document.addEventListener('DOMContentLoaded', function () {
 <input id="search-input" type="text" placeholder="Search commands and namespaces... (press /)" autocomplete="off">
 <ul id="search-results"></ul>
 </div>
-<div class="count">294 commands &middot; 45 namespaces</div>
+<div class="count">293 commands &middot; 45 namespaces</div>
 </header>
 <div class="layout">
 <nav class="sidebar"><ul><li><a href="#comp"><code>$comp</code></a></li><li><a href="#cond"><code>$cond</code></a></li><li><a href="#constants"><code>$constants</code></a></li><li><a href="#control"><code>$control</code></a></li><li><a href="#crush"><code>$crush</code></a></li><li><a href="#dns"><code>$dns</code></a></li><li><a href="#fs"><code>$fs</code></a></li><li><a href="#groups"><code>$groups</code></a></li><li><a href="#grpc"><code>$grpc</code></a></li><li><a href="#host"><code>$host</code></a></li><li><a href="#io"><code>$io</code></a></li><li><a href="#math"><code>$math</code></a></li><li><a href="#pty"><code>$pty</code></a></li><li><a href="#random"><code>$random</code></a></li><li><a href="#remote"><code>$remote</code></a></li><li><a href="#sockets"><code>$sockets</code></a></li><li><a href="#stream"><code>$stream</code></a></li><li><a href="#term"><code>$term</code></a></li><li><a href="#types"><code>$types</code></a></li><li><a href="#users"><code>$users</code></a></li><li><a href="#var"><code>$var</code></a></li></ul></nav>
@@ -4377,7 +4371,7 @@ The grpc methods support tab completion of argument names. They also come with h
 <p>Information about the host this crush session is running on.</p>
 <p>Information about the machine this Crush session is running on: memory, battery, uptime, process and thread tables, and (nested further) <code>$host.os</code> and <code>$host.cpu</code> for operating-system and CPU-specific metadata. Contrast with <a href="#crush"><code>crush</code></a>, which is about the Crush process itself, not the machine underneath it.</p>
 </div>
-<nav class="ns-index"><ul><li class="idx-ns"><a href="#host-cpu"><code>$host.cpu</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#host-os"><code>$host.os</code></a> <span class="idx-tag">namespace</span></li><li class="idx-cmd"><a href="#host-battery"><code>$host.battery</code></a></li><li class="idx-cmd"><a href="#host-memory"><code>$host.memory</code></a></li><li class="idx-cmd"><a href="#host-name"><code>$host.name</code></a></li><li class="idx-cmd"><a href="#host-signal"><code>$host.signal</code></a></li><li class="idx-cmd"><a href="#host-threads"><code>$host.threads</code></a></li><li class="idx-cmd"><a href="#host-uptime"><code>$host.uptime</code></a></li></ul></nav>
+<nav class="ns-index"><ul><li class="idx-ns"><a href="#host-cpu"><code>$host.cpu</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#host-os"><code>$host.os</code></a> <span class="idx-tag">namespace</span></li><li class="idx-cmd"><a href="#host-battery"><code>$host.battery</code></a></li><li class="idx-cmd"><a href="#host-memory"><code>$host.memory</code></a></li><li class="idx-cmd"><a href="#host-name"><code>$host.name</code></a></li><li class="idx-cmd"><a href="#host-signal"><code>$host.signal</code></a></li><li class="idx-cmd"><a href="#host-uptime"><code>$host.uptime</code></a></li></ul></nav>
 <article class="cmd" id="host-battery">
 <h3 class="cmd-title"><code>$host.battery</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$host.battery</span></code></pre>
@@ -4463,29 +4457,6 @@ SIGCONT and SIGWINCH.</p>
 <span class="tok-command">killall</span> <span class="tok-regex_literal">^(crush)</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-empty"><span class="tok-command">empty</span></a></code></pre>
-</div>
-</article>
-<article class="cmd" id="host-threads">
-<h3 class="cmd-title"><code>$host.threads</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$host.threads</span></code></pre>
-<p>Return a table stream containing information on all running threads on this host.</p>
-<p>$host.threads accepts no arguments.</p>
-<h2>Output signature</h2>
-<p>A table input stream with the following columns</p>
-<ul>
-<li><p><code>tid</code> (integer) the thread id.</p>
-</li>
-<li><p><code>pid</code> (integer) the id of the process this thread belongs to.</p>
-</li>
-<li><p><code>priority</code> (integer) the thread&#39;s scheduling priority.</p>
-</li>
-<li><p><code>user</code> (duration) the CPU time the thread has spent in user mode.</p>
-</li>
-<li><p><code>system</code> (duration) the CPU time the thread has spent in kernel mode.</p>
-</li>
-<li><p><code>name</code> (string) the thread&#39;s name.</p>
-</li>
-</ul>
 </div>
 </article>
 <article class="cmd" id="host-uptime">
@@ -8550,7 +8521,7 @@ the provided scopes through the entire chain.</p>
 </main>
 </div>
 <footer>
-Auto-generated by <code>generate_docs.crush</code> by introspecting the running binary's own namespace. 171 members skipped.
+Auto-generated by <code>generate_docs.crush</code> by introspecting the running binary's own namespace. 172 members skipped.
 </footer>
 </body>
 </html>

@@ -14,17 +14,18 @@
 # module path (`crush/modules/host/procs.{exec,signature}`): `$host` already
 # exists as a real builtin namespace in this test binary (host.rs's own
 # `declare()` still declares `name`/`uptime`/`memory`/`battery`/`os`/`cpu`/
-# `threads`/`signal`). crush's module system used to shadow an entire module
-# namespace outright the instant its name collided with an existing builtin
-# one; it now instead merges per child name, so only a discovered name that
-# actually collides with something already reachable in the existing
-# namespace is dropped -- every other, non-colliding child still lands and
-# becomes reachable (see crush-lang/src/modules.rs's own doc comment,
-# "Collision handling", and `merge_into_existing_namespace`). `procs` doesn't
-# collide with anything `$host` already declares, so it merges in cleanly --
-# the inner script below also re-checks a couple of `$host`'s pre-existing
-# builtins (`$host.threads`/`$host.memory`) in the same nested process, to
-# prove the merge didn't disturb them either.
+# `signal` -- `threads` was itself migrated out to its own native command,
+# `native-threads`, the same way `procs` was). crush's module system used to
+# shadow an entire module namespace outright the instant its name collided
+# with an existing builtin one; it now instead merges per child name, so only
+# a discovered name that actually collides with something already reachable
+# in the existing namespace is dropped -- every other, non-colliding child
+# still lands and becomes reachable (see crush-lang/src/modules.rs's own doc
+# comment, "Collision handling", and `merge_into_existing_namespace`).
+# `procs` doesn't collide with anything `$host` already declares, so it
+# merges in cleanly -- the inner script below also re-checks one of `$host`'s
+# remaining builtins (`$host.memory`) in the same nested process, to prove
+# the merge didn't disturb it either.
 $crush_bin := $($crush.env["CRUSH_BIN"])
 $crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
 cmd $crush_bin "tests/fixtures/host_procs_is_a_real_native_command_inner.crush"
