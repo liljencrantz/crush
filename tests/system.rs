@@ -374,8 +374,8 @@ fn host_procs_xdg_config_home() -> std::path::PathBuf {
 
     // Copied straight from the crate's own canonical, checked-in signature file
     // (native-procs/procs.signature) instead of embedding a second, separately
-    // maintained literal here -- this function used to carry its own abbreviated
-    // copy of the JSON below, which had already drifted from the real one (a
+    // maintained literal here -- this function used to embed its own abbreviated
+    // copy of that JSON inline, which had already drifted from the real one (a
     // shorter `long_help`, a shorter `status` description) by the time this was
     // noticed. `tests/fixtures/xdg_config_native/crush/modules/host/procs.signature`
     // (the other checked-in copy, used by the tests that point `$XDG_CONFIG_HOME`
