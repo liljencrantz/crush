@@ -22,8 +22,12 @@ way to also place a native-command crate's binary (e.g. `native-procs`) into a
 module directory crush's own discovery looks at. For `$host.procs` (or any other
 native command) to actually work after installing crush, also run
 `scripts/install-native-command.sh --path native-procs --namespace host` (defaults
-to installing into `~/.config/crush/modules/host`; pass `--root /etc/crush` for a
-system-wide install). See the script's own `--help` for the full flag set.
+to installing into `$XDG_CONFIG_HOME/crush/modules/host`, or
+`~/.config/crush/modules/host` if that's unset, matching crush's own `config_dir()`;
+pass `--root /etc/crush` for a system-wide install). A system-wide install needs
+`sudo`, which often can't run `cargo build` itself -- use the script's own `--binary`/
+`--signature` flags to build as yourself first and only copy the result as root. See
+the script's own `--help` for the full flag set.
 
 OS deps must be installed before building (protobuf, openssl/libssl-dev, and on Linux
 libdbus-1-dev + libsystemd-dev) — see README.md for the exact per-OS package lists.

@@ -54,6 +54,11 @@ and you should have a working binary to try out in `~/.cargo/bin`.
 That directory should already be in your path, so just write `crush` to run
 the shell.
 
+`cargo install --path .` only builds/installs the `crush` binary itself -- for
+a native command like `$host.procs` to work, also run
+`scripts/install-native-command.sh --path native-procs --namespace host` (see
+its own `--help` for the full flag set, including a system-wide/`sudo` install).
+
 ### Overriding the system config directory
 
 Crush looks for a system-wide config file (`config.crush`) and a system-wide
