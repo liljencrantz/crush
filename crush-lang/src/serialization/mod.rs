@@ -696,6 +696,71 @@ pub fn read_native_request_restricted(
     Ok((arguments, input))
 }
 
+/// The actual dispatch decision `read_native_request_auto` makes, factored out
+/// to its own pure function purely so that decision is independently testable
+/// without this process ever having to actually *be* setuid -- mirroring
+/// `crush-lang/src/command/native_exec.rs`'s own `is_owned_by_root`/
+/// `has_safe_permission_bits`/`has_setuid_bit` pattern of splitting a
+/// privilege-dependent check into a plain function over raw inputs, so a test
+/// can simply construct whatever `Uid` pair it wants to exercise rather than
+/// needing a real root-owned fixture (which that module's own tests note is
+/// never actually available to a test process either).
+fn is_running_setuid(effective_uid: nix::unistd::Uid, real_uid: nix::unistd::Uid) -> bool {
+    effective_uid != real_uid
+}
+
+/// Reads a native command's own request off `source`, automatically choosing
+/// between the plain, unrestricted `read_native_request` and the setuid-safe
+/// `read_native_request_restricted` based on whether *this process itself* is
+/// currently running setuid -- checked independently here, at read time, via
+/// `nix::unistd::geteuid()`/`getuid()` (the same real, current idiom
+/// `native_exec.rs` already establishes for its own, differently-scoped
+/// setuid-eligibility check: a target *file's* mode bits and ownership,
+/// checked by the process about to exec it -- this is the complementary
+/// check, a process examining its *own* live privilege state, which is the
+/// only way a native command binary can ever know at runtime whether it's
+/// actually running setuid right now, regardless of what its caller claims or
+/// already validated).
+///
+/// This is the single call a native command author should actually reach
+/// for, rather than either reading function directly: it means a native
+/// command that's never installed setuid behaves exactly as it always did
+/// (the plain, unrestricted path), while one an administrator *does* install
+/// setuid-root automatically gets the restricted, self-defending path with no
+/// further code required -- the whole point being that this decision must
+/// never be left to whatever the calling side already decided or validated;
+/// see this module's own `read_native_request_restricted` doc comment and the
+/// design background in `docs/superpowers/plans/native-command-hardening-report.md`.
+pub fn read_native_request_auto(
+    source: impl Read + Send + 'static,
+    env: &Scope,
+) -> CrushResult<(Value, Option<Value>)> {
+    read_native_request_auto_with_uids(source, env, nix::unistd::geteuid(), nix::unistd::getuid())
+}
+
+/// `read_native_request_auto`'s own implementation, with the two `Uid`s it
+/// would otherwise read live from `geteuid()`/`getuid()` taken as explicit
+/// parameters instead. Exists purely so a test can exercise the *entire*
+/// dispatch end-to-end -- confirming a disallowed value is actually rejected
+/// on the simulated-setuid path and actually accepted on the simulated-
+/// non-setuid path, not just that `is_running_setuid` itself returns the
+/// right bool in isolation -- without this test process ever needing to
+/// really be setuid (which, same as every privilege-dependent test
+/// elsewhere in this codebase, e.g. `native_exec.rs`'s own setuid-eligibility
+/// tests, it never can be).
+fn read_native_request_auto_with_uids(
+    source: impl Read + Send + 'static,
+    env: &Scope,
+    effective_uid: nix::unistd::Uid,
+    real_uid: nix::unistd::Uid,
+) -> CrushResult<(Value, Option<Value>)> {
+    if is_running_setuid(effective_uid, real_uid) {
+        read_native_request_restricted(source, env)
+    } else {
+        read_native_request(source, env)
+    }
+}
+
 /// Writes a native command's own response frame to `destination`: on
 /// `Ok(v)`, a `NativeCommandResponse{outcome: Ok(true)}` header -- nothing
 /// else; on `Err(e)`, a `NativeCommandResponse{outcome: Error(e.message())}`
@@ -1212,6 +1277,72 @@ mod restricted_native_request_tests {
              that's supposed to happen before any allocation or read of the claimed payload",
             elapsed
         );
+    }
+
+    /// `is_running_setuid` is the whole decision `read_native_request_auto`
+    /// makes, reduced to a pure function over two plain `Uid`s -- this never
+    /// needs a real root-owned process to exercise, same as
+    /// `native_exec.rs`'s own `is_owned_by_root`/`has_setuid_bit` tests.
+    #[test]
+    fn is_running_setuid_compares_effective_and_real_uid() {
+        let root = nix::unistd::Uid::from_raw(0);
+        let unprivileged = nix::unistd::Uid::from_raw(1000);
+        let other_unprivileged = nix::unistd::Uid::from_raw(1001);
+
+        // A real setuid-root process: effective uid 0, real uid the invoking
+        // (unprivileged) user.
+        assert!(is_running_setuid(root, unprivileged));
+        // Any other mismatched pair, not just the root case, still counts.
+        assert!(is_running_setuid(unprivileged, other_unprivileged));
+        // An ordinary, non-setuid process: the two always match, whoever is
+        // running it.
+        assert!(!is_running_setuid(root, root));
+        assert!(!is_running_setuid(unprivileged, unprivileged));
+    }
+
+    /// End-to-end confirmation that `read_native_request_auto` actually
+    /// *dispatches* correctly, not just that `is_running_setuid`'s own bool
+    /// comes out right in isolation: with simulated mismatched uids (the
+    /// setuid case), a disallowed `List` argument must be rejected exactly
+    /// like a direct `read_native_request_restricted` call would reject it;
+    /// with matching uids (the ordinary case), the exact same bytes must be
+    /// accepted exactly like a direct `read_native_request` call would accept
+    /// them. This is `read_native_request_auto`'s own real implementation
+    /// (`read_native_request_auto_with_uids`) exercised with injected `Uid`s
+    /// standing in for `geteuid()`/`getuid()` -- this test process's own real
+    /// uids are never touched.
+    #[test]
+    fn read_native_request_auto_dispatches_on_simulated_setuid_state() {
+        let env = Scope::create_root();
+        let args = Value::Struct(Struct::new(
+            vec![(
+                "l",
+                List::new(ValueType::Integer, vec![Value::from(1i128)]).into(),
+            )],
+            None,
+        ));
+        let mut buf = Vec::new();
+        write_native_request(args, false, &mut buf).unwrap();
+
+        let root = nix::unistd::Uid::from_raw(0);
+        let unprivileged = nix::unistd::Uid::from_raw(1000);
+
+        // Simulated setuid: euid != uid -> restricted path -> the List is rejected.
+        let setuid_result =
+            read_native_request_auto_with_uids(Cursor::new(buf.clone()), &env, root, unprivileged);
+        assert!(setuid_result.is_err());
+
+        // Simulated ordinary invocation: euid == uid -> plain path -> the
+        // exact same List is accepted unchanged.
+        let (ordinary_args, _) =
+            read_native_request_auto_with_uids(Cursor::new(buf), &env, unprivileged, unprivileged)
+                .unwrap();
+        match ordinary_args {
+            Value::Struct(s) => {
+                assert!(matches!(s.get("l"), Some(Value::List(_))));
+            }
+            _ => panic!("expected a struct"),
+        }
     }
 }
 
