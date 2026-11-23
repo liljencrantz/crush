@@ -1,0 +1,160 @@
+syntax = "proto3";
+package model;
+
+// A deliberate SUBSET of crush-lang's own crush.proto (crush-lang/src/crush.proto)
+// -- field numbers copied exactly from there for every message/field kept here, so
+// the two schemas are byte-compatible on the wire wherever they overlap (protobuf's
+// wire format is a function of field numbers and types, not which generated struct
+// encodes/decodes it). Everything NOT needed by this crate's own restricted scalar
+// allowlist (Dict/List/Table/Scope/Command/Closure/Job/... and everything that
+// transitively references them) is simply omitted. A byte stream from crush-lang's
+// own full implementation using one of those omitted kinds decodes here as an
+// unknown field within whatever oneof it would have belonged to -- i.e. as
+// `element: None` -- which this crate's own restricted reader already rejects the
+// same way it rejects any other disallowed kind (see lib.rs's own `deserialize_scalar_value`/
+// `deserialize_named_arguments`). See crush-native-lang/src/lib.rs's own top-of-file
+// doc comment, "Wire compatibility", and build.rs for why this file exists as its
+// own, separate schema instead of reusing crush-lang/src/crush.proto directly.
+
+message SerializedValue {
+  uint64 root = 1;
+  repeated Element elements = 2;
+}
+
+message StreamHeader {
+  oneof kind {
+    bool value = 1;
+    TableStreamHeader table = 2;
+    bool binary = 3;
+  }
+}
+
+message TableStreamHeader {
+  repeated Element elements = 1;
+  repeated uint64 column_types = 2;
+}
+
+message TableStreamFrame {
+  oneof body {
+    SerializedValue row = 1;
+    string error = 2;
+  }
+}
+
+// Only the oneof arms this crate's own serialize_scalar_element/
+// deserialize_scalar_value/serialize_value_type/serialize_column_type/serialize_row/
+// deserialize_named_arguments actually construct or match on -- see each of those
+// functions' own doc comments in lib.rs. Every field number below matches
+// crush-lang's own Element message exactly; every field number NOT listed here
+// (dict=8, closure=9, binary=10, regex=14, user_scope=15, table=20, list=21,
+// command=26, bound_command=27, internal_scope=28, strings=29, tracked_string=30,
+// location=31, source=32) is simply absent from this crate's own schema, not
+// reserved -- there is nothing here for prost to generate drop/encode/decode glue
+// for in the first place.
+message Element {
+  oneof element {
+    string string = 2;
+    int64 small_integer = 3;
+    string large_integer = 4;
+    Struct struct = 5;
+    bytes file = 6;
+    double float = 7;
+    Duration duration = 11;
+    string glob = 13;
+    bool bool = 16;
+    bool empty = 17;
+    Type type = 18;
+    int64 time = 19;
+    ColumnType column_type = 22;
+    Row row = 23;
+    Member member = 24;
+  }
+}
+
+message Duration {
+  int64 secs = 1;
+  int32 nanos = 2;
+}
+
+// The arguments wrapper read_native_request_minimal always expects -- deliberately
+// flat (no code here ever sets `has_parent`/`parent_value`, and
+// deserialize_named_arguments rejects a wire-constructed one that does, same as
+// crush-lang's own check_restricted_arguments).
+message Struct {
+  oneof parent {
+    bool has_parent = 1;
+    uint64 parent_value = 2;
+  }
+  repeated uint64 members = 3;
+}
+
+message Member {
+  uint64 name = 1;
+  uint64 value = 2;
+}
+
+// Mirrors crush-lang's own Type message's SimpleTypeKind enum verbatim (same
+// numeric values for every member, including the ones this crate's own
+// NativeValueType has no equivalent for -- COMMAND/BINARY/SCOPE/STRUCT/ANY/
+// BINARY_STREAM are never constructed here, but keeping their numbers identical
+// costs nothing, since enum variants are just integer constants, not code) --
+// only the `type` oneof itself is narrowed, to simple_type and one_of (dropping
+// list_type/dict_type/table_type/table_input_stream_type/table_output_stream_type,
+// none of which this crate's own serialize_value_type ever constructs).
+message Type {
+  enum SimpleTypeKind {
+    STRING = 0;
+    INTEGER = 1;
+    FILE = 2;
+    FLOAT = 3;
+    COMMAND = 4;
+    BINARY = 5;
+    DURATION = 6;
+    GLOB = 8;
+    REGEX = 9;
+    SCOPE = 10;
+    BOOL = 11;
+    EMPTY = 12;
+    TYPE = 13;
+    TIME = 14;
+    STRUCT = 15;
+    ANY = 16;
+    BINARY_STREAM = 17;
+  }
+  oneof type {
+    SimpleTypeKind simple_type = 1;
+    OneOf one_of = 7;
+  }
+}
+
+message ColumnType {
+  uint64 name = 1;
+  uint64 type = 2;
+  ColumnFormat format = 3;
+}
+
+enum ColumnFormat {
+    None = 0;
+    Percentage = 1;
+    Temperature = 2;
+    ByteUnit = 3;
+}
+
+message Row {
+  repeated uint64 cells = 1;
+}
+
+message OneOf {
+    repeated uint64 types = 1;
+}
+
+message NativeCommandRequest {
+  bool has_input = 1;
+}
+
+message NativeCommandResponse {
+  oneof outcome {
+    bool ok = 1;
+    string error = 2;
+  }
+}

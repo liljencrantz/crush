@@ -810,6 +810,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "crush-lang",
+ "nix 0.32.0",
  "prost",
  "prost-build",
 ]
@@ -2397,9 +2398,10 @@ name = "native-procs"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "crush-lang",
  "crush-native-lang",
- "sysinfo",
+ "libproc",
+ "mach2",
+ "nix 0.32.0",
 ]
 
 [[package]]
@@ -2407,7 +2409,6 @@ name = "native-threads"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "crush-lang",
  "crush-native-lang",
  "libproc",
  "mach2",

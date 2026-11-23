@@ -28,24 +28,28 @@
 //! discovery expects) can still describe two different per-platform
 //! schemas.
 //!
-//! This binary deliberately depends on `crush-lang` only narrowly (just
-//! `errors`/`native_hardening`/`util::user_map` on Linux -- never `value`/
-//! `data`/`serialization`/`pipe`), plus `crush-native-lang` and whichever
-//! one platform-specific crate its own target actually needs (`libproc`+
-//! `mach2` on macOS, nothing beyond `nix` on Linux) -- not on `crush`
-//! itself, which still carries every heavy, optional dependency this
-//! binary has no use for.
+//! This binary has no dependency on `crush-lang` at all, not even narrowly:
+//! `errors`/`hardening`/`user_map` all come from `crush-native-lang` itself
+//! now (see that crate's own `hardening.rs`/`user_map.rs` doc comments for
+//! why they live there instead of being reused from crush-lang directly --
+//! a real dependency on crush-lang, for anything, still compiles its
+//! entire source as part of this binary's own build, which defeats the
+//! whole point of everything else `crush-native-lang` narrows). Plus
+//! whichever one platform-specific crate its own target actually needs
+//! (`libproc`+`mach2` on macOS, nothing beyond `nix` on Linux) -- not on
+//! `crush` itself, which still carries every heavy, optional dependency
+//! this binary has no use for.
 
-use crush_lang::errors::{CrushResult, error};
-use crush_lang::native_hardening::{drop_to_real_identity, harden_process_environment, harden_resource_limits};
+use crush_native_lang::errors::{NativeResult, error};
+use crush_native_lang::hardening::{drop_to_real_identity, harden_process_environment, harden_resource_limits};
 use crush_native_lang::value::NativeTableInput;
-use crush_native_lang::{NativeResult, read_native_request_minimal, serialize_writer_minimal, write_native_response_minimal};
+use crush_native_lang::{NativeOutcome, read_native_request_minimal, serialize_writer_minimal, write_native_response_minimal};
 
 #[cfg(target_os = "macos")]
 mod macos {
     use chrono::Duration;
-    use crush_lang::errors::CrushResult;
-    use crush_lang::native_hardening::TemporaryRoot;
+    use crush_native_lang::errors::NativeResult;
+    use crush_native_lang::hardening::TemporaryRoot;
     use crush_native_lang::value::{NativeColumnType, NativeTableInput, NativeValue, NativeValueType, native_table_stream};
     use libproc::proc_pid::{ListThreads, listpidinfo, pidinfo};
     use libproc::processes::{ProcFilter, pids_by_type};
@@ -100,7 +104,7 @@ mod macos {
     /// join of this function's returned `JoinHandle` is what turns that
     /// panic into a real, surfaced error instead of a silently incomplete
     /// result.
-    pub fn build_result() -> CrushResult<(NativeTableInput, std::thread::JoinHandle<()>)> {
+    pub fn build_result() -> NativeResult<(NativeTableInput, std::thread::JoinHandle<()>)> {
         let records = {
             let _root = TemporaryRoot::acquire()
                 .expect("native-threads-producer: failed to re-elevate for libproc enumeration");
@@ -126,15 +130,21 @@ mod macos {
                         let Ok(thread) = pidinfo::<ThreadInfo>(pid as i32, t) else {
                             continue;
                         };
-                        let name = String::from_utf8(
-                            thread
-                                .pth_name
-                                .iter()
-                                .map(|c| i8::cast_unsigned(*c))
-                                .filter(|c| *c > 0u8)
-                                .collect(),
-                        )
-                        .unwrap_or_else(|_| "<Invalid>".to_string());
+                        // Read only up to the first NUL, not "every nonzero
+                        // byte in the buffer" -- the kernel does not
+                        // reliably zero bytes *after* the name on every
+                        // macOS version, so the latter can append stale,
+                        // reused kernel memory onto the end of a real name
+                        // (caught directly via `native-procs`'s own,
+                        // identical bug in its analogous `pbi_name` parsing
+                        // -- see that binary's own comment on this).
+                        let name: String = thread
+                            .pth_name
+                            .iter()
+                            .map(|c| i8::cast_unsigned(*c))
+                            .take_while(|c| *c != 0)
+                            .map(|c| c as char)
+                            .collect();
                         records.push(ThreadRecord {
                             tid: t,
                             pid: pid as i32,
@@ -187,9 +197,9 @@ mod macos {
 #[cfg(target_os = "linux")]
 mod linux {
     use chrono::Duration;
-    use crush_lang::errors::CrushResult;
-    use crush_lang::native_hardening::TemporaryRoot;
-    use crush_lang::util::user_map::get_user_by_uid;
+    use crush_native_lang::errors::NativeResult;
+    use crush_native_lang::hardening::TemporaryRoot;
+    use crush_native_lang::user_map::username_for_uid;
     use crush_native_lang::value::{
         NativeColumnFormat, NativeColumnType, NativeTableInput, NativeValue, NativeValueType, native_table_stream,
     };
@@ -219,8 +229,8 @@ mod linux {
     /// below), mirroring `macos::build_result`'s own
     /// collect-while-elevated-then-iterate-unprivileged shape: `uid` is
     /// resolved to a username only after the guard has already dropped,
-    /// since `get_user_by_uid` needs no privilege at all (a plain
-    /// `getpwuid_r`, see `crush-lang/src/util/user_map.rs`).
+    /// since `username_for_uid` needs no privilege at all (a plain
+    /// `getpwuid_r`, see `crush-native-lang/src/user_map.rs`).
     struct ThreadRecord {
         tid: u64,
         pid: u32,
@@ -364,7 +374,7 @@ mod linux {
     /// a `TemporaryRoot` guard that drops (and so drops privilege back down)
     /// the moment it returns, strictly before any row is built, sent, or
     /// even has its uid resolved to a username.
-    pub fn build_result() -> CrushResult<(NativeTableInput, std::thread::JoinHandle<()>)> {
+    pub fn build_result() -> NativeResult<(NativeTableInput, std::thread::JoinHandle<()>)> {
         let records = {
             let _root = TemporaryRoot::acquire()
                 .expect("native-threads-producer: failed to re-elevate for /proc enumeration");
@@ -381,9 +391,9 @@ mod linux {
                     let row = vec![
                         NativeValue::from(record.tid),
                         NativeValue::from(record.pid),
-                        get_user_by_uid(nix::unistd::Uid::from_raw(record.uid))
-                            .map(|u| NativeValue::from(u.name))
-                            .unwrap_or_else(|_| NativeValue::from("?")),
+                        username_for_uid(record.uid)
+                            .map(NativeValue::from)
+                            .unwrap_or_else(|| NativeValue::from("?")),
                         NativeValue::from(record.rss),
                         NativeValue::from(record.vms),
                         NativeValue::Duration(Duration::milliseconds(
@@ -407,7 +417,7 @@ use macos::build_result;
 #[cfg(target_os = "linux")]
 use linux::build_result;
 
-fn run() -> CrushResult<()> {
+fn run() -> NativeResult<()> {
     // `$host.threads` takes no parameters and never forwards pipeline input,
     // so neither half of the request is actually used -- see
     // `native-procs::run`'s own identical comment for why this is still read
@@ -415,14 +425,14 @@ fn run() -> CrushResult<()> {
     // regardless.
     let (_arguments, _input) = read_native_request_minimal(std::io::stdin())?;
 
-    let result: CrushResult<(NativeTableInput, std::thread::JoinHandle<()>)> = build_result();
+    let result: NativeResult<(NativeTableInput, std::thread::JoinHandle<()>)> = build_result();
 
     // See native-procs::run's own doc comment for the full explanation of
     // this whole response/join sequence -- identical here.
     match result {
         Ok((input, producer_handle)) => {
             write_native_response_minimal(Ok(()), &mut std::io::stdout())?;
-            let write_result = match serialize_writer_minimal(NativeResult::Table(input), std::io::stdout())?.join() {
+            let write_result = match serialize_writer_minimal(NativeOutcome::Table(input), std::io::stdout())?.join() {
                 Ok(()) => Ok(()),
                 Err(err) if err.is_broken_pipe() => Ok(()),
                 Err(err) => Err(err),
@@ -438,7 +448,7 @@ fn run() -> CrushResult<()> {
         }
         Err(e) => {
             let message = e.message();
-            write_native_response_minimal(Err(e), &mut std::io::stdout())?;
+            write_native_response_minimal(Err(message.clone().into()), &mut std::io::stdout())?;
             error(message)
         }
     }

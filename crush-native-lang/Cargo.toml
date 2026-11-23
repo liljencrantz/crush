@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 authors = ["Axel Liljencrantz <liljencrantz@gmail.com>"]
 rust-version = "1.95.0"
-description = "A minimal, standalone value representation (NativeValue) plus wire-protocol implementation for crush's native-command binaries (native-procs, native-threads). Deliberately does NOT reuse crush_lang::value::Value or crush-lang's own serialization machinery: Value is one big enum covering every kind the language has (Dict/List/Scope/Command/Closure/...), and using it at all -- even just the scalar variants -- means the compiler generates Drop/Clone code for the whole enum, which can reach arbitrarily more of crush-lang than a native command actually needs. NativeValue has only the handful of variants a native command's restricted allowlist already permits, so there is nothing else for the compiler (or an auditor) to reach. See src/lib.rs's own top-of-file doc comment for the full rationale, and src/value.rs for the type itself."
+description = "A minimal, standalone value representation (NativeValue) plus wire-protocol implementation for crush's native-command binaries (native-procs, native-threads), with no real (non-dev) dependency on crush-lang at all. Deliberately does NOT reuse crush_lang::value::Value, crush_lang::errors::CrushError, or crush-lang's own serialization machinery: each of those is one big enum covering every kind the language has (Dict/List/Scope/Command/Closure/... for Value; ~35 variants wrapping crossbeam/regex/num_format/chrono/nix/serde_json/markdown/prost for CrushError), and using one at all -- even just a scalar variant -- means the compiler generates Drop/Clone/Debug code for the whole enum, which can reach arbitrarily more than a native command actually needs. NativeValue/NativeError each have only the handful of variants this crate's own restricted allowlist and error path actually need. See src/lib.rs's own top-of-file doc comment for the full rationale, src/value.rs and src/errors.rs for the types themselves, and tests/wire_compatibility.rs (crush-lang is a dev-dependency only, used there and nowhere else) for the wire-compatibility proof."
 
 [build-dependencies.prost-build]
 version = "0.14.1"
@@ -12,6 +12,10 @@ version = "0.14.1"
 [dependencies]
 prost = "0.14.4"
 chrono = "0.4.45"
+# "user" is needed for user_map.rs's own `nix::unistd::User` -- hardening.rs
+# itself only ever uses `nix::libc` directly (raw syscalls), which needs no
+# feature flag at all.
+nix = { version = "0.32.0", default-features = false, features = ["user"] }
 
-[dependencies.crush-lang]
+[dev-dependencies.crush-lang]
 path = "../crush-lang"

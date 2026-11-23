@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 authors = ["Axel Liljencrantz <liljencrantz@gmail.com>"]
 publish = false
-description = "The real, standalone native-command binary implementing $host.threads -- a per-thread listing -- as its own executable (<name>.exec), speaking crush's native-command wire protocol over stdin/stdout via crush-native-lang's own minimal NativeValue-based implementation, not crush-lang's full Value-based one -- see that crate's own top doc comment. Replaces the old builtin of the same name (formerly src/builtins/host.rs's macos/linux Threads modules). Depends on crush-lang narrowly (just errors + native_hardening -- never value/data/serialization), crush-native-lang, plus whichever platform-specific crate the real thread enumeration needs (libproc/mach2 on macOS, raw /proc parsing plus nix on Linux -- sysinfo has no per-thread support on macOS at all, confirmed directly against its own source) -- not on crush itself, which still carries every heavy, optional dependency (tonic, ssh2, dbus, battery, ...) this binary has no use for."
+description = "The real, standalone native-command binary implementing $host.threads -- a per-thread listing -- as its own executable (<name>.exec), speaking crush's native-command wire protocol over stdin/stdout via crush-native-lang's own minimal NativeValue-based implementation, not crush-lang's full Value-based one -- see that crate's own top doc comment. Replaces the old builtin of the same name (formerly src/builtins/host.rs's macos/linux Threads modules). Has NO dependency on crush-lang at all, not even narrowly: errors/hardening/user_map all come from crush-native-lang itself. Depends only on crush-native-lang plus whichever platform-specific crate the real thread enumeration needs (libproc/mach2 on macOS, raw /proc parsing plus nix on Linux -- sysinfo has no per-thread support on macOS at all, confirmed directly against its own source) -- not on crush itself, which still carries every heavy, optional dependency (tonic, ssh2, dbus, battery, ...) this binary has no use for."
 
 # See native-procs/Cargo.toml's own comment on this table for the full
 # explanation of namespace/setuid. $host.threads needs setuid for the same
@@ -25,9 +25,6 @@ setuid = true
 [dependencies]
 chrono = "0.4.45"
 
-[dependencies.crush-lang]
-path = "../crush-lang"
-
 [dependencies.crush-native-lang]
 path = "../crush-native-lang"
 
@@ -39,9 +36,6 @@ mach2 = "0.4.1"
 # No sysinfo here deliberately -- see linux module's own doc comment in
 # src/main.rs: this reads /proc directly instead, via plain std::fs and a
 # handful of POSIX primitives sysinfo itself would otherwise wrap (sysconf
-# for CLK_TCK/PAGE_SIZE; see crush-lang/src/util/user_map.rs's own
-# get_user_by_uid for uid->username, a thin getpwuid_r wrapper that doesn't
-# exercise sysinfo's own heavier System::refresh_all()-style OS scanning
-# even though sysinfo remains a transitive dependency of crush-lang itself
-# for other builtins' sake).
-nix = { version = "0.32.0", features = ["user"] }
+# for CLK_TCK/PAGE_SIZE; see crush-native-lang/src/user_map.rs's own
+# username_for_uid for uid->username, a thin getpwuid_r wrapper).
+nix = { version = "0.32.0", default-features = false, features = ["user"] }

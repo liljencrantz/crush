@@ -52,18 +52,23 @@
 //! a regex-typed column or argument at all. Omitting the variant rejects
 //! a `Regex` value the same way any other disallowed kind already is.
 //!
-//! # Why this crate still depends on `crush-lang`, narrowly
+//! # No real (non-test) dependency on `crush-lang` at all
 //!
-//! Just for `crush_lang::errors` (`CrushResult`/`CrushError` and the
-//! `data_error`/`error`/`command_error` constructors) -- the one piece of
-//! crush-lang that's genuinely type-system-adjacent rather than
-//! Value-adjacent, and that every crush-lang-based crate in this workspace
-//! already uses as its own error type for consistency's sake. Nothing in
-//! `errors.rs` implements anything for `Value`/`Dict`/`List`/etc., so
-//! depending on it carries none of the risk this crate's own top doc
-//! comment above describes. `native-procs`/`native-threads` separately
-//! depend on `crush-lang` too, for `native_hardening` (privilege-dropping)
-//! -- also not Value-adjacent.
+//! This crate has its own `errors` module (`NativeError`/`NativeResult`),
+//! not `crush_lang::errors::CrushError` -- that type is itself one big
+//! enum with ~35 variants wrapping `crossbeam`/`regex`/`num_format`/
+//! `chrono`/`nix`/`serde_json`/`markdown`/`prost` error types, the exact
+//! same "one enum, so naming it at all pulls in glue for every variant"
+//! problem `NativeValue` exists to avoid for `Value` -- using `CrushError`
+//! here would reintroduce that same problem one level up. See `errors.rs`
+//! for the real rationale.
+//!
+//! The only place this crate still names `crush_lang` at all is its own
+//! tests (`tests/wire_compatibility.rs`, a dev-dependency only) -- see
+//! "Wire compatibility" below for why those still need the real `Value`.
+//! `native-procs`/`native-threads` separately depend on `crush-lang` in
+//! their own right, for `native_hardening` (privilege-dropping); that's
+//! unrelated to this crate.
 //!
 //! # Wire compatibility
 //!
@@ -105,9 +110,12 @@
 //!   can read from -- regardless of which one the producing side nominally
 //!   had.)
 
+pub mod errors;
+pub mod hardening;
+pub mod user_map;
 pub mod value;
 
-use crush_lang::errors::{CrushResult, data_error, error};
+use errors::{NativeResult, data_error, error};
 use model::{Element, element};
 use prost::Message;
 use std::io::{Read, Write};
@@ -132,7 +140,7 @@ pub mod model {
 // crush-lang's own, already-working implementation to share code with a
 // crate that must stay downstream of it.
 
-fn write_length_delimited(dest: &mut dyn Write, msg: &impl Message) -> CrushResult<()> {
+fn write_length_delimited(dest: &mut dyn Write, msg: &impl Message) -> NativeResult<()> {
     Ok(dest.write_all(&msg.encode_length_delimited_to_vec())?)
 }
 
@@ -144,7 +152,7 @@ const MINIMAL_REQUEST_BYTE_CAP: usize = 1024;
 fn read_length_delimited<M: Message + Default>(
     src: &mut dyn Read,
     max_len: Option<usize>,
-) -> CrushResult<Option<M>> {
+) -> NativeResult<Option<M>> {
     let mut len: u64 = 0;
     let mut shift = 0;
     let mut first_byte = [0u8; 1];
@@ -222,7 +230,7 @@ fn push_element(elements: &mut Vec<Element>, el: element::Element) -> usize {
 }
 
 /// Writes a single `NativeValue` as one `Element`, returning its index.
-fn serialize_scalar_element(value: &NativeValue, elements: &mut Vec<Element>) -> CrushResult<usize> {
+fn serialize_scalar_element(value: &NativeValue, elements: &mut Vec<Element>) -> NativeResult<usize> {
     let el = match value {
         NativeValue::String(s) => element::Element::String(s.clone()),
         NativeValue::Glob(s) => element::Element::Glob(s.clone()),
@@ -266,7 +274,7 @@ fn serialize_scalar_element(value: &NativeValue, elements: &mut Vec<Element>) ->
 /// through to the final `_ =>` rejection -- `Regex` is deliberately not
 /// one of `NativeValue`'s own variants at all, see that type's own doc
 /// comment for why.
-fn deserialize_scalar_value(idx: usize, elements: &[Element]) -> CrushResult<NativeValue> {
+fn deserialize_scalar_value(idx: usize, elements: &[Element]) -> NativeResult<NativeValue> {
     let Some(el) = elements.get(idx).and_then(|e| e.element.as_ref()) else {
         return data_error("native-wire (minimal): missing element");
     };
@@ -311,7 +319,7 @@ fn deserialize_scalar_value(idx: usize, elements: &[Element]) -> CrushResult<Nat
 /// allowlist's own kinds plus `OneOf` (exactly what a real column -- e.g.
 /// threads' own nullable `pid` column, `OneOf([Integer, Empty])` --
 /// actually needs).
-fn serialize_value_type(value_type: &NativeValueType, elements: &mut Vec<Element>) -> CrushResult<usize> {
+fn serialize_value_type(value_type: &NativeValueType, elements: &mut Vec<Element>) -> NativeResult<usize> {
     use model::r#type::SimpleTypeKind;
     use model::r#type::Type::SimpleType;
 
@@ -320,7 +328,7 @@ fn serialize_value_type(value_type: &NativeValueType, elements: &mut Vec<Element
             types: types
                 .iter()
                 .map(|t| serialize_value_type(t, elements).map(|idx| idx as u64))
-                .collect::<CrushResult<Vec<_>>>()?,
+                .collect::<NativeResult<Vec<_>>>()?,
         };
         return Ok(push_element(
             elements,
@@ -359,7 +367,7 @@ fn column_format_to_i32(format: NativeColumnFormat) -> i32 {
     }
 }
 
-fn serialize_column_type(column_type: &NativeColumnType, elements: &mut Vec<Element>) -> CrushResult<usize> {
+fn serialize_column_type(column_type: &NativeColumnType, elements: &mut Vec<Element>) -> NativeResult<usize> {
     let name_idx = push_element(elements, element::Element::String(column_type.name.clone()));
     let type_idx = serialize_value_type(&column_type.cell_type, elements)?;
     Ok(push_element(
@@ -372,7 +380,7 @@ fn serialize_column_type(column_type: &NativeColumnType, elements: &mut Vec<Elem
     ))
 }
 
-fn serialize_row(row: &NativeRow, elements: &mut Vec<Element>) -> CrushResult<usize> {
+fn serialize_row(row: &NativeRow, elements: &mut Vec<Element>) -> NativeResult<usize> {
     let mut cells = Vec::with_capacity(row.len());
     for cell in row {
         cells.push(serialize_scalar_element(cell, elements)? as u64);
@@ -388,7 +396,7 @@ fn serialize_row(row: &NativeRow, elements: &mut Vec<Element>) -> CrushResult<us
 // own `check_restricted_arguments` guards against post hoc, see that
 // function's own doc comment, simply has nothing to bypass here: this
 // crate's own type system has no struct-with-parent in the first place).
-fn deserialize_named_arguments(idx: usize, elements: &[Element]) -> CrushResult<Vec<(String, NativeValue)>> {
+fn deserialize_named_arguments(idx: usize, elements: &[Element]) -> NativeResult<Vec<(String, NativeValue)>> {
     let Some(element::Element::Struct(s)) = elements.get(idx).and_then(|e| e.element.as_ref()) else {
         return data_error("native-wire (minimal): arguments value must be a struct");
     };
@@ -426,7 +434,7 @@ fn deserialize_named_arguments(idx: usize, elements: &[Element]) -> CrushResult<
 /// there's no separate post-hoc check to remember to run.
 pub fn read_native_request_minimal(
     source: impl Read,
-) -> CrushResult<(Vec<(String, NativeValue)>, Option<NativeValue>)> {
+) -> NativeResult<(Vec<(String, NativeValue)>, Option<NativeValue>)> {
     let mut capped = ByteCappedReader::new(source, MINIMAL_REQUEST_BYTE_CAP);
     let max_len = Some(MINIMAL_REQUEST_BYTE_CAP);
 
@@ -469,7 +477,7 @@ pub fn read_native_request_minimal(
 /// `NativeCommandResponse{outcome: Ok(true)}` frame and nothing else -- the
 /// caller still owes the real result value, via `serialize_writer_minimal`,
 /// afterward; on `Err`, the error message and nothing further.
-pub fn write_native_response_minimal(result: CrushResult<()>, destination: &mut dyn Write) -> CrushResult<()> {
+pub fn write_native_response_minimal(result: NativeResult<()>, destination: &mut dyn Write) -> NativeResult<()> {
     match result {
         Ok(()) => {
             let response = model::NativeCommandResponse {
@@ -487,20 +495,20 @@ pub fn write_native_response_minimal(result: CrushResult<()>, destination: &mut 
 }
 
 /// A handle for `serialize_writer_minimal`'s own background write (only for
-/// `NativeResult::Table` -- see that function's own doc comment). `join` is
+/// `NativeOutcome::Table` -- see that function's own doc comment). `join` is
 /// a no-op for every other value, since nothing was spawned.
-pub struct CompletionHandle(Option<thread::JoinHandle<CrushResult<()>>>);
+pub struct CompletionHandle(Option<thread::JoinHandle<NativeResult<()>>>);
 
 impl CompletionHandle {
     fn done() -> Self {
         CompletionHandle(None)
     }
 
-    fn spawned(handle: thread::JoinHandle<CrushResult<()>>) -> Self {
+    fn spawned(handle: thread::JoinHandle<NativeResult<()>>) -> Self {
         CompletionHandle(Some(handle))
     }
 
-    pub fn join(self) -> CrushResult<()> {
+    pub fn join(self) -> NativeResult<()> {
         match self.0 {
             None => Ok(()),
             Some(handle) => match handle.join() {
@@ -516,33 +524,33 @@ impl CompletionHandle {
 /// scalar value, kept as its own enum rather than reusing `NativeValue`
 /// (which has no "this is actually a table stream" variant at all, by
 /// design -- see `value.rs`'s own doc comment).
-pub enum NativeResult {
+pub enum NativeOutcome {
     Table(NativeTableInput),
     Scalar(NativeValue),
 }
 
-/// Writes `result` to `destination`. For `NativeResult::Table` -- the one
+/// Writes `result` to `destination`. For `NativeOutcome::Table` -- the one
 /// shape `native-procs`/`native-threads` actually return -- writing
 /// happens on a newly spawned thread, exactly like
 /// `crush-lang::serialization::serialize_writer`'s own handling of a
 /// `Value::TableInputStream`: a `StreamHeader{table: ...}` frame naming the
 /// columns, then one `TableStreamFrame` per row as it actually arrives
-/// from the stream's own producer. For `NativeResult::Scalar`, this writes
+/// from the stream's own producer. For `NativeOutcome::Scalar`, this writes
 /// a single `StreamHeader{value: true}` frame followed by one
 /// `SerializedValue` frame, synchronously, and returns an already-`done`
 /// handle.
 pub fn serialize_writer_minimal(
-    result: NativeResult,
+    result: NativeOutcome,
     destination: impl Write + Send + 'static,
-) -> CrushResult<CompletionHandle> {
+) -> NativeResult<CompletionHandle> {
     match result {
-        NativeResult::Table(stream) => {
+        NativeOutcome::Table(stream) => {
             let handle = thread::Builder::new()
                 .name("native-wire-minimal-stream-writer".to_string())
                 .spawn(move || write_table_stream(stream, Box::new(destination)))?;
             Ok(CompletionHandle::spawned(handle))
         }
-        NativeResult::Scalar(value) => {
+        NativeOutcome::Scalar(value) => {
             let mut destination = destination;
             let header = model::StreamHeader {
                 kind: Some(model::stream_header::Kind::Value(true)),
@@ -566,7 +574,7 @@ pub fn serialize_writer_minimal(
 /// `TableInputStream::recv()` has to make here (`is_disconnected()`), since
 /// a real crush job genuinely can send an explicit error mid-stream in a
 /// way nothing in this crate's own, much narrower producer model can.
-fn write_table_stream(stream: NativeTableInput, mut destination: Box<dyn Write + Send>) -> CrushResult<()> {
+fn write_table_stream(stream: NativeTableInput, mut destination: Box<dyn Write + Send>) -> NativeResult<()> {
     let mut header_elements = Vec::new();
     let mut column_type_indices = Vec::new();
     for column_type in &stream.column_types {
@@ -597,188 +605,3 @@ fn write_table_stream(stream: NativeTableInput, mut destination: Box<dyn Write +
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crush_lang::data::r#struct::Struct;
-    use crush_lang::value::{Value, ValueType};
-    use std::io::Cursor;
-    use value::native_table_stream;
-
-    /// Writes a request with `write_native_request` (crush-lang's own full
-    /// implementation -- standing in for the real caller, `crush` itself,
-    /// which always uses that one) and reads it back with
-    /// `read_native_request_minimal`, proving the two are wire-compatible
-    /// for a struct of allowed scalars plus a scalar input value. This is
-    /// the one test in this crate that constructs a real
-    /// `crush_lang::value::Value` on purpose -- see this module's own top
-    /// doc comment's "Wire compatibility" section for why.
-    #[test]
-    fn a_request_written_by_the_full_implementation_round_trips_through_the_minimal_reader() {
-        let args = Value::Struct(Struct::new(
-            vec![
-                ("n", Value::from(5i128)),
-                ("s", Value::from("ok")),
-                ("f", Value::Float(1.5)),
-                ("b", Value::Bool(true)),
-                ("d", Value::from(chrono::Duration::seconds(3))),
-            ],
-            None,
-        ));
-        let input = Value::from("piped in");
-        let shared = SharedBuf::new();
-        crush_lang::serialization::write_native_request(args, true, &mut shared.clone()).unwrap();
-        crush_lang::serialization::serialize_writer(input, shared.clone())
-            .unwrap()
-            .join()
-            .unwrap();
-
-        let (read_args, read_input) = read_native_request_minimal(Cursor::new(shared.take())).unwrap();
-        let mut read_args = read_args;
-        read_args.sort_by(|a, b| a.0.cmp(&b.0));
-        assert_eq!(
-            read_args,
-            vec![
-                ("b".to_string(), NativeValue::Bool(true)),
-                ("d".to_string(), NativeValue::Duration(chrono::Duration::seconds(3))),
-                ("f".to_string(), NativeValue::Float(1.5)),
-                ("n".to_string(), NativeValue::Integer(5)),
-                ("s".to_string(), NativeValue::String("ok".to_string())),
-            ]
-        );
-        assert_eq!(read_input, Some(NativeValue::String("piped in".to_string())));
-    }
-
-    /// A struct with a `List` field passes crush-lang's own client-side
-    /// binding trivially (it's a real, valid `Value`) but must still be
-    /// rejected here -- the whole point of an independent, structural
-    /// allowlist on the receiving side.
-    #[test]
-    fn a_list_argument_is_rejected() {
-        let args = Value::Struct(Struct::new(
-            vec![(
-                "l",
-                crush_lang::data::list::List::new(ValueType::Integer, vec![Value::from(1i128)]).into(),
-            )],
-            None,
-        ));
-        let mut buf = Vec::new();
-        crush_lang::serialization::write_native_request(args, false, &mut buf).unwrap();
-        assert!(read_native_request_minimal(Cursor::new(buf)).is_err());
-    }
-
-    /// Same wire-constructible parent-chain bypass crush-lang's own
-    /// `check_restricted_arguments` guards against -- confirms this crate's
-    /// own reader rejects it too, structurally (no match arm succeeds a
-    /// struct with a parent at all).
-    #[test]
-    fn a_struct_with_a_parent_is_rejected() {
-        let parent = Struct::new(vec![("hidden", Value::from(1i128))], None);
-        let args = Value::Struct(Struct::new(vec![("n", Value::from(5i128))], Some(parent)));
-        let mut buf = Vec::new();
-        crush_lang::serialization::write_native_request(args, false, &mut buf).unwrap();
-        assert!(read_native_request_minimal(Cursor::new(buf)).is_err());
-    }
-
-    #[test]
-    fn a_payload_over_the_byte_cap_is_rejected() {
-        let args = Value::Struct(Struct::new(vec![("s", Value::from("x".repeat(2000)))], None));
-        let mut buf = Vec::new();
-        crush_lang::serialization::write_native_request(args, false, &mut buf).unwrap();
-        assert!(read_native_request_minimal(Cursor::new(buf)).is_err());
-    }
-
-    /// Writes a response with `write_native_response_minimal` +
-    /// `serialize_writer_minimal` (this crate's own implementation, using
-    /// its own `NativeValue`/`NativeTableInput`) and reads it back with
-    /// `read_native_response` (crush-lang's own full implementation --
-    /// standing in for the real reader, `crush` itself), proving the two
-    /// are wire-compatible for a table-stream response -- the shape
-    /// `native-procs`/`native-threads` actually return.
-    #[test]
-    fn a_table_stream_response_round_trips_through_the_full_reader() {
-        let column_types = vec![
-            NativeColumnType::new("n", NativeValueType::Integer),
-            NativeColumnType::new(
-                "maybe",
-                NativeValueType::OneOf(vec![NativeValueType::Integer, NativeValueType::Empty]),
-            ),
-            NativeColumnType::new("s", NativeValueType::String),
-        ];
-        let (output, input) = native_table_stream(column_types);
-        thread::spawn(move || {
-            output
-                .send(vec![
-                    NativeValue::Integer(1),
-                    NativeValue::Integer(2),
-                    NativeValue::from("a"),
-                ])
-                .unwrap();
-            output
-                .send(vec![NativeValue::Integer(3), NativeValue::Empty, NativeValue::from("b")])
-                .unwrap();
-        });
-
-        let shared = SharedBuf::new();
-        write_native_response_minimal(Ok(()), &mut shared.clone()).unwrap();
-        serialize_writer_minimal(NativeResult::Table(input), shared.clone())
-            .unwrap()
-            .join()
-            .unwrap();
-
-        let env = crush_lang::state::scope::Scope::create_root();
-        let result =
-            crush_lang::serialization::read_native_response(Cursor::new(shared.take()), &env).unwrap();
-        let Value::TableInputStream(stream) = result else {
-            panic!("expected a table_input_stream");
-        };
-        let row1 = stream.recv().unwrap();
-        assert!(row1.cells()[0] == Value::from(1i128));
-        assert!(row1.cells()[2] == Value::from("a"));
-        let row2 = stream.recv().unwrap();
-        assert!(row2.cells()[1] == Value::Empty);
-        assert!(stream.recv().is_err());
-    }
-
-    #[test]
-    fn an_error_response_round_trips() {
-        let mut buf = Vec::new();
-        write_native_response_minimal(crush_lang::errors::command_error("boom"), &mut buf).unwrap();
-        let env = crush_lang::state::scope::Scope::create_root();
-        let err = match crush_lang::serialization::read_native_response(Cursor::new(buf), &env) {
-            Err(e) => e,
-            Ok(_) => panic!("expected an error"),
-        };
-        assert_eq!(err.message(), "boom");
-    }
-
-    /// Both `serialize_writer` (the full implementation) and this crate's
-    /// own `serialize_writer_minimal` need an owned `impl Write + Send +
-    /// 'static` destination -- this is a `Write` destination that's both
-    /// cloneable and shares the same underlying buffer across clones (via
-    /// `Arc<Mutex<..>>`), the same pattern crush-lang's own equivalent test
-    /// helper uses, so a single in-memory buffer can be handed to more than
-    /// one owned-destination call in sequence and still land in one byte
-    /// stream.
-    #[derive(Clone)]
-    struct SharedBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl SharedBuf {
-        fn new() -> Self {
-            SharedBuf(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())))
-        }
-
-        fn take(&self) -> Vec<u8> {
-            self.0.lock().unwrap().clone()
-        }
-    }
-
-    impl Write for SharedBuf {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().write(buf)
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-}
