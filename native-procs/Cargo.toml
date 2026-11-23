@@ -6,6 +6,23 @@ authors = ["Axel Liljencrantz <liljencrantz@gmail.com>"]
 publish = false
 description = "The real, standalone native-command binary implementing $host.procs -- a process-table listing -- as its own executable (<name>.exec), speaking crush's native-command wire protocol over stdin/stdout. Replaces the old builtin of the same name (formerly src/builtins/host.rs's Procs/procs). Depends only on crush-lang (the lean value/type-system + wire-protocol crate split out of crush specifically for this purpose) and sysinfo -- not on crush itself, which still carries every heavy, optional dependency (tonic, ssh2, dbus, battery, ...) this binary has no use for."
 
+# Picked up by scripts/install.sh's own native-command discovery: any
+# [workspace] member with this table is installed via
+# scripts/install-native-command.sh --path <member> --namespace <namespace>
+# [--setuid]. `namespace` is required; `setuid` defaults to false if
+# omitted here. native-procs declares setuid = true because the whole
+# motivating point of migrating $host.procs to a native command was
+# eventually letting it run setuid-root (to see every user's processes, not
+# just the invoking user's own) -- not because every install needs that
+# today. A plain, unprivileged `scripts/install.sh` run can't honor this (it
+# never escalates its own privileges), so it will correctly build this crate
+# but refuse to install it, and print the exact separate, privileged command
+# needed to finish the job. That's the intended, honest behavior: it must
+# not be made to silently skip this crate or silently escalate on its own.
+[package.metadata.native-command]
+namespace = "host"
+setuid = true
+
 [dependencies]
 sysinfo = "0.39.6"
 chrono = "0.4.45"
