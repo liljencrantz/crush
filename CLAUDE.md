@@ -17,6 +17,14 @@ cargo run                                          # run interactively
 cargo test                                         # run all tests (see below)
 ```
 
+`cargo install --path .` only builds/installs the `crush` binary itself — it has no
+way to also place a native-command crate's binary (e.g. `native-procs`) into a
+module directory crush's own discovery looks at. For `$host.procs` (or any other
+native command) to actually work after installing crush, also run
+`scripts/install-native-command.sh --path native-procs --namespace host` (defaults
+to installing into `~/.config/crush/modules/host`; pass `--root /etc/crush` for a
+system-wide install). See the script's own `--help` for the full flag set.
+
 OS deps must be installed before building (protobuf, openssl/libssl-dev, and on Linux
 libdbus-1-dev + libsystemd-dev) — see README.md for the exact per-OS package lists.
 
