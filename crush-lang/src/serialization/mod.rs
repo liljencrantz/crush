@@ -705,56 +705,151 @@ pub fn read_native_request_restricted(
 /// can simply construct whatever `Uid` pair it wants to exercise rather than
 /// needing a real root-owned fixture (which that module's own tests note is
 /// never actually available to a test process either).
+///
+/// This plain euid/uid comparison is deliberately kept as its own named
+/// check (rather than folded away) even though it's no longer the *only*
+/// thing `read_native_request_auto` consults -- see
+/// `is_security_relevant_exec`'s own doc comment just below for the other
+/// half, and `read_native_request_auto_with_uids` for how the two combine.
+/// On its own, this comparison misses two real deployments: setgid installs,
+/// and -- the sharper gap -- a Linux binary installed via file capabilities
+/// (`setcap cap_net_raw+ep`, the actual, standard way `ping` itself ships on
+/// most Linux distributions today, this whole feature's own named
+/// motivating example): a capability-elevated exec always has
+/// `geteuid() == getuid()`, so this check alone would never trigger the
+/// restricted path for that case at all.
 fn is_running_setuid(effective_uid: nix::unistd::Uid, real_uid: nix::unistd::Uid) -> bool {
     effective_uid != real_uid
+}
+
+/// Returns whether the OS marked *this process itself* as "security-relevant"
+/// at exec time -- the primitive that actually covers setuid, setgid, AND
+/// (on Linux) file-capability-elevated execs uniformly, which the plain
+/// `is_running_setuid` euid/uid comparison above cannot: a Linux binary
+/// installed via `setcap cap_net_raw+ep` (the standard, modern way `ping`
+/// itself is installed on most Linux distributions today -- this feature's
+/// own named motivating example) always has `geteuid() == getuid()`, so that
+/// comparison alone would never catch it, even though the kernel granted
+/// this process elevated capabilities at exec time exactly as it would for
+/// a setuid-root exec.
+///
+/// - **Linux**: `getauxval(AT_SECURE)` -- the kernel sets the `AT_SECURE`
+///   auxv entry to nonzero at exec time whenever the exec crossed a
+///   privilege boundary (setuid, setgid, or a file-capability-elevated
+///   exec), specifically so a security-conscious program (historically
+///   glibc itself, for things like `LD_PRELOAD` sanitization) can detect
+///   that uniformly without separately re-deriving it from uids/gids/caps.
+///   That's exactly the uniform signal this function wants.
+/// - **macOS/BSD**: `issetugid()` -- the standard, documented equivalent
+///   there (no file-capabilities concept exists on those platforms, so it
+///   only needs to cover setuid/setgid).
+/// - **Elsewhere**: neither primitive is available, so this falls back to
+///   `false` -- harmless, since `read_native_request_auto_with_uids` below
+///   combines this with the plain `is_running_setuid` euid/uid check too;
+///   `false` here just means this half contributes nothing extra on a
+///   platform with no such mechanism, not that detection is disabled
+///   entirely.
+#[cfg(target_os = "linux")]
+fn is_security_relevant_exec() -> bool {
+    // Safety: `getauxval` has no preconditions -- it's always safe to call
+    // with any `c_ulong` type, including a well-known auxv type like
+    // `AT_SECURE` on a kernel too old to have ever set it explicitly
+    // (returns 0 in that case, the same as "not security-relevant").
+    unsafe { nix::libc::getauxval(nix::libc::AT_SECURE) != 0 }
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+fn is_security_relevant_exec() -> bool {
+    // Safety: `issetugid()` takes no arguments and has no preconditions.
+    unsafe { nix::libc::issetugid() != 0 }
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+)))]
+fn is_security_relevant_exec() -> bool {
+    false
 }
 
 /// Reads a native command's own request off `source`, automatically choosing
 /// between the plain, unrestricted `read_native_request` and the setuid-safe
 /// `read_native_request_restricted` based on whether *this process itself* is
-/// currently running setuid -- checked independently here, at read time, via
-/// `nix::unistd::geteuid()`/`getuid()` (the same real, current idiom
-/// `native_exec.rs` already establishes for its own, differently-scoped
-/// setuid-eligibility check: a target *file's* mode bits and ownership,
-/// checked by the process about to exec it -- this is the complementary
-/// check, a process examining its *own* live privilege state, which is the
-/// only way a native command binary can ever know at runtime whether it's
-/// actually running setuid right now, regardless of what its caller claims or
-/// already validated).
+/// currently running under some kind of privilege elevation -- checked
+/// independently here, at read time, via `nix::unistd::geteuid()`/`getuid()`
+/// (the same real, current idiom `native_exec.rs` already establishes for its
+/// own, differently-scoped setuid-eligibility check: a target *file's* mode
+/// bits and ownership, checked by the process about to exec it -- this is the
+/// complementary check, a process examining its *own* live privilege state)
+/// **and** the platform's own "was this exec security-relevant"
+/// primitive (`is_security_relevant_exec`, above) -- the former alone misses
+/// setgid and, critically, Linux file-capability installs (see that
+/// function's own doc comment for why that's not a theoretical gap: it's
+/// literally how this feature's own named motivating example, `ping`, is
+/// typically installed on a modern Linux system). Either signal alone is
+/// enough to take the restricted path; this is the only way a native command
+/// binary can ever know at runtime whether it's actually running elevated
+/// right now, regardless of what its caller claims or already validated.
 ///
 /// This is the single call a native command author should actually reach
 /// for, rather than either reading function directly: it means a native
-/// command that's never installed setuid behaves exactly as it always did
-/// (the plain, unrestricted path), while one an administrator *does* install
-/// setuid-root automatically gets the restricted, self-defending path with no
-/// further code required -- the whole point being that this decision must
-/// never be left to whatever the calling side already decided or validated;
-/// see this module's own `read_native_request_restricted` doc comment and the
-/// design background in `docs/superpowers/plans/native-command-hardening-report.md`.
+/// command that's never installed setuid/setgid/capability-elevated behaves
+/// exactly as it always did (the plain, unrestricted path), while one an
+/// administrator *does* install elevated automatically gets the restricted,
+/// self-defending path with no further code required -- the whole point
+/// being that this decision must never be left to whatever the calling side
+/// already decided or validated; see this module's own
+/// `read_native_request_restricted` doc comment and the design background in
+/// `docs/superpowers/plans/native-command-hardening-report.md`.
 pub fn read_native_request_auto(
     source: impl Read + Send + 'static,
     env: &Scope,
 ) -> CrushResult<(Value, Option<Value>)> {
-    read_native_request_auto_with_uids(source, env, nix::unistd::geteuid(), nix::unistd::getuid())
+    read_native_request_auto_with_uids(
+        source,
+        env,
+        nix::unistd::geteuid(),
+        nix::unistd::getuid(),
+        is_security_relevant_exec(),
+    )
 }
 
-/// `read_native_request_auto`'s own implementation, with the two `Uid`s it
-/// would otherwise read live from `geteuid()`/`getuid()` taken as explicit
-/// parameters instead. Exists purely so a test can exercise the *entire*
-/// dispatch end-to-end -- confirming a disallowed value is actually rejected
-/// on the simulated-setuid path and actually accepted on the simulated-
-/// non-setuid path, not just that `is_running_setuid` itself returns the
-/// right bool in isolation -- without this test process ever needing to
-/// really be setuid (which, same as every privilege-dependent test
-/// elsewhere in this codebase, e.g. `native_exec.rs`'s own setuid-eligibility
-/// tests, it never can be).
+/// `read_native_request_auto`'s own implementation, with the two `Uid`s and
+/// the `is_security_relevant_exec()` result it would otherwise read live
+/// taken as explicit parameters instead. Exists purely so a test can
+/// exercise the *entire* dispatch end-to-end -- confirming a disallowed
+/// value is actually rejected on each simulated-elevated path and actually
+/// accepted on the simulated-ordinary path, not just that `is_running_setuid`
+/// or `is_security_relevant_exec` individually return the right bool in
+/// isolation -- without this test process ever needing to really be
+/// setuid/setgid/capability-elevated (which, same as every privilege-dependent
+/// test elsewhere in this codebase, e.g. `native_exec.rs`'s own
+/// setuid-eligibility tests, it never can be). `security_relevant` is this
+/// module's parallel test seam for `is_security_relevant_exec()`'s own live
+/// platform check, mirroring the existing `effective_uid`/`real_uid`
+/// injection seam for `geteuid()`/`getuid()` -- that live check has no
+/// uid-like parameters of its own to construct a fake value from, so it
+/// needs its own injectable boolean rather than reusing the uid seam.
 fn read_native_request_auto_with_uids(
     source: impl Read + Send + 'static,
     env: &Scope,
     effective_uid: nix::unistd::Uid,
     real_uid: nix::unistd::Uid,
+    security_relevant: bool,
 ) -> CrushResult<(Value, Option<Value>)> {
-    if is_running_setuid(effective_uid, real_uid) {
+    if is_running_setuid(effective_uid, real_uid) || security_relevant {
         read_native_request_restricted(source, env)
     } else {
         read_native_request(source, env)
@@ -1305,12 +1400,18 @@ mod restricted_native_request_tests {
     /// comes out right in isolation: with simulated mismatched uids (the
     /// setuid case), a disallowed `List` argument must be rejected exactly
     /// like a direct `read_native_request_restricted` call would reject it;
-    /// with matching uids (the ordinary case), the exact same bytes must be
-    /// accepted exactly like a direct `read_native_request` call would accept
-    /// them. This is `read_native_request_auto`'s own real implementation
+    /// with matching uids and `security_relevant = false` (the ordinary
+    /// case), the exact same bytes must be accepted exactly like a direct
+    /// `read_native_request` call would accept them. This is
+    /// `read_native_request_auto`'s own real implementation
     /// (`read_native_request_auto_with_uids`) exercised with injected `Uid`s
     /// standing in for `geteuid()`/`getuid()` -- this test process's own real
-    /// uids are never touched.
+    /// uids are never touched. See
+    /// `read_native_request_auto_dispatches_on_simulated_security_relevant_exec`
+    /// just below for the other half of the dispatch decision (matching
+    /// uids, but the OS-level "security relevant" signal set anyway -- the
+    /// setgid/file-capability case this euid/uid comparison alone can't
+    /// see).
     #[test]
     fn read_native_request_auto_dispatches_on_simulated_setuid_state() {
         let env = Scope::create_root();
@@ -1328,21 +1429,97 @@ mod restricted_native_request_tests {
         let unprivileged = nix::unistd::Uid::from_raw(1000);
 
         // Simulated setuid: euid != uid -> restricted path -> the List is rejected.
-        let setuid_result =
-            read_native_request_auto_with_uids(Cursor::new(buf.clone()), &env, root, unprivileged);
+        let setuid_result = read_native_request_auto_with_uids(
+            Cursor::new(buf.clone()),
+            &env,
+            root,
+            unprivileged,
+            false,
+        );
         assert!(setuid_result.is_err());
 
-        // Simulated ordinary invocation: euid == uid -> plain path -> the
-        // exact same List is accepted unchanged.
-        let (ordinary_args, _) =
-            read_native_request_auto_with_uids(Cursor::new(buf), &env, unprivileged, unprivileged)
-                .unwrap();
+        // Simulated ordinary invocation: euid == uid, and the OS-level
+        // "security relevant" signal is also off -> plain path -> the exact
+        // same List is accepted unchanged.
+        let (ordinary_args, _) = read_native_request_auto_with_uids(
+            Cursor::new(buf),
+            &env,
+            unprivileged,
+            unprivileged,
+            false,
+        )
+        .unwrap();
         match ordinary_args {
             Value::Struct(s) => {
                 assert!(matches!(s.get("l"), Some(Value::List(_))));
             }
             _ => panic!("expected a struct"),
         }
+    }
+
+    /// The complementary half of the dispatch decision from the test just
+    /// above: matching euid/uid (so `is_running_setuid` alone would say
+    /// "not elevated"), but the OS-level "security relevant" signal
+    /// (`is_security_relevant_exec`, injected here via the
+    /// `security_relevant` parameter rather than this test process's own
+    /// real, unprivileged exec state) says otherwise -- exactly the real
+    /// setgid/Linux-file-capability case a review found the old,
+    /// euid/uid-only check could never detect, since a capability-elevated
+    /// exec always has `geteuid() == getuid()`. Confirms the restricted path
+    /// is genuinely reachable through *this* signal alone, not just through
+    /// a uid mismatch.
+    #[test]
+    fn read_native_request_auto_dispatches_on_simulated_security_relevant_exec() {
+        let env = Scope::create_root();
+        let args = Value::Struct(Struct::new(
+            vec![(
+                "l",
+                List::new(ValueType::Integer, vec![Value::from(1i128)]).into(),
+            )],
+            None,
+        ));
+        let mut buf = Vec::new();
+        write_native_request(args, false, &mut buf).unwrap();
+
+        let unprivileged = nix::unistd::Uid::from_raw(1000);
+
+        // Matching uids (no setuid by the old check's own measure), but the
+        // OS says this exec was security-relevant anyway -> restricted path
+        // -> the List is rejected.
+        let result = read_native_request_auto_with_uids(
+            Cursor::new(buf),
+            &env,
+            unprivileged,
+            unprivileged,
+            true,
+        );
+        assert!(
+            result.is_err(),
+            "a capability/setgid-style security-relevant exec (simulated here with matching \
+             uids but security_relevant = true) must still take the restricted path, exactly \
+             as a real setuid mismatch would"
+        );
+    }
+
+    /// `is_security_relevant_exec` itself can't be driven to a chosen value
+    /// from a test (same as every other live privilege primitive in this
+    /// codebase -- there is no way to make this test process itself actually
+    /// setuid/setgid/capability-elevated), so this is a sanity check, not a
+    /// behavioral one: calling the real platform primitive must not panic or
+    /// otherwise misbehave, and on this (ordinary, unprivileged, not
+    /// specially exec'd) test process it must report `false`. The dispatch
+    /// logic itself -- that a `true` result actually routes to the
+    /// restricted reader -- is exercised via the injectable
+    /// `security_relevant` parameter in the test above instead.
+    #[test]
+    fn is_security_relevant_exec_runs_without_crashing_and_is_false_for_this_ordinary_test_process()
+    {
+        assert!(
+            !is_security_relevant_exec(),
+            "this test binary is an ordinary, unprivileged process -- neither setuid, setgid, \
+             nor file-capability-elevated -- so the real platform primitive \
+             (getauxval(AT_SECURE) on Linux, issetugid() on macOS/BSD) must report false for it"
+        );
     }
 }
 
