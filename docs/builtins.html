@@ -4458,7 +4458,7 @@ SIGCONT and SIGWINCH.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Create a `killall` command that kills any process whose name matches the specified pattern</span>
 <span class="tok-comment"># The pattern can be a an exact string, a wildcard, or a regex</span>
-<span class="tok-identifier">$killall</span> <span class="tok-operator">:=</span> <span class="tok-operator">{</span> <span class="tok-operator">|</span><span class="tok-identifier">$victim</span><span class="tok-operator">|</span> <span class="tok-command">$host.signal</span> <span class="tok-operator">@</span><span class="tok-operator">$(</span><span class="tok-command">$host.procs</span><span class="tok-operator">|</span><a href="#stream-where"><span class="tok-command">where</span></a> <span class="tok-operator">{</span><span class="tok-identifier">$name</span> <span class="tok-operator">=</span><span class="tok-file_literal">~</span> <span class="tok-identifier">$victim</span><span class="tok-operator">}</span><span class="tok-operator">|</span><a href="#stream-select"><span class="tok-command">select</span></a> <span class="tok-string_literal">pid</span> <span class="tok-operator">|</span> <span class="tok-command">$list.collect</span><span class="tok-operator">)</span> <span class="tok-string_literal">signal</span><span class="tok-operator">=</span><span class="tok-string_literal">SIGKILL</span><span class="tok-operator">}</span>
+<span class="tok-identifier">$killall</span> <span class="tok-operator">:=</span> <span class="tok-operator">{</span> <span class="tok-operator">|</span><span class="tok-identifier">$victim</span><span class="tok-operator">|</span> <span class="tok-command">$host.signal</span> <span class="tok-operator">@</span><span class="tok-operator">$(</span><span class="tok-command">$host.procs</span><span class="tok-operator">|</span><a href="#stream-where"><span class="tok-command">where</span></a> <span class="tok-operator">{</span><span class="tok-operator">(</span><span class="tok-identifier">$name</span> <span class="tok-operator">=~</span> <span class="tok-identifier">$victim</span><span class="tok-operator">)</span><span class="tok-operator">}</span><span class="tok-operator">|</span><a href="#stream-select"><span class="tok-command">select</span></a> <span class="tok-string_literal">pid</span> <span class="tok-operator">|</span> <span class="tok-command">$list.collect</span><span class="tok-operator">)</span> <span class="tok-string_literal">signal</span><span class="tok-operator">=</span><span class="tok-string_literal">SIGKILL</span><span class="tok-operator">}</span>
 <span class="tok-comment"># Kill all crush commands</span>
 <span class="tok-command">killall</span> <span class="tok-regex_literal">^(crush)</span></code></pre>
 <h2>Output signature</h2>
@@ -5738,8 +5738,8 @@ by name, exactly like <a href="#stream-where"><code>where</code></a>.</p>
 </li>
 </ul>
 <h1>Examples</h1>
-<pre><code><span class="tok-comment"># Is there any process using more than 50% of a CPU core?</span>
-<span class="tok-command">$host.procs</span> <span class="tok-operator">|</span> <a href="#stream-any_match"><span class="tok-command">any_match</span></a> <span class="tok-operator">{</span><span class="tok-operator">(</span><span class="tok-identifier">$cpu</span> <span class="tok-operator">&gt;</span> <span class="tok-numeric_literal">50</span><span class="tok-operator">)</span><span class="tok-operator">}</span></code></pre>
+<pre><code><span class="tok-comment"># Is there any process that has used more than 50 seconds of CPU time?</span>
+<span class="tok-command">$host.procs</span> <span class="tok-operator">|</span> <a href="#stream-any_match"><span class="tok-command">any_match</span></a> <span class="tok-operator">{</span><span class="tok-operator">(</span><span class="tok-identifier">$cpu</span> <span class="tok-operator">&gt;</span> <span class="tok-numeric_literal">50s</span><span class="tok-operator">)</span><span class="tok-operator">}</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-bool"><span class="tok-command">bool</span></a></code></pre>
 </div>
@@ -5820,7 +5820,7 @@ Materialized types, i.e. <code>$table</code>, <code>$list</code> and <code>$dict
 </li>
 </ul>
 <h1>Examples</h1>
-<pre><code><span class="tok-command">$host.procs</span> <span class="tok-operator">|</span> <a href="#stream-where"><span class="tok-command">where</span></a> <span class="tok-operator">{</span><span class="tok-identifier">$status</span><span class="tok-error"> != &quot;Sleeping&quot;} | each {echo (&quot;{} is sleepy&quot;.format $name)}</span></code></pre>
+<pre><code><span class="tok-command">$host.procs</span> <span class="tok-operator">|</span> <a href="#stream-where"><span class="tok-command">where</span></a> <span class="tok-operator">{</span><span class="tok-operator">(</span><span class="tok-identifier">$status</span> <span class="tok-operator">!=</span> <span class="tok-string_literal">&quot;Sleeping&quot;</span><span class="tok-operator">)</span><span class="tok-operator">}</span> <span class="tok-operator">|</span> <a href="#stream-each"><span class="tok-command">each</span></a> <span class="tok-operator">{</span><a href="#io-echo"><span class="tok-command">echo</span></a> <span class="tok-operator">(</span><span class="tok-string_literal">&quot;{} is sleepy&quot;</span><span class="tok-operator">.</span><span class="tok-string_literal">format</span><span class="tok-operator">(</span><span class="tok-identifier">$name</span><span class="tok-operator">)</span><span class="tok-operator">)</span><span class="tok-operator">}</span></code></pre>
 <h2>Output signature</h2>
 <pre><code><a href="#types-empty"><span class="tok-command">empty</span></a></code></pre>
 </div>
@@ -6138,8 +6138,8 @@ reported via <code>$crush.warn.list</code> rather than aborting <a href="#stream
 </li>
 </ul>
 <h1>Examples</h1>
-<pre><code><span class="tok-comment"># Write a snapshot to disk while continuing to filter the live stream</span>
-<span class="tok-command">$host.procs</span> <span class="tok-operator">|</span> <a href="#stream-tee"><span class="tok-command">tee</span></a> <span class="tok-operator">{</span><span class="tok-command">$json.to</span> <span class="tok-file_literal">snapshot.json</span><span class="tok-operator">}</span> <span class="tok-operator">|</span> <a href="#stream-where"><span class="tok-command">where</span></a> <span class="tok-operator">{</span><span class="tok-operator">(</span><span class="tok-identifier">$cpu</span> <span class="tok-operator">&gt;</span> <span class="tok-numeric_literal">50</span><span class="tok-operator">)</span><span class="tok-operator">}</span></code></pre>
+<pre><code><span class="tok-comment"># Write a snapshot to disk while continuing to filter for heavy CPU users</span>
+<span class="tok-command">$host.procs</span> <span class="tok-operator">|</span> <a href="#stream-tee"><span class="tok-command">tee</span></a> <span class="tok-operator">{</span><span class="tok-command">$json.to</span> <span class="tok-file_literal">snapshot.json</span><span class="tok-operator">}</span> <span class="tok-operator">|</span> <a href="#stream-where"><span class="tok-command">where</span></a> <span class="tok-operator">{</span><span class="tok-operator">(</span><span class="tok-identifier">$cpu</span> <span class="tok-operator">&gt;</span> <span class="tok-numeric_literal">50s</span><span class="tok-operator">)</span><span class="tok-operator">}</span></code></pre>
 <h2>Output signature</h2>
 <p>A stream with the same columns as the input</p>
 </div>
