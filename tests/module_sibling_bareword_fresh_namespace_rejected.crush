@@ -1,0 +1,11 @@
+# Regression test: a bareword sibling reference within a FRESH, non-root-used module
+# namespace (e.g. `mymod/a.crush` referring to its sibling `mymod/helper.crush` as a
+# bareword, not `$mymod.helper`) must be rejected at load time with a clear warning --
+# restoring the original behavior -- rather than silently loading only to fail with a
+# confusing runtime error the first time anyone calls it (see
+# tests/fixtures/module_sibling_bareword_fresh_inner.crush's own comment for the
+# regression this guards against). Run in a nested crush process, since module
+# discovery only happens at startup (see tests/module_autoload.crush).
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = "tests/fixtures/xdg_config_module_sibling_bareword_fresh"
+cmd $crush_bin "tests/fixtures/module_sibling_bareword_fresh_inner.crush"

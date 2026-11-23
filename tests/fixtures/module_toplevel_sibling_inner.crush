@@ -1,0 +1,26 @@
+# Run (repeatedly, by tests/module_toplevel_sibling_reference.crush, since a fresh
+# process is needed to get a fresh `HashMap` iteration order each time) with
+# $XDG_CONFIG_HOME pointed at tests/fixtures/xdg_config_module_toplevel_sibling.
+#
+# Regression test for the pre-existing, nondeterministic version of the sibling-bareword
+# bug at the TOP level: a top-level module command file (one sitting directly at a module
+# root, with no enclosing namespace of its own) is compiled *eagerly*, one at a time, as
+# `modules::declare` iterates its own discovered tree -- but that tree is a `HashMap`, so
+# the order two top-level files are actually visited in is `HashMap` iteration order, not
+# anything a file's own content could predict. `toplevel_a.crush` refers to its sibling
+# `toplevel_b.crush` as a bareword (`toplevel_b`, not `$toplevel_b`) -- this must resolve
+# correctly and consistently no matter which of the two happens to be compiled first,
+# since both genuinely do end up declared directly in `$global`'s own mapping once
+# `declare` finishes, with no `uses` indirection needed at all.
+$a_result := $($global.toplevel_a)
+assert ($a_result == "sibling value") "toplevel_a (via its top-level sibling bareword reference) should resolve to toplevel_b's own value"
+
+$b_result := $($global.toplevel_b)
+assert ($b_result == "sibling value") "toplevel_b should resolve normally too"
+
+$count_warnings := {|$module|
+    $prefix := $("Module `{}`".format $module)
+    $crush.warn.list | where {$message.starts_with $prefix} | count
+}
+assert ($($count_warnings "toplevel_a") == 0) "no warning should have been logged for toplevel_a"
+assert ($($count_warnings "toplevel_b") == 0) "no warning should have been logged for toplevel_b"

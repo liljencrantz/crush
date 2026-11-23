@@ -1,0 +1,31 @@
+# Run by tests/module_sibling_bareword_fresh_namespace_rejected.crush with
+# $XDG_CONFIG_HOME pointed at tests/fixtures/xdg_config_module_sibling_bareword_fresh.
+#
+# Regression test narrowing the fix tested by tests/module_sibling_bareword_reference.crush:
+# that fix's "a bareword sibling reference is never a real unresolved-command error"
+# premise only actually holds for a module namespace merged into a root-`use`d builtin
+# (like `control`, exercised there). For a FRESH, non-root-used module namespace like
+# `mymod` here -- the overwhelmingly common shape of an ordinary module -- a bareword
+# sibling reference (`mymod/a.crush` referring to its sibling `mymod/helper.crush` as
+# bareword `helper`, not `$mymod.helper`) can never actually resolve at runtime: the
+# compile scope used to compile `a`'s own body never has `mymod` itself anywhere in its
+# parent chain (unlike the `control` case, `mymod` is never `use`d by anything), so
+# `helper` is genuinely, permanently unresolvable, not just a transient load-order
+# artifact. This must be rejected at LOAD TIME with a clear warning -- restoring the
+# original, pre-regression behavior -- rather than silently loading `a` only for it to
+# fail with a confusing "Unknown command name" error the first time anyone actually
+# calls it.
+$count_warnings := {|$module|
+    $prefix := $("Module `{}`".format $module)
+    $crush.warn.list | where {$message.starts_with $prefix} | count
+}
+for attempt=$(seq 2) {
+    try {$global.mymod.a} catch {|$e| echo $e.message}
+}
+echo $("a: {} warning(s)".format $($count_warnings "a"))
+
+# The unaffected sibling, which makes no bareword reference of its own, still loads and
+# resolves normally.
+$helper_result := $($global.mymod.helper)
+assert ($helper_result == "sibling value") "helper (unaffected sibling) should still load and resolve normally"
+assert ($($count_warnings "helper") == 0) "no warning should have been logged for helper"

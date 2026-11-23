@@ -1,0 +1,15 @@
+# Regression test: a bareword reference between two TOP-LEVEL module command files
+# (`toplevel_a.crush` referring to its sibling `toplevel_b.crush` as a bareword) must
+# resolve correctly and deterministically, regardless of which order `modules::declare`
+# happens to visit the two files in -- `declare` iterates a `HashMap`, so that order is
+# not predictable, unlike the "compiled eagerly, one at a time" reasoning a stale doc
+# comment used to rely on (see tests/fixtures/module_toplevel_sibling_inner.crush's own
+# comment). Run in several fresh nested crush processes (each gets its own `HashMap`
+# iteration order), since module discovery only happens at startup (see
+# tests/module_autoload.crush) -- a single run could get lucky even with the bug
+# present.
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = "tests/fixtures/xdg_config_module_toplevel_sibling"
+for attempt=$(seq 10) {
+    cmd $crush_bin "tests/fixtures/module_toplevel_sibling_inner.crush"
+}
