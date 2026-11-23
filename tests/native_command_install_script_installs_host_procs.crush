@@ -1,4 +1,4 @@
-# Proves `scripts/install-native-command.sh` -- the deployment bridge for the fact
+# Proves `scripts/install.sh --install` -- the deployment bridge for the fact
 # that `cargo install --path .` (crush's own documented install command) only
 # builds/installs the `crush` binary itself, never a sibling native-command crate's
 # binary into a module directory crush would actually discover it from -- genuinely
@@ -24,7 +24,7 @@ $root := $config_home["crush"]
 # against. `cmd` already raises a catchable error (and thus a nonzero exit status
 # for this whole test) if the script itself fails, so no separate exit-status check
 # is needed here.
-cmd "scripts/install-native-command.sh" "--path" "native-procs" "--namespace" "host" "--root" $root
+cmd "scripts/install.sh" "--install" "native-procs" "--namespace" "host" "--root" $root
 
 $exec_file := $root["modules"]["host"]["procs.exec"]
 $signature_file := $root["modules"]["host"]["procs.signature"]

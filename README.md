@@ -52,18 +52,19 @@ and run
 
 run as yourself, not root/sudo -- which checks for a Rust toolchain
 (bootstrapping one via rustup if it's missing or too old), builds and
-installs the `crush` binary itself, and installs every native-command crate
-in the workspace (e.g. `native-procs`, implementing `$host.procs`) into
-crush's per-user module directory. A native command whose own metadata
-declares `setuid = true` is still installed per-user, without the setuid bit
-(so it works immediately); the script also prints the exact, optional
-follow-up command to run yourself under `sudo` if you specifically want that
-one command upgraded to a system-wide, setuid-root install (e.g. so
-`$host.procs` can see every user's processes, not just your own).
+installs the `crush` binary itself, and builds and installs every
+native-command crate in the workspace (e.g. `native-procs`, implementing
+`$host.procs`) into crush's per-user module directory. A native command
+whose own metadata declares `setuid = true` is first installed per-user,
+without the setuid bit, so it works immediately even if the next step fails
+or is declined -- then the script shells out to `sudo` itself (prompting for
+your password if needed) to also install that one command system-wide,
+setuid-root (e.g. so `$host.procs` can see every user's processes, not just
+your own), all in this one run.
 
-For manual or more granular control -- installing just `crush` itself, or just
-one native-command crate, or a system-wide/`sudo` install -- run the two steps
-`scripts/install.sh` wraps directly:
+For manual or more granular control -- installing just `crush` itself, or
+just one native-command crate -- run the steps `scripts/install.sh` wraps
+directly:
 
     cd crush && cargo install --path .
 
@@ -73,8 +74,9 @@ the shell.
 
 `cargo install --path .` only builds/installs the `crush` binary itself -- for
 a native command like `$host.procs` to work, also run
-`scripts/install-native-command.sh --path native-procs --namespace host` (see
-its own `--help` for the full flag set, including a system-wide/`sudo` install).
+`scripts/install.sh --install native-procs --namespace host` (see its own
+`--help` for the full flag set, including `--setuid-upgrade` for a
+system-wide, setuid-root install).
 
 ### Overriding the system config directory
 

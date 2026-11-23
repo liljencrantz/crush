@@ -1,5 +1,5 @@
 # Run by tests/native_command_install_script_installs_host_procs.crush with
-# $XDG_CONFIG_HOME pointed at the real output of scripts/install-native-command.sh
+# $XDG_CONFIG_HOME pointed at the real output of scripts/install.sh --install
 # (a throwaway module-tree root, not a checked-in fixture). Mirrors
 # tests/fixtures/host_procs_is_a_real_native_command_inner.crush's own checks,
 # trimmed to just the part that matters here: that $host.procs resolves at all

@@ -1,5 +1,5 @@
 # Known, pre-existing bug found incidentally while writing a regression test for
-# scripts/install-native-command.sh's own --root sanity check (that test needed a
+# scripts/install.sh --install's own --root sanity check (that test needed a
 # try/catch around a failing `cmd` invocation, and kept observing $failed staying
 # $false) -- not introduced by this round's own work, and not specific to that
 # script in any way; this is a plain crush interpreter bug.

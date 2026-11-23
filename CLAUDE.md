@@ -21,32 +21,34 @@ cargo test                                         # run all tests (see below)
 way to also place a native-command crate's binary (e.g. `native-procs`) into a
 module directory crush's own discovery looks at. For `$host.procs` (or any other
 native command) to actually work after installing crush, also run
-`scripts/install-native-command.sh --path native-procs --namespace host` (defaults
-to installing into `$XDG_CONFIG_HOME/crush/modules/host`, or
-`~/.config/crush/modules/host` if that's unset, matching crush's own `config_dir()`;
-pass `--root /etc/crush --setuid`, run as root, for a system-wide, setuid install).
-See the script's own `--help` for the full flag set.
+`scripts/install.sh --install native-procs --namespace host` (defaults to
+installing into `$XDG_CONFIG_HOME/crush/modules/host`, or
+`~/.config/crush/modules/host` if that's unset, matching crush's own `config_dir()`).
+See the script's own `--help` for the full flag set, including `--setuid-upgrade`
+(`--path ... --root /etc/crush`, run as root) for a system-wide, setuid install.
 
-`scripts/install.sh` is the one-command orchestrator for the per-user case: run as
+`scripts/install.sh`, run with no arguments, is the one-command orchestrator: run as
 yourself (never as root), it checks/bootstraps a Rust toolchain against this
 project's own `rust-version`, builds+installs `crush` itself, then discovers every
 `[workspace]` member whose own `Cargo.toml` has a `[package.metadata.native-command]`
-table (`namespace`, and optionally `setuid`) and installs each one via
-`install-native-command.sh`, per-user, without the setuid bit even if one declares
-`setuid = true` (so it works immediately). For any such command it prints the exact
-follow-up `sudo install-native-command.sh --path ... --root /etc/crush --setuid`
-command, to run yourself, for anyone who wants that one command upgraded to a
-system-wide, setuid-root install. Adding a new native-command crate to the workspace
-only requires adding that metadata table — no change to `scripts/install.sh` itself.
+table (`namespace`, and optionally `setuid`) and installs each one, per-user, without
+the setuid bit even if one declares `setuid = true` (so it works immediately even if
+the next step fails or is declined). For any such command it then shells out to
+`sudo` itself (prompting for a password if needed) to also install that one command
+system-wide, setuid-root, in the same run — `--install`/`--setuid-upgrade` are both
+just this same script, dispatching on their first argument to the one
+`install_native_command` function that does the actual build+copy+chown+chmod work;
+there is no separate script. Adding a new native-command crate to the workspace only
+requires adding that metadata table — no change to `scripts/install.sh` itself.
 
-Both scripts are deliberately simple (around 100-150 lines each): a one-time admin
-tool installing a shell onto a machine does not need the same defense-in-depth as
-the shell's own runtime (which does — see `crush-lang/src/command/native_exec.rs`'s
+This script is deliberately simple (a few hundred lines, in one file): a one-time
+admin tool installing a shell onto a machine does not need the same defense-in-depth
+as the shell's own runtime (which does — see `crush-lang/src/command/native_exec.rs`'s
 TOCTOU-safe exec and `crush-lang/src/native_hardening.rs`'s resource-limit clamping).
-`install-native-command.sh --setuid` just `chown root`s and `chmod 4755`s the
-installed file directly; it does not harden `--root`'s ancestor directories or guard
-against a concurrent attacker racing the install itself — point `--setuid` at a real
-system directory you control (e.g. `/etc/crush`), not a user's home directory.
+`--setuid-upgrade` just `chown root`s and `chmod 4755`s the installed file directly;
+it does not harden `--root`'s ancestor directories or guard against a concurrent
+attacker racing the install itself — point it at a real system directory you control
+(e.g. `/etc/crush`), not a user's home directory.
 
 OS deps must be installed before building (protobuf, openssl/libssl-dev, and on Linux
 libdbus-1-dev + libsystemd-dev) — see README.md for the exact per-OS package lists.

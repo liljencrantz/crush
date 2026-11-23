@@ -2,47 +2,54 @@
 #
 # One-command install for crush: checks/bootstraps a Rust toolchain, builds
 # and installs crush itself (cargo build --release && cargo install
-# --path .), then installs every native-command crate in the workspace
-# (any [workspace] member whose Cargo.toml has a
+# --path .), then builds and installs every native-command crate in the
+# workspace (any [workspace] member whose Cargo.toml has a
 # [package.metadata.native-command] table, e.g. { namespace = "host",
-# setuid = true }) via scripts/install-native-command.sh.
+# setuid = true }) into crush's per-user module directory.
 #
-# Run as yourself, not root/sudo: every native command is installed
-# per-user, without the setuid bit even if it declares setuid = true, so
-# it works immediately. For a system-wide, setuid install of a command
-# that wants one (e.g. so $host.procs can see every user's processes),
-# run scripts/install-native-command.sh yourself under sudo afterward --
-# this script prints the exact command for each one it finds.
+# Run as yourself, not root/sudo. Every native command is installed
+# per-user first, without the setuid bit, so it works immediately even if
+# the next step below fails or is declined. For any native command that
+# also wants a system-wide, setuid-root install (e.g. so $host.procs can
+# see every user's processes, not just yours), this script then shells
+# out to `sudo` itself for that one step -- prompting for your password
+# if needed -- so the whole install happens in this one run.
+#
+# Usage:
+#   scripts/install.sh [--help]
+#   scripts/install.sh --install <crate-dir> --namespace <ns> [--root <dir>]
+#   scripts/install.sh --setuid-upgrade <crate-dir> --namespace <ns> [--root <dir>]
 set -euo pipefail
 
 script_name=$(basename "$0")
-script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-repo_root=$(cd "$script_dir/.." && pwd)
+script_path=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
+repo_root=$(cd "$(dirname "$script_path")/.." && pwd)
 root_manifest="$repo_root/Cargo.toml"
-install_native_command_sh="$script_dir/install-native-command.sh"
 
 usage() {
     cat <<EOF
 Usage: $script_name [--help]
+   or: $script_name --install <crate-dir> --namespace <ns> [--root <dir>]
+   or: $script_name --setuid-upgrade <crate-dir> --namespace <ns> [--root <dir>]
 
-Checks for a Rust toolchain (bootstrapping one via rustup if missing or
-too old), builds and installs crush itself, then installs every
-native-command crate in the workspace. Run as yourself, not via sudo --
-see the comment at the top of this script for the setuid upgrade path.
+With no arguments: checks for a Rust toolchain (bootstrapping one via
+rustup if missing or too old), builds and installs crush itself, then
+builds and installs every native-command crate in the workspace,
+per-user. Run as yourself, not root/sudo.
+
+--install <crate-dir> --namespace <ns> [--root <dir>]
+    Builds and installs just one native-command crate, per-user
+    (--root defaults to \$XDG_CONFIG_HOME/crush or \$HOME/.config/crush).
+
+--setuid-upgrade <crate-dir> --namespace <ns> [--root <dir>]
+    Builds and installs one native-command crate system-wide,
+    setuid-root (--root defaults to /etc/crush). Requires running as
+    root -- this is the exact command the plain run above prints for you.
 EOF
 }
 
-for arg in "$@"; do
-    case "$arg" in
-        -h|--help) usage; exit 0 ;;
-        *) usage >&2; echo "$script_name: error: unrecognized argument: $arg" >&2; exit 1 ;;
-    esac
-done
-
 die() { echo "$script_name: error: $*" >&2; exit 1; }
 info() { echo "$script_name: $*" >&2; }
-
-[ "$(id -u)" -ne 0 ] || die "run this as yourself, not as root/sudo -- for a system-wide, setuid install of a specific native command, run scripts/install-native-command.sh yourself under sudo afterward (see its own --help)"
 
 # Extracts a key's value from one specific TOML table ($2, dotted, no
 # brackets) in a Cargo.toml file ($1).
@@ -99,6 +106,106 @@ version_ge() {
     return 0
 }
 
+# Default install name for a native-command crate: its package name with a
+# leading "native-" prefix stripped, e.g. native-procs -> procs.
+command_name_of() {
+    local pkg_name
+    pkg_name=$(toml_get "$1/Cargo.toml" "package" "name")
+    printf '%s\n' "${pkg_name#native-}"
+}
+
+# Builds and installs one native-command crate's <name>.exec/<name>.signature
+# pair into <root>/modules/<namespace>/. With setuid=true, chowns the
+# installed .exec to root and sets the setuid bit -- requires running as
+# root. This is a one-time admin action, not part of the shell's own
+# runtime, so it doesn't defend against a concurrent attacker racing the
+# install itself (see crush-lang/src/command/native_exec.rs for the shell's
+# own, much more careful exec-time checks).
+install_native_command() {
+    local crate_path="$1" namespace="$2" root="$3" setuid="$4"
+    # Checked first, before any build/mkdir work, so a doomed --setuid
+    # install fails immediately with a clear reason instead of a
+    # confusing "permission denied" from mkdir/chown partway through.
+    if [ "$setuid" = true ] && [ "$(id -u)" -ne 0 ]; then
+        die "a setuid install requires running this script as root, e.g.: sudo env \"PATH=\$PATH\" $script_path --setuid-upgrade $crate_path --namespace $namespace --root ${root:-/etc/crush}"
+    fi
+    local manifest="$crate_path/Cargo.toml"
+    [ -f "$manifest" ] || die "no Cargo.toml in $crate_path"
+    local pkg_name name signature_path
+    pkg_name=$(toml_get "$manifest" "package" "name")
+    name="${pkg_name#native-}"
+    signature_path="$crate_path/$name.signature"
+    [ -f "$signature_path" ] || die "missing signature file: $signature_path"
+
+    # Mirrors crush's own per-user config-dir resolution (config_dir() in
+    # crush-lang/src/interactive/mod.rs).
+    [ -n "$root" ] || root="${XDG_CONFIG_HOME:-$HOME/.config}/crush"
+    [ "$(basename "$root")" != "modules" ] \
+        || die "--root ($root) looks like a modules/ directory -- pass the directory that contains modules/ instead"
+    local module_dir="$root/modules/$namespace"
+    mkdir -p "$module_dir" || die "could not create $module_dir -- check you have write access to $root"
+
+    info "building $pkg_name (release)..."
+    # Ask cargo where it put the binary rather than guessing target/release/
+    # <pkg_name>: that guess ignores a non-default target-dir and can
+    # silently pick up a stale binary from an earlier build.
+    local json_file bin_path
+    json_file=$(mktemp)
+    cargo build --release --manifest-path "$manifest" --message-format=json-render-diagnostics >"$json_file" \
+        || { rm -f "$json_file"; die "cargo build --release --manifest-path $manifest failed -- see its own output above"; }
+    bin_path=$(grep '"reason":"compiler-artifact"' "$json_file" | grep '"kind":\[[^]]*"bin"[^]]*\]' \
+        | grep -o '"executable":"[^"]*"' | sed -E 's/^"executable":"//; s/"$//' | head -n1)
+    rm -f "$json_file"
+    [ -n "$bin_path" ] || die "could not find a built \"bin\" target executable for $pkg_name in cargo's own output"
+
+    local exec_dest="$module_dir/$name.exec" signature_dest="$module_dir/$name.signature"
+    cp "$bin_path" "$exec_dest"
+    cp "$signature_path" "$signature_dest"
+    chmod 755 "$exec_dest"
+    chmod 644 "$signature_dest"
+
+    if [ "$setuid" = true ]; then
+        chown root:root "$exec_dest" "$signature_dest"
+        chmod 4755 "$exec_dest"
+        info "installed \$$namespace.$name -> $exec_dest (setuid-root)"
+    else
+        info "installed \$$namespace.$name -> $exec_dest"
+    fi
+}
+
+# --install / --setuid-upgrade <crate-dir> --namespace <ns> [--root <dir>]:
+# the direct, single-command path to install (or re-install) just one
+# native-command crate, rather than the full toolchain-check-and-build-
+# everything flow below. --setuid-upgrade is what a plain run prints as a
+# follow-up for anyone who wants one native command installed system-wide
+# and setuid-root; --install is the plain, per-user equivalent.
+case "${1:-}" in
+    --install|--setuid-upgrade)
+        mode="$1"; shift
+        crate_path="" namespace="" root=""
+        [ "$mode" = "--setuid-upgrade" ] && root="/etc/crush"
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --namespace) namespace="$2"; shift 2 ;;
+                --root) root="$2"; shift 2 ;;
+                *) [ -z "$crate_path" ] && crate_path="$1" || die "unrecognized argument: $1"; shift ;;
+            esac
+        done
+        [ -n "$crate_path" ] && [ -n "$namespace" ] || { usage >&2; die "$mode requires a crate directory and --namespace"; }
+        install_native_command "$crate_path" "$namespace" "$root" "$([ "$mode" = "--setuid-upgrade" ] && echo true || echo false)"
+        exit 0
+        ;;
+esac
+
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; die "unrecognized argument: $arg" ;;
+    esac
+done
+
+[ "$(id -u)" -ne 0 ] || die "run this as yourself, not as root/sudo -- for a system-wide setuid install of one native command, use --setuid-upgrade under sudo (see --help)"
+
 required_rust_version=$(toml_get "$root_manifest" "package" "rust-version")
 [ -n "$required_rust_version" ] || die "could not read package.rust-version from $root_manifest"
 
@@ -132,16 +239,16 @@ while IFS= read -r member; do
     namespace=$(toml_get "$manifest" "package.metadata.native-command" "namespace")
     [ -n "$namespace" ] || die "$manifest: package.metadata.native-command.namespace is missing"
     setuid=$(toml_get "$manifest" "package.metadata.native-command" "setuid")
-    pkg_name=$(toml_get "$manifest" "package" "name")
-    name="${pkg_name#native-}"
+    name=$(command_name_of "$member_dir")
 
-    info "installing \$$namespace.$name..."
-    "$install_native_command_sh" --path "$member_dir" --namespace "$namespace"
+    install_native_command "$member_dir" "$namespace" "" false
     installed=$((installed + 1))
 
     if [ "$setuid" = true ]; then
-        info "  \$$namespace.$name can also be installed system-wide, setuid-root (so it can see every user's processes, not just yours):"
-        info "    sudo $install_native_command_sh --path '$member_dir' --namespace '$namespace' --root /etc/crush --setuid"
+        info "  \$$namespace.$name can also run setuid-root, so it can see every user's processes, not just yours -- installing that now (may prompt for your password via sudo)..."
+        if ! sudo env "PATH=$PATH" "$script_path" --setuid-upgrade "$member_dir" --namespace "$namespace"; then
+            info "  could not install \$$namespace.$name setuid-root (see sudo's own output above) -- it's still installed and working for you without that upgrade. Retry later with: sudo env \"PATH=\$PATH\" $script_path --setuid-upgrade '$member_dir' --namespace '$namespace'"
+        fi
     fi
 done < <(toml_get_array "$root_manifest" "workspace" "members")
 

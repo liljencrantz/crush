@@ -106,7 +106,7 @@
   `tests/cmd_nonzero_exit_raises_external_command_error.crush`'s own `try` body
   already happens to have two statements, which is why it was never affected. Found
   incidentally while writing a regression test for
-  `scripts/install-native-command.sh`'s `--root` sanity check (install-script
+  `scripts/install.sh --install`'s `--root` sanity check (install-script
   hardening task); not specific to that script, a plain interpreter bug. See
   `tests/try_single_statement_cmd_body_failure_is_not_caught.crush`/`.crush.output`
   for the minimal repro (documents today's actual, wrong behavior so it stays green,
