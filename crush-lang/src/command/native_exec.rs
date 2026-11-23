@@ -79,16 +79,33 @@
 //! target, though: a copy made by this unprivileged process can never carry
 //! real root/setuid privilege no matter what mode bits it's given, so it was
 //! always a dead end for a setuid-eligible one. For that case,
-//! `spawn_native_command` instead `execve`s the *original* verified path
-//! directly -- a plain, ordinary path-based exec, same as how any setuid
-//! binary is normally invoked -- accepting the narrow TOCTOU window
-//! that reopens between `verify_exec_file`'s own `fstat` and this `execve`
-//! call as inherent rather than something to engineer around: every directory
-//! from the target up to the module root was already required to be
-//! root-owned and non-group/world-writable for the target to be considered
+//! `spawn_native_command` instead `execve`s the verified path directly -- a
+//! plain, ordinary path-based exec, same as how any setuid binary is
+//! normally invoked -- accepting the narrow TOCTOU window that reopens
+//! between `verify_exec_file`'s own `fstat` and this `execve` call as
+//! inherent rather than something to engineer around: every directory from
+//! the target up to the module root was already required to be root-owned
+//! and non-group/world-writable for the target to be considered
 //! setuid-eligible at all, so exploiting that window would require write
 //! access to a root-owned, non-writable-by-others directory -- i.e., already
 //! being root, in which case there's no privilege left to escalate to.
+//!
+//! `verify_exec_file` resolves the target path exactly once, up front (via a
+//! single `canonicalize` call, following any symlink anywhere in it,
+//! ancestor directories included), and that one resolved path is what's
+//! checked, stored in `VerifiedExec`, and later `execve`'d here -- never the
+//! original, possibly symlink-containing path. This is what lets a target
+//! reached through a symlinked ancestor (e.g. macOS's own `/etc` -> its real
+//! location, `/private/etc`) be treated as eligible at all: an ancestor
+//! being a symlink isn't itself a reason to refuse, since the window being
+//! accepted above only depends on the *resolved* target's own ancestor
+//! chain being root-owned and non-writable, which is exactly what gets
+//! checked. Doing this naively -- deciding eligibility against a resolved
+//! location but then separately re-deriving and re-resolving the *original*
+//! path a second time for the actual exec -- would reopen the exact gap this
+//! whole module exists to close, since nothing would guarantee the two
+//! independent resolutions still agree by the time the second one runs.
+//! Resolving once and consistently reusing that one result has no such gap.
 //!
 //! One real caveat, worth keeping in mind for the `fexecve`/true-fd-exec path
 //! even though it doesn't implicate this specific code: CVE-2023-32413 was a
@@ -166,10 +183,12 @@ use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 /// downstream of this struct ever goes back to the filesystem by name again;
 /// `spawn_native_command` only ever acts on the open descriptor already
 /// captured here. On a target *without* one (macOS, as things stand), it also
-/// carries the original verified path, used only in the narrow case of a
-/// setuid-eligible target there -- see `spawn_native_command`'s own doc comment
-/// for why that one case execs by path at all, deliberately accepting a TOCTOU
-/// window the rest of this module otherwise exists to close.
+/// carries the verified path -- fully resolved (`canonicalize`d) by
+/// `verify_exec_file`, never the original, possibly symlink-containing path
+/// passed in -- used only in the narrow case of a setuid-eligible target
+/// there -- see `spawn_native_command`'s own doc comment for why that one
+/// case execs by path at all, deliberately accepting a TOCTOU window the rest
+/// of this module otherwise exists to close.
 pub struct VerifiedExec {
     file: File,
     // Only read by `spawn_native_command` on a target without `fexecve`
@@ -208,8 +227,11 @@ pub(crate) fn has_setuid_bit(mode: u32) -> bool {
 /// this module) specifically to answer this without resolving it -- split out
 /// from `verify_exec_file` purely so it has its own, trivially-testable
 /// identity (a real symlink fixture needs no root to create), same reasoning as
-/// `is_owned_by_root`/`has_safe_permission_bits` above. See `verify_exec_file`'s
-/// own doc comment for why this disqualifies setuid eligibility specifically.
+/// `is_owned_by_root`/`has_safe_permission_bits` above. `verify_exec_file`
+/// always calls this with a path it has already resolved via `canonicalize`,
+/// so this is now a defensive recheck (same role as `ancestors_are_setuid_safe`'s
+/// own symlink detection) rather than the primary mechanism -- see that
+/// function's own doc comment.
 pub(crate) fn is_final_component_symlink(path: &Path) -> CrushResult<bool> {
     Ok(std::fs::symlink_metadata(path)?.file_type().is_symlink())
 }
@@ -227,12 +249,20 @@ pub(crate) fn is_root_owned_and_not_group_world_writable(meta: &Metadata) -> boo
 /// Walks every directory above `path` (but not `path` itself -- the caller
 /// already `fstat`'d that separately, on the real open descriptor) up to and
 /// including the filesystem root, applying `is_root_owned_and_not_group_world_writable`
-/// to each. A symlink anywhere in that chain is treated as unsafe outright,
-/// rather than resolved and checked itself: resolving it would mean re-deriving
-/// a path and stat-ing *that*, which is exactly the kind of fresh
-/// check-then-use gap this module exists to avoid, and a directory component
-/// that's actually a symlink is already a strong signal something odd is going
-/// on long before getting to that question.
+/// to each.
+///
+/// `verify_exec_file` always calls this with a path it has already resolved
+/// via `canonicalize` -- a symlinked ancestor is treated as unsafe only if one
+/// still shows up *here*, after that resolution already happened, which would
+/// mean something replaced a directory with a fresh symlink in the narrow
+/// window between the two calls (a race this check still catches, same
+/// "requires already being root" bound as every other TOCTOU window this
+/// module knowingly accepts -- see `verify_exec_file`'s own doc comment for
+/// why resolving once, up front, and consistently reusing that one resolved
+/// path from the check all the way through to the later exec is what makes
+/// this safe at all, rather than a fresh, second check-then-use gap of its
+/// own). This function's own symlink detection is this defensive recheck, not
+/// the primary mechanism -- it does not itself resolve anything.
 ///
 /// This walk is a policy pre-check, not the TOCTOU-critical boundary itself --
 /// on a target with `fexecve`, that boundary is the single `fstat` on the
@@ -263,30 +293,33 @@ fn ancestors_are_setuid_safe(path: &Path) -> CrushResult<bool> {
     Ok(true)
 }
 
-/// Opens `path`, `fstat`s the resulting open file descriptor (never the path
-/// again, except in the one case documented on `VerifiedExec` and
+/// Resolves `path` to its canonical form (following every symlink anywhere in
+/// it, including ancestor directories and its own final component), opens
+/// *that* resolved path, `fstat`s the resulting open file descriptor (never
+/// the path again, except in the one case documented on `VerifiedExec` and
 /// `spawn_native_command` themselves -- see those for why that distinction
 /// matters), and reports whether that specific file is setuid-eligible: owned
-/// by root, not group/world-writable, with the setuid bit set, every directory
-/// above it root-owned and not group/world-writable, *and* `path`'s own final
-/// component is not itself a symlink. Does not spawn anything.
+/// by root, not group/world-writable, with the setuid bit set, and every
+/// directory above the *resolved* location root-owned and not group/world-
+/// writable. Does not spawn anything.
 ///
-/// That last condition exists because of a narrowing that would otherwise apply
-/// to the ancestor-ownership reasoning `spawn_native_command`'s own doc comment
-/// (and `ancestors_are_setuid_safe`'s) relies on for the macOS, non-`fexecve`
-/// setuid-eligible case: that reasoning is "exploiting the TOCTOU window
-/// between this `fstat` and that later `execve` would require write access to
-/// a root-owned, non-group/world-writable directory -- i.e. already being
-/// root". `File::open` follows a symlink in `path`'s own *last* component (the
-/// ancestor walk only ever inspects directories *above* it, by design -- see
-/// `ancestors_are_setuid_safe`'s own doc comment), so if that last component
-/// were itself a symlink, the real file being checked and later re-opened by
-/// path could sit in a wholly different, not-necessarily-root-owned directory
-/// the symlink points into -- a directory this function never inspects at
-/// all. Rather than resolve that target and check *its* parent directory too
-/// (a fresh, second check-then-use gap, no better than the one this module
-/// exists to close), the simplest fix is used: a setuid-eligible target's own
-/// final path component is never allowed to be a symlink in the first place.
+/// Resolving once, up front, rather than refusing a symlink outright wherever
+/// one is found, is what lets a target reached through a symlinked ancestor
+/// (e.g. macOS's own `/etc` -> `/private/etc`) be treated as eligible at all,
+/// without reopening the exact gap this module exists to close: the
+/// alternative -- deciding eligibility against the resolved location, but
+/// later re-deriving and re-resolving the *original*, symlink-containing path
+/// a second time for the actual exec call -- would mean the check and the
+/// later use are two independent resolutions with nothing guaranteeing they
+/// still agree. Resolving here and carrying the one resolved `PathBuf`
+/// forward in `VerifiedExec` (used by `spawn_native_command` for its own
+/// later exec, on a target without `fexecve`) closes that gap by construction
+/// -- the path that gets checked is, textually, the exact same path that
+/// later gets exec'd, no second resolution involved. The remaining precondition
+/// for exploiting the TOCTOU window between this `fstat` and that later
+/// `execve` is unchanged from before: write access to a root-owned,
+/// non-group/world-writable directory somewhere in the resolved target's own
+/// ancestor chain -- i.e. already being root.
 pub fn verify_exec_file(path: &Path) -> CrushResult<VerifiedExec> {
     if !path.is_absolute() {
         return error(format!(
@@ -295,31 +328,56 @@ pub fn verify_exec_file(path: &Path) -> CrushResult<VerifiedExec> {
         ));
     }
 
+    // Resolved exactly once, up front, via a single `realpath()`-equivalent
+    // call -- every check below, and (on a target without `fexecve`, see
+    // `spawn_native_command`) the later exec itself, operate on this SAME
+    // resolved path from here on, never the original. This is what makes
+    // treating a symlinked ancestor (e.g. macOS's own /etc -> /private/etc)
+    // as safe actually safe: the alternative -- checking the resolved
+    // location but later re-deriving and re-resolving the *original*,
+    // symlink-containing path a second time for the exec call -- is exactly
+    // the kind of fresh check-then-use gap this module exists to close,
+    // since nothing guarantees the two independent resolutions still agree
+    // by the time the second one runs. Resolving once and using that one
+    // result consistently has no such gap: by construction, the path
+    // `ancestors_are_setuid_safe` checks below is the exact same path
+    // `VerifiedExec` carries forward to the eventual exec call.
+    let resolved_path = std::fs::canonicalize(path)?;
+
     // Checked via `symlink_metadata` (never following a final-component
     // symlink, unlike every other stat call in this module) specifically to
     // detect that one case -- see this function's own doc comment for why it
     // matters for setuid eligibility specifically, even though an ordinary
     // (not setuid-eligible) symlinked target is still perfectly fine to open
-    // and exec the normal way below.
-    let final_component_is_symlink = is_final_component_symlink(path)?;
+    // and exec the normal way below. `canonicalize` above already resolves
+    // every symlink in `path`, including its own final component, so this is
+    // now a defensive recheck (same role `ancestors_are_setuid_safe`'s own
+    // symlink detection plays below once given an already-resolved path) --
+    // it only ever fires if something replaced a component with a fresh
+    // symlink in the instant between `canonicalize` returning and this call,
+    // a race bounded by the same "requires write access to an already-
+    // verified root-owned, non-writable directory" argument as every other
+    // TOCTOU window this module knowingly accepts.
+    let final_component_is_symlink = is_final_component_symlink(&resolved_path)?;
 
-    // Whatever this actually resolves to -- following any symlink in `path`'s
-    // own final component -- is the exact same open file every check below
-    // operates on.
-    let file = File::open(path)?;
+    // Whatever this actually resolves to -- following any symlink in
+    // `resolved_path`'s own final component, though `canonicalize` above
+    // means there shouldn't be one left to follow -- is the exact same open
+    // file every check below operates on.
+    let file = File::open(&resolved_path)?;
     let file_meta = file.metadata()?;
     if !file_meta.is_file() {
-        return error(format!("`{}` is not a regular file", path.display()));
+        return error(format!("`{}` is not a regular file", resolved_path.display()));
     }
 
     let is_setuid_eligible = has_setuid_bit(file_meta.mode())
         && is_root_owned_and_not_group_world_writable(&file_meta)
-        && ancestors_are_setuid_safe(path)?
+        && ancestors_are_setuid_safe(&resolved_path)?
         && !final_component_is_symlink;
 
     Ok(VerifiedExec {
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        path: path.to_path_buf(),
+        path: resolved_path,
         file,
         is_setuid_eligible,
     })
@@ -491,8 +549,10 @@ fn copy_verified_file_to_fresh_exec_path(file: &File) -> CrushResult<CString> {
 /// every target that has it; on a target without one (macOS, as things stand),
 /// `execve` on a fresh, process-exclusive copy of that same content for an
 /// ordinary (not setuid-eligible) target, or -- see `VerifiedExec`'s own doc
-/// comment -- a plain `execve` of the *original* verified path itself for a
-/// setuid-eligible one, since a copy made by this unprivileged process can
+/// comment -- a plain `execve` of the verified, fully-resolved path itself
+/// (never the original, possibly symlink-containing path that was passed
+/// into `verify_exec_file`) for a setuid-eligible one, since a copy made by
+/// this unprivileged process can
 /// never carry real root/setuid privilege no matter what mode bits it's given,
 /// so using that fallback for a setuid-eligible target was always a dead end,
 /// not actually a safer compromise. That one case knowingly accepts a narrow
@@ -564,20 +624,23 @@ pub fn spawn_native_command(
     let env = ExecArgs::new(env_strings);
 
     // The actual exec target: the verified descriptor itself where `fexecve`
-    // is available; otherwise, for a setuid-eligible target, the original
-    // verified path itself (see `VerifiedExec`'s and this function's own doc
-    // comments for why that's safe enough here even though a path-based exec
-    // normally reopens the TOCTOU gap this module exists to close); otherwise
-    // (an ordinary, non-setuid-eligible target), a fresh, process-exclusive
-    // copy of its content -- see `copy_verified_file_to_fresh_exec_path`'s own
-    // doc comment. Built (and, for the copy case, fully written out) here in
-    // the parent, before `fork`, same as every other `CString`/pointer array
-    // this function hands into the `pre_exec` closure below.
+    // is available; otherwise, for a setuid-eligible target, the verified,
+    // fully-resolved path itself -- never the original, possibly symlink-
+    // containing path passed into `verify_exec_file` (see `VerifiedExec`'s
+    // and this function's own doc comments for why using the SAME resolved
+    // path here, not a fresh re-resolution of the original, is what keeps a
+    // path-based exec safe here despite normally reopening the TOCTOU gap
+    // this module exists to close); otherwise (an ordinary, non-setuid-
+    // eligible target), a fresh, process-exclusive copy of its content --
+    // see `copy_verified_file_to_fresh_exec_path`'s own doc comment. Built
+    // (and, for the copy case, fully written out) here in the parent, before
+    // `fork`, same as every other `CString`/pointer array this function
+    // hands into the `pre_exec` closure below.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let exec_target = file;
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let exec_target = if is_setuid_eligible {
-        drop(file); // No longer needed: the original path is what gets exec'd.
+        drop(file); // No longer needed: the resolved path is what gets exec'd.
         c_string(path.to_str().ok_or("native command exec path is not valid UTF-8")?)?
     } else {
         let copy_path = copy_verified_file_to_fresh_exec_path(&file)?;
@@ -794,6 +857,117 @@ mod tests {
         // fail here, since the test process isn't root either) -- demonstrated
         // directly against the raw mode bits the subdirectory was just given.
         assert!(!has_safe_permission_bits(0o777));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// `verify_exec_file` resolves its argument fully (`canonicalize`) before
+    /// doing anything else, and `VerifiedExec`'s own `path` field -- what
+    /// `spawn_native_command` later `execve`s on a target without `fexecve` --
+    /// is that resolved path, never the original, possibly symlink-containing
+    /// one that was passed in. This is the integration point the whole
+    /// "resolve once, use that one result consistently" design depends on;
+    /// see this module's own top-level doc comment and `verify_exec_file`'s
+    /// own for why a target reached through a symlinked ancestor (e.g.
+    /// macOS's own `/etc` -> `/private/etc`) can only safely be treated as
+    /// eligible if the exec later uses this SAME resolved path, not a fresh,
+    /// independent re-resolution of the original.
+    #[test]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn verify_exec_file_resolves_a_symlinked_ancestor_and_stores_the_canonical_path() {
+        let base = scratch_dir("symlinked_ancestor_resolution");
+        let real_dir = base.join("real");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        let link_dir = base.join("link");
+        std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+
+        let real_file = real_dir.join("fixture");
+        std::fs::write(&real_file, b"#!/bin/true\n").unwrap();
+        set_mode(&real_file, 0o755);
+
+        let via_symlink = link_dir.join("fixture");
+        let expected = std::fs::canonicalize(&real_file).unwrap();
+
+        let verified = verify_exec_file(&via_symlink).unwrap();
+        assert_eq!(verified.path, expected);
+        // Confirms this is a genuine resolution, not an accidental no-op --
+        // the path actually stored (and later exec'd) differs from what was
+        // passed in.
+        assert_ne!(verified.path, via_symlink);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// `ancestors_are_setuid_safe` itself still refuses any symlink it's
+    /// directly handed -- that part of its own logic is unchanged (see its
+    /// own doc comment: it's a defensive recheck now, not the primary
+    /// mechanism). The actual fix lives entirely in `verify_exec_file`
+    /// calling it with an already-resolved path. This proves the two routes
+    /// to the identical real location -- direct, and through a symlinked
+    /// ancestor once resolved -- give the identical verdict, i.e. resolving
+    /// genuinely makes "/etc/foo" behave exactly as if it had said
+    /// "/private/etc/foo" all along, which is the whole point.
+    #[test]
+    fn ancestors_are_setuid_safe_gives_the_same_verdict_through_a_resolved_symlinked_ancestor_as_direct_access() {
+        let base = scratch_dir("symlink_equivalence_safe");
+        let real_dir = base.join("real");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        set_mode(&real_dir, 0o755);
+
+        let link_dir = base.join("link");
+        std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+
+        let direct_file = real_dir.join("fixture");
+        std::fs::write(&direct_file, b"x").unwrap();
+        let via_symlink = link_dir.join("fixture");
+
+        // Resolve BOTH routes to the identical real location -- the fair
+        // comparison, since this test's own scratch directory can itself
+        // sit behind an OS-level symlink (e.g. macOS's /var -> /private/var)
+        // independent of the `link` symlink this test creates on purpose.
+        let resolved_direct = std::fs::canonicalize(&direct_file).unwrap();
+        let resolved_via_symlink = std::fs::canonicalize(&via_symlink).unwrap();
+        assert_eq!(
+            resolved_direct, resolved_via_symlink,
+            "both routes should resolve to the identical real file"
+        );
+
+        assert_eq!(
+            ancestors_are_setuid_safe(&resolved_direct).unwrap(),
+            ancestors_are_setuid_safe(&resolved_via_symlink).unwrap()
+        );
+
+        // Unresolved, going straight through the test-created symlink is
+        // still refused outright by this function's own defensive symlink
+        // check -- exactly the behavior `verify_exec_file`'s upfront
+        // `canonicalize` call exists to avoid relying on for the overall
+        // eligibility decision.
+        assert!(!ancestors_are_setuid_safe(&via_symlink).unwrap());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The flip side of the equivalence test above: resolving a symlinked
+    /// ancestor away must not accidentally weaken the check. A world-
+    /// writable *real* directory reached through a symlink must still be
+    /// caught -- for the real reason (the resolved ancestor's own
+    /// permission bits), not merely because something upstream used to
+    /// refuse the symlink outright regardless of what it pointed to.
+    #[test]
+    fn ancestors_are_setuid_safe_still_disqualifies_a_world_writable_real_target_reached_via_a_symlink() {
+        let base = scratch_dir("symlink_world_writable");
+        let writable_dir = base.join("writable");
+        std::fs::create_dir_all(&writable_dir).unwrap();
+        set_mode(&writable_dir, 0o777);
+
+        let link_dir = base.join("link");
+        std::os::unix::fs::symlink(&writable_dir, &link_dir).unwrap();
+
+        std::fs::write(writable_dir.join("fixture"), b"x").unwrap();
+        let via_symlink = link_dir.join("fixture");
+        let resolved = std::fs::canonicalize(&via_symlink).unwrap();
+
+        assert!(!ancestors_are_setuid_safe(&resolved).unwrap());
 
         let _ = std::fs::remove_dir_all(&base);
     }

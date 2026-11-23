@@ -129,27 +129,6 @@ install_native_command() {
     if [ "$setuid" = true ] && [ "$(id -u)" -ne 0 ]; then
         die "a setuid install requires running this script as root, e.g.: sudo env \"PATH=\$PATH\" $script_path --setuid-upgrade $crate_path --namespace $namespace --root ${root:-/etc/crush}"
     fi
-    # Not a TOCTOU defense (this script makes no claim to be one) -- a plain,
-    # deterministic correctness check. crush's own exec-time eligibility
-    # check (ancestors_are_setuid_safe in crush-lang/src/command/
-    # native_exec.rs) refuses a setuid file outright if ANY directory above
-    # it is a symlink, by design, with no exception. /etc is always a
-    # symlink to /private/etc on macOS, so a --setuid install under the
-    # default /etc/crush there LOOKS correct (right owner, right mode) but
-    # crush will never actually treat it as setuid-eligible -- a silent,
-    # inert setuid bit, exactly the "looks like it worked" failure mode this
-    # script elsewhere refuses to produce. Fix: build crush itself with a
-    # CRUSH_SYSCONFDIR that isn't under a symlink (e.g. /usr/local/etc; see
-    # README.md's "Overriding the system config directory"), and pass the
-    # matching --root here.
-    if [ "$setuid" = true ]; then
-        local check_dir="${root:-/etc/crush}"
-        while :; do
-            check_dir=$(dirname "$check_dir")
-            [ -L "$check_dir" ] && die "--setuid refused: $check_dir is a symlink -- crush's own exec-time check (ancestors_are_setuid_safe) refuses a symlinked ancestor outright, so a setuid install under $root would never actually be honored by crush despite looking correct. On macOS, /etc is always a symlink to /private/etc, so the default --root (/etc/crush) can never work for --setuid. Build crush with a non-default CRUSH_SYSCONFDIR instead (e.g. /usr/local/etc -- see README.md's \"Overriding the system config directory\"), and pass the matching --root here."
-            [ "$check_dir" = "/" ] && break
-        done
-    fi
     local manifest="$crate_path/Cargo.toml"
     [ -f "$manifest" ] || die "no Cargo.toml in $crate_path"
     local pkg_name name signature_path

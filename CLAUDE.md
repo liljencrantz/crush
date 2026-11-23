@@ -48,15 +48,14 @@ TOCTOU-safe exec and `crush-lang/src/native_hardening.rs`'s resource-limit clamp
 `--setuid-upgrade` just `chown root`s and `chmod 4755`s the installed file directly;
 it does not harden `--root`'s ancestor directories or guard against a concurrent
 attacker racing the install itself — point it at a real system directory you control,
-not a user's home directory. It does refuse (not just warn) a `--root` with a
-symlinked ancestor, since crush's own exec-time check (`ancestors_are_setuid_safe` in
-`crush-lang/src/command/native_exec.rs`) refuses one too, by design — this is a plain
-correctness check, not TOCTOU hardening, since a setuid install under such a `--root`
-would otherwise look correct (right owner, right mode) while crush never actually
-treats it as eligible. This bites the *default* `--root` on macOS specifically: `/etc`
-is itself a symlink to `/private/etc` there, so `/etc/crush` can never work for
-`--setuid-upgrade` — rebuild crush with a non-default `CRUSH_SYSCONFDIR` (e.g.
-`/usr/local/etc`, see README.md) and point `--root` at the matching path instead.
+not a user's home directory. The default `--root` (`/etc/crush`) works correctly on
+macOS despite `/etc` being a symlink to `/private/etc` there: crush's own exec-time
+check (`ancestors_are_setuid_safe`/`verify_exec_file` in
+`crush-lang/src/command/native_exec.rs`) resolves the target's full path once, up
+front (`canonicalize`), and consistently uses that resolved path for both the
+eligibility check and the later exec — never refusing merely because an ancestor
+happens to be a symlink, only because the *resolved* location's own ancestors aren't
+root-owned/non-writable.
 
 OS deps must be installed before building (protobuf, openssl/libssl-dev, and on Linux
 libdbus-1-dev + libsystemd-dev) — see README.md for the exact per-OS package lists.
