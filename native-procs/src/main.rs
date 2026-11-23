@@ -180,13 +180,16 @@ fn run() -> CrushResult<()> {
     // `$host.procs` takes no parameters and never forwards pipeline input, so
     // neither half of the request is actually used -- this exists so a malformed or
     // unreadable request is still surfaced as a real protocol error rather than
-    // silently ignored. `read_native_request_auto` is the setuid-aware entry point:
-    // if this binary is ever installed setuid-root by an administrator, it
-    // independently detects that (via its own live `geteuid()`/`getuid()`, never
-    // trusting whatever the calling side already validated) and switches to the
-    // restricted reader, which would refuse anything beyond a small set of safe
-    // scalar types. `procs` takes no arguments and no input, so this has no effect
-    // on its normal, non-setuid behavior at all.
+    // silently ignored. `read_native_request_auto` is the privilege-aware entry
+    // point: if this binary is ever installed setuid-root, setgid, or with a Linux
+    // file capability (e.g. `setcap cap_net_raw+ep`, the standard modern way a
+    // binary like `ping` is actually made privileged) by an administrator, it
+    // independently detects that (via its own live `geteuid()`/`getuid()` plus
+    // `AT_SECURE`/`issetugid()`, never trusting whatever the calling side already
+    // validated) and switches to the restricted reader, which would refuse
+    // anything beyond a small set of safe scalar types. `procs` takes no
+    // arguments and no input, so this has no effect on its normal, unprivileged
+    // behavior at all.
     let (_arguments, _input) = read_native_request_auto(std::io::stdin(), &env)?;
 
     let result = build_result();

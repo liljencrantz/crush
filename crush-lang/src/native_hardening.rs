@@ -129,7 +129,7 @@ pub const MAX_FILE_SIZE_BYTES: libc::rlim_t = 256 * 1024 * 1024;
 /// exceptions.
 pub const MAX_LOCKED_MEMORY_BYTES: libc::rlim_t = 0;
 
-/// The pure clamping arithmetic `lower_rlimit` applies before ever calling
+/// The pure clamping arithmetic `try_lower!` applies before ever calling
 /// `setrlimit(2)`: given the limit's `current` (soft, hard) pair (as already
 /// read back via `getrlimit(2)`) and the `desired` (soft, hard) pair this
 /// module wants to lower it to, computes the actual pair that will be
@@ -148,7 +148,7 @@ pub const MAX_LOCKED_MEMORY_BYTES: libc::rlim_t = 0;
 /// things: the desired target, the resulting target hard limit, and
 /// whatever soft limit was already in force.
 ///
-/// Split out from `lower_rlimit` specifically so this clamping logic has its
+/// Split out from `try_lower!` specifically so this clamping logic has its
 /// own plain, deterministic identity that a test can exercise with made-up
 /// `(soft, hard)` numbers -- no real `getrlimit`/`setrlimit` syscall, and so
 /// no mutation of this *test process's* own real, shared resource limits.
@@ -487,10 +487,9 @@ mod tests {
         );
 
         if std::env::var_os(CHILD_ENV_VAR).is_some() {
+            // `run_as_isolated_child`'s own return type is `!`: it always exits the
+            // process itself, on success or failure, and control never returns here.
             run_as_isolated_child();
-            // `run_as_isolated_child` always exits the process itself; it
-            // never returns, on success or failure.
-            unreachable!("run_as_isolated_child did not exit the process");
         }
 
         let exe = std::env::current_exe().expect("current_exe");
