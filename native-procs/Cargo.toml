@@ -14,11 +14,14 @@ description = "The real, standalone native-command binary implementing $host.pro
 # motivating point of migrating $host.procs to a native command was
 # eventually letting it run setuid-root (to see every user's processes, not
 # just the invoking user's own) -- not because every install needs that
-# today. A plain, unprivileged `scripts/install.sh` run can't honor this (it
-# never escalates its own privileges), so it will correctly build this crate
-# but refuse to install it, and print the exact separate, privileged command
-# needed to finish the job. That's the intended, honest behavior: it must
-# not be made to silently skip this crate or silently escalate on its own.
+# today. setuid = true means "this command CAN be installed setuid, offer
+# that as an upgrade" -- never "must be setuid or not installed at all": a
+# plain, unprivileged `scripts/install.sh` run still installs this crate,
+# per-user, right away, just without the setuid bit (so $host.procs works
+# immediately, exactly like it did before scripts/install.sh existed), and
+# separately prints the exact, optional privileged command to run afterward
+# for anyone who specifically wants the setuid upgrade. It never escalates
+# its own privileges to perform that upgrade itself.
 [package.metadata.native-command]
 namespace = "host"
 setuid = true

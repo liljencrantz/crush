@@ -54,9 +54,15 @@ which checks for a Rust toolchain (bootstrapping one via rustup if it's missing
 or too old), builds and installs the `crush` binary itself, and installs every
 native-command crate in the workspace (e.g. `native-procs`, implementing
 `$host.procs`) into crush's module directory -- the one-command path for a
-normal, per-user install. Run it again under `sudo` to also install any native
-command that needs `--setuid` (the script tells you at the end if one is
-pending and prints the exact command).
+normal, per-user install. A native command whose own metadata declares
+`setuid = true` is still installed by this one run, per-user, just without the
+setuid bit (so it works immediately, exactly like any other native command);
+the script also prints an *optional* follow-up `sudo ...` command for anyone
+who specifically wants that one command upgraded afterward to a system-wide,
+setuid-root install (e.g. so `$host.procs` can see every user's processes, not
+just your own). Run the whole script again under `sudo` to install every
+native command, setuid or not, system-wide in one privileged pass instead
+(building each one as yourself first, never as root).
 
 For manual or more granular control -- installing just `crush` itself, or just
 one native-command crate, or a system-wide/`sudo` install -- run the two steps

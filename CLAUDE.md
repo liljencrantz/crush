@@ -34,12 +34,26 @@ bootstraps a Rust toolchain against this project's own `rust-version` (root
 `Cargo.toml`), builds+installs `crush` itself, then discovers every `[workspace]`
 member whose own `Cargo.toml` has a `[package.metadata.native-command]` table
 (`namespace`, and optionally `setuid`, e.g. `native-procs/Cargo.toml`) and installs
-each one via `install-native-command.sh`. It never escalates its own privileges: run
-as a normal user it builds-but-skips any `setuid = true` native command and prints
-the exact follow-up `sudo install-native-command.sh --binary ... --setuid` command;
-run again under `sudo` it installs everything, setuid or not, directly. Adding a new
-native-command crate to the workspace only requires adding that metadata table — no
-change to `scripts/install.sh` itself.
+each one via `install-native-command.sh`. It never escalates its own privileges (the
+only internal `sudo` use drops from root down to the invoking user, never the other
+way). Run as a normal user, it installs every native command, including one with
+`setuid = true`, right away — per-user, without the setuid bit — and additionally
+prints an *optional* follow-up `sudo install-native-command.sh --binary ... --root
+/etc/crush --setuid` command for upgrading that one command to a system-wide,
+setuid-root install (`setuid = true` means "this command CAN be upgraded to setuid",
+never "must be setuid or not installed at all" — skipping the plain install entirely
+would leave `$host.procs` missing after the one-command path, a real regression from
+the pre-orchestrator manual flow). Run again under `sudo`, it builds each discovered
+crate as the invoking user (`$SUDO_USER` — never as root; `cargo` is frequently
+missing from `sudo`'s own restricted `secure_path`, and a build run as root leaves
+root-owned files under this checkout's own `target/`) and installs every one of them,
+setuid or not, system-wide under `/etc/crush`, explicitly via `--root` (never relying
+on an ambient `$XDG_CONFIG_HOME`/`$HOME`, which resolves to *root's own* home under a
+`sudo` that resets `HOME` — the false-success setuid bug a real review round found
+and fixed here: a setuid-root binary silently installed somewhere the real invoking
+user's own `crush` would never discover, while the script still reported success).
+Adding a new native-command crate to the workspace only requires adding that metadata
+table — no change to `scripts/install.sh` itself.
 
 OS deps must be installed before building (protobuf, openssl/libssl-dev, and on Linux
 libdbus-1-dev + libsystemd-dev) — see README.md for the exact per-OS package lists.
