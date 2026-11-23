@@ -71,26 +71,92 @@
 #                        verify_exec_file). This script must itself be running as
 #                        root when --setuid is given (checked up front, before any
 #                        build work, since chown root would fail partway through
-#                        otherwise); it then, after the normal install:
-#                          - chown 0:0 + chmod u+s on the installed .exec file only
-#                            (never .signature -- that file only needs to stay
-#                            root-owned for crush's own discovery-time trust check,
-#                            not the setuid bit itself)
-#                          - chown 0:0, chmod 0755 on <root>/modules/<namespace>,
-#                            <root>/modules, and <root> itself, since
-#                            verify_exec_file's own ancestor walk requires every
-#                            directory up to the module root to be root-owned and
-#                            not group/world-writable, or the setuid bit is
-#                            completely inert
-#                        Before any of that, this script also verifies every
-#                        existing directory ABOVE --root (which it never owns and
-#                        so never touches) already satisfies that same check --
-#                        and refuses outright if not, rather than silently
-#                        "succeeding" into a setuid bit crush will never honor. A
-#                        --root under a normal user's own home directory (e.g. the
-#                        default $HOME/.config/crush) can never pass this: a user's
-#                        home directory is never root-owned. Use a real system
-#                        root, e.g. --root /etc/crush, with --setuid.
+#                        otherwise).
+#
+#                        Ordering is deliberately TOCTOU-safe: nothing is ever
+#                        chown'd/chmod'd to something more privileged BY PATH after
+#                        it was placed somewhere a non-root user could already have
+#                        reached it. Concretely, before the .exec/.signature files
+#                        are built or copied anywhere:
+#                          - every existing directory ABOVE --root (which this
+#                            script never owns and so never touches) is verified
+#                            root-owned, non-group/world-writable, and NOT a
+#                            symlink -- refusing outright, rather than "fixing" it,
+#                            if any ancestor fails this. A symlinked ancestor is
+#                            refused outright rather than resolved and checked --
+#                            this is exactly what catches macOS's own /etc, which
+#                            is itself a symlink to /private/etc: crush's default
+#                            sys_conf_dir() points there, and crush's own
+#                            ancestors_are_setuid_safe (symlink_metadata-based,
+#                            never resolving a symlink) would always reject it, so
+#                            this script refuses too instead of reporting a false
+#                            success for a setuid bit that would never be honored.
+#                          - <root>, <root>/modules, and <root>/modules/<namespace>
+#                            (the part of the chain this script does own, creating
+#                            any that don't already exist) are then hardened
+#                            top-down -- root-most first -- to root:root, mode
+#                            0755, refusing outright if any of them is a symlink,
+#                            before anything is ever written inside the innermost
+#                            one. Because this happens before the .exec file is
+#                            built or copied anywhere, a directory that was
+#                            writable by a non-root user before this run (exactly
+#                            the misconfiguration this hardening exists to correct)
+#                            can no longer be written to by that user by the time
+#                            anything attacker-reachable shows up inside it.
+#                        Only then are the .exec and .signature files produced --
+#                        and even then, never by writing into the (now-hardened,
+#                        but worth protecting with one more layer) destination
+#                        directory and fixing ownership up afterward: each is built
+#                        in a private temp file (created directly under the
+#                        already-hardened <root>, never under the attacker-
+#                        reachable module directory), given its final root:root
+#                        ownership and mode there -- 4755 (setuid) for .exec, 0644
+#                        for .signature -- *before* it is ever placed where a
+#                        non-root user could reach it, and only then atomically
+#                        renamed into its final path. There is never a window
+#                        where a partially-privileged, attacker-reachable file
+#                        sits at the final path waiting for a privilege-widening
+#                        step to land on it: by the time anything lands at a path
+#                        an attacker could have raced, it is already fully
+#                        root-owned and setuid, nothing left to escalate. (An
+#                        earlier version of this script did the chown/chmod/setuid
+#                        steps by path, after the normal install had already
+#                        placed the file at its destination -- a real local-root
+#                        TOCTOU if any directory under --root had been attacker-
+#                        writable going in, exactly the misconfiguration this
+#                        hardening exists to correct. Fixed; see this script's own
+#                        git history for the full writeup.)
+#
+#                        After all of that, this script re-stats -- never trusting
+#                        its own earlier chown/chmod calls to necessarily have
+#                        stuck -- every directory and file it just hardened, and
+#                        only then reports "verified": a genuine re-check, not
+#                        just "the chown/chmod commands didn't return an error".
+#
+#                        One thing this hardening does NOT determine, on every
+#                        platform, is whether the setuid bit is honored at all.
+#                        crush's own ancestor-ownership check
+#                        (ancestors_are_setuid_safe in
+#                        crush-lang/src/command/native_exec.rs) only *gates*
+#                        anything on a platform without a working fd-based exec
+#                        primitive (macOS, as things stand) -- it decides whether
+#                        crush treats the target as eligible for a plain,
+#                        path-based execve of the original file, versus a copy
+#                        made by the unprivileged crush process itself, which
+#                        could never carry real setuid privilege. On Linux, crush
+#                        always execs a native command via fexecve on an already-
+#                        open, already-fstat'd descriptor -- which is TOCTOU-safe,
+#                        and lets the kernel honor the setuid bit regardless of
+#                        ancestor ownership. So this script's ancestor hardening
+#                        is good hygiene and is still enforced unconditionally
+#                        (it's load-bearing on macOS, and it's simply the correct
+#                        way to install a setuid binary on any platform), but it
+#                        is not what makes the setuid bit "work" on Linux
+#                        specifically. The actual defense there against a
+#                        malicious or misconfigured setuid install is the native
+#                        command's own restricted-deserialization check, which
+#                        runs inside the child process regardless of how it was
+#                        invoked.
 set -euo pipefail
 
 script_name=$(basename "$0")
@@ -118,13 +184,17 @@ Usage: $script_name --path <crate-dir> --namespace <namespace> [--root <dir>] [-
   --name <name>        Final command name. Default (with --path only): the crate's
                        package name with a leading "native-" prefix stripped.
                        Required with --binary.
-  --setuid             Install the .exec file setuid-root, and root-own + lock down
-                       the module directory chain up to --root. Requires running
-                       this script itself as root. Refuses outright if --root sits
-                       under a directory (e.g. a normal user's \$HOME) that can
-                       never satisfy crush's own ancestor-ownership check -- see
-                       the comment block at the top of this script for the full
-                       explanation.
+  --setuid             Install the .exec file setuid-root, and root-own + lock
+                       down the module directory chain up to --root, using a
+                       TOCTOU-safe install order (nothing attacker-reachable is
+                       ever widened to root/setuid by path -- see the comment
+                       block at the top of this script for the full explanation,
+                       including exactly what this hardening does and doesn't
+                       gate on Linux vs. other platforms). Requires running this
+                       script itself as root. Refuses outright if --root sits
+                       under a directory (e.g. a normal user's \$HOME), or under
+                       a symlink (e.g. macOS's own /etc), that can never satisfy
+                       crush's own ancestor-ownership check.
 EOF
 }
 
@@ -140,7 +210,10 @@ die() {
 # `mode & 0o022 == 0`). Tries GNU stat's `-c` syntax first, falling back to BSD/
 # macOS stat's `-f` syntax -- this script otherwise has no platform branch at all,
 # and this check only runs under --setuid, so it's worth keeping portable rather
-# than assuming either one.
+# than assuming either one. Never follows a final-component symlink implicitly in
+# a way that matters here: every call site below already refuses outright (via
+# `is_symlink`) before ever reaching this function, mirroring crush's own
+# symlink_metadata-based ancestor walk exactly -- see `is_symlink`'s own comment.
 stat_uid_and_perm() {
     local path="$1" raw uid modeoct
     if raw=$(stat -c '%u %a' "$path" 2>/dev/null); then
@@ -152,6 +225,49 @@ stat_uid_and_perm() {
         modeoct="${raw##* }"
     fi
     printf '%s %s\n' "$uid" "${modeoct: -3}"
+}
+
+# Prints the full octal mode for $1, including the setuid/setgid/sticky digit
+# (unlike stat_uid_and_perm above, which deliberately strips it) -- used only by
+# the post-install verification pass below, to confirm the setuid bit itself
+# actually landed, not just the ownership/group-world-writable bits.
+stat_full_mode() {
+    local path="$1" raw
+    if raw=$(stat -c '%a' "$path" 2>/dev/null); then
+        :
+    else
+        raw=$(stat -f '%p' "$path")
+    fi
+    printf '%s\n' "${raw: -4}"
+}
+
+# Is $1 itself a symlink (its own final path component), checked without
+# following it? Mirrors crush's own is_final_component_symlink/symlink_metadata
+# usage in crush-lang/src/command/native_exec.rs exactly: a symlinked ancestor
+# (or a symlinked --root itself) is refused outright everywhere in this script,
+# never resolved and checked -- resolving it would mean re-deriving a path and
+# stat-ing *that*, which is exactly the kind of fresh check-then-use gap this
+# whole --setuid flow exists to avoid. `[ -L ]` deliberately doesn't require the
+# path to exist as anything else first, so this also correctly reports a broken/
+# dangling symlink as "is a symlink" rather than quietly treating it as absent.
+is_symlink() {
+    [ -L "$1" ]
+}
+
+# Clear, specific refusal message for a symlinked ancestor directory --
+# deliberately does NOT report the symlink's own mode bits (which, on Linux, are
+# unconditionally rwxrwxrwx/0777 regardless of permissions on whatever the link
+# points to -- a cosmetic artifact of how the kernel reports symlink permissions,
+# carrying no information about the real target at all): showing a number like
+# "perm=777" next to an ownership/permission complaint would read as if the
+# symlink's own permissions were the problem, when the sole, real problem is
+# that it's a symlink at all. crush's own ancestor-safety check refuses any
+# symlinked directory in the chain outright, never resolving and checking
+# whatever it points to, so nothing about either the symlink's own mode bits or
+# its target's changes that.
+die_symlink_ancestor() {
+    local dir="$1"
+    die "--setuid refused: $dir is a symlink -- crush's own ancestor-safety check (ancestors_are_setuid_safe, via symlink_metadata) treats any symlinked directory in a setuid target's ancestor chain as unsafe outright, never resolving and checking whatever it points to, regardless of that symlink's own permission bits. A setuid .exec file installed under it would never be honored. This is exactly the situation on macOS, where /etc (crush's own documented default system root, sys_conf_dir()) is itself a symlink to /private/etc -- --root /etc/crush can never pass this check there. Use a real (non-symlink) directory for --root and everything above/under it."
 }
 
 crate_path=""
@@ -307,12 +423,16 @@ fi
 # down to the installed .exec file, but it never touches anything ABOVE --root --
 # yet crush's own verify_exec_file (crush-lang/src/command/native_exec.rs,
 # ancestors_are_setuid_safe) walks the *entire* ancestor chain, all the way to the
-# filesystem root, not just the part this script manages. If anything above --root
-# isn't root-owned and non-group/world-writable, the setuid bit this script is
-# about to set is completely inert from crush's own perspective, no matter how
+# filesystem root, not just the part under --root this script manages. If anything
+# above --root isn't root-owned, non-group/world-writable, and not itself a
+# symlink, the setuid bit this script is about to set would not be treated as
+# eligible by crush's own ancestor check (see this script's own header comment for
+# exactly what that does and doesn't gate, platform by platform) no matter how
 # carefully everything below --root is hardened -- and that's exactly the case for
 # a --root under a normal (non-root) user's own home directory, like the default
-# $HOME/.config/crush: that user's own home directory can never be root-owned.
+# $HOME/.config/crush: that user's own home directory is never root-owned. It's
+# also exactly the case for macOS's own documented default system root, /etc,
+# which is itself a symlink to /private/etc -- see `is_symlink`'s own comment.
 # Refusing outright here, rather than warning and continuing, is deliberate: a
 # --setuid install that "succeeds" but produces a dead setuid bit is strictly
 # worse than one that fails loudly, since it looks like it worked.
@@ -323,13 +443,16 @@ if [ "$setuid" = true ]; then
     esac
     check_dir=$(dirname "$abs_root")
     while :; do
-        if [ -e "$check_dir" ]; then
+        if [ -e "$check_dir" ] || is_symlink "$check_dir"; then
+            if is_symlink "$check_dir"; then
+                die_symlink_ancestor "$check_dir"
+            fi
             anc_line=$(stat_uid_and_perm "$check_dir")
             anc_uid="${anc_line%% *}"
             anc_perm="${anc_line##* }"
             anc_mode_dec=$((8#$anc_perm))
             if [ "$anc_uid" -ne 0 ] || [ $((anc_mode_dec & 18)) -ne 0 ]; then
-                die "--setuid refused: $check_dir (an ancestor of --root $root) is not root-owned and non-group/world-writable (uid=$anc_uid, perm=$anc_perm). crush's own setuid-eligibility check walks every directory above the installed .exec file, not just the ones this script manages below --root -- so the setuid bit this script would set can never take effect while this directory stays as it is. This is expected (and unfixable by this script) for a --root under a normal user's home directory, like the default \$HOME/.config/crush: point --setuid at a real system root instead, e.g. --root /etc/crush."
+                die "--setuid refused: $check_dir (an ancestor of --root $root) is not root-owned and non-group/world-writable (uid=$anc_uid, perm=$anc_perm). crush's own setuid-eligibility check walks every directory above the installed .exec file, not just the ones this script manages below --root -- so the setuid bit this script would set would not be treated as eligible while this directory stays as it is. This is expected (and unfixable by this script) for a --root under a normal user's home directory, like the default \$HOME/.config/crush: point --setuid at a real system root instead, e.g. --root /etc/crush."
             fi
         fi
         [ "$check_dir" = "/" ] && break
@@ -339,21 +462,172 @@ fi
 
 err_file=$(mktemp "${TMPDIR:-/tmp}/install-native-command.XXXXXX")
 json_file=$(mktemp "${TMPDIR:-/tmp}/install-native-command.XXXXXX")
-# Tracks the one temp file install_atomic() currently has in flight (there's
-# never more than one outstanding at a time: each call either renames it away or
-# dies before the next call starts), so the EXIT trap can clean it up on any
-# failure. Deliberately a plain scalar, not a bash array -- macOS's shipped
-# /usr/bin/env bash is still 3.2, whose `set -u` treats expanding an empty array
-# (`"${arr[@]}"` with zero elements) as an unbound-variable error.
+# Tracks the one temp file install_atomic()/install_privileged() currently has in
+# flight (there's never more than one outstanding at a time: each call either
+# renames it away or dies before the next call starts), so the EXIT trap can
+# clean it up on any failure. Deliberately a plain scalar, not a bash array --
+# macOS's shipped /usr/bin/env bash is still 3.2, whose `set -u` treats expanding
+# an empty array (`"${arr[@]}"` with zero elements) as an unbound-variable error.
 current_tmp=""
 trap 'rm -f "$err_file" "$json_file" "$current_tmp"' EXIT
 
-# Writability/creatability check on the target directory happens BEFORE the
-# (potentially slow, LTO release) build below, so a doomed install fails fast
-# instead of wasting a full build first.
+# Harden a single directory this script owns -- $1 -- to root:root, mode 0755,
+# creating it first if it doesn't already exist. Refuses outright if $1 is
+# itself a symlink, exactly like the ABOVE-root ancestor check above (see
+# `is_symlink`'s own comment for why a symlink is never resolved and checked).
+# Callers are responsible for calling this top-down (root-most directory
+# first) -- see the --setuid block below, where that ordering is what makes the
+# whole flow TOCTOU-safe: by the time this function ever creates/touches a
+# directory, every directory above it in the chain this script owns has
+# already been hardened to root:0755, so no non-root user still has write
+# access to the directory this is about to create or harden next.
+harden_setuid_owned_dir() {
+    local dir="$1"
+    if is_symlink "$dir"; then
+        die_symlink_ancestor "$dir"
+    fi
+    mkdir -p "$dir" 2>"$err_file" || die "could not create $dir: $(cat "$err_file")"
+    # Re-check after mkdir -p: a plain, pre-existing directory stays exactly
+    # what it was, but this guards against the (should-be-impossible, since
+    # every directory above this one in the chain is already root:0755 non-
+    # writable by this point) case of something having replaced $dir with a
+    # symlink in between.
+    if is_symlink "$dir"; then
+        die_symlink_ancestor "$dir"
+    fi
+    chown 0:0 "$dir" || die "could not chown $dir to root:root"
+    chmod 0755 "$dir" || die "could not chmod $dir to 0755"
+}
+
+# Atomic, non-privileged install (used whenever --setuid is NOT given): write to
+# a temp file in the same directory as $dest, then rename into place -- a plain
+# `cp` over the destination could leave a half-written file visible to a
+# concurrently-running crush process (module discovery only runs at process
+# startup, but a new process could start mid-copy), and on Linux, overwriting a
+# binary that's currently executing (an already-running procs.exec) with a direct
+# write can fail with ETXTBSY; rename() doesn't have either problem. Never
+# chowns anything -- there's no privilege escalation risk here at all, since
+# nothing involved is ever made root-owned or setuid.
+install_atomic() {
+    local src="$1" dest="$2" mode="$3"
+    current_tmp=$(mktemp "$(dirname "$dest")/.$(basename "$dest").XXXXXX")
+    cp "$src" "$current_tmp" 2>"$err_file" || die "could not copy $src to $current_tmp: $(cat "$err_file")"
+    chmod "$mode" "$current_tmp" || die "could not chmod $current_tmp"
+    mv -f "$current_tmp" "$dest" || die "could not install $current_tmp as $dest"
+    current_tmp=""
+}
+
+# The TOCTOU-safe counterpart to install_atomic, used only for a --setuid
+# install: builds $dest's own final content in a private temp file created
+# directly under $root (never under the attacker-reachable module directory),
+# gives that temp file its full final root:root ownership and mode -- including
+# the setuid bit, for the .exec file -- *before* it is ever placed anywhere a
+# non-root user could reach it, and only then atomically renames it into place.
+# By the time anything shows up at $dest, it is already exactly what it should
+# be; there is no window where a partially-privileged, attacker-reachable file
+# sits at $dest waiting for a privilege-widening step to land on it. $root
+# itself is always already hardened (root:root, mode 0755, not a symlink) by
+# the time this is ever called -- see the --setuid block below -- so a non-root
+# user has no way to read, replace, or interfere with the temp file while it's
+# being built there, even though its name is briefly visible via a plain
+# directory listing (mktemp's own default 0600 mode means nobody but root can
+# open it either way, and the hardened, non-group/world-writable directory
+# means nobody but root can rename/replace/delete it).
+install_privileged() {
+    local src="$1" dest="$2" mode="$3"
+    current_tmp=$(mktemp "$root/.$(basename "$dest").XXXXXX")
+    cp "$src" "$current_tmp" 2>"$err_file" || die "could not copy $src to $current_tmp: $(cat "$err_file")"
+    chown 0:0 "$current_tmp" || die "could not chown $current_tmp to root:root"
+    chmod "$mode" "$current_tmp" || die "could not chmod $current_tmp to $mode"
+    mv -f "$current_tmp" "$dest" || die "could not install $current_tmp as $dest"
+    current_tmp=""
+}
+
+# Post-install verification for a directory that was supposed to end up
+# root:root, mode 0755 (non-group/world-writable), not a symlink -- re-stats it
+# for real rather than trusting that the earlier chown/chmod calls necessarily
+# stuck, so this script's own final "verified" claim is actually backed by a
+# fresh check, not just "the commands didn't return an error".
+verify_hardened_dir() {
+    local dir="$1"
+    is_symlink "$dir" && die "setuid install verification failed: $dir is a symlink (it should have been hardened as a plain directory moments ago -- something changed it during this run)"
+    [ -d "$dir" ] || die "setuid install verification failed: $dir does not exist or is not a directory"
+    local line uid perm mode_dec
+    line=$(stat_uid_and_perm "$dir")
+    uid="${line%% *}"
+    perm="${line##* }"
+    mode_dec=$((8#$perm))
+    [ "$uid" -eq 0 ] || die "setuid install verification failed: $dir is owned by uid $uid, not root"
+    [ $((mode_dec & 18)) -eq 0 ] || die "setuid install verification failed: $dir is group- or world-writable (perm=$perm)"
+}
+
+# Post-install verification for the installed .exec file: root-owned, non-
+# group/world-writable, not a symlink, AND carrying the setuid bit -- the one
+# thing verify_hardened_dir above doesn't need to check, since directories are
+# never themselves setuid.
+verify_hardened_setuid_exec() {
+    local f="$1"
+    is_symlink "$f" && die "setuid install verification failed: $f is a symlink (it should have been installed as a plain file moments ago -- something changed it during this run)"
+    [ -f "$f" ] || die "setuid install verification failed: $f does not exist or is not a regular file"
+    local line uid perm mode_dec full_mode full_mode_dec setuid_mask
+    line=$(stat_uid_and_perm "$f")
+    uid="${line%% *}"
+    perm="${line##* }"
+    mode_dec=$((8#$perm))
+    [ "$uid" -eq 0 ] || die "setuid install verification failed: $f is owned by uid $uid, not root"
+    [ $((mode_dec & 18)) -eq 0 ] || die "setuid install verification failed: $f is group- or world-writable (perm=$perm)"
+    full_mode=$(stat_full_mode "$f")
+    full_mode_dec=$((8#$full_mode))
+    setuid_mask=$((8#4000))
+    [ $((full_mode_dec & setuid_mask)) -ne 0 ] || die "setuid install verification failed: $f does not have the setuid bit set (mode=$full_mode)"
+}
+
+# Post-install verification for the installed .signature file: root-owned,
+# non-group/world-writable, not a symlink -- deliberately no setuid-bit check:
+# modules.rs's own load_native_command_file never requires or looks at one for
+# this file, and verify_exec_file never execs it, so giving it the bit would be
+# meaningless, not just unnecessary (see install_privileged's own call sites
+# below, which never pass it 4755).
+verify_hardened_signature() {
+    local f="$1"
+    is_symlink "$f" && die "setuid install verification failed: $f is a symlink (it should have been installed as a plain file moments ago -- something changed it during this run)"
+    [ -f "$f" ] || die "setuid install verification failed: $f does not exist or is not a regular file"
+    local line uid perm mode_dec
+    line=$(stat_uid_and_perm "$f")
+    uid="${line%% *}"
+    perm="${line##* }"
+    mode_dec=$((8#$perm))
+    [ "$uid" -eq 0 ] || die "setuid install verification failed: $f is owned by uid $uid, not root"
+    [ $((mode_dec & 18)) -eq 0 ] || die "setuid install verification failed: $f is group- or world-writable (perm=$perm)"
+}
+
 module_dir="$root/modules/$namespace"
-if ! mkdir -p "$module_dir" 2>"$err_file"; then
-    die "could not create module directory $module_dir: $(cat "$err_file") (check that you have write access to --root $root, or rerun with a --root you own -- this script never escalates privileges on its own)"
+
+if [ "$setuid" = true ]; then
+    # Harden the entire part of the ancestor chain this script owns, top-down
+    # (root-most first: $root, then $root/modules, then $module_dir) -- BEFORE
+    # anything else happens, in particular before the potentially slow build
+    # below and well before the .exec/.signature files are ever produced. This
+    # is what makes the whole --setuid flow TOCTOU-safe: by the time a binary
+    # or signature file is ever written anywhere under $root, every directory
+    # it could land in is already root-owned and non-group/world-writable, so
+    # a non-root user who could write there before this run started (exactly
+    # the misconfiguration this hardening exists to correct) no longer can by
+    # the time there's anything here worth tampering with. This also doubles
+    # as --setuid's own fail-fast "can a module directory even be created
+    # here" check, same purpose as the plain `mkdir -p` the non-setuid branch
+    # below uses.
+    harden_setuid_owned_dir "$root"
+    harden_setuid_owned_dir "$root/modules"
+    harden_setuid_owned_dir "$module_dir"
+else
+    # Writability/creatability check on the target directory happens BEFORE
+    # the (potentially slow, LTO release) build below, so a doomed install
+    # fails fast instead of wasting a full build first. No privilege-widening
+    # of any kind happens on this branch, so there's no ordering hazard here.
+    if ! mkdir -p "$module_dir" 2>"$err_file"; then
+        die "could not create module directory $module_dir: $(cat "$err_file") (check that you have write access to --root $root, or rerun with a --root you own -- this script never escalates privileges on its own)"
+    fi
 fi
 
 if [ "$build_mode" = true ]; then
@@ -395,59 +669,39 @@ else
     bin_path="$binary_path"
 fi
 
-# Atomic install: write to a temp file in the same directory, then rename into
-# place, for both the .exec and the .signature file -- a plain `cp` over the
-# destination could leave a half-written file visible to a concurrently-running
-# crush process (module discovery only runs at process startup, but a new process
-# could start mid-copy), and on Linux, overwriting a binary that's currently
-# executing (an already-running procs.exec) with a direct write can fail with
-# ETXTBSY; rename() doesn't have either problem.
-install_atomic() {
-    local src="$1" dest="$2" mode="$3"
-    current_tmp=$(mktemp "$(dirname "$dest")/.$(basename "$dest").XXXXXX")
-    cp "$src" "$current_tmp" 2>"$err_file" || die "could not copy $src to $current_tmp: $(cat "$err_file")"
-    chmod "$mode" "$current_tmp" || die "could not chmod $current_tmp"
-    mv -f "$current_tmp" "$dest" || die "could not install $current_tmp as $dest"
-    current_tmp=""
-}
-
 exec_dest="$module_dir/$name.exec"
-install_atomic "$bin_path" "$exec_dest" 755
-
 signature_dest="$module_dir/$name.signature"
-install_atomic "$signature_path" "$signature_dest" 644
+
+if [ "$setuid" = true ]; then
+    # Both files are built in a private temp file under the already-hardened
+    # $root, fully chowned/chmoded there, and only then renamed into
+    # $module_dir -- see install_privileged's own doc comment for exactly why
+    # this ordering is what closes the TOCTOU race an earlier version of this
+    # script had. 4755: root-owned, setuid, same 755 base permissions the
+    # non-setuid branch uses. The .signature file is also root-owned (required
+    # for modules.rs's own discovery-time trust check, load_native_command_file)
+    # but deliberately never given the setuid bit -- verify_exec_file only ever
+    # inspects the .exec file's own mode for has_setuid_bit, and the .signature
+    # file is never itself executed, so giving it the bit would be meaningless,
+    # not just unnecessary.
+    install_privileged "$bin_path" "$exec_dest" 4755
+    install_privileged "$signature_path" "$signature_dest" 0644
+else
+    install_atomic "$bin_path" "$exec_dest" 755
+    install_atomic "$signature_path" "$signature_dest" 644
+fi
 
 echo "$script_name: installed \$$namespace.$name -> $exec_dest" >&2
 
 if [ "$setuid" = true ]; then
-    # Lock down the module-directory chain this script itself owns -- everything
-    # from --root down to the installed .exec file -- so crush's own
-    # ancestors_are_setuid_safe walk (crush-lang/src/command/native_exec.rs) finds
-    # every directory it checks root-owned and non-group/world-writable, not just
-    # the final .exec file itself. The check just above already refused outright
-    # if anything ABOVE --root (which this script doesn't own) fails the same
-    # test, so fixing this part is sufficient to make the whole chain pass.
-    for dir in "$module_dir" "$root/modules" "$root"; do
-        if [ -L "$dir" ]; then
-            die "--setuid refused: $dir is a symlink -- crush's own ancestor-safety check treats any symlinked directory in the chain as unsafe outright, so a setuid .exec file installed under it would never be honored. Use a real directory, not a symlink, for --root (and everything under it)."
-        fi
-        chown 0:0 "$dir" || die "could not chown $dir to root:root"
-        chmod 0755 "$dir" || die "could not chmod $dir to 0755"
-    done
+    # Genuine re-verification, not just "the chown/chmod/install commands
+    # didn't error" -- re-stats everything this --setuid install just hardened
+    # and only reports "verified" once that's actually confirmed.
+    verify_hardened_dir "$module_dir"
+    verify_hardened_dir "$root/modules"
+    verify_hardened_dir "$root"
+    verify_hardened_setuid_exec "$exec_dest"
+    verify_hardened_signature "$signature_dest"
 
-    # The .exec file itself: root-owned (chown 0:0, i.e. root:root -- "0" is
-    # root's own gid on every target this project supports, Linux's "root" group
-    # and macOS's "wheel" group are both gid 0, so this needs no platform branch),
-    # then the setuid bit on top of the 755 install_atomic already gave it above
-    # (-> 4755). Never the .signature file: verify_exec_file only ever looks at
-    # the .exec file's own setuid bit; modules.rs's load_native_command_file only
-    # requires the .signature file to be root-owned and non-group/world-writable
-    # (already true: install_atomic installed it mode 644) -- it is never itself
-    # exec'd, so giving it the setuid bit would be meaningless, not just
-    # unnecessary.
-    chown 0:0 "$exec_dest" || die "could not chown $exec_dest to root:root"
-    chmod u+s "$exec_dest" || die "could not chmod u+s $exec_dest"
-    chown 0:0 "$signature_dest" || die "could not chown $signature_dest to root:root"
-
-    echo "$script_name: $exec_dest installed setuid-root; verified $module_dir, $root/modules, and $root are root-owned and non-group/world-writable" >&2
+    echo "$script_name: $exec_dest installed and verified setuid-root; $module_dir, $root/modules, and $root verified root-owned and non-group/world-writable" >&2
 fi
