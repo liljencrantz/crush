@@ -172,22 +172,14 @@ use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 /// window the rest of this module otherwise exists to close.
 pub struct VerifiedExec {
     file: File,
+    // Only read by `spawn_native_command` on a target without `fexecve`
+    // (see its own doc comment) -- genuinely write-only in non-test
+    // production code on Linux/Android, where `fexecve` always execs
+    // `file` directly regardless of eligibility.
+    #[cfg_attr(any(target_os = "linux", target_os = "android"), allow(dead_code))]
     is_setuid_eligible: bool,
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     path: PathBuf,
-}
-
-impl VerifiedExec {
-    /// Whether `verify_exec_file` found this file (and every directory above
-    /// it) root-owned, not group/world-writable, and with the setuid bit set.
-    /// `spawn_native_command` execs such a file the ordinary way -- same
-    /// inherited environment, working directory and rlimits as any other
-    /// native command -- on every target; see that function's own doc comment
-    /// for the one way its exec *mechanism* (not its environment) still
-    /// differs for such a file on a target without `fexecve`.
-    pub fn is_setuid_eligible(&self) -> bool {
-        self.is_setuid_eligible
-    }
 }
 
 /// Is `uid` root? Split out from `is_root_owned_and_not_group_world_writable`
@@ -546,6 +538,12 @@ pub fn spawn_native_command(
 
     let VerifiedExec {
         file,
+        // Only read on a target without `fexecve` (see the `exec_target`
+        // assignment below) -- discarded here on Linux/Android, where
+        // `exec_target` always execs `file` directly regardless.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        is_setuid_eligible: _,
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         is_setuid_eligible,
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         path,
@@ -769,7 +767,7 @@ mod tests {
         assert!(has_safe_permission_bits(meta.mode()));
 
         let verified = verify_exec_file(&file_path).unwrap();
-        assert!(!verified.is_setuid_eligible());
+        assert!(!verified.is_setuid_eligible);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -789,7 +787,7 @@ mod tests {
         set_mode(&file_path, 0o4755);
 
         let verified = verify_exec_file(&file_path).unwrap();
-        assert!(!verified.is_setuid_eligible());
+        assert!(!verified.is_setuid_eligible);
 
         // The permission-bit half of the ancestor check is what catches this
         // specifically, independent of the ownership half (which would also
@@ -841,7 +839,7 @@ mod tests {
         // still opens and accepts an ordinary symlinked target just fine (the
         // symlink check only narrows setuid eligibility, never ordinary exec).
         let verified = verify_exec_file(&link_path).unwrap();
-        assert!(!verified.is_setuid_eligible());
+        assert!(!verified.is_setuid_eligible);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -877,7 +875,7 @@ mod tests {
         set_mode(&script_path, 0o755);
 
         let verified = verify_exec_file(&script_path).unwrap();
-        assert!(!verified.is_setuid_eligible());
+        assert!(!verified.is_setuid_eligible);
 
         let context = test_command_context();
         let (pid, stdin, mut stdout, receiver) = spawn_native_command(verified, &context).unwrap();
@@ -968,7 +966,7 @@ mod tests {
         set_mode(&file_path, 0o755);
 
         let verified = verify_exec_file(&file_path).unwrap();
-        assert!(!verified.is_setuid_eligible());
+        assert!(!verified.is_setuid_eligible);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
