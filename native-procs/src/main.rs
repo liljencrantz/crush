@@ -29,7 +29,9 @@
 use chrono::Duration;
 use crush_lang::data::table::{ColumnFormat, ColumnType, Row};
 use crush_lang::errors::{CrushResult, error};
-use crush_lang::native_hardening::{harden_process_environment, harden_resource_limits};
+use crush_lang::native_hardening::{
+    TemporaryRoot, drop_to_real_identity, harden_process_environment, harden_resource_limits,
+};
 use crush_lang::pipe::streams;
 use crush_lang::serialization::{read_native_request_auto, serialize_writer, write_native_response};
 use crush_lang::state::scope::Scope;
@@ -121,9 +123,16 @@ fn procs_column_types() -> Vec<ColumnType> {
 /// status or output to say so -- a real caller (a monitoring/audit script
 /// built on this) could draw a wrong, silently-wrong conclusion from
 /// genuinely incomplete data.
+///
+/// `System::new_all()`/`refresh_all()` -- the actual OS-level queries that
+/// need root to see every user's process ownership, not just `main`'s own
+/// already-dropped real uid's -- run inside the spawned thread below,
+/// bracketed by a `TemporaryRoot` guard that re-elevates for exactly that
+/// call and drops back down (via `Drop`) the moment it returns, before a
+/// single `Row` is built or sent. This is the one place in this whole
+/// binary that ever runs at euid 0 again after `main`'s own
+/// `drop_to_real_identity` call.
 fn build_result() -> CrushResult<(Value, std::thread::JoinHandle<()>)> {
-    let mut sys = System::new_all();
-    sys.refresh_all();
     let users = create_user_map()?;
 
     let (output, input) = streams(procs_column_types())?;
@@ -131,6 +140,28 @@ fn build_result() -> CrushResult<(Value, std::thread::JoinHandle<()>)> {
     let producer_handle = std::thread::Builder::new()
         .name("native-procs-producer".to_string())
         .spawn(move || {
+            let sys = {
+                // Scoped so `_root` -- and so the re-elevation it holds --
+                // drops as soon as `refresh_all()` returns, strictly before
+                // the iteration/row-building below, which needs no
+                // privilege at all. A failed re-elevation panics rather
+                // than silently proceeding unprivileged (which would make
+                // `refresh_all()` quietly enumerate only the real uid's
+                // own, visible-without-privilege subset of processes,
+                // exactly the "looks like it worked but didn't" failure
+                // mode this project treats as worse than a loud one); this
+                // thread's own `JoinHandle`, already joined and checked by
+                // `run()` for exactly this reason, is what surfaces that
+                // panic as a real error instead of a silently truncated
+                // result.
+                let _root = TemporaryRoot::acquire().expect(
+                    "native-procs-producer: failed to re-elevate for sys.refresh_all()",
+                );
+                let mut sys = System::new_all();
+                sys.refresh_all();
+                sys
+            };
+
             for (pid, proc) in sys.processes() {
                 if proc.thread_kind().is_none() {
                     let row = Row::new(vec![
@@ -176,19 +207,6 @@ fn build_result() -> CrushResult<(Value, std::thread::JoinHandle<()>)> {
 }
 
 fn run() -> CrushResult<()> {
-    // The next thing this process does, right after `main`'s own
-    // `harden_process_environment()` call (reading the request still
-    // comes later): clamp this process's own resource limits to low, safe
-    // defaults regardless of whatever it inherited from its caller -- see
-    // `harden_resource_limits`'s own doc comment in `crush-lang`. A failure here
-    // is logged, not fatal: on some unusual host where a particular limit can't
-    // be lowered, refusing to run `$host.procs` at all over that would be a worse
-    // outcome than running slightly less hardened for an ordinary, non-setuid
-    // invocation.
-    if let Err(e) = harden_resource_limits() {
-        eprintln!("procs: warning: {}", e.message());
-    }
-
     let env = Scope::create_root();
     // `$host.procs` takes no parameters and never forwards pipeline input, so
     // neither half of the request is actually used -- this exists so a malformed or
@@ -272,15 +290,55 @@ fn run() -> CrushResult<()> {
 }
 
 fn main() {
-    // The literal first thing this process does, before anything else --
-    // even before `run()`'s own setup. See `harden_process_environment`'s
-    // own doc comment for why this has to be the actual first instruction,
-    // not merely "early": a dynamic library loaded via `dlopen` by
-    // anything that runs before this -- this binary's own code, or a std/
-    // dependency internal triggered by ordinary use -- is subject to the
-    // inherited, attacker-supplied environment's own library search path
-    // variables, unlike the already-sanitized initial exec-time dynamic
-    // linking into this process.
+    // The literal first thing this process does, before even
+    // `drop_to_real_identity` below: clamps resource limits, RLIMIT_CORE
+    // to exactly zero among them -- see `harden_resource_limits`'s own doc
+    // comment in `crush-lang`. This has to run before anything else, not
+    // merely early: a crash during privilege-dropping itself, while this
+    // process may still be sitting at full, inherited euid-0 privilege,
+    // must never be able to write a core dump capturing whatever
+    // sensitive, still-privileged state existed at that exact moment.
+    //
+    // Fatal here, unlike `harden_resource_limits`'s own generic "best
+    // effort, log and continue" framing (still the right default for a
+    // native command with nothing privilege-sensitive at stake) -- this
+    // one specifically guards the privilege-dropping sequence immediately
+    // below, so a failure to lower it must stop this process before it
+    // ever carries root privilege any further, not just log a warning and
+    // carry on regardless.
+    if let Err(e) = harden_resource_limits() {
+        eprintln!("procs: FATAL: failed to harden resource limits: {}", e.message());
+        std::process::exit(1);
+    }
+
+    // Next: this is the single biggest privilege-reduction available to
+    // this process -- only the row-producing thread's own, narrow
+    // `sys.refresh_all()` call (see `build_result` below) genuinely needs
+    // root, to see every user's process ownership rather than just the
+    // real uid's own, so there's no reason to carry that privilege through
+    // the rest of this process's life, including the single most
+    // attacker-facing thing it does: parsing an untrusted request off
+    // stdin. A failure here is fatal, not logged-and-ignored like
+    // `harden_resource_limits`'s own best-effort failures above -- see
+    // `drop_to_real_identity`'s own doc comment for why continuing to run
+    // at full privilege after a failed drop would be worse than refusing
+    // to run at all.
+    if let Err(e) = drop_to_real_identity() {
+        eprintln!("procs: FATAL: failed to drop privileges: {}", e.message());
+        std::process::exit(1);
+    }
+
+    // Next: see `harden_process_environment`'s own doc comment for why
+    // this has to run this early too, not merely "early" -- a dynamic
+    // library loaded via `dlopen` by anything that runs before this --
+    // this binary's own code, or a std/dependency internal triggered by
+    // ordinary use -- is subject to the inherited, attacker-supplied
+    // environment's own library search path variables, unlike the
+    // already-sanitized initial exec-time dynamic linking into this
+    // process. This still matters even after dropping privilege above:
+    // the row-producing thread briefly re-elevates back to root later (via
+    // `TemporaryRoot`), and a library loaded *before* that point, while
+    // unprivileged, would still be live in this same process once it does.
     harden_process_environment();
 
     if let Err(e) = run() {

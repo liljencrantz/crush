@@ -34,15 +34,17 @@ use std::mem::MaybeUninit;
 /// closes `/proc/<pid>/...` entries (Linux) or issues `sysctl`/Mach calls
 /// (macOS) *sequentially*, one process at a time, never holding more than a
 /// handful of descriptors open at once regardless of how many processes exist
-/// in total -- confirmed by running it against a real, busy machine with over a
-/// thousand live processes (see this crate's own tests and
-/// `tests/host_procs_is_a_real_native_command.crush`) well under this limit.
-/// 128 leaves comfortable headroom above that handful for the command's own
-/// stdin/stdout/stderr, any shared libraries it has mapped, and a little slack
-/// for a future native command with modestly heavier fd needs, while still
-/// being a tiny fraction of a typical inherited soft limit (often in the tens
-/// of thousands, sometimes unlimited).
-pub const MAX_OPEN_FILES: libc::rlim_t = 128;
+/// in total -- confirmed by running it, with this exact limit already in
+/// force, against a real, busy machine with over a thousand live processes
+/// (see this crate's own tests and `tests/host_procs_is_a_real_native_command.
+/// crush`), and genuinely enumerating every one of them correctly. 16 leaves
+/// headroom above that handful for the command's own stdin/stdout/stderr and
+/// whatever shared libraries it has mapped, while still being a tight ceiling
+/// relative to a typical inherited soft limit (often in the tens of
+/// thousands, sometimes unlimited) -- tightened from an earlier, looser 128
+/// once the real, observed high-water mark (well under even this) was
+/// confirmed directly rather than estimated.
+pub const MAX_OPEN_FILES: libc::rlim_t = 16;
 
 // Deliberately no `RLIMIT_NPROC` here: an earlier revision of this module lowered
 // it to 16, reasoning that no native command forks and a low cap makes a
@@ -77,17 +79,20 @@ pub const MAX_OPEN_FILES: libc::rlim_t = 128;
 // whole system, and none exempt root).
 
 /// Maximum virtual address space (in bytes) a native command is allowed to
-/// map after hardening: 2 GiB.
+/// map after hardening: 128 MiB.
 ///
 /// `native-procs` is again the empirical basis: enumerating and serializing a
 /// full process table of over a thousand real, live processes on this
-/// project's own development machine peaked at a small fraction of this --
-/// see this module's own tests and the manual verification recorded in
-/// `docs/superpowers/plans/native-command-hardening-report.md`. 2 GiB is
-/// comfortably tighter than "no limit at all" (which is what every native
-/// command inherited before this module existed) while leaving generous
-/// headroom for a process table an order of magnitude larger than anything
-/// observed in practice.
+/// project's own development machine, and in a real Linux container, peaked
+/// at a small fraction of this -- see this module's own tests and the manual
+/// verification recorded in
+/// `docs/superpowers/plans/native-command-hardening-report.md`. 128 MiB
+/// includes real, inherent overhead this module doesn't otherwise control --
+/// the dynamic linker, loaded shared libraries, and a default-sized stack
+/// reservation per thread this binary spawns (`main`, the row-producing
+/// thread, `serialize_writer`'s own background writer, and the
+/// wait-for-child thread) -- confirmed directly to still leave real headroom
+/// above that baseline, not just assumed to.
 ///
 /// This limit (`RLIMIT_AS`) is the one entry in this module's table that
 /// genuinely can't be enforced on every platform this project supports --
@@ -115,7 +120,7 @@ pub const MAX_OPEN_FILES: libc::rlim_t = 128;
 /// Linux, where the kernel does enforce `RLIMIT_AS` against this module's
 /// chosen target without that caveat, this cap is attempted and takes effect
 /// for real.
-pub const MAX_ADDRESS_SPACE_BYTES: libc::rlim_t = 2 * 1024 * 1024 * 1024;
+pub const MAX_ADDRESS_SPACE_BYTES: libc::rlim_t = 128 * 1024 * 1024;
 
 /// Maximum size (in bytes) of a single file a native command is allowed to
 /// create/grow after hardening: 256 MiB. No native command that exists today
@@ -451,6 +456,200 @@ fn current_nofile_soft_limit() -> libc::rlim_t {
         MAX_FDS_TO_SCAN
     } else {
         current.rlim_cur
+    }
+}
+
+/// Drops this process's own supplementary group list, effective gid, and
+/// effective uid down to its real gid/uid -- permanently, with no mechanism
+/// to restore the supplementary groups afterward (unlike `TemporaryRoot`
+/// below, which *can* re-elevate euid specifically, since that's the one
+/// piece an operation like `sys.refresh_all()` actually needs back,
+/// narrowly, later).
+///
+/// Meant to be called as the literal first thing a setuid-eligible native
+/// command's own `main()` does -- before `harden_process_environment`,
+/// before anything else at all. The reasoning is the same as
+/// `harden_process_environment`'s own "as early as possible, not merely
+/// early" argument: every instruction that runs before this one does so
+/// carrying full root privilege (euid 0) for no reason beyond having
+/// inherited it from the setuid exec, which is pure, avoidable risk for any
+/// native command whose actual privileged work (if it has any at all) is
+/// narrow and well-identified -- see `TemporaryRoot`. A native command that
+/// was never installed setuid/setgid/capability-elevated in the first place
+/// is unaffected either way: dropping to the real identity when effective
+/// and real already match is a no-op.
+///
+/// Every step checks its own return value and fails loudly (returns `Err`,
+/// never silently continues as if it had succeeded) on the first failure --
+/// this is privilege-dropping code specifically, where "looks like it
+/// worked but didn't" is categorically worse than refusing to run at all:
+/// a caller that silently kept running at full privilege after a failed
+/// drop would be worse off than this function not existing, since nothing
+/// downstream would have any reason to suspect it. The order matters:
+/// clearing supplementary groups (`setgroups`) requires privilege
+/// (`CAP_SETGID`/root) to call *at all*, regardless of direction, so it has
+/// to happen before dropping euid -- after that, there would be no way to
+/// call it again, successfully, for the rest of this process's life.
+pub fn drop_to_real_identity() -> CrushResult<()> {
+    // Nothing to drop, and nothing privileged enough to even attempt it
+    // with: `setgroups` requires root (or CAP_SETGID) to call *at all*,
+    // regardless of direction, so an ordinary, non-setuid invocation --
+    // the common case for a native command that was simply never
+    // installed with any elevation at all -- would otherwise fail this
+    // function outright on its very first step, for an operation that
+    // wouldn't have changed anything anyway. Checked via a live
+    // `geteuid()`, not an assumption: this is specifically "do I currently
+    // hold root privilege via euid", the one thing `setgroups`/`setegid`/
+    // `seteuid` below can actually act on -- a hypothetical future native
+    // command elevated only via a Linux file capability (`setcap
+    // cap_net_raw+ep`), not setuid, would also have `geteuid() != 0` here,
+    // correctly skipping this function entirely: dropping a capability
+    // needs a wholly different mechanism (`cap_set_proc`/`prctl`), out of
+    // scope for this one.
+    if unsafe { libc::geteuid() } != 0 {
+        return Ok(());
+    }
+
+    let real_uid = unsafe { libc::getuid() };
+    let real_gid = unsafe { libc::getgid() };
+
+    // Safety: `setgroups(0, NULL)` is documented to clear the calling
+    // process's own supplementary group list entirely when `ngroups` is 0 --
+    // the pointer is never read in that case, so a null one is fine. The
+    // `ngroups` parameter's own type differs across platforms (`c_int` on
+    // BSD/macOS, `size_t` on Linux) -- `0` is written as a bare literal, not
+    // hand-typed, so the compiler picks whichever type this platform's own
+    // `libc::setgroups` declaration actually wants, the same reasoning
+    // `try_lower!`'s own doc comment explains for `RLIMIT_*`.
+    if unsafe { libc::setgroups(0, std::ptr::null()) } != 0 {
+        return error(format!(
+            "failed to clear supplementary groups: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+
+    // Safety: `setegid`/`seteuid` take a plain `gid_t`/`uid_t` value, no
+    // further preconditions.
+    if unsafe { libc::setegid(real_gid) } != 0 {
+        return error(format!(
+            "failed to drop effective gid to the real gid ({}): {}",
+            real_gid,
+            std::io::Error::last_os_error()
+        ));
+    }
+    if unsafe { libc::seteuid(real_uid) } != 0 {
+        return error(format!(
+            "failed to drop effective uid to the real uid ({}): {}",
+            real_uid,
+            std::io::Error::last_os_error()
+        ));
+    }
+
+    Ok(())
+}
+
+/// RAII guard that re-elevates this process's own effective uid to root
+/// (0) for as long as it's held, and unconditionally drops back to the
+/// real uid captured at `acquire` time when dropped -- including when
+/// dropped during a panic unwind, via `Drop`, so a panicking privileged
+/// operation can never leave this process stuck running elevated for the
+/// rest of its life. This is the counterpart to `drop_to_real_identity`
+/// above: that function drops privilege permanently, with nothing kept
+/// around to restore it; this one is for the narrow case where a specific,
+/// later operation (e.g. `sys.refresh_all()`'s own OS-level process
+/// enumeration, which needs root to see every user's process ownership,
+/// not just the real uid's own) genuinely needs euid 0 back, briefly.
+///
+/// This relies on real POSIX `seteuid` semantics, not a Linux- or BSD-
+/// specific trick: a process that calls `seteuid` to drop its own
+/// effective uid *while still privileged* leaves its saved-set-user-ID
+/// unchanged (POSIX's own wording: "the real user ID and saved
+/// set-user-ID shall remain unchanged") -- and a setuid-root exec already
+/// set that saved-set-user-ID to 0 at exec time. So a later, *unprivileged*
+/// `seteuid(0)` is permitted precisely because 0 equals the saved-set-
+/// user-ID, the same mechanism every well-behaved setuid program has
+/// always used to drop and later restore its own privilege.
+///
+/// `seteuid`'s own effect is process-wide, not per-thread: glibc (and every
+/// other libc this project targets) synchronizes a uid change across every
+/// thread in the process, since POSIX mandates a single uid per process --
+/// there is no portable, safe way to have one thread run at root while
+/// another, in the same process, does not. Acquiring this guard from
+/// `native-procs`'s own row-producing thread therefore does briefly
+/// re-elevate the whole process, main thread included -- but only for
+/// roughly the duration of the one `sys.refresh_all()` call it brackets,
+/// against the alternative this replaces: running at full root privilege
+/// for this process's *entire* lifetime, including while parsing an
+/// untrusted request from stdin.
+/// `None` means `acquire` found this process isn't actually setuid-root-
+/// capable at all (the common, non-setuid-install case) -- see `acquire`'s
+/// own doc comment for why that's treated as a harmless no-op rather than
+/// a failure. `Drop` does nothing for that case either: there was never
+/// anything to drop back down.
+pub struct TemporaryRoot {
+    real_uid: Option<libc::uid_t>,
+}
+
+impl TemporaryRoot {
+    /// Attempts to re-elevate to euid 0.
+    ///
+    /// If this process isn't actually setuid-root-capable -- no saved-
+    /// set-user-ID of 0 to fall back on, which is exactly the case for a
+    /// native command that was simply never installed setuid, the common
+    /// case -- `seteuid(0)` fails with `EPERM`, and that specific failure
+    /// is treated as a harmless no-op (`Ok`, holding nothing) rather than
+    /// an error: this isn't a malfunction, it's the expected, correct
+    /// state for an ordinary, unprivileged invocation, which should still
+    /// run (just enumerating only what the real, unprivileged uid can see
+    /// -- exactly as it always did before this mechanism existed) rather
+    /// than refuse to work at all. Any *other* failure (a different errno
+    /// -- there's no ordinary reason `seteuid(0)` should fail any other
+    /// way here) is a real error, returned as such, never silently
+    /// swallowed the same way. A caller holding `Ok(guard)` either way can
+    /// still trust euid is genuinely 0, for as long as `guard` stays
+    /// alive, exactly when `guard` actually holds a real uid to restore.
+    pub fn acquire() -> CrushResult<Self> {
+        let real_uid = unsafe { libc::getuid() };
+        // Safety: `seteuid` takes a plain `uid_t` value, no further
+        // preconditions.
+        if unsafe { libc::seteuid(0) } != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EPERM) {
+                return Ok(TemporaryRoot { real_uid: None });
+            }
+            return error(format!("failed to re-elevate euid to root: {}", err));
+        }
+        Ok(TemporaryRoot {
+            real_uid: Some(real_uid),
+        })
+    }
+}
+
+impl Drop for TemporaryRoot {
+    fn drop(&mut self) {
+        let Some(real_uid) = self.real_uid else {
+            return;
+        };
+        // Safety: same contract as in `acquire` above.
+        if unsafe { libc::seteuid(real_uid) } != 0 {
+            // `Drop::drop` can't return a `Result`, and there is no
+            // meaningful recovery from this: this process would otherwise
+            // keep running at full root privilege for the rest of its
+            // life, with nothing downstream aware that was ever supposed
+            // to have been dropped. Continuing to run in that state is
+            // categorically worse than aborting outright -- the same
+            // "a false success is worse than a loud failure" reasoning
+            // applied everywhere else privilege is involved in this
+            // project.
+            eprintln!(
+                "FATAL: failed to drop euid back to {} after a temporary root \
+                 elevation: {} -- aborting rather than continue running \
+                 unexpectedly privileged",
+                real_uid,
+                std::io::Error::last_os_error()
+            );
+            std::process::abort();
+        }
     }
 }
 
@@ -897,5 +1096,53 @@ mod tests {
 
         println!("{}", ENV_CHILD_RAN_SENTINEL);
         std::process::exit(0)
+    }
+
+    /// `drop_to_real_identity`'s own happy path -- genuinely dropping
+    /// supplementary groups/egid/euid -- can only be exercised for real by
+    /// a process that started out privileged (root), which, same as every
+    /// other setuid-dependent check in this codebase (see e.g.
+    /// `native_exec.rs`'s own tests), a `cargo test` process never is; the
+    /// real end-to-end proof lives in a container-based manual
+    /// verification instead (see `docs/superpowers/plans/
+    /// top-level-install-script-report.md`'s own setuid-validation
+    /// precedent). What *is* testable here, directly, in this shared
+    /// process: called from an ordinary, unprivileged, non-setuid test
+    /// process (exactly the state every `cargo test` run is already in,
+    /// and exactly the common, non-setuid-install case for a real native
+    /// command), this must be a harmless, successful no-op -- not an
+    /// error -- confirmed via `drop_to_real_identity`'s own early
+    /// `geteuid() != 0` check, which this exercises directly (this test
+    /// process is never root, so that check's own `false` branch is what
+    /// runs here). A real review initially had this return `Err` in
+    /// exactly this case, which broke every ordinary, non-setuid
+    /// `$host.procs` invocation outright (`setgroups` requires privilege
+    /// to call at all, regardless of direction) -- reproduced directly
+    /// against a real, non-setuid install before this fix. Never reaching
+    /// `setgroups`/`setegid`/`seteuid` at all also means nothing about
+    /// this test process's own real identity is touched -- safe to call
+    /// directly here, unlike `harden_resource_limits`, which genuinely
+    /// succeeds even when unprivileged and so needs the isolated-child
+    /// treatment.
+    #[test]
+    fn drop_to_real_identity_is_a_harmless_no_op_when_called_unprivileged() {
+        assert!(drop_to_real_identity().is_ok());
+    }
+
+    /// Same reasoning as `drop_to_real_identity_is_a_harmless_no_op_when_
+    /// called_unprivileged` above, for the other half of this module's
+    /// privilege handling: an ordinary, unprivileged, non-setuid test
+    /// process's own saved-set-user-ID is just its own real uid, never 0,
+    /// so `seteuid(0)` fails with `EPERM` here -- which `acquire` must
+    /// treat as the expected, harmless "not actually setuid-capable" case
+    /// (`Ok`, holding nothing to restore later), not an error. A real
+    /// review initially had this return `Err` in exactly this case too,
+    /// which would have made `native-procs`'s own row-producing thread
+    /// panic on every ordinary, non-setuid invocation.
+    #[test]
+    fn temporary_root_acquire_is_a_harmless_no_op_when_called_unprivileged() {
+        let guard = TemporaryRoot::acquire();
+        assert!(guard.is_ok());
+        assert!(guard.unwrap().real_uid.is_none());
     }
 }

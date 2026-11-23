@@ -37,7 +37,7 @@ prost = "0.14.4"
 termion = "4.0.6"
 rand = "0.10.2"
 nix = { version = "0.32.0", features = ["process", "user", "signal", "fs", "hostname", "term", "poll", "resource"] }
-sysinfo = "0.39.6"
+sysinfo = { version = "0.39.6", default-features = false, features = ["user"] }
 num-format = { version = "0.4.4", features = ["with-system-locale"] }
 unicode-width = "0.2.2"
 itertools = "0.14.0"

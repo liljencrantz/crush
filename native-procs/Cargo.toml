@@ -27,7 +27,7 @@ namespace = "host"
 setuid = true
 
 [dependencies]
-sysinfo = "0.39.6"
+sysinfo = { version = "0.39.6", default-features = false, features = ["system", "user"] }
 chrono = "0.4.45"
 
 [dependencies.crush-lang]
