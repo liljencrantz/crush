@@ -6,7 +6,15 @@
 * $pbuf.from/to command that takes a protobuf definition and uses it to deserialize protobuf data
 * $avro.from/to command that deserializes avro data
 * Support __str__ method for string rendering
-* fix dynamic loading deadlocks
+* fix dynamic loading deadlocks -- the main case (Scope::lock_for holding its own
+  mutex across the entire closure-loader run, causing a same-thread reentrant lookup
+  to hang forever) is now fixed: a per-thread loading_thread + Condvar lets a
+  same-thread reentrant lookup see "not loaded yet" instead of blocking, while a
+  genuinely different thread still correctly waits for the real result (verified with
+  a real multi-threaded test forcing the race deterministically). Two narrower cases
+  remain, confirmed not worse than before this fix: a cross-thread ABBA deadlock (X's
+  loader needs Y while Y's loader, on another thread, needs X) and a loader that
+  spawns and joins a child thread trying to load the same scope.
 * Make IFS configurable for cmd command
 * Better syntax highlighting for expression mode
 * Figure out what to do about users/groups __getitem__
@@ -20,6 +28,25 @@
 * pup serialization is now incremental for the simple case -- a *top-level* table_input_stream/binary_stream value, not one nested inside a struct field, table cell, etc. (still out of scope; those still go through Value::materialize's existing eager, read-everything-first handling, and error out exactly as before if they contain a stream). See src/lang/serialization/mod.rs's own doc comments (serialize_writer/deserialize_reader, the StreamHeader/TableStreamFrame/BinaryStreamFrame framing in crush.proto) and the new TableInputStream::with_producer/BinaryReader::set_producer generalization in src/lang/pipe.rs/src/lang/data/binary.rs. execute::pup's own output (used by both `sudo`/users.rs's `do` and $remote.exec/$remote.pexec) and users.rs's `do` input side both use this now, confirmed end to end with a genuinely unbounded producer (`$users.me.do {schedule 1s}`, read incrementally via `| head`). Remaining gap: src/builtins/remote.rs's own `run_remote` (the SSH path) only updated to speak the new framing correctly -- it still buffers the whole SSH response into memory before decoding (its own polling loop, interleaved with job-control messages, isn't a plain `Read` `deserialize_reader` can be handed directly) -- making that genuinely incremental too is a separate follow-up.
 * Add support for external commands that are crush-native via pup serialization.
 * Move proc as an external pup-native command
+* A module command nested two or more directories below a root-level namespace
+  (e.g. mymod/sub/x.crush, or a namespace merged into a root-used builtin's own
+  nested subdirectory) cannot resolve any root builtin by bareword at all -- its
+  compile scope's parent chain never reaches root, since an intermediate namespace's
+  own calling/parent scope is itself None. Worse: if an external binary with the same
+  name exists (e.g. echo), the bareword silently resolves to that external binary
+  instead of erroring, rather than to the real builtin. Found incidentally while
+  reviewing the namespace-merge/sibling-bareword work; pre-existing, not introduced
+  by it, and doesn't affect the real procs native-command migration (no bareword
+  builtin references there). Needs a known-failing golden repro per CLAUDE.md's own
+  convention before it's fixed.
+* A top-level module file and a file merged into a root-used namespace sharing the
+  same name resolve to a different body from run to run, depending on HashMap
+  iteration order in modules::declare -- e.g. top-level helper.crush vs.
+  control/helper.crush, with a sibling bareword reference from within control
+  returning one or the other roughly 50/50 across repeated runs. Same underlying
+  class of bug the top-level sibling-bareword fix already addressed for a different
+  pair of shapes, just not yet extended to this one. Found incidentally during the
+  same review; pre-existing, not introduced by that work.
 * Further shrink crush-lang's dependency footprint by moving the parser/lexer/
   lalrpop grammar out of it too (lalrpop + ~15 small transitive crates). Investigated
   and punted for now: crush-lang's own GlobalState holds a concrete Parser field
