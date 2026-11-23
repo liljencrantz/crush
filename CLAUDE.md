@@ -55,6 +55,22 @@ user's own `crush` would never discover, while the script still reported success
 Adding a new native-command crate to the workspace only requires adding that metadata
 table — no change to `scripts/install.sh` itself.
 
+Two more false-success bugs, found in later review rounds, are also fixed: (1) once a
+per-user, non-setuid copy exists (from the non-root flow above), it permanently
+*shadows* a later system-wide, setuid install at the same namespace/name — crush's own
+module-merge rule has a per-user entry win over a system-wide one on a name collision
+(see `crush-lang/src/modules.rs`) — so both the printed privileged follow-up command and
+a full root-mode run now detect that pre-existing per-user copy and remove it once the
+system-wide install has actually succeeded (never before — a failed privileged install
+never costs the user their only working copy), rather than reporting "installed and
+verified setuid-root" while the real invoking user's own crush still silently used the
+stale per-user one. (2) In root mode, `run_as_invoker`'s `sudo -H -u` drop now explicitly
+re-exports `CRUSH_SYSCONFDIR` into the invoking user's build environment — `sudo`'s
+default `env_reset` otherwise stripped it, so `cargo build` baked in the compiled-in
+default (`/etc`) even when this script itself, and `$system_module_root`, were using a
+customized value for the *install* step, making the install invisible to the binary that
+was just built.
+
 OS deps must be installed before building (protobuf, openssl/libssl-dev, and on Linux
 libdbus-1-dev + libsystemd-dev) — see README.md for the exact per-OS package lists.
 

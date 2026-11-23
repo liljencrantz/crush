@@ -778,3 +778,299 @@ Important (CRUSH_SYSCONFDIR) findings. This is the third fix cycle on
 install.sh specifically -- after this round lands and is reviewed clean,
 treat the remaining minor items as tracked, deferred work rather than
 continuing to chase every new finding.
+
+---
+
+## Fix round 3 -- the per-user shadowing bug and the CRUSH_SYSCONFDIR build/install mismatch
+
+Branch: `install-script-orchestrator` (continued). Both round-2 findings fixed in
+`scripts/install.sh` only (`scripts/install-native-command.sh` not touched --
+confirmed via `git diff --stat` for this round: `scripts/install.sh` and
+`CLAUDE.md` only). Reproduced BEFORE being fixed, then re-verified AFTER, in a
+fresh Debian `bookworm` Docker container, same methodology as the prior two
+rounds: real `sudo` with its real, default `/etc/sudoers` (`env_reset`,
+`secure_path`), a non-root `testuser` with a real `rustup` toolchain under
+`~/.cargo/bin` (not on `secure_path`), and -- new this round, specifically for
+making a non-setuid vs. setuid-root `$host.procs` genuinely, verifiably
+different -- `/proc` remounted `hidepid=2` (`mount -o remount,hidepid=2
+/proc`, confirmed via `/proc/mounts` showing `hidepid=invisible`) plus a
+second user, `otheruser`, running a long-lived background process the whole
+time, so "can testuser's own crush see another user's process" is a real,
+observable yes/no, not just "a file exists at the right path." A tiny probe
+script, `test_procs.crush`, was used throughout:
+
+```
+$procs := $($host.procs | materialize)
+echo $("total rows: {}".format($($procs | count)))
+$others := $($procs | where {($user != "testuser")} | materialize)
+echo $("rows for other users: {}".format($($others | count)))
+```
+
+(Crush syntax note hit along the way: `$(host.procs | where {|$row| $row.user
+!= "x"})` doesn't parse -- `$(...)` enters Command mode, where a bare `!` is
+always a lexical error (`crush-lang/src/ast/lexer.rs:139`); `!=` is only a
+token in Expression mode, entered via an inner `(...)`, matching every
+existing `| where {(...)}` example already in `tests/*.crush`. Column names
+are referenced as bare variables directly inside the `where` closure, not via
+a row parameter.)
+
+### Fix 1 (Critical) -- the per-user copy permanently shadows the system-wide upgrade
+
+**Reproduced first, with the pre-fix-round-3 code (i.e. HEAD, including every
+round-1/round-2 fix already landed), in the container, on BOTH documented
+upgrade paths:**
+
+1. Plain non-root run (as `testuser`, no `sudo`) -- installs crush itself and
+   a per-user, non-setuid `$host.procs`:
+   ```
+   install.sh: installing $host.procs from .../native-procs as testuser (without --setuid, so it works immediately for you)...
+   install-native-command.sh: installed $host.procs -> /home/testuser/.config/crush/modules/host/procs.exec
+   install.sh:   sudo .../install-native-command.sh --binary '...' --signature '...' --namespace 'host' --name 'procs' --root '/etc/crush' --setuid
+   ```
+   Confirmed working, non-setuid, for `testuser` under `hidepid=2`:
+   ```
+   total rows: 3
+   rows for other users: 0
+   ```
+
+2. **Path A -- the printed non-root follow-up command**, run verbatim:
+   ```
+   $ sudo /home/testuser/crush/scripts/install-native-command.sh --binary '...native-procs' \
+       --signature '...procs.signature' --namespace 'host' --name 'procs' --root '/etc/crush' --setuid
+   install-native-command.sh: installed $host.procs -> /etc/crush/modules/host/procs.exec
+   install-native-command.sh: /etc/crush/modules/host/procs.exec installed and verified setuid-root; ...
+   exit=0
+   ```
+   -- reports complete success. But `testuser`'s own crush, run immediately
+   after, with zero other changes:
+   ```
+   total rows: 3
+   rows for other users: 0
+   ```
+   **Unchanged.** The setuid-root binary is genuinely installed and verified
+   at `/etc/crush/modules/host/procs.exec` (confirmed via `ls -la`: root-owned,
+   mode 4755), but `testuser`'s own per-user copy at
+   `~/.config/crush/modules/host/procs.exec` still wins the module-tree merge
+   (`crush-lang/src/modules.rs`: the later-searched, per-user root's entries
+   override the system one's on a name collision) and is all that user's
+   crush ever sees.
+
+3. **Path B -- a full root-mode `install.sh` run** on a machine that already
+   has that same per-user copy (reset `/etc/crush`, re-ran as a fresh
+   scenario): `sudo bash scripts/install.sh` -- also builds, installs
+   system-wide, and reports:
+   ```
+   install.sh: installing $host.procs -> /etc/crush (setuid=true), as root...
+   install-native-command.sh: installed $host.procs -> /etc/crush/modules/host/procs.exec
+   install-native-command.sh: /etc/crush/modules/host/procs.exec installed and verified setuid-root; ...
+   install.sh: native commands installed this run: 1
+   exit=0
+   ```
+   `testuser`'s own crush afterward: again unchanged, `total rows: 3, rows for
+   other users: 0` -- the exact same false success, on the other documented
+   path.
+
+**Fix:** added `user_module_root()` (mirrors install-native-command.sh's own
+default `--root` resolution -- `$XDG_CONFIG_HOME/crush` if set, else
+`$HOME/.config/crush` -- evaluated as the real invoking user would see it,
+via the same `run_as_invoker`/`sudo -H -u` drop already used elsewhere when
+this script itself is root) and `remove_shadowing_user_copy()`, called only
+**after** a system-wide install has already succeeded (never before -- a
+failed privileged install must never cost the user their only working
+per-user copy for nothing): if a matching per-user `.exec`/`.signature` pair
+exists, it's removed, with a specific info line explaining why; if removal
+itself fails, a new `shadow_warning_count` is incremented, printed as an
+impossible-to-miss `!!! WARNING` line in the final summary, and now makes the
+whole run exit 1 instead of a false "success" (addresses the task's "fail
+loudly" fallback, in addition to the primary "just remove it" behavior).
+
+Applied on **both** paths:
+- **Root-mode direct-install branch**: after each `install-native-command.sh`
+  call succeeds (setuid or not -- the same shadowing problem applies to any
+  system-wide install colliding with an earlier per-user one), calls
+  `remove_shadowing_user_copy "$namespace" "$name"` for the real invoking
+  user.
+- **Printed non-root follow-up command**: since that per-user copy's exact
+  path is already known (this run just created it, as itself), the generated
+  command is now `sudo rm -f '<user .exec>' '<user .signature>' && sudo
+  install-native-command.sh --binary ... --setuid` -- two separate
+  `sudo`-prefixed commands joined by `&&` (no nested-quoting mess), so a
+  failed removal stops the chain *before* the privileged install can ever
+  report success while the stale copy is still in the way, and `rm -f` is a
+  safe no-op if the file is already gone by the time this is eventually run.
+
+**Re-verified in the container, with the FIXED code, both paths, full
+end-to-end `hidepid=2` evidence:**
+
+Path B (root-mode), starting again from the same "non-root run already
+happened" state:
+```
+$ sudo bash scripts/install.sh
+...
+install.sh: installing $host.procs -> /etc/crush (setuid=true), as root...
+install-native-command.sh: installed $host.procs -> /etc/crush/modules/host/procs.exec
+install-native-command.sh: /etc/crush/modules/host/procs.exec installed and verified setuid-root; ...
+install.sh: removing pre-existing per-user copy of $host.procs at /home/testuser/.config/crush/modules/host/procs.exec (and its .signature) for testuser -- crush's own module-merge rule makes a per-user entry win over a system-wide one on a name collision, so leaving it in place would make the system-wide install just completed above invisible to testuser despite reporting success.
+install.sh: removed the stale per-user copy for testuser -- the system-wide install above is now the only one, and is correctly visible.
+
+install.sh: === summary ===
+install.sh: native commands installed this run: 1
+exit=0
+```
+```
+$ ls -la ~testuser/.config/crush/modules/host/     # empty -- stale copy gone
+$ ls -la /etc/crush/modules/host/                  # procs.exec 4755 root:root, procs.signature 0644 root:root
+```
+And the real bar -- `testuser`'s own crush, genuinely elevated now:
+```
+total rows: 5
+rows for other users: 2
+```
+(2 rows for `otheruser`'s and root's own long-lived background processes --
+only visible under `hidepid=2` through a real setuid-root exec.)
+
+Path A (printed follow-up command), from a fresh non-root run with the FIXED
+code (confirming the printed command text itself changed correctly):
+```
+$ bash scripts/install.sh      # as testuser, no sudo
+...
+install.sh:   sudo rm -f '/home/testuser/.config/crush/modules/host/procs.exec' '/home/testuser/.config/crush/modules/host/procs.signature' && sudo /home/testuser/crush/scripts/install-native-command.sh --binary '...' --signature '...' --namespace 'host' --name 'procs' --root '/etc/crush' --setuid
+```
+Before running it: `total rows: 2, rows for other users: 0` (non-setuid,
+per-user, working but not elevated). Running the printed command verbatim:
+```
+install-native-command.sh: installed $host.procs -> /etc/crush/modules/host/procs.exec
+install-native-command.sh: /etc/crush/modules/host/procs.exec installed and verified setuid-root; ...
+exit=0
+```
+After: `~/.config/crush/modules/host/` empty (removed by the `rm -f` that ran
+first), and the SAME `testuser` whose per-user copy existed before now
+genuinely gets the elevated behavior:
+```
+total rows: 5
+rows for other users: 2
+```
+
+### Fix 2 (Important) -- CRUSH_SYSCONFDIR mismatch between the build and the install, in root mode
+
+**Reproduced first, with the pre-fix-round-3 code, in the container:**
+```
+$ sudo CRUSH_SYSCONFDIR=/opt/etc bash scripts/install.sh
+...
+    Finished `release` profile [optimized] target(s) in 0.04s      # <- NOT rebuilt
+install.sh: installing $host.procs -> /opt/etc/crush (setuid=true), as root...
+install-native-command.sh: installed $host.procs -> /opt/etc/crush/modules/host/procs.exec
+install-native-command.sh: /opt/etc/crush/modules/host/procs.exec installed and verified setuid-root; ...
+install.sh: native commands installed this run: 1
+exit=0
+```
+The `Finished ... in 0.04s` (not a real compile) is the tell: the `cargo
+build --release` step, run via the old `run_as_invoker`'s unadorned `sudo -H
+-u testuser bash -c ...`, never actually saw `CRUSH_SYSCONFDIR=/opt/etc` at
+all (`sudo`'s own default `env_reset` stripped it before `bash` ever started),
+so cargo's own `cargo:rerun-if-env-changed=CRUSH_SYSCONFDIR` never fired and
+the crate was never recompiled against the new value -- it's still the
+binary built earlier with the compiled-in default (`/etc`). Confirmed
+directly: `testuser`'s own crush, immediately after this "successful"
+install:
+```
+$ crush /tmp/test_sysconfdir.crush
+Missing field procs in value of type scope
+```
+`$host.procs` is **not resolvable at all** for `testuser` -- not shadowed,
+not partially working, simply absent -- despite
+`/opt/etc/crush/modules/host/procs.exec` genuinely existing (confirmed via
+`ls -la`) and `install-native-command.sh` having reported "installed and
+verified setuid-root". The built crush binary's own `sys_conf_dir()` only
+ever looks at `/etc`, which this test setup intentionally left empty.
+
+**Fix:** `run_as_invoker`'s `sudo -H -u` branch now runs
+`sudo -H -u "$invoking_user" env CRUSH_SYSCONFDIR="$system_sysconfdir" bash -c "$full"`
+-- explicitly re-exporting the same `$system_sysconfdir`
+(`${CRUSH_SYSCONFDIR:-/etc}`, computed once at the top of the script and
+reused everywhere, including in `$system_module_root`) into the build
+environment, so `cargo build --release` for crush itself genuinely sees the
+same value the install step is using, in root mode, not just in non-root mode
+(where no privilege boundary -- and no environment reset -- was ever
+crossed, so this was already correct). Harmless to apply unconditionally to
+every `run_as_invoker` call (the toolchain-check/rustup-bootstrap commands
+that also go through this function simply never read that variable). Also
+corrected `system_module_root`'s own doc comment, which previously claimed
+this value "resolves to the SAME system root that build would bake in"
+unconditionally -- true in non-root mode, but (before this fix) false in root
+mode exactly in this scenario; the comment now explains why it's genuinely
+true in both modes after this fix.
+
+**Re-verified in the container, with the FIXED code, same repro command:**
+```
+$ sudo CRUSH_SYSCONFDIR=/opt/etc bash scripts/install.sh
+...
+   Compiling crush-lang v0.1.0 (/home/testuser/crush/crush-lang)
+   ...
+   Compiling crush v0.1.0 (/home/testuser/crush)
+    Finished `release` profile [optimized] target(s) in 58.41s     # <- genuinely rebuilt
+...
+install.sh: installing $host.procs -> /opt/etc/crush (setuid=true), as root...
+install-native-command.sh: installed $host.procs -> /opt/etc/crush/modules/host/procs.exec
+install-native-command.sh: /opt/etc/crush/modules/host/procs.exec installed and verified setuid-root; ...
+install.sh: native commands installed this run: 1
+exit=0
+```
+The real rebuild (58s, not 0.04s) confirms cargo genuinely observed a changed
+`CRUSH_SYSCONFDIR` this time. And the thing that actually matters -- the same
+real invocation, by the same user, now genuinely resolves and uses the
+installed native command from the customized location, with `/etc/crush`
+confirmed NOT to exist at all (so there's no possibility this is "really"
+resolving from the default path):
+```
+$ ls /etc/crush
+ls: cannot access '/etc/crush': No such file or directory
+$ crush /tmp/test_sysconfdir.crush
+host.procs resolved, 5 rows
+$ crush /tmp/test_procs.crush
+total rows: 5
+rows for other users: 2
+```
+`$host.procs` resolves correctly from `/opt/etc/crush/modules` (the only
+place it could possibly be coming from) and shows real, setuid-elevated
+behavior under `hidepid=2` -- build and install now genuinely agree.
+
+### Verification suite
+
+```
+$ cargo build                              # OK (no Rust source changed by this fix round)
+$ cargo build --release                    # OK (no Rust source changed by this fix round)
+$ cargo test --no-fail-fast                 # 333 crush-lang unit tests + 1 native_command_lib
+                                             # test + 0 doctests pass; 317/319 system tests pass
+$ cargo test --test system                  # same: 317 passed, 2 failed
+$ cargo test -p crush-lang                  # 333 + 1 + 0 doctests: all pass, 0 failed
+```
+
+The only failures, in both the full-suite and `--test system` runs:
+```
+test test_pty_ctrl_z_nested_cmd_then_bg_signal_shows_terminated ... FAILED
+test test_pty_terminate_and_signal_external_job ... FAILED
+```
+Both are the same pre-existing, independently tracked pty flakes documented in
+`todo.md` -- not a regression from this fix round. No new test failures
+anywhere.
+
+`docs/builtins.html` was not regenerated: this fix round adds no new builtin
+command and redocuments none (entirely shell-script-level), so there's
+nothing for `generate_docs.crush` to pick up.
+
+### Files touched this round
+
+- `scripts/install.sh`: both fixes (`user_module_root`, `remove_shadowing_user_copy`,
+  the root-mode and non-root follow-up wiring, `shadow_warning_count` in the
+  summary/exit code; `system_sysconfdir` + the `env CRUSH_SYSCONFDIR=...` passthrough
+  in `run_as_invoker`; corrected doc comments).
+- `CLAUDE.md`: documents both fixes briefly in the existing `scripts/install.sh`
+  paragraph.
+
+`scripts/install-native-command.sh` was deliberately NOT touched -- this round,
+like the previous two, is entirely about how `install.sh` orchestrates calls to it.
+
+Not re-dispatching another review round after this one given diminishing
+returns (per the round-2 note above) -- the remaining minor items stay
+tracked in `todo.md` as deferred, out-of-scope work.
