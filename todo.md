@@ -6,6 +6,18 @@
 * $pbuf.from/to command that takes a protobuf definition and uses it to deserialize protobuf data
 * $avro.from/to command that deserializes avro data
 * Support __str__ method for string rendering
+* tests/pty_ctrl_z_nested_cmd_then_bg_signal_shows_terminated.crush and
+  tests/pty_terminate_and_signal_external_job.crush have been repeatedly called
+  "pre-existing pty flakes" throughout a long run of native-commands review work --
+  that label is wrong. A review of the native-command-install-script branch
+  re-ran both 5/5 and both failed every single time (deterministically, not
+  intermittently), with the same symptom each time (job-control bookkeeping
+  picking up a wrong job id after a second backgrounded job, e.g. "cmd sleep 101
+  &" getting job id 1 instead of the assumed 0). Confirmed pre-existing (fails
+  identically on commits well before this plan's own work started), but it is a
+  real, deterministic bug in this machine's pty/job-control test environment, not
+  noise to wave away as a flake. Needs real investigation, not relabeling as
+  flaky in every future report.
 * fix dynamic loading deadlocks -- the main case (Scope::lock_for holding its own
   mutex across the entire closure-loader run, causing a same-thread reentrant lookup
   to hang forever) is now fixed: a per-thread loading_thread + Condvar lets a
