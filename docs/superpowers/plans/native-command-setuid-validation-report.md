@@ -708,3 +708,37 @@ previous behavior (silently following the symlink via a plain, following
 - `docs/superpowers/plans/native-command-setuid-validation-report.md` --
   this section, plus inline corrections to Part 1 and Part 2 above (Fix 2
   and the hidepid minor item).
+
+---
+
+## Review round 2: approved, TOCTOU fix independently confirmed closed
+
+Built an independent race harness (not reusing the implementer's own),
+tried every substitution strategy conceivable (symlink-swap, temp-file
+attack, dir-to-symlink swap, re-chmod race), against both the exact
+pre-fix script and the fixed script, with artificially widened race
+windows pushing into millions of attacker attempts per run.
+
+- Old script: ESCALATION every single run (10 base + 3 widened) --
+  attacker's own file ends up root:root mode 4755, confirmed exploitable
+  for a root shell.
+- New script: SAFE every single run (20 base + 3 widened, 1.1M+ attacker
+  iterations per widened run) -- zero escalations, procs.exec always the
+  real root-owned binary, never a symlink, no stray root-owned setuid
+  file anywhere.
+- Confirmed structurally why: ancestor-above-root walk anchors trust,
+  harden_setuid_owned_dir locks root->modules->module_dir top-down before
+  anything is placed inside, and the actual .exec/.signature are built
+  privileged in a temp file under the already-hardened root, then
+  rename(2)'d into place -- nothing attacker-reachable is ever widened
+  by path. No other window found.
+
+Also confirmed: symlink-awareness genuinely matches crush's own
+ancestors_are_setuid_safe (symlink_metadata-based) semantics; the
+Linux/macOS documentation correction matches spawn_native_command's real
+branching exactly; the hidepid mechanism correction matches the real
+fs/proc/base.c logic; all minor fixes hold; full test suite shows only
+the two known pre-existing pty failures; native_exec.rs/fexecve/
+restricted-deserialization/rlimits genuinely untouched.
+
+This closes the native-command-hardening branch's work. Approved.
