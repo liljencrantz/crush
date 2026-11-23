@@ -165,7 +165,10 @@ install_native_command() {
     chmod 644 "$signature_dest"
 
     if [ "$setuid" = true ]; then
-        chown root:root "$exec_dest" "$signature_dest"
+        # Owner only, not "root:root" -- not every platform has a group
+        # named "root" (macOS's is "wheel"). The mode below already
+        # excludes group/other write, so the group doesn't need to be root.
+        chown root "$exec_dest" "$signature_dest"
         chmod 4755 "$exec_dest"
         info "installed \$$namespace.$name -> $exec_dest (setuid-root)"
     else
