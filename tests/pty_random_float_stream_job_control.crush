@@ -11,12 +11,12 @@ $t := $(pty_spawn)
 $n := $(pty_enable_counted_prompt $t)
 
 $n = $(pty_run $t $n "$random.float_stream | count &")
-$cpu_running := $($host_native.procs | where {($pid == ($t.pid()))} | select cpu)[0].cpu
+$cpu_running := $($host.procs | where {($pid == ($t.pid()))} | select cpu)[0].cpu
 
 $n = $(pty_run $t $n "pause 0")
-$cpu_a := $($host_native.procs | where {($pid == ($t.pid()))} | select cpu)[0].cpu
+$cpu_a := $($host.procs | where {($pid == ($t.pid()))} | select cpu)[0].cpu
 sleep 500ms
-$cpu_b := $($host_native.procs | where {($pid == ($t.pid()))} | select cpu)[0].cpu
+$cpu_b := $($host.procs | where {($pid == ($t.pid()))} | select cpu)[0].cpu
 assert ($cpu_b <= ($cpu_a + 50ms)) $("expected no measurable CPU growth while paused, got {} -> {} (was {} while running)".format $cpu_a $cpu_b $cpu_running)
 
 $n = $(pty_run $t $n "resume 0")

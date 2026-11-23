@@ -3,24 +3,21 @@
 # native-procs/src/main.rs) -- unlike net/ping.exec (a thin wrapper delegating to
 # crush's own hidden `--native-test-fixture` CLI mode, since there's no real `ping`
 # binary yet), this really is the full migration of the old `$host.procs` builtin
-# into its own process. This is the real, intended *production* module path (a
-# real installer would place a pair like this at
-# /etc/crush/modules/host/procs.{exec,signature}) -- but note it is NOT the path
-# this project's own test suite actually exercises end-to-end: `$host` already
-# exists as a builtin namespace in this test binary (host.rs's own `declare()`
-# still declares `name`/`uptime`/`memory`/`battery`/`os`/`cpu`/`threads`/`signal`).
-# crush's module system now merges a module-discovered namespace into an
-# existing builtin one of the same name per child name, rather than shadowing
-# the whole thing outright (see crush-lang/src/modules.rs's own
-# `merge_into_existing_namespace`), so `$host.procs` would very likely
-# resolve correctly even here, since `procs` doesn't collide with any of
-# `$host`'s own existing members -- but this project's own test suite still
-# doesn't rely on that: see
-# tests/fixtures/xdg_config_native/crush/modules/host_native/procs.exec (same
-# binary, a stable, never-colliding namespace name) for the copy
-# tests/host_procs_is_a_real_native_command.crush actually drives, and that
-# file's own comment for the full explanation. This copy is kept anyway, as the
-# accurate reference for what a real, future installer should actually ship.
+# into its own process.
+#
+# This lives at the real, intended *production* module path (a real installer
+# would place a pair like this at /etc/crush/modules/host/procs.{exec,signature}),
+# and is now the path this project's own test suite actually exercises
+# end-to-end: `$host` already exists as a builtin namespace in this test binary
+# (host.rs's own `declare()` still declares `name`/`uptime`/`memory`/`battery`/
+# `os`/`cpu`/`threads`/`signal`), and crush's module system merges a
+# module-discovered namespace into an existing builtin one of the same name per
+# child name, rather than shadowing the whole thing outright (see
+# crush-lang/src/modules.rs's own `merge_into_existing_namespace`) -- so
+# `$host.procs` resolves correctly alongside every one of `$host`'s other
+# builtins, since `procs` doesn't collide with any of them. See
+# tests/host_procs_is_a_real_native_command.crush for the end-to-end test that
+# drives this fixture.
 #
 # This file still has to be a small, static, checked-in `.exec` wrapper rather than
 # the compiled `native-procs` binary itself: that binary doesn't exist at a fixed

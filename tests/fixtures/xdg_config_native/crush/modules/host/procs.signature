@@ -1,7 +1,12 @@
 {
   "short_help": "Return a table stream containing information on all running processes on this host.",
   "long_help": [
-    "$host.procs accepts no arguments."
+    "$host.procs accepts no arguments.",
+    "",
+    "A real, standalone native-command binary (see native-procs/src/main.rs),",
+    "discovered here under the real $host namespace -- crush's module system",
+    "merges a module-discovered namespace into an existing builtin one of the",
+    "same name per child name, rather than shadowing the whole thing outright."
   ],
   "output": {
     "kind": "known",

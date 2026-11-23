@@ -30,7 +30,7 @@
 # that follow are themselves short-lived jobs that finish and get reaped well within the
 # counted prompts below -- so the *second* `cmd sleep 101 &` also lands back on id 0.
 #
-# `$host_native.procs`'s `name` column is the process's own *executable path* (e.g. `/bin/sleep`,
+# `$host.procs`'s `name` column is the process's own *executable path* (e.g. `/bin/sleep`,
 # not the bare string `"sleep"` the plan's original brief guessed), and on a machine
 # running other tests concurrently there can be more than one `/bin/sleep` process alive
 # at once (including a stray already-dead one sysinfo can still briefly report) -- so the
@@ -47,7 +47,7 @@
 # shared `pty_child_pid` helper (which asserts exactly one match, fine everywhere else
 # this plan uses it, but wrong here) -- it's inlined below instead, with the same
 # bounded-retry rationale as `pty_child_pid` itself: the real external process a
-# backgrounded `cmd ... &` starts isn't necessarily visible in a fresh `$host_native.procs` scan
+# backgrounded `cmd ... &` starts isn't necessarily visible in a fresh `$host.procs` scan
 # at the exact instant this runs.
 #
 # `$host.signal` takes the pid as a plain unnamed argument, not via a piped value -- `pid`
@@ -83,7 +83,7 @@ $pids := $($list.of 0)
 $pid_count := 0
 $tries := 0
 while {(($tries < 20) and ($pid_count == 0))} {
-    $pids = $($host_native.procs | where {(($ppid == ($t.pid())) and ($name =~ ^(.*sleep)))} | select pid | sort pid reverse=$true | $list.collect pid)
+    $pids = $($host.procs | where {(($ppid == ($t.pid())) and ($name =~ ^(.*sleep)))} | select pid | sort pid reverse=$true | $list.collect pid)
     $pid_count = $($pids | count)
     if ($pid_count == 0) {
         sleep 50ms

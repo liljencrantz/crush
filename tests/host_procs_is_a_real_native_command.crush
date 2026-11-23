@@ -10,7 +10,8 @@
 # module discovery happens once, at startup, so it has to be exercised by a fresh
 # process that starts up seeing the fixture's own $XDG_CONFIG_HOME.
 #
-# Discovered here as `$host_native.procs`, not `$host.procs`: `$host` already
+# Discovered here as the real `$host.procs`, at the real, intended production
+# module path (`crush/modules/host/procs.{exec,signature}`): `$host` already
 # exists as a real builtin namespace in this test binary (host.rs's own
 # `declare()` still declares `name`/`uptime`/`memory`/`battery`/`os`/`cpu`/
 # `threads`/`signal`). crush's module system used to shadow an entire module
@@ -19,13 +20,11 @@
 # actually collides with something already reachable in the existing
 # namespace is dropped -- every other, non-colliding child still lands and
 # becomes reachable (see crush-lang/src/modules.rs's own doc comment,
-# "Collision handling", and `merge_into_existing_namespace`). `host_native` is
-# kept here regardless, as a stable fixture whose own namespace name never
-# collides with anything, so this test's own behavior never depends on
-# exactly how a `$host.procs` merge would resolve. The `host/procs.{exec,
-# signature}` pair is kept in the fixture tree anyway, as the accurate
-# reference for the real, intended *production* module path a real installer
-# should ship.
+# "Collision handling", and `merge_into_existing_namespace`). `procs` doesn't
+# collide with anything `$host` already declares, so it merges in cleanly --
+# the inner script below also re-checks a couple of `$host`'s pre-existing
+# builtins (`$host.threads`/`$host.memory`) in the same nested process, to
+# prove the merge didn't disturb them either.
 $crush_bin := $($crush.env["CRUSH_BIN"])
 $crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
 cmd $crush_bin "tests/fixtures/host_procs_is_a_real_native_command_inner.crush"

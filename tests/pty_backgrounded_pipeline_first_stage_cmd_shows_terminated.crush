@@ -10,7 +10,7 @@
 # write, so it proves nothing about whether the command just written has actually
 # finished; a counted prompt can only ever be satisfied once the right command
 # genuinely has. `pty_child_pid` (also counted-retry rather than a fixed delay) finds
-# the backgrounded `sleep`'s pid without needing to round-trip a `$host_native.procs` query
+# the backgrounded `sleep`'s pid without needing to round-trip a `$host.procs` query
 # through the nested session's own screen.
 source tests/pty_test_helpers.crush
 $t := $(pty_spawn)

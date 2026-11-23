@@ -15,7 +15,7 @@
 # to completion regardless, orphaned (ppid pointing at the in-process ssh-service
 # fixture, not this test's own pty session) for as long as that child's own command
 # (here, the full 100s) took. Fixed by adding the same `termination_requested()`
-# check `run_remote` was missing. Detected below by tracking, via $host_native.procs, the
+# check `run_remote` was missing. Detected below by tracking, via $host.procs, the
 # exact pids of the two `crush --pup` children of the ssh-service fixture this test's
 # own command spawns -- not by a bare process count: the fixture is shared across the
 # whole test binary (see tests/system.rs's start_test_servers), so under full-suite
@@ -40,18 +40,18 @@ $crush_bin := $($crush.env["CRUSH_BIN"])
 $t := $(pty_spawn)
 $n := $(pty_enable_counted_prompt $t)
 
-$ssh_service_count := $($host_native.procs | where {$name.ends_with "ssh-service"} | count)
+$ssh_service_count := $($host.procs | where {$name.ends_with "ssh-service"} | count)
 assert ($ssh_service_count == 1) $("expected exactly one running ssh-service fixture, found {}".format $ssh_service_count)
-$ssh_service_pids := $($host_native.procs | where {$name.ends_with "ssh-service"} | select pid | $list.collect pid)
+$ssh_service_pids := $($host.procs | where {$name.ends_with "ssh-service"} | select pid | $list.collect pid)
 $ssh_service_pid := $ssh_service_pids[0]
-$before_pids := $($host_native.procs | where {(($name == $crush_bin) and ($ppid == $ssh_service_pid))} | select pid | $list.collect pid)
+$before_pids := $($host.procs | where {(($name == $crush_bin) and ($ppid == $ssh_service_pid))} | select pid | $list.collect pid)
 $before_seen := $($(dict $integer $bool).new)
 for p=$before_pids {
     $before_seen[$p] = $true
 }
 # Sorted (not just filtered): this is compared for exact equality across polls below,
-# and $host_native.procs' own row order isn't guaranteed stable between calls.
-$new_pids := {$host_native.procs | where {(($name == $crush_bin) and ($ppid == $ssh_service_pid) and (!($before_seen.contains($pid))))} | sort pid | select pid | $list.collect pid}
+# and $host.procs' own row order isn't guaranteed stable between calls.
+$new_pids := {$host.procs | where {(($name == $crush_bin) and ($ppid == $ssh_service_pid) and (!($before_seen.contains($pid))))} | sort pid | select pid | $list.collect pid}
 
 $n = $(pty_run $t $n $("$host_file := {}".format $host_file))
 $n = $(pty_run $t $n $("$addr := \"127.0.0.1:{}\"".format ($($crush.env["SSHD_PORT"]))))
@@ -129,7 +129,7 @@ for p=$qualified_before_terminate {
     $qualified_before_seen[$p] = $true
 }
 $before_terminate_count := $($qualified_before_terminate.len)
-$still_qualified_count := {$host_native.procs | where {$qualified_before_seen.contains($pid)} | count}
+$still_qualified_count := {$host.procs | where {$qualified_before_seen.contains($pid)} | count}
 
 $n = $(pty_run $t $n "terminate 0")
 pty_assert_job_status $t 0 "Terminated"

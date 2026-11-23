@@ -13,7 +13,7 @@
 #
 # Confirmed directly across several real scenarios: backgrounded with no consumer,
 # backgrounded piped into `count` (an active, indefinite drain) then `pause`d, and
-# foregrounded then Ctrl-Z'd. In every case, `$host_native.procs`' own `cpu` column (total
+# foregrounded then Ctrl-Z'd. In every case, `$host.procs`' own `cpu` column (total
 # CPU time used) was measured flat across a 1-second window once paused/terminated,
 # and `$crush.threads` showed no thread left tracked under the job after `terminate`.
 # There was no failing test to drive a Rust change here (the TDD Iron Law: no
@@ -24,12 +24,12 @@ $t := $(pty_spawn)
 $n := $(pty_enable_counted_prompt $t)
 
 $n = $(pty_run $t $n "$random.integer_stream | count &")
-$cpu_running := $($host_native.procs | where {($pid == ($t.pid()))} | select cpu)[0].cpu
+$cpu_running := $($host.procs | where {($pid == ($t.pid()))} | select cpu)[0].cpu
 
 $n = $(pty_run $t $n "pause 0")
-$cpu_a := $($host_native.procs | where {($pid == ($t.pid()))} | select cpu)[0].cpu
+$cpu_a := $($host.procs | where {($pid == ($t.pid()))} | select cpu)[0].cpu
 sleep 500ms
-$cpu_b := $($host_native.procs | where {($pid == ($t.pid()))} | select cpu)[0].cpu
+$cpu_b := $($host.procs | where {($pid == ($t.pid()))} | select cpu)[0].cpu
 assert ($cpu_b <= ($cpu_a + 50ms)) $("expected no measurable CPU growth while paused, got {} -> {} (was {} while running)".format $cpu_a $cpu_b $cpu_running)
 
 $n = $(pty_run $t $n "resume 0")
