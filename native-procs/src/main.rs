@@ -29,7 +29,7 @@
 use chrono::Duration;
 use crush_lang::data::table::{ColumnFormat, ColumnType, Row};
 use crush_lang::errors::{CrushResult, error};
-use crush_lang::native_hardening::harden_resource_limits;
+use crush_lang::native_hardening::{harden_process_environment, harden_resource_limits};
 use crush_lang::pipe::streams;
 use crush_lang::serialization::{read_native_request_auto, serialize_writer, write_native_response};
 use crush_lang::state::scope::Scope;
@@ -109,14 +109,26 @@ fn procs_column_types() -> Vec<ColumnType> {
 /// does automatically as part of crush's normal job-execution model (each pipeline
 /// stage already runs on its own thread there) -- a point this standalone binary has
 /// to recreate by hand, since it has no job-execution model of its own.
-fn build_result() -> CrushResult<Value> {
+///
+/// Also returns the producer thread's own `JoinHandle`, so `run()` can join it
+/// (after the consumer side has finished draining the stream, so this never
+/// blocks on anything still in progress) and detect a panic mid-enumeration --
+/// if the producer thread panicked, its own `output` sender is simply dropped
+/// when its stack unwinds, which the reading side can't tell apart from a
+/// clean, complete end of stream on its own. Without joining this handle and
+/// checking it, a panic here would make `$host.procs` silently report a
+/// *truncated* process list as a full success, with nothing in its own exit
+/// status or output to say so -- a real caller (a monitoring/audit script
+/// built on this) could draw a wrong, silently-wrong conclusion from
+/// genuinely incomplete data.
+fn build_result() -> CrushResult<(Value, std::thread::JoinHandle<()>)> {
     let mut sys = System::new_all();
     sys.refresh_all();
     let users = create_user_map()?;
 
     let (output, input) = streams(procs_column_types())?;
 
-    std::thread::Builder::new()
+    let producer_handle = std::thread::Builder::new()
         .name("native-procs-producer".to_string())
         .spawn(move || {
             for (pid, proc) in sys.processes() {
@@ -160,12 +172,13 @@ fn build_result() -> CrushResult<Value> {
         })
         .expect("failed to spawn native-procs's own row-producing thread");
 
-    Ok(Value::TableInputStream(Arc::new(input)))
+    Ok((Value::TableInputStream(Arc::new(input)), producer_handle))
 }
 
 fn run() -> CrushResult<()> {
-    // The very first thing this process does, before anything else (reading the
-    // request included): clamp this process's own resource limits to low, safe
+    // The next thing this process does, right after `main`'s own
+    // `harden_process_environment()` call (reading the request still
+    // comes later): clamp this process's own resource limits to low, safe
     // defaults regardless of whatever it inherited from its caller -- see
     // `harden_resource_limits`'s own doc comment in `crush-lang`. A failure here
     // is logged, not fatal: on some unusual host where a particular limit can't
@@ -200,9 +213,9 @@ fn run() -> CrushResult<()> {
     // destination so it can hand the stream off to its own background thread -- see
     // that function's own doc comment in `crush-lang/src/serialization/mod.rs`.
     match result {
-        Ok(value) => {
+        Ok((value, producer_handle)) => {
             write_native_response(Ok(value.clone()), &mut std::io::stdout())?;
-            match serialize_writer(value, std::io::stdout())?.join() {
+            let write_result = match serialize_writer(value, std::io::stdout())?.join() {
                 Ok(()) => Ok(()),
                 // The downstream consumer (crush's own process, reading this
                 // response back over the same pipe) stopped reading early --
@@ -222,6 +235,27 @@ fn run() -> CrushResult<()> {
                 // etc.) still propagates below as a real failure.
                 Err(err) if err.is_broken_pipe() => Ok(()),
                 Err(err) => Err(err),
+            };
+            // Joined only now, after the writer side has already finished
+            // draining the stream -- by this point the producer has either
+            // completed normally (its own `output` sender already dropped,
+            // which is exactly what let the writer's read loop see a clean
+            // end of stream) or it panicked and already unwound, so this can
+            // never block on anything still in progress. See `build_result`'s
+            // own doc comment for why this join -- not just the stream itself
+            // appearing to complete -- is what actually detects a truncated
+            // result rather than silently reporting one as a full success.
+            match (producer_handle.join(), write_result) {
+                (Ok(()), write_result) => write_result,
+                // The writer side already failed in its own, more specific
+                // way (e.g. a real I/O error, not a benign broken pipe) --
+                // keep that as the primary failure rather than masking it
+                // with the producer panic that was likely its own cause.
+                (Err(_), Err(e)) => Err(e),
+                (Err(_), Ok(())) => error(
+                    "native-procs's own row-producing thread panicked mid-enumeration -- \
+                     the process list above may be incomplete",
+                ),
             }
         }
         Err(e) => {
@@ -238,6 +272,17 @@ fn run() -> CrushResult<()> {
 }
 
 fn main() {
+    // The literal first thing this process does, before anything else --
+    // even before `run()`'s own setup. See `harden_process_environment`'s
+    // own doc comment for why this has to be the actual first instruction,
+    // not merely "early": a dynamic library loaded via `dlopen` by
+    // anything that runs before this -- this binary's own code, or a std/
+    // dependency internal triggered by ordinary use -- is subject to the
+    // inherited, attacker-supplied environment's own library search path
+    // variables, unlike the already-sanitized initial exec-time dynamic
+    // linking into this process.
+    harden_process_environment();
+
     if let Err(e) = run() {
         eprintln!("procs: {}", e.message());
         std::process::exit(1);

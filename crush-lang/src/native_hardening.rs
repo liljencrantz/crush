@@ -334,6 +334,126 @@ pub fn harden_resource_limits() -> CrushResult<()> {
     }
 }
 
+/// Upper bound on how many fds `close_inherited_fds` ever walks, independent
+/// of whatever `RLIMIT_NOFILE` soft limit is actually in force -- mirrors
+/// `native_exec.rs`'s own `MAX_FDS_TO_SCAN` (same reasoning: a hard cap
+/// rather than trusting an arbitrarily high inherited limit to still make a
+/// full scan cheap).
+const MAX_FDS_TO_SCAN: libc::rlim_t = 65536;
+
+/// Clears this process's own entire inherited environment, `chdir`s to `/`,
+/// and closes every file descriptor except stdin/stdout/stderr (0, 1, 2) --
+/// the counterpart, inside a native command's own process, to the
+/// environment allowlist/`chdir`/rlimit hardening `spawn_native_command`
+/// (`crush-lang/src/command/native_exec.rs`) used to apply on the *caller*
+/// side before being removed as pointless there: an attacker with direct
+/// execute access to a setuid binary can simply invoke it directly,
+/// bypassing crush (and anything crush applies on its own invocation path)
+/// entirely, so none of this can actually be enforced from the caller side
+/// against that threat model. "The real defense lives in the binary
+/// itself" -- this function, and `harden_resource_limits`, are that
+/// defense.
+///
+/// Meant to be called as the very first line of a native command's own
+/// `main()` -- before `harden_resource_limits`, before anything else at
+/// all, including whatever setup a `run()`-style function the rest of
+/// `main()` delegates to would otherwise do first. The concern isn't just
+/// this process's own code reading a dangerous environment variable
+/// directly: a dynamic library loaded via `dlopen` (whether by this
+/// binary's own code or by some std/dependency internal triggered by
+/// ordinary use, before this function ever gets a chance to run) is
+/// itself subject to the *ordinary*, unsanitized environment-based search
+/// path resolution (`$LD_LIBRARY_PATH` on Linux, `$DYLD_LIBRARY_PATH`/
+/// `$DYLD_FRAMEWORK_PATH` on macOS) -- unlike the *initial* exec-time
+/// dynamic linking into this process, which the OS's own loader already
+/// sanitizes specially for a setuid/setgid-elevated process. So every
+/// instruction that runs before this function does is one more chance for
+/// something to `dlopen` a library while the inherited, attacker-supplied
+/// environment is still in force; the only way to close that window
+/// instead of merely narrowing it is to make this the actual first thing
+/// that runs. This does mean the fd-closing scan below walks whatever
+/// (possibly large) `RLIMIT_NOFILE` this process inherited, rather than
+/// the smaller range `harden_resource_limits` would otherwise have
+/// already clamped it to -- `MAX_FDS_TO_SCAN` bounds that cost regardless,
+/// and a bounded loop of `close()` calls is cheap even at that size, so
+/// this is a cost worth paying for closing the `dlopen` window for real.
+///
+/// No native command that exists today (`$host.procs`, the one real one)
+/// has any legitimate need for a single environment variable, a specific
+/// working directory, or any fd beyond its own stdin/stdout/stderr -- so
+/// clearing all of it, rather than trying to enumerate and allowlist
+/// whatever subset might plausibly be safe, is both the simplest and the
+/// most conservative thing to do. This closes off a dependency this binary
+/// links (now or in the future) accidentally consulting an
+/// attacker-controlled environment variable it was never meant to
+/// (`$PATH`-based lookups, locale/`$TZ`-driven formatting quirks, ...)
+/// without this binary's own code ever having to audit every transitive
+/// dependency for that possibility, and removes whatever an attacker
+/// invoking this binary directly left open or set as a pure hygiene
+/// measure, not because any specific exploit through them was found.
+///
+/// Every step here is best-effort, same as `harden_resource_limits`:
+/// `chdir`/fd-closing failures are not reported at all (there is nothing
+/// a caller could usefully do differently in response, and `chdir` to `/`
+/// in particular should never actually fail on a sane system), and even a
+/// failure removing a specific environment variable doesn't stop the rest
+/// from being cleared. This function never returns an error for that
+/// reason -- unlike `harden_resource_limits`, there is no meaningful
+/// "some of this failed" case worth surfacing to the caller here.
+pub fn harden_process_environment() {
+    // Safety: `std::env::remove_var` is unsafe only because it's unsound to
+    // call concurrently with something else reading/writing the process
+    // environment (another thread calling `std::env::var`/`vars`, or any C
+    // library code reading `environ` directly) -- this function is meant to
+    // run as the very first thing a native command's own `main()` does,
+    // before any other thread has been spawned (the request-reading and
+    // row-producing threads `native-procs` itself spawns, for example, both
+    // start later), so there is nothing else in this process that could be
+    // racing this loop.
+    for (key, _) in std::env::vars_os() {
+        unsafe {
+            std::env::remove_var(key);
+        }
+    }
+
+    let _ = std::env::set_current_dir("/");
+
+    close_inherited_fds();
+}
+
+/// Closes every fd `>= 3`, up to (but not including) whatever
+/// `RLIMIT_NOFILE` soft limit is currently in force (capped by
+/// `MAX_FDS_TO_SCAN`) -- see `harden_process_environment`'s own doc
+/// comment for why. `close()` on an fd that was never open is simply
+/// ignored, same as `native_exec.rs`'s own `close_fds_except`.
+fn close_inherited_fds() {
+    let upper_bound = current_nofile_soft_limit().min(MAX_FDS_TO_SCAN);
+    for fd in 3..(upper_bound as i32) {
+        unsafe {
+            libc::close(fd);
+        }
+    }
+}
+
+/// The current `RLIMIT_NOFILE` soft limit, or `MAX_FDS_TO_SCAN` if it can't
+/// be read at all (fails safe towards "scan a bounded range" rather than
+/// "scan nothing").
+fn current_nofile_soft_limit() -> libc::rlim_t {
+    let mut current = MaybeUninit::<libc::rlimit>::uninit();
+    // Safety: same contract as every other `getrlimit` call in this module.
+    let res = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, current.as_mut_ptr()) };
+    if res != 0 {
+        return MAX_FDS_TO_SCAN;
+    }
+    // Safety: `getrlimit` returned success above.
+    let current = unsafe { current.assume_init() };
+    if current.rlim_cur == libc::RLIM_INFINITY {
+        MAX_FDS_TO_SCAN
+    } else {
+        current.rlim_cur
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -630,6 +750,152 @@ mod tests {
         );
 
         println!("{}", CHILD_RAN_SENTINEL);
+        std::process::exit(0)
+    }
+
+    #[test]
+    fn current_nofile_soft_limit_never_returns_zero() {
+        // Pure read-only (never calls `setrlimit`), so safe to call directly
+        // in this shared test process -- every real system has at least a
+        // few file descriptors available, so a genuine 0 would mean this
+        // function's own fallback-on-failure path is broken, not a real
+        // system state.
+        assert!(current_nofile_soft_limit() > 0);
+    }
+
+    /// `harden_process_environment` genuinely mutates this *process's* own
+    /// environment, working directory, and open file descriptors -- the
+    /// same "never run for real in the shared `cargo test` process" concern
+    /// `harden_resource_limits_actually_lowers_every_limit_it_claims_to`'s
+    /// own doc comment explains, and the same isolated-child-process fix:
+    /// every assertion about the real effect runs in a freshly spawned
+    /// child that exits directly, via its own sentinel-printing
+    /// `run_as_isolated_environment_hardening_child`, never returning into
+    /// libtest's shared-process test runner.
+    const ENV_CHILD_RAN_SENTINEL: &str = "CRUSH_LANG_HARDEN_ENV_TEST_CHILD_ACTUALLY_RAN";
+
+    #[test]
+    fn harden_process_environment_clears_env_chdir_and_closes_extra_fds() {
+        const CHILD_ENV_VAR: &str = "CRUSH_LANG_HARDEN_ENV_TEST_IS_CHILD";
+        const CANARY_ENV_VAR: &str = "CRUSH_LANG_HARDEN_ENV_TEST_CANARY";
+
+        let module_path_without_crate_name = module_path!()
+            .split_once("::")
+            .map(|(_crate_name, rest)| rest)
+            .unwrap_or(module_path!());
+        let test_name = format!(
+            "{}::harden_process_environment_clears_env_chdir_and_closes_extra_fds",
+            module_path_without_crate_name
+        );
+
+        if std::env::var_os(CHILD_ENV_VAR).is_some() {
+            run_as_isolated_environment_hardening_child();
+        }
+
+        let exe = std::env::current_exe().expect("current_exe");
+        let output = std::process::Command::new(exe)
+            .args(["--exact", &test_name, "--nocapture"])
+            .env(CHILD_ENV_VAR, "1")
+            // The variable `harden_process_environment` is expected to
+            // remove -- checked for absence inside the child, after it runs.
+            .env(CANARY_ENV_VAR, "present")
+            .output()
+            .expect("failed to spawn isolated child process for environment-hardening test");
+
+        assert!(
+            output.status.success(),
+            "isolated child process failed (status {:?}):\nstdout: {}\nstderr: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains(ENV_CHILD_RAN_SENTINEL),
+            "isolated child process exited 0 but never printed its own completion \
+             sentinel -- see harden_resource_limits_actually_lowers_every_limit_it_claims_to's \
+             own doc comment for exactly why an exit-status-only check can't be trusted here. \
+             stdout was: {}",
+            stdout
+        );
+    }
+
+    /// The real body of `harden_process_environment_clears_env_chdir_and_closes_extra_fds`,
+    /// run only inside the isolated child process that test spawns. Same
+    /// avoid-`assert!`/panic discipline as `run_as_isolated_child` above,
+    /// for the same reason.
+    fn run_as_isolated_environment_hardening_child() -> ! {
+        const CANARY_ENV_VAR: &str = "CRUSH_LANG_HARDEN_ENV_TEST_CANARY";
+
+        macro_rules! check {
+            ($cond:expr, $($arg:tt)*) => {
+                if !($cond) {
+                    eprintln!($($arg)*);
+                    std::process::exit(1);
+                }
+            };
+        }
+
+        check!(
+            std::env::var_os(CANARY_ENV_VAR).is_some(),
+            "test setup itself is broken: the canary env var isn't even set before \
+             hardening ran"
+        );
+
+        // Opened before hardening runs, specifically to have a real, extra
+        // fd (beyond 0/1/2) to confirm gets closed -- `/dev/null` always
+        // exists and is always openable, with no side effect worth
+        // avoiding.
+        let extra_file = std::fs::File::open("/dev/null")
+            .unwrap_or_else(|e| { eprintln!("could not open /dev/null: {}", e); std::process::exit(1); });
+        let extra_fd = {
+            use std::os::fd::AsRawFd;
+            extra_file.as_raw_fd()
+        };
+        check!(extra_fd >= 3, "expected a real fd >= 3, got {}", extra_fd);
+
+        harden_process_environment();
+
+        check!(
+            std::env::var_os(CANARY_ENV_VAR).is_none(),
+            "canary env var was still present after harden_process_environment"
+        );
+        check!(
+            std::env::vars_os().next().is_none(),
+            "environment was not fully cleared -- at least one variable remains: {:?}",
+            std::env::vars_os().next()
+        );
+
+        let cwd = std::env::current_dir().unwrap_or_else(|e| { eprintln!("current_dir failed: {}", e); std::process::exit(1); });
+        check!(cwd == std::path::Path::new("/"), "cwd was not changed to / -- got {:?}", cwd);
+
+        // `fcntl(fd, F_GETFD)` fails with EBADF once a descriptor is
+        // actually closed -- the direct way to confirm `extra_fd`, closed
+        // by `close_inherited_fds` above, is genuinely gone rather than
+        // merely no longer referenced by `extra_file` (whose own `Drop`
+        // never ran -- `extra_file` is still alive here, deliberately not
+        // dropped, so this is checking `harden_process_environment`'s own
+        // effect, not an ordinary Rust-side close on scope exit).
+        let fcntl_result = unsafe { libc::fcntl(extra_fd, libc::F_GETFD) };
+        check!(
+            fcntl_result == -1,
+            "extra fd {} was still open after harden_process_environment (fcntl returned {})",
+            extra_fd,
+            fcntl_result
+        );
+        std::mem::forget(extra_file); // Avoid a double-close on drop; the fd is already gone.
+
+        for fd in [0, 1, 2] {
+            let fcntl_result = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            check!(
+                fcntl_result != -1,
+                "stdio fd {} was unexpectedly closed by harden_process_environment",
+                fd
+            );
+        }
+
+        println!("{}", ENV_CHILD_RAN_SENTINEL);
         std::process::exit(0)
     }
 }
