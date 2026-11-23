@@ -1,0 +1,8 @@
+# Keeps `docker build` from ever trying to read target/ (tens of GB of build
+# artifacts) or .git into the build context -- used by
+# docs/superpowers/plans/setuid-validation/Dockerfile, the only Dockerfile in
+# this repo today.
+target
+**/target
+.git
+.claude

@@ -1,5 +1,6 @@
 **/target
 **/*.rs.bk
 .*
+!.dockerignore
 *.iml
 src/lang/serialization/model.rs

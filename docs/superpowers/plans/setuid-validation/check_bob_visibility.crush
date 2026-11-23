@@ -1,0 +1,18 @@
+# Run as an unprivileged user ("alice") by run-validation.sh, both before and
+# after $host.procs (native-procs/procs.exec) is installed setuid-root, to show
+# the before/after contrast. Looks for a process owned by "bob" -- another
+# unprivileged user, running a long-lived `sleep` with a distinctive duration
+# started earlier by run-validation.sh -- filtering by both user and name since
+# $host.procs's own row shape (native-procs/src/main.rs's procs_column_types())
+# has no argv/cmdline column to match the distinctive sleep duration against
+# directly; user+name is already an unambiguous match in this container (bob
+# runs exactly one process). `name` is the process's own *executable path*
+# (native-procs/src/main.rs's procs_column_types() doc comment), e.g.
+# "/usr/bin/sleep", not the bare command "sleep" -- `.ends_with` rather than
+# `==` is what actually matches it (confirmed directly: an exact `==` match
+# against "sleep" silently matched zero rows even when bob's row was genuinely
+# present and visible, during this validation's own development).
+$visible := $($host.procs | where {(($user == "bob") and ($($name.ends_with "sleep")))} | materialize)
+$visible_count := $($visible | count)
+echo $("bob_sleep_visible_to_alice_count={}".format $visible_count)
+$visible | select pid user name
