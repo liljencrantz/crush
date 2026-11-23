@@ -1,0 +1,18 @@
+[package]
+name = "crush-native-lang"
+version = "0.1.0"
+edition = "2024"
+authors = ["Axel Liljencrantz <liljencrantz@gmail.com>"]
+rust-version = "1.95.0"
+description = "A minimal, standalone value representation (NativeValue) plus wire-protocol implementation for crush's native-command binaries (native-procs, native-threads). Deliberately does NOT reuse crush_lang::value::Value or crush-lang's own serialization machinery: Value is one big enum covering every kind the language has (Dict/List/Scope/Command/Closure/...), and using it at all -- even just the scalar variants -- means the compiler generates Drop/Clone code for the whole enum, which can reach arbitrarily more of crush-lang than a native command actually needs. NativeValue has only the handful of variants a native command's restricted allowlist already permits, so there is nothing else for the compiler (or an auditor) to reach. See src/lib.rs's own top-of-file doc comment for the full rationale, and src/value.rs for the type itself."
+
+[build-dependencies.prost-build]
+version = "0.14.1"
+
+[dependencies]
+prost = "0.14.4"
+chrono = "0.4.45"
+regex = "1.13.1"
+
+[dependencies.crush-lang]
+path = "../crush-lang"

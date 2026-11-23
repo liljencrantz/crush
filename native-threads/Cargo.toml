@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 authors = ["Axel Liljencrantz <liljencrantz@gmail.com>"]
 publish = false
-description = "The real, standalone native-command binary implementing $host.threads -- a per-thread listing -- as its own executable (<name>.exec), speaking crush's native-command wire protocol over stdin/stdout -- via crush-native-wire's own minimal implementation, not crush-lang's full one, see that crate's own top doc comment. Replaces the old builtin of the same name (formerly src/builtins/host.rs's macos/linux Threads modules). Depends only on crush-lang (the lean value/type-system + wire-protocol crate split out of crush specifically for this purpose), crush-native-wire, plus whichever platform-specific crate the real thread enumeration needs (libproc/mach2 on macOS, raw /proc parsing plus nix on Linux -- sysinfo has no per-thread support on macOS at all, confirmed directly against its own source) -- not on crush itself, which still carries every heavy, optional dependency (tonic, ssh2, dbus, battery, ...) this binary has no use for."
+description = "The real, standalone native-command binary implementing $host.threads -- a per-thread listing -- as its own executable (<name>.exec), speaking crush's native-command wire protocol over stdin/stdout via crush-native-lang's own minimal NativeValue-based implementation, not crush-lang's full Value-based one -- see that crate's own top doc comment. Replaces the old builtin of the same name (formerly src/builtins/host.rs's macos/linux Threads modules). Depends on crush-lang narrowly (just errors + native_hardening -- never value/data/serialization), crush-native-lang, plus whichever platform-specific crate the real thread enumeration needs (libproc/mach2 on macOS, raw /proc parsing plus nix on Linux -- sysinfo has no per-thread support on macOS at all, confirmed directly against its own source) -- not on crush itself, which still carries every heavy, optional dependency (tonic, ssh2, dbus, battery, ...) this binary has no use for."
 
 # See native-procs/Cargo.toml's own comment on this table for the full
 # explanation of namespace/setuid. $host.threads needs setuid for the same
@@ -28,8 +28,8 @@ chrono = "0.4.45"
 [dependencies.crush-lang]
 path = "../crush-lang"
 
-[dependencies.crush-native-wire]
-path = "../crush-native-wire"
+[dependencies.crush-native-lang]
+path = "../crush-native-lang"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libproc = "0.14.10"

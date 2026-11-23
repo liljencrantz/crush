@@ -8,76 +8,62 @@
 //! doc comment and `crush-lang/src/native_hardening.rs`): `harden_resource_limits`
 //! then `drop_to_real_identity` then `harden_process_environment`, all as the
 //! literal first things `main` does, before anything else -- then
-//! `crush-native-wire`'s own minimal `read_native_request_minimal`/
-//! `write_native_response_minimal`/`serialize_writer_minimal` for the wire
-//! protocol (see that crate's own top doc comment for why this binary uses
-//! those instead of `crush-lang`'s full equivalents), with the row-producing
-//! work on its own background thread so a bounded channel never deadlocks
-//! against this process's own response write. The one genuine difference
-//! from `native-procs`: the old builtin this replaces had two
-//! platform-specific implementations with two *different* output schemas
-//! (real per-thread scheduling priority and a user/kernel CPU-time split on
-//! macOS via `libproc`/`mach2`; the owning user's name and rss/vms memory use
-//! on Linux via raw `/proc` parsing -- no per-thread support exists in
-//! `sysinfo` on macOS at all, confirmed directly against its own source, and
-//! `sysinfo` isn't used on Linux either, see `linux` module's own doc
-//! comment). Carried over faithfully rather than unified into one schema --
-//! see `build.rs`'s own doc comment for how a single, static `.signature`
-//! file (which is all `scripts/install.sh`'s own discovery expects) can
-//! still describe two different per-platform schemas.
+//! `crush-native-lang`'s own minimal, `NativeValue`-based
+//! `read_native_request_minimal`/`write_native_response_minimal`/
+//! `serialize_writer_minimal` for the wire protocol (see that crate's own
+//! top doc comment for why this binary uses those instead of `crush-lang`'s
+//! full, `crush_lang::value::Value`-based equivalents), with the
+//! row-producing work on its own background thread so a bounded channel
+//! never deadlocks against this process's own response write. The one
+//! genuine difference from `native-procs`: the old builtin this replaces
+//! had two platform-specific implementations with two *different* output
+//! schemas (real per-thread scheduling priority and a user/kernel CPU-time
+//! split on macOS via `libproc`/`mach2`; the owning user's name and
+//! rss/vms memory use on Linux via raw `/proc` parsing -- no per-thread
+//! support exists in `sysinfo` on macOS at all, confirmed directly against
+//! its own source, and `sysinfo` isn't used on Linux either, see `linux`
+//! module's own doc comment). Carried over faithfully rather than unified
+//! into one schema -- see `build.rs`'s own doc comment for how a single,
+//! static `.signature` file (which is all `scripts/install.sh`'s own
+//! discovery expects) can still describe two different per-platform
+//! schemas.
 //!
-//! This binary deliberately depends on nothing beyond `crush-lang`,
-//! `crush-native-wire`, and whichever one platform-specific crate its own
-//! target actually needs (`libproc`+`mach2` on macOS, nothing beyond `nix`
-//! on Linux) -- not on `crush` itself, which still carries every heavy,
-//! optional dependency this binary has no use for.
+//! This binary deliberately depends on `crush-lang` only narrowly (just
+//! `errors`/`native_hardening`/`util::user_map` on Linux -- never `value`/
+//! `data`/`serialization`/`pipe`), plus `crush-native-lang` and whichever
+//! one platform-specific crate its own target actually needs (`libproc`+
+//! `mach2` on macOS, nothing beyond `nix` on Linux) -- not on `crush`
+//! itself, which still carries every heavy, optional dependency this
+//! binary has no use for.
 
 use crush_lang::errors::{CrushResult, error};
 use crush_lang::native_hardening::{drop_to_real_identity, harden_process_environment, harden_resource_limits};
-use crush_native_wire::{read_native_request_minimal, serialize_writer_minimal, write_native_response_minimal};
+use crush_native_lang::value::NativeTableInput;
+use crush_native_lang::{NativeResult, read_native_request_minimal, serialize_writer_minimal, write_native_response_minimal};
 
 #[cfg(target_os = "macos")]
 mod macos {
     use chrono::Duration;
-    use crush_lang::data::table::{ColumnType, Row};
     use crush_lang::errors::CrushResult;
     use crush_lang::native_hardening::TemporaryRoot;
-    use crush_lang::pipe::streams;
-    use crush_lang::value::{Value, ValueType};
+    use crush_native_lang::value::{NativeColumnType, NativeTableInput, NativeValue, NativeValueType, native_table_stream};
     use libproc::proc_pid::{ListThreads, listpidinfo, pidinfo};
     use libproc::processes::{ProcFilter, pids_by_type};
     use libproc::task_info::TaskAllInfo;
     use libproc::thread_info::ThreadInfo;
     use mach2::mach_time::mach_timebase_info;
-    use std::sync::Arc;
 
     /// Mirrors `THREADS_OUTPUT_TYPE` in the old `macos::Threads` builtin
     /// exactly -- same column names, order, and types. Must match
     /// `../build.rs`'s own `MACOS_SIGNATURE` constant.
-    fn threads_column_types() -> Vec<ColumnType> {
+    fn threads_column_types() -> Vec<NativeColumnType> {
         vec![
-            ColumnType::new("tid", ValueType::Integer, "the thread id."),
-            ColumnType::new(
-                "pid",
-                ValueType::Integer,
-                "the id of the process this thread belongs to.",
-            ),
-            ColumnType::new(
-                "priority",
-                ValueType::Integer,
-                "the thread's scheduling priority.",
-            ),
-            ColumnType::new(
-                "user",
-                ValueType::Duration,
-                "the CPU time the thread has spent in user mode.",
-            ),
-            ColumnType::new(
-                "system",
-                ValueType::Duration,
-                "the CPU time the thread has spent in kernel mode.",
-            ),
-            ColumnType::new("name", ValueType::String, "the thread's name."),
+            NativeColumnType::new("tid", NativeValueType::Integer),
+            NativeColumnType::new("pid", NativeValueType::Integer),
+            NativeColumnType::new("priority", NativeValueType::Integer),
+            NativeColumnType::new("user", NativeValueType::Duration),
+            NativeColumnType::new("system", NativeValueType::Duration),
+            NativeColumnType::new("name", NativeValueType::String),
         ]
     }
 
@@ -95,8 +81,8 @@ mod macos {
         name: String,
     }
 
-    /// Builds the real result: a `Value::TableInputStream` populated with
-    /// one `Row` per running thread, using the exact same `libproc`/`mach2`-based
+    /// Builds the real result: a `NativeTableInput` populated with one row
+    /// per running thread, using the exact same `libproc`/`mach2`-based
     /// enumeration logic as the old `macos::Threads` builtin's own `threads()`
     /// function (same field mapping, same `mach_timebase_info`-based
     /// nanosecond conversion, same name-decoding fallback).
@@ -114,7 +100,7 @@ mod macos {
     /// join of this function's returned `JoinHandle` is what turns that
     /// panic into a real, surfaced error instead of a silently incomplete
     /// result.
-    pub fn build_result() -> CrushResult<(Value, std::thread::JoinHandle<()>)> {
+    pub fn build_result() -> CrushResult<(NativeTableInput, std::thread::JoinHandle<()>)> {
         let records = {
             let _root = TemporaryRoot::acquire()
                 .expect("native-threads-producer: failed to re-elevate for libproc enumeration");
@@ -169,20 +155,20 @@ mod macos {
             records
         };
 
-        let (output, input) = streams(threads_column_types())?;
+        let (output, input) = native_table_stream(threads_column_types());
 
         let producer_handle = std::thread::Builder::new()
             .name("native-threads-producer".to_string())
             .spawn(move || {
                 for record in records {
-                    let row = Row::new(vec![
-                        Value::from(record.tid),
-                        Value::from(record.pid),
-                        Value::from(record.priority),
-                        Value::from(record.user_time),
-                        Value::from(record.system_time),
-                        Value::from(record.name),
-                    ]);
+                    let row = vec![
+                        NativeValue::from(record.tid),
+                        NativeValue::from(record.pid),
+                        NativeValue::from(record.priority),
+                        NativeValue::from(record.user_time),
+                        NativeValue::from(record.system_time),
+                        NativeValue::from(record.name),
+                    ];
                     // See native-procs::build_result's own identical comment:
                     // the reading side having already stopped listening (e.g.
                     // a downstream `head`/early pipeline stop) is entirely
@@ -194,58 +180,37 @@ mod macos {
             })
             .expect("failed to spawn native-threads's own row-producing thread");
 
-        Ok((Value::TableInputStream(Arc::new(input)), producer_handle))
+        Ok((input, producer_handle))
     }
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
     use chrono::Duration;
-    use crush_lang::data::table::{ColumnFormat, ColumnType, Row};
     use crush_lang::errors::CrushResult;
     use crush_lang::native_hardening::TemporaryRoot;
-    use crush_lang::pipe::streams;
     use crush_lang::util::user_map::get_user_by_uid;
-    use crush_lang::value::{Value, ValueType};
-    use std::borrow::Cow;
+    use crush_native_lang::value::{
+        NativeColumnFormat, NativeColumnType, NativeTableInput, NativeValue, NativeValueType, native_table_stream,
+    };
     use std::fs;
     use std::os::unix::fs::MetadataExt;
-    use std::sync::Arc;
 
     /// Mirrors `THREADS_OUTPUT_TYPE` in the old `linux::Threads` builtin
     /// exactly -- same column names, order, and types. Must match
     /// `../build.rs`'s own `LINUX_SIGNATURE` constant.
-    fn threads_column_types() -> Vec<ColumnType> {
+    fn threads_column_types() -> Vec<NativeColumnType> {
         vec![
-            ColumnType::new("tid", ValueType::Integer, "the thread id."),
-            ColumnType::new(
+            NativeColumnType::new("tid", NativeValueType::Integer),
+            NativeColumnType::new(
                 "pid",
-                ValueType::OneOf(Cow::Borrowed(&[ValueType::Integer, ValueType::Empty])),
-                "the id of the process this thread belongs to, if known.",
+                NativeValueType::OneOf(vec![NativeValueType::Integer, NativeValueType::Empty]),
             ),
-            ColumnType::new(
-                "user",
-                ValueType::String,
-                "the name of the user running the thread's process.",
-            ),
-            ColumnType::new_with_format(
-                "rss",
-                ColumnFormat::ByteUnit,
-                ValueType::Integer,
-                "the thread's resident set size, i.e. physical memory in use.",
-            ),
-            ColumnType::new_with_format(
-                "vms",
-                ColumnFormat::ByteUnit,
-                ValueType::Integer,
-                "the thread's virtual memory size.",
-            ),
-            ColumnType::new(
-                "cpu",
-                ValueType::Duration,
-                "the total CPU time the thread has used.",
-            ),
-            ColumnType::new("name", ValueType::String, "the thread's name."),
+            NativeColumnType::new("user", NativeValueType::String),
+            NativeColumnType::new_with_format("rss", NativeColumnFormat::ByteUnit, NativeValueType::Integer),
+            NativeColumnType::new_with_format("vms", NativeColumnFormat::ByteUnit, NativeValueType::Integer),
+            NativeColumnType::new("cpu", NativeValueType::Duration),
+            NativeColumnType::new("name", NativeValueType::String),
         ]
     }
 
@@ -387,11 +352,11 @@ mod linux {
         records
     }
 
-    /// Builds the real result: a `Value::TableInputStream` populated with
-    /// one `Row` per running thread, reading `/proc` directly instead of
-    /// going through `sysinfo` (see this module's own doc comment) -- same
-    /// field mapping and "?" fallback for an unresolvable username as the
-    /// old `sysinfo`-based implementation this replaces.
+    /// Builds the real result: a `NativeTableInput` populated with one row
+    /// per running thread, reading `/proc` directly instead of going
+    /// through `sysinfo` (see this module's own doc comment) -- same field
+    /// mapping and "?" fallback for an unresolvable username as the old
+    /// `sysinfo`-based implementation this replaces.
     ///
     /// Mirrors `macos::build_result` exactly: the actual `/proc` walk --
     /// which needs root to see every user's thread ownership, not just the
@@ -399,33 +364,33 @@ mod linux {
     /// a `TemporaryRoot` guard that drops (and so drops privilege back down)
     /// the moment it returns, strictly before any row is built, sent, or
     /// even has its uid resolved to a username.
-    pub fn build_result() -> CrushResult<(Value, std::thread::JoinHandle<()>)> {
+    pub fn build_result() -> CrushResult<(NativeTableInput, std::thread::JoinHandle<()>)> {
         let records = {
             let _root = TemporaryRoot::acquire()
                 .expect("native-threads-producer: failed to re-elevate for /proc enumeration");
             enumerate_threads()
         };
 
-        let (output, input) = streams(threads_column_types())?;
+        let (output, input) = native_table_stream(threads_column_types());
 
         let producer_handle = std::thread::Builder::new()
             .name("native-threads-producer".to_string())
             .spawn(move || {
                 let clk_tck = clock_ticks_per_second();
                 for record in records {
-                    let row = Row::new(vec![
-                        Value::from(record.tid),
-                        Value::from(record.pid),
+                    let row = vec![
+                        NativeValue::from(record.tid),
+                        NativeValue::from(record.pid),
                         get_user_by_uid(nix::unistd::Uid::from_raw(record.uid))
-                            .map(|u| Value::from(u.name))
-                            .unwrap_or_else(|_| Value::from("?")),
-                        Value::from(record.rss),
-                        Value::from(record.vms),
-                        Value::from(Duration::milliseconds(
+                            .map(|u| NativeValue::from(u.name))
+                            .unwrap_or_else(|_| NativeValue::from("?")),
+                        NativeValue::from(record.rss),
+                        NativeValue::from(record.vms),
+                        NativeValue::Duration(Duration::milliseconds(
                             record.cpu_ticks as i64 * 1000 / clk_tck,
                         )),
-                        Value::from(record.name),
-                    ]);
+                        NativeValue::from(record.name),
+                    ];
                     if output.send(row).is_err() {
                         break;
                     }
@@ -433,7 +398,7 @@ mod linux {
             })
             .expect("failed to spawn native-threads's own row-producing thread");
 
-        Ok((Value::TableInputStream(Arc::new(input)), producer_handle))
+        Ok((input, producer_handle))
     }
 }
 
@@ -450,14 +415,14 @@ fn run() -> CrushResult<()> {
     // regardless.
     let (_arguments, _input) = read_native_request_minimal(std::io::stdin())?;
 
-    let result = build_result();
+    let result: CrushResult<(NativeTableInput, std::thread::JoinHandle<()>)> = build_result();
 
     // See native-procs::run's own doc comment for the full explanation of
     // this whole response/join sequence -- identical here.
     match result {
-        Ok((value, producer_handle)) => {
-            write_native_response_minimal(Ok(value.clone()), &mut std::io::stdout())?;
-            let write_result = match serialize_writer_minimal(value, std::io::stdout())?.join() {
+        Ok((input, producer_handle)) => {
+            write_native_response_minimal(Ok(()), &mut std::io::stdout())?;
+            let write_result = match serialize_writer_minimal(NativeResult::Table(input), std::io::stdout())?.join() {
                 Ok(()) => Ok(()),
                 Err(err) if err.is_broken_pipe() => Ok(()),
                 Err(err) => Err(err),

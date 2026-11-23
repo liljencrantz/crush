@@ -46,7 +46,7 @@ members = [
     "dns-service",
     "native-procs",
     "native-threads",
-    "crush-native-wire",
+    "crush-native-lang",
     "crush-interactive",
 ]
 # This workspace root has its own `[package]` (it's `crush` itself, not a virtual

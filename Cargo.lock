@@ -805,7 +805,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "crush-native-wire"
+name = "crush-native-lang"
 version = "0.1.0"
 dependencies = [
  "chrono",
@@ -2399,7 +2399,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "crush-lang",
- "crush-native-wire",
+ "crush-native-lang",
  "sysinfo",
 ]
 
@@ -2409,7 +2409,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "crush-lang",
- "crush-native-wire",
+ "crush-native-lang",
  "libproc",
  "mach2",
  "nix 0.32.0",

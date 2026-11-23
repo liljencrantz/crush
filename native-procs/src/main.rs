@@ -8,13 +8,14 @@
 //! `NativeCommandRequest` frame followed by the bound-arguments struct (and,
 //! since `$host.procs` takes no pipeline input, nothing else) to its stdin, and
 //! reads this process's own response back from its stdout. Unlike `crush`
-//! itself (which always uses `crush-lang/src/serialization/mod.rs`'s own full
-//! implementation), this binary reads the request and writes its response
-//! through `crush-native-wire` -- a separate, minimal implementation of the
-//! exact same wire schema that has no code path for anything beyond a small
-//! scalar allowlist plus a streamed table response, so this binary never
-//! compiles in `crush-lang`'s own generic `Value::serialize`/`deserialize` at
-//! all. See that crate's own top doc comment for the full rationale.
+//! itself (which always uses `crush-lang/src/serialization/mod.rs`'s own full,
+//! `crush_lang::value::Value`-based implementation), this binary reads the
+//! request and writes its response through `crush-native-lang` -- a separate,
+//! minimal value representation (`NativeValue`) and matching wire-protocol
+//! implementation that has no code path for anything beyond a small scalar
+//! allowlist plus a streamed table response, and never names
+//! `crush_lang::value::Value` anywhere in this binary's own code at all. See
+//! that crate's own top doc comment for the full rationale.
 //!
 //! `$host.procs` takes no parameters and expects no pipeline input, so the
 //! request itself is read only to stay a well-behaved party to the protocol
@@ -22,27 +23,23 @@
 //! silently ignoring it) -- nothing in the bound-arguments struct or the
 //! optional input value is actually used.
 //!
-//! This binary deliberately depends on nothing beyond `crush-lang` (the lean
-//! value/type-system + wire-protocol crate split out of `crush` specifically
-//! for this purpose, see its own `Cargo.toml`), `crush-native-wire` (the
-//! minimal wire-protocol implementation above), and `sysinfo` -- not on
-//! `crush` itself, which still carries every heavy, optional dependency
-//! (`tonic`, `ssh2`, `dbus`, `battery`, ...) this binary has no use for. No
-//! platform-specific crate (`libproc`/`mach2`, used only by `native-threads`)
-//! is needed here either.
+//! This binary deliberately depends on `crush-lang` only narrowly (just
+//! `errors`/`native_hardening`/`util::user_map` -- never `value`/`data`/
+//! `serialization`/`pipe`), plus `crush-native-lang` (the minimal value
+//! representation and wire-protocol implementation above) and `sysinfo` --
+//! not on `crush` itself, which still carries every heavy, optional
+//! dependency (`tonic`, `ssh2`, `dbus`, `battery`, ...) this binary has no
+//! use for. No platform-specific crate (`libproc`/`mach2`, used only by
+//! `native-threads`) is needed here either.
 
 use chrono::Duration;
-use crush_lang::data::table::{ColumnFormat, ColumnType, Row};
 use crush_lang::errors::{CrushResult, error};
 use crush_lang::native_hardening::{
     TemporaryRoot, drop_to_real_identity, harden_process_environment, harden_resource_limits,
 };
-use crush_lang::pipe::streams;
 use crush_lang::util::user_map::create_user_map;
-use crush_lang::value::{Value, ValueType};
-use crush_native_wire::{read_native_request_minimal, serialize_writer_minimal, write_native_response_minimal};
-use std::borrow::Cow;
-use std::sync::Arc;
+use crush_native_lang::value::{NativeColumnFormat, NativeColumnType, NativeTableInput, NativeValue, NativeValueType, native_table_stream};
+use crush_native_lang::{NativeResult, read_native_request_minimal, serialize_writer_minimal, write_native_response_minimal};
 use sysinfo::System;
 
 /// Mirrors `PROCS_OUTPUT_TYPE` in the old builtin exactly: same column names, order,
@@ -51,65 +48,37 @@ use sysinfo::System;
 /// see that field's own doc comment in `types/src/column_type.rs`, but kept here for
 /// whatever local fidelity that's still worth, e.g. if this binary's own output is
 /// ever consumed without a serialization round trip).
-fn procs_column_types() -> Vec<ColumnType> {
+fn procs_column_types() -> Vec<NativeColumnType> {
     vec![
-        ColumnType::new("pid", ValueType::Integer, "the process id."),
-        ColumnType::new(
+        NativeColumnType::new("pid", NativeValueType::Integer),
+        NativeColumnType::new(
             "ppid",
-            ValueType::OneOf(Cow::Borrowed(&[ValueType::Integer, ValueType::Empty])),
-            "the parent process's id, if known.",
+            NativeValueType::OneOf(vec![NativeValueType::Integer, NativeValueType::Empty]),
         ),
-        ColumnType::new(
-            "user",
-            ValueType::String,
-            "the name of the user running the process.",
-        ),
-        ColumnType::new_with_format(
-            "rss",
-            ColumnFormat::ByteUnit,
-            ValueType::Integer,
-            "the process's resident set size, i.e. physical memory in use.",
-        ),
-        ColumnType::new_with_format(
-            "vms",
-            ColumnFormat::ByteUnit,
-            ValueType::Integer,
-            "the process's virtual memory size.",
-        ),
-        ColumnType::new(
-            "cpu",
-            ValueType::Duration,
-            "the total CPU time the process has used.",
-        ),
-        ColumnType::new(
-            "status",
-            ValueType::String,
-            "the OS-level process state (e.g. \"Runnable\", \"Sleeping\", \"Stopped\", \
-             \"Zombie\") -- see sysinfo's `ProcessStatus`.",
-        ),
-        ColumnType::new(
-            "name",
-            ValueType::String,
-            "the process's executable path, or its name if the path isn't known.",
-        ),
+        NativeColumnType::new("user", NativeValueType::String),
+        NativeColumnType::new_with_format("rss", NativeColumnFormat::ByteUnit, NativeValueType::Integer),
+        NativeColumnType::new_with_format("vms", NativeColumnFormat::ByteUnit, NativeValueType::Integer),
+        NativeColumnType::new("cpu", NativeValueType::Duration),
+        NativeColumnType::new("status", NativeValueType::String),
+        NativeColumnType::new("name", NativeValueType::String),
     ]
 }
 
-/// Builds the real result: a `Value::TableInputStream` populated with one `Row` per
+/// Builds the real result: a `NativeTableInput` populated with one row per
 /// running process, using the exact same `sysinfo`-based enumeration/filtering logic
 /// as the old builtin's own `procs()` function (same field mapping, same
 /// `proc.thread_kind().is_none()` filter to exclude threads, same "?" fallback for an
 /// unresolvable username).
 ///
 /// The actual row-by-row production runs on its own background thread, not inline
-/// here, and this returns the `Value::TableInputStream` immediately once that thread
-/// is spawned -- not after it finishes. `streams(...)` is a *bounded* (128-slot)
-/// channel (see `crush_lang::pipe::streams`): a real host easily has more than 128
-/// processes, so sending every row inline, before this function ever returns the
-/// stream to `run()`'s own `serialize_writer` call (the thing that actually drains
-/// it, row by row, as they're written to stdout), would fill that channel and block
-/// forever on the 129th `send` -- a real deadlock this binary hit directly during its
-/// own end-to-end testing (confirmed: the process only ever appeared to hang, never
+/// here, and this returns the `NativeTableInput` immediately once that thread
+/// is spawned -- not after it finishes. `native_table_stream(...)` is a *bounded*
+/// (128-slot) channel: a real host easily has more than 128 processes, so sending
+/// every row inline, before this function ever returns the stream to `run()`'s own
+/// `serialize_writer_minimal` call (the thing that actually drains it, row by row,
+/// as they're written to stdout), would fill that channel and block forever on the
+/// 129th `send` -- a real deadlock this binary hit directly during its own
+/// end-to-end testing (confirmed: the process only ever appeared to hang, never
 /// erred, invisible from its own CLI output). Producer and consumer have to run
 /// concurrently, exactly like a builtin's own `context.initialize_output(...)` call
 /// does automatically as part of crush's normal job-execution model (each pipeline
@@ -133,13 +102,13 @@ fn procs_column_types() -> Vec<ColumnType> {
 /// already-dropped real uid's -- run inside the spawned thread below,
 /// bracketed by a `TemporaryRoot` guard that re-elevates for exactly that
 /// call and drops back down (via `Drop`) the moment it returns, before a
-/// single `Row` is built or sent. This is the one place in this whole
+/// single row is built or sent. This is the one place in this whole
 /// binary that ever runs at euid 0 again after `main`'s own
 /// `drop_to_real_identity` call.
-fn build_result() -> CrushResult<(Value, std::thread::JoinHandle<()>)> {
+fn build_result() -> CrushResult<(NativeTableInput, std::thread::JoinHandle<()>)> {
     let users = create_user_map()?;
 
-    let (output, input) = streams(procs_column_types())?;
+    let (output, input) = native_table_stream(procs_column_types());
 
     let producer_handle = std::thread::Builder::new()
         .name("native-procs-producer".to_string())
@@ -168,32 +137,32 @@ fn build_result() -> CrushResult<(Value, std::thread::JoinHandle<()>)> {
 
             for (pid, proc) in sys.processes() {
                 if proc.thread_kind().is_none() {
-                    let row = Row::new(vec![
-                        Value::from(pid.as_u32()),
+                    let row = vec![
+                        NativeValue::from(pid.as_u32()),
                         proc.parent()
-                            .map(|i| Value::from(i.as_u32()))
-                            .unwrap_or(Value::Empty),
+                            .map(|i| NativeValue::from(i.as_u32()))
+                            .unwrap_or(NativeValue::Empty),
                         proc.user_id()
                             .and_then(|i| users.get(i))
-                            .map(Value::from)
-                            .unwrap_or_else(|| Value::from("?")),
-                        Value::from(proc.memory()),
-                        Value::from(proc.virtual_memory()),
-                        Value::from(Duration::milliseconds(proc.accumulated_cpu_time() as i64)),
-                        Value::from(proc.status().to_string()),
-                        Value::from(
+                            .map(|s| NativeValue::from(s.as_str()))
+                            .unwrap_or_else(|| NativeValue::from("?")),
+                        NativeValue::from(proc.memory()),
+                        NativeValue::from(proc.virtual_memory()),
+                        NativeValue::Duration(Duration::milliseconds(proc.accumulated_cpu_time() as i64)),
+                        NativeValue::from(proc.status().to_string()),
+                        NativeValue::from(
                             proc.exe()
                                 .map(|s| s.to_str())
                                 .unwrap_or(proc.name().to_str())
                                 .unwrap_or("<Invalid>"),
                         ),
-                    ]);
+                    ];
                     // The receiving end (crush's own process, reading this via
-                    // `serialize_writer`'s background `write_table_stream` thread)
-                    // may have already stopped listening -- e.g. a downstream
-                    // `head`/early pipeline stop. That's an entirely ordinary,
-                    // expected way for this loop to end early, not a bug, so a
-                    // `send` failure here just stops enumerating rather than
+                    // `serialize_writer_minimal`'s background `write_table_stream`
+                    // thread) may have already stopped listening -- e.g. a
+                    // downstream `head`/early pipeline stop. That's an entirely
+                    // ordinary, expected way for this loop to end early, not a bug,
+                    // so a `send` failure here just stops enumerating rather than
                     // propagating as an error (there is nowhere left to propagate
                     // one to from a detached thread anyway).
                     if output.send(row).is_err() {
@@ -207,14 +176,14 @@ fn build_result() -> CrushResult<(Value, std::thread::JoinHandle<()>)> {
         })
         .expect("failed to spawn native-procs's own row-producing thread");
 
-    Ok((Value::TableInputStream(Arc::new(input)), producer_handle))
+    Ok((input, producer_handle))
 }
 
 fn run() -> CrushResult<()> {
     // `$host.procs` takes no parameters and never forwards pipeline input, so
     // neither half of the request is actually used -- this exists so a malformed or
     // unreadable request is still surfaced as a real protocol error rather than
-    // silently ignored. `read_native_request_minimal` (from `crush-native-wire`,
+    // silently ignored. `read_native_request_minimal` (from `crush-native-lang`,
     // see that crate's own top doc comment) is this process's own read path --
     // unlike `crush-lang`'s own `read_native_request_auto`, it has no "unrestricted"
     // mode to fall back to at all, and so no live-privilege check to decide between
@@ -228,15 +197,14 @@ fn run() -> CrushResult<()> {
     let result = build_result();
 
     // `write_native_response_minimal` only ever writes the small response header;
-    // on `Ok`, the real result value (here, a genuine `Value::TableInputStream`)
-    // has to be written separately, afterward, via `serialize_writer_minimal`,
-    // which needs an owned destination so it can hand the stream off to its own
-    // background thread -- see that function's own doc comment in
-    // `crush-native-wire/src/lib.rs`.
+    // on `Ok`, the real result value (here, a genuine table stream) has to be
+    // written separately, afterward, via `serialize_writer_minimal`, which needs
+    // an owned destination so it can hand the stream off to its own background
+    // thread -- see that function's own doc comment in `crush-native-lang/src/lib.rs`.
     match result {
-        Ok((value, producer_handle)) => {
-            write_native_response_minimal(Ok(value.clone()), &mut std::io::stdout())?;
-            let write_result = match serialize_writer_minimal(value, std::io::stdout())?.join() {
+        Ok((input, producer_handle)) => {
+            write_native_response_minimal(Ok(()), &mut std::io::stdout())?;
+            let write_result = match serialize_writer_minimal(NativeResult::Table(input), std::io::stdout())?.join() {
                 Ok(()) => Ok(()),
                 // The downstream consumer (crush's own process, reading this
                 // response back over the same pipe) stopped reading early --
@@ -281,9 +249,9 @@ fn run() -> CrushResult<()> {
         }
         Err(e) => {
             // `CrushError` has no `Clone` impl, so the message is captured before `e`
-            // is consumed by `write_native_response` -- used to build a fresh error
-            // for this function's own return value, which is only ever reported to
-            // stderr by `main` below (the real, structured error already made it to
+            // is consumed by `write_native_response_minimal` -- used to build a fresh
+            // error for this function's own return value, which is only ever reported
+            // to stderr by `main` below (the real, structured error already made it to
             // crush's own process via the response frame just written).
             let message = e.message();
             write_native_response_minimal(Err(e), &mut std::io::stdout())?;
