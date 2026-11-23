@@ -6,6 +6,16 @@
 * $pbuf.from/to command that takes a protobuf definition and uses it to deserialize protobuf data
 * $avro.from/to command that deserializes avro data
 * Support __str__ method for string rendering
+* Tab completion doesn't treat a symlink to a directory as a directory --
+  `crush-lang/src/util/directory_lister.rs:61`'s `is_directory` is computed via
+  `DirEntry::metadata()`, which does not follow a symlink in the entry itself
+  (reflects the link, not its target), so a directory-symlink's `is_directory`
+  comes back `false`. Two visible effects: it completes without a trailing
+  slash (`completion/mod.rs:365`), and it's wrongly excluded entirely from a
+  `dirs_only` completion (`completion/mod.rs:359`). Fix: use `fs::metadata`
+  (which follows symlinks) instead of `DirEntry::metadata()` for this field,
+  or an explicit follow when the entry's own file type is a symlink. Not
+  fixed yet -- found incidentally, reported directly, fix deferred.
 * tests/pty_ctrl_z_nested_cmd_then_bg_signal_shows_terminated.crush and
   tests/pty_terminate_and_signal_external_job.crush have been repeatedly called
   "pre-existing pty flakes" throughout a long run of native-commands review work --
