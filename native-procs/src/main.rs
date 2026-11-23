@@ -40,7 +40,7 @@ use crush_lang::native_hardening::{
 use crush_lang::util::user_map::create_user_map;
 use crush_native_lang::value::{NativeColumnFormat, NativeColumnType, NativeTableInput, NativeValue, NativeValueType, native_table_stream};
 use crush_native_lang::{NativeResult, read_native_request_minimal, serialize_writer_minimal, write_native_response_minimal};
-use sysinfo::System;
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 /// Mirrors `PROCS_OUTPUT_TYPE` in the old builtin exactly: same column names, order,
 /// and types (including the `rss`/`vms` byte-unit format annotation -- dropped on
@@ -97,14 +97,20 @@ fn procs_column_types() -> Vec<NativeColumnType> {
 /// built on this) could draw a wrong, silently-wrong conclusion from
 /// genuinely incomplete data.
 ///
-/// `System::new_all()`/`refresh_all()` -- the actual OS-level queries that
-/// need root to see every user's process ownership, not just `main`'s own
-/// already-dropped real uid's -- run inside the spawned thread below,
-/// bracketed by a `TemporaryRoot` guard that re-elevates for exactly that
-/// call and drops back down (via `Drop`) the moment it returns, before a
-/// single row is built or sent. This is the one place in this whole
-/// binary that ever runs at euid 0 again after `main`'s own
-/// `drop_to_real_identity` call.
+/// `System::new()`/`refresh_processes(ProcessesToUpdate::All, ...)` -- the
+/// actual OS-level queries that need root to see every user's process
+/// ownership, not just `main`'s own already-dropped real uid's -- run
+/// inside the spawned thread below, bracketed by a `TemporaryRoot` guard
+/// that re-elevates for exactly that call and drops back down (via
+/// `Drop`) the moment it returns, before a single row is built or sent.
+/// This is the one place in this whole binary that ever runs at euid 0
+/// again after `main`'s own `drop_to_real_identity` call.
+///
+/// Narrowed to just process data, not `new_all()`/`refresh_all()`'s own
+/// CPU/memory/disk/network/component totals, none of which this binary
+/// ever reads -- the same reason `crush-native-lang` exists at all: code
+/// this binary never uses but still links is attack surface and size it
+/// doesn't need to carry.
 fn build_result() -> CrushResult<(NativeTableInput, std::thread::JoinHandle<()>)> {
     let users = create_user_map()?;
 
@@ -115,23 +121,42 @@ fn build_result() -> CrushResult<(NativeTableInput, std::thread::JoinHandle<()>)
         .spawn(move || {
             let sys = {
                 // Scoped so `_root` -- and so the re-elevation it holds --
-                // drops as soon as `refresh_all()` returns, strictly before
-                // the iteration/row-building below, which needs no
+                // drops as soon as `refresh_processes` returns, strictly
+                // before the iteration/row-building below, which needs no
                 // privilege at all. A failed re-elevation panics rather
                 // than silently proceeding unprivileged (which would make
-                // `refresh_all()` quietly enumerate only the real uid's
-                // own, visible-without-privilege subset of processes,
-                // exactly the "looks like it worked but didn't" failure
-                // mode this project treats as worse than a loud one); this
-                // thread's own `JoinHandle`, already joined and checked by
-                // `run()` for exactly this reason, is what surfaces that
-                // panic as a real error instead of a silently truncated
-                // result.
+                // `refresh_processes` quietly enumerate only the real
+                // uid's own, visible-without-privilege subset of
+                // processes, exactly the "looks like it worked but
+                // didn't" failure mode this project treats as worse than
+                // a loud one); this thread's own `JoinHandle`, already
+                // joined and checked by `run()` for exactly this reason,
+                // is what surfaces that panic as a real error instead of
+                // a silently truncated result.
                 let _root = TemporaryRoot::acquire().expect(
-                    "native-procs-producer: failed to re-elevate for sys.refresh_all()",
+                    "native-procs-producer: failed to re-elevate for sys.refresh_processes()",
                 );
-                let mut sys = System::new_all();
-                sys.refresh_all();
+                let mut sys = System::new();
+                // The plain `refresh_processes` convenience wrapper doesn't
+                // request user info at all (confirmed directly: its own
+                // hardcoded `ProcessRefreshKind` has no `.with_user(...)`
+                // call), which would otherwise silently turn every row's
+                // own `user` column into "?" -- caught by this binary's
+                // own end-to-end testing, not by any type system. Listed
+                // explicitly here instead: exactly the fields this
+                // binary's own rows actually read (cpu, memory, user, exe
+                // -- not disk usage/cwd/root/environ/cmd, which `.with_X()`
+                // would otherwise beckon but which `procs_column_types()`
+                // above never reports).
+                sys.refresh_processes_specifics(
+                    ProcessesToUpdate::All,
+                    true,
+                    ProcessRefreshKind::nothing()
+                        .with_cpu()
+                        .with_memory()
+                        .with_user(UpdateKind::OnlyIfNotSet)
+                        .with_exe(UpdateKind::OnlyIfNotSet),
+                );
                 sys
             };
 
@@ -284,9 +309,9 @@ fn main() {
 
     // Next: this is the single biggest privilege-reduction available to
     // this process -- only the row-producing thread's own, narrow
-    // `sys.refresh_all()` call (see `build_result` below) genuinely needs
-    // root, to see every user's process ownership rather than just the
-    // real uid's own, so there's no reason to carry that privilege through
+    // `sys.refresh_processes()` call (see `build_result` below) genuinely
+    // needs root, to see every user's process ownership rather than just
+    // the real uid's own, so there's no reason to carry that privilege through
     // the rest of this process's life, including the single most
     // attacker-facing thing it does: parsing an untrusted request off
     // stdin. A failure here is fatal, not logged-and-ignored like

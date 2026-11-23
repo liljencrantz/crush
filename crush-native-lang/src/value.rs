@@ -24,11 +24,19 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
-/// The restricted scalar allowlist, as real Rust values -- the same nine
-/// kinds `crush-lang`'s own `read_native_request_restricted` already
-/// enforces (`is_restricted_allowed_type`), plus `Empty` (needed for a
-/// nullable column, e.g. a `OneOf([Integer, Empty])` "parent pid, if
-/// known" column).
+/// A subset of `crush-lang`'s own restricted scalar allowlist
+/// (`is_restricted_allowed_type`), as real Rust values, plus `Empty`
+/// (needed for a nullable column, e.g. a `OneOf([Integer, Empty])` "parent
+/// pid, if known" column). `Regex` is deliberately not one of these: it's
+/// the one allowlist member that pulls in a real engine (`regex_automata`/
+/// `regex_syntax`/`aho_corasick`) just to *validate* a pattern this crate's
+/// own callers never actually construct or receive -- neither
+/// `native-procs` nor `native-threads` has a regex-typed column or
+/// argument at all, and that validation-only engine was ~26% of each
+/// binary's own total size, confirmed directly via `cargo bloat`. Omitting
+/// the variant means any value of this kind is rejected the same way any
+/// other disallowed kind already is (no match arm to accept it), not
+/// silently mishandled.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NativeValue {
     Integer(i128),
@@ -39,7 +47,6 @@ pub enum NativeValue {
     Time(chrono::DateTime<chrono::Local>),
     File(PathBuf),
     Glob(String),
-    Regex(String),
     Empty,
 }
 
@@ -115,7 +122,6 @@ pub enum NativeValueType {
     Time,
     File,
     Glob,
-    Regex,
     Empty,
     OneOf(Vec<NativeValueType>),
 }

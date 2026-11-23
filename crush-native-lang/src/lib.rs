@@ -41,6 +41,17 @@
 //! wire compatibility with crush-lang's own full implementation (see
 //! "Wire compatibility" below), never as part of what actually ships.
 //!
+//! `NativeValue` (see `value.rs`) deliberately omits `regex` from that
+//! allowlist, even though crush-lang's own restricted allowlist includes
+//! it: a `Regex` value needs a real regex engine to validate (or to
+//! actually match against, for a native command that ever did such a
+//! thing), and `regex_automata`/`regex_syntax`/`aho_corasick` together
+//! were confirmed via `cargo bloat` to be about a quarter of each native
+//! command's own total size -- for a validation path neither
+//! `native-procs` nor `native-threads` ever exercises, since neither has
+//! a regex-typed column or argument at all. Omitting the variant rejects
+//! a `Regex` value the same way any other disallowed kind already is.
+//!
 //! # Why this crate still depends on `crush-lang`, narrowly
 //!
 //! Just for `crush_lang::errors` (`CrushResult`/`CrushError` and the
@@ -215,7 +226,6 @@ fn serialize_scalar_element(value: &NativeValue, elements: &mut Vec<Element>) ->
     let el = match value {
         NativeValue::String(s) => element::Element::String(s.clone()),
         NativeValue::Glob(s) => element::Element::Glob(s.clone()),
-        NativeValue::Regex(s) => element::Element::Regex(s.clone()),
         NativeValue::File(f) => {
             use std::os::unix::ffi::OsStrExt;
             element::Element::File(f.as_os_str().as_bytes().to_vec())
@@ -251,13 +261,11 @@ fn serialize_scalar_element(value: &NativeValue, elements: &mut Vec<Element>) ->
 
 /// Reads a single `Element` back into a `NativeValue`, accepting exactly
 /// the allowlist `serialize_scalar_element` writes. Anything else (a
-/// `Dict`, `List`, `Struct`, `Closure`, `Scope`, a nested `Table`/`Row`/
-/// `ColumnType`, ...) has no match arm here at all and falls through to
-/// the final `_ =>` rejection. A `Regex` element is validated (compiled,
-/// then discarded) rather than stored compiled -- `NativeValue::Regex`
-/// only ever needs the pattern text itself, not a ready-to-match object,
-/// but a malformed pattern should still be rejected loudly here rather
-/// than accepted and only failing wherever it's eventually used.
+/// `Dict`, `List`, `Struct`, `Closure`, `Scope`, a `Regex`, a nested
+/// `Table`/`Row`/`ColumnType`, ...) has no match arm here at all and falls
+/// through to the final `_ =>` rejection -- `Regex` is deliberately not
+/// one of `NativeValue`'s own variants at all, see that type's own doc
+/// comment for why.
 fn deserialize_scalar_value(idx: usize, elements: &[Element]) -> CrushResult<NativeValue> {
     let Some(el) = elements.get(idx).and_then(|e| e.element.as_ref()) else {
         return data_error("native-wire (minimal): missing element");
@@ -265,10 +273,6 @@ fn deserialize_scalar_value(idx: usize, elements: &[Element]) -> CrushResult<Nat
     match el {
         element::Element::String(s) => Ok(NativeValue::String(s.clone())),
         element::Element::Glob(v) => Ok(NativeValue::Glob(v.clone())),
-        element::Element::Regex(v) => {
-            regex::Regex::new(v)?;
-            Ok(NativeValue::Regex(v.clone()))
-        }
         element::Element::File(f) => {
             use std::os::unix::ffi::OsStringExt;
             Ok(NativeValue::File(std::path::PathBuf::from(
@@ -289,7 +293,7 @@ fn deserialize_scalar_value(idx: usize, elements: &[Element]) -> CrushResult<Nat
         )),
         _ => data_error(
             "native-wire (minimal) restricted deserialization: disallowed element kind \
-             (not one of integer/float/bool/duration/time/string/file/glob/regex)",
+             (not one of integer/float/bool/duration/time/string/file/glob)",
         ),
     }
 }
@@ -335,7 +339,6 @@ fn serialize_value_type(value_type: &NativeValueType, elements: &mut Vec<Element
         NativeValueType::Time => SimpleTypeKind::Time,
         NativeValueType::File => SimpleTypeKind::File,
         NativeValueType::Glob => SimpleTypeKind::Glob,
-        NativeValueType::Regex => SimpleTypeKind::Regex,
         NativeValueType::Empty => SimpleTypeKind::Empty,
         NativeValueType::OneOf(_) => unreachable!("handled above"),
     };

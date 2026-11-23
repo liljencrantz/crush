@@ -12,7 +12,6 @@ version = "0.14.1"
 [dependencies]
 prost = "0.14.4"
 chrono = "0.4.45"
-regex = "1.13.1"
 
 [dependencies.crush-lang]
 path = "../crush-lang"

@@ -812,7 +812,6 @@ dependencies = [
  "crush-lang",
  "prost",
  "prost-build",
- "regex",
 ]
 
 [[package]]
