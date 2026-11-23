@@ -372,32 +372,28 @@ fn host_procs_xdg_config_home() -> std::path::PathBuf {
             .unwrap_or_else(|e| panic!("failed to chmod {}: {}", exec_path.display(), e));
     }
 
+    // Copied straight from the crate's own canonical, checked-in signature file
+    // (native-procs/procs.signature) instead of embedding a second, separately
+    // maintained literal here -- this function used to carry its own abbreviated
+    // copy of the JSON below, which had already drifted from the real one (a
+    // shorter `long_help`, a shorter `status` description) by the time this was
+    // noticed. `tests/fixtures/xdg_config_native/crush/modules/host/procs.signature`
+    // (the other checked-in copy, used by the tests that point `$XDG_CONFIG_HOME`
+    // directly at that static fixture tree) is now a symlink to the very same
+    // canonical file, for the same reason.
+    let canonical_signature = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("native-procs")
+        .join("procs.signature");
+    let signature_contents = fs::read_to_string(&canonical_signature).unwrap_or_else(|e| {
+        panic!(
+            "failed to read canonical signature {}: {}",
+            canonical_signature.display(),
+            e
+        )
+    });
     let signature_path = modules_dir.join("procs.signature");
-    fs::write(
-        &signature_path,
-        r#"{
-  "short_help": "Return a table stream containing information on all running processes on this host.",
-  "long_help": ["$host.procs accepts no arguments."],
-  "output": {
-    "kind": "known",
-    "type": {
-      "table_input_stream": [
-        {"name": "pid", "type": "integer", "description": "the process id."},
-        {"name": "ppid", "type": {"one_of": ["integer", "empty"]}, "description": "the parent process's id, if known."},
-        {"name": "user", "type": "string", "description": "the name of the user running the process."},
-        {"name": "rss", "type": "integer", "description": "the process's resident set size, i.e. physical memory in use."},
-        {"name": "vms", "type": "integer", "description": "the process's virtual memory size."},
-        {"name": "cpu", "type": "duration", "description": "the total CPU time the process has used."},
-        {"name": "status", "type": "string", "description": "the OS-level process state."},
-        {"name": "name", "type": "string", "description": "the process's executable path, or its name if the path isn't known."}
-      ]
-    }
-  },
-  "parameters": []
-}
-"#,
-    )
-    .unwrap_or_else(|e| panic!("failed to write {}: {}", signature_path.display(), e));
+    fs::write(&signature_path, signature_contents)
+        .unwrap_or_else(|e| panic!("failed to write {}: {}", signature_path.display(), e));
 
     dir
 }
