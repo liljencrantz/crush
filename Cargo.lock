@@ -713,6 +713,7 @@ dependencies = [
  "bytes",
  "chrono",
  "crossbeam",
+ "crush-interactive",
  "crush-lang",
  "ctor",
  "dbus",
@@ -760,6 +761,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "crush-interactive"
+version = "0.1.0"
+dependencies = [
+ "crush-lang",
+ "nix 0.32.0",
+ "nu-ansi-term",
+ "reedline",
+ "signal-hook",
+]
+
+[[package]]
 name = "crush-lang"
 version = "0.1.0"
 dependencies = [
@@ -775,7 +787,6 @@ dependencies = [
  "maplit",
  "markdown",
  "nix 0.32.0",
- "nu-ansi-term",
  "num-format",
  "ordered_map",
  "parking_lot",
@@ -783,11 +794,9 @@ dependencies = [
  "prost",
  "prost-build",
  "rand 0.10.4",
- "reedline",
  "regex",
  "self_cell",
  "serde_json",
- "signal-hook",
  "signature 0.1.0",
  "sysinfo",
  "termion",

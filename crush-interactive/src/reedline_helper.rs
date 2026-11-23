@@ -6,11 +6,11 @@
 //! did anything beyond rustyline's built-in `HistoryHinter` either, so there's
 //! nothing custom to port there).
 
-use crate::lang::errors::CrushResult;
-use crate::lang::state::global_state::GlobalState;
-use crate::lang::state::scope::Scope;
-use crate::util::directory_lister::directory_lister;
-use crate::util::highlight::{classify_tokens, highlight_colors};
+use crush_lang::errors::CrushResult;
+use crush_lang::state::global_state::GlobalState;
+use crush_lang::state::scope::Scope;
+use crush_lang::util::directory_lister::directory_lister;
+use crush_lang::util::highlight::{classify_tokens, highlight_colors};
 use nu_ansi_term::{Color, Style};
 use reedline::{Completer, CompletionResult, Highlighter, Span, StyledText, Suggestion, ValidationResult, Validator};
 use std::cmp::min;
@@ -26,7 +26,7 @@ impl CrushCompleter {
     }
 
     fn complete_internal(&self, line: &str, pos: usize) -> CrushResult<Vec<Suggestion>> {
-        let mut res = crate::lang::completion::complete(
+        let mut res = crush_lang::completion::complete(
             line,
             pos,
             &self.scope,

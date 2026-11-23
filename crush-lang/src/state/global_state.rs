@@ -106,7 +106,7 @@ pub struct GlobalState {
     threads: ThreadStore,
     printer: Printer,
     parser: Parser,
-    editor: Arc<Mutex<Option<reedline::Reedline>>>,
+    editor: Arc<Mutex<Option<Box<dyn std::any::Any + Send>>>>,
     /// Listeners registered via `register_stream_listener`, notified (and
     /// removed) via `notify_stream_done` -- see those methods' own doc comments
     /// and `StreamId`'s.
@@ -960,12 +960,21 @@ impl GlobalState {
         data.background_jobs.pop().map(|job| (job.job_id, job.value))
     }
 
-    pub fn set_editor(&self, editor: Option<reedline::Reedline>) {
+    /// Type-erased so crush-lang itself never has to name `reedline::Reedline`
+    /// (and so never needs `reedline` -- or, transitively, `nu-ansi-term`/
+    /// `signal-hook` -- as a dependency at all): only `crush-interactive` (the
+    /// only crate that ever constructs a real editor) and `$crush.history`
+    /// (`src/builtins/crush.rs`, which already depends on `reedline` directly
+    /// for other reasons) ever call this, and both downcast back to the
+    /// concrete type themselves. A lean consumer of crush-lang -- a
+    /// native-command binary chief among them -- never constructs or reads
+    /// one, so this field costs it nothing beyond the `Box` itself.
+    pub fn set_editor(&self, editor: Option<Box<dyn std::any::Any + Send>>) {
         let mut data = self.editor.lock();
         *data = editor;
     }
 
-    pub fn editor(&self) -> MutexGuard<'_, Option<reedline::Reedline>> {
+    pub fn editor(&self) -> MutexGuard<'_, Option<Box<dyn std::any::Any + Send>>> {
         self.editor.lock()
     }
 

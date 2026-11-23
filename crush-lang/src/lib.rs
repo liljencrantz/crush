@@ -57,7 +57,6 @@ pub mod data;
 pub mod errors;
 pub mod execute;
 pub mod help;
-pub mod interactive;
 pub mod job;
 pub mod job_control;
 pub mod modules;

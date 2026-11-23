@@ -279,6 +279,7 @@ fn history(context: CommandContext) -> CrushResult<()> {
         .global_state
         .editor()
         .as_mut()
+        .and_then(|editor| editor.downcast_mut::<reedline::Reedline>())
         .map(|editor| {
             editor
                 .history()

@@ -6,7 +6,7 @@ use crush_lang::util;
 use crush_lang::value_literal;
 
 use crate::lang::errors::{CrushErrorType, CrushResult, command_error};
-use crate::lang::interactive;
+use crush_interactive as interactive;
 use crate::lang::pipe::black_hole;
 use crate::lang::pretty::create_pretty_printer;
 use crate::lang::printer::Printer;

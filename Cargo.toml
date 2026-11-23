@@ -47,6 +47,7 @@ members = [
     "native-procs",
     "native-threads",
     "crush-native-wire",
+    "crush-interactive",
 ]
 # This workspace root has its own `[package]` (it's `crush` itself, not a virtual
 # manifest), so cargo's default target set for a bare `cargo build`/`cargo test` run
@@ -85,6 +86,9 @@ path = "types"
 
 [dependencies.crush-lang]
 path = "crush-lang"
+
+[dependencies.crush-interactive]
+path = "crush-interactive"
 
 [dependencies]
 parking_lot = "0.12.5"

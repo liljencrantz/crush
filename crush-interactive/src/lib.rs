@@ -1,21 +1,43 @@
+//! Crush's interactive REPL -- the rustyline/reedline-based prompt loop,
+//! completion/highlighting wiring, Ctrl-C/Ctrl-Z signal handling, and the
+//! system/user `config.crush` init-file loading that goes with it.
+//!
+//! Physically split out of `crush-lang` for the same reason `native-procs`/
+//! `native-threads` are -- a native-command binary, or any other lean
+//! consumer of `crush-lang`, has no use for an interactive prompt at all,
+//! and this crate pulls in `reedline`/`nu-ansi-term`/`signal-hook`, none of
+//! which `crush-lang` itself needs once this moves out (confirmed directly:
+//! `reedline` is still a real `crush-lang` dependency in its own right,
+//! since `state::global_state::GlobalState` stores a live
+//! `Option<reedline::Reedline>` editor handle independent of this crate --
+//! see that field's own doc comment for why that residual coupling wasn't
+//! also addressed here).
+//!
+//! `config_dir`/`cache_dir`/`sys_conf_dir` did *not* move here even though
+//! they used to live in this same file: `crush-lang`'s own core module
+//! discovery (`modules.rs`) and cache-path resolution (`util::whatis`) need
+//! them too, non-interactively, so they live in `crush_lang::util::config_dirs`
+//! now -- the one place both this crate and `crush-lang` itself can reach
+//! them without `crush-lang` depending back on this crate.
 pub mod reedline_helper;
 
+use crush_lang as lang;
 use std::{fs, thread};
 
-use crate::lang::ast::lexer::LanguageMode;
-use crate::lang::ast::source::{Source, SourceType};
-use crate::lang::command::Command;
-use crate::lang::command_invocation::CommandInvocation;
-use crate::lang::errors::{CrushResult, data_error};
-use crate::lang::execute;
-use crate::lang::job::Job;
-use crate::lang::pipe::{ValueSender, black_hole, empty_channel, pipe};
-use crate::lang::state::contexts::JobContext;
-use crate::lang::state::global_state::GlobalState;
-use crate::lang::state::handles::JobType::{Background, Interactive};
-use crate::lang::state::scope::Scope;
-use crate::lang::value::{Value, ValueDefinition};
-use crate::util::file::home;
+use lang::ast::lexer::LanguageMode;
+use lang::ast::source::{Source, SourceType};
+use lang::command::Command;
+use lang::command_invocation::CommandInvocation;
+use lang::errors::{CrushResult, data_error};
+use lang::execute;
+use lang::job::Job;
+use lang::pipe::{ValueSender, black_hole, empty_channel, pipe};
+use lang::state::contexts::JobContext;
+use lang::state::global_state::GlobalState;
+use lang::state::handles::JobType::{Background, Interactive};
+use lang::state::scope::Scope;
+use lang::util::config_dirs::{config_dir, sys_conf_dir};
+use lang::value::{Value, ValueDefinition};
 use nix::libc::SIGTSTP;
 use reedline::{
     DefaultHinter, Emacs, FileBackedHistory, IdeMenu, InputMode, KeyCode, KeyModifiers,
@@ -26,7 +48,28 @@ use signal_hook::iterator::Handle;
 use signal_hook::{consts::SIGINT, iterator::Signals};
 use std::path::PathBuf;
 use std::sync::Arc;
-use crate::util::env;
+
+/// `GlobalState::editor()`/`set_editor()` are type-erased (`Box<dyn Any +
+/// Send>`) so crush-lang itself never has to name `reedline::Reedline` --
+/// see that method's own doc comment. This crate is the only one that ever
+/// constructs a real editor, so it's the one place the downcast back to the
+/// concrete type happens, via this small extension trait -- every call site
+/// below keeps the exact same `.editor().as_reedline_mut()/.as_reedline_ref()`
+/// shape `.as_mut()`/`.as_ref()` used to have, just renamed.
+trait ReedlineEditorExt {
+    fn as_reedline_mut(&mut self) -> Option<&mut Reedline>;
+    fn as_reedline_ref(&self) -> Option<&Reedline>;
+}
+
+impl ReedlineEditorExt for Option<Box<dyn std::any::Any + Send>> {
+    fn as_reedline_mut(&mut self) -> Option<&mut Reedline> {
+        self.as_mut().and_then(|b| b.downcast_mut::<Reedline>())
+    }
+
+    fn as_reedline_ref(&self) -> Option<&Reedline> {
+        self.as_ref().and_then(|b| b.downcast_ref::<Reedline>())
+    }
+}
 
 const DEFAULT_PROMPT: &'static str = "crush# ";
 /// Opaque tag bound to Alt-H's `ReedlineEvent::ExecuteHostCommand` (see `run`'s
@@ -67,34 +110,6 @@ impl Prompt for CrushPrompt {
     ) -> std::borrow::Cow<'_, str> {
         std::borrow::Cow::Borrowed("")
     }
-}
-
-pub fn config_dir() -> CrushResult<PathBuf> {
-    env::get("XDG_CONFIG_HOME")
-        .map(|s| PathBuf::from(s).join("crush"))
-        .or_else(|_| match home() {
-            Ok(home) => Ok(home.join(".config/crush")),
-            Err(e) => Err(e),
-        })
-}
-
-/// Same convention as `config_dir`, but for data that's fine to lose/rebuild
-/// (currently just `util::whatis`'s own cached whatis database on macOS) --
-/// `$XDG_CACHE_HOME`, falling back to `~/.cache/crush`.
-pub fn cache_dir() -> CrushResult<PathBuf> {
-    env::get("XDG_CACHE_HOME")
-        .map(|s| PathBuf::from(s).join("crush"))
-        .or_else(|_| match home() {
-            Ok(home) => Ok(home.join(".cache/crush")),
-            Err(e) => Err(e),
-        })
-}
-
-/// `CRUSH_SYSCONFDIR` is baked in at compile time by `build.rs` (defaulting to
-/// `/etc`) -- the Cargo analog of autoconf's `--sysconfdir`, letting a packager
-/// building for a nonstandard prefix override it without a runtime env var lookup.
-pub fn sys_conf_dir() -> PathBuf {
-    PathBuf::from(env!("CRUSH_SYSCONFDIR"))
 }
 
 fn crush_history_file() -> CrushResult<PathBuf> {
@@ -400,7 +415,7 @@ pub fn run(
         // instead of) showing the menu for the remaining ambiguity.
         .with_quick_completions(true)
         .with_partial_completions(true);
-    global_state.set_editor(Some(editor));
+    global_state.set_editor(Some(Box::new(editor)));
     // Set when Ctrl-D is pressed while jobs are still running, instead of exiting right
     // away (which would otherwise leave `main`'s final `threads().join(...)` blocked
     // forever waiting on them). Cleared by any other input, so only a Ctrl-D pressed
@@ -436,7 +451,7 @@ pub fn run(
             .set_external_sender(Some(external_printer_sender.clone()));
         let readline = global_state
             .editor()
-            .as_mut()
+            .as_reedline_mut()
             .map(|rl| rl.read_line(&crush_prompt));
         global_state.printer().set_external_sender(None);
 
@@ -460,7 +475,7 @@ pub fn run(
                             // *after* this branch, not before.
                             cmd = global_state
                                 .editor()
-                                .as_mut()
+                                .as_reedline_mut()
                                 .and_then(|rl| {
                                     rl.history()
                                         .search(SearchQuery::everything(SearchDirection::Backward, None))
@@ -568,7 +583,7 @@ pub fn run(
             }
         }
 
-        match global_state.editor().as_mut().map(|rl| rl.sync_history()) {
+        match global_state.editor().as_reedline_mut().map(|rl| rl.sync_history()) {
             Some(Err(err)) => global_state
                 .printer()
                 .line(&format!("Error: Failed to save history: {}", err)),
@@ -580,7 +595,7 @@ pub fn run(
         }
     }
 
-    if let Some(Err(err)) = global_state.editor().as_mut().map(|rl| rl.sync_history()) {
+    if let Some(Err(err)) = global_state.editor().as_reedline_mut().map(|rl| rl.sync_history()) {
         global_state
             .printer()
             .line(&format!("Error: Failed to save history: {}", err))
@@ -645,13 +660,13 @@ fn show_help_for_current_command(
 ) {
     let Some((line, cursor)) = global_state
         .editor()
-        .as_ref()
+        .as_reedline_ref()
         .map(|rl| (rl.current_buffer_contents().to_string(), rl.current_insertion_point()))
     else {
         return;
     };
-    let Ok(crate::lang::completion::parse::ParseResult::PartialArgument(result)) =
-        crate::lang::completion::parse::parse(&line, cursor, global_env, global_state.parser())
+    let Ok(lang::completion::parse::ParseResult::PartialArgument(result)) =
+        lang::completion::parse::parse(&line, cursor, global_env, global_state.parser())
     else {
         // Either the cursor is still inside the command-name token itself (no
         // command resolved yet to show help for) or the line doesn't parse as
@@ -659,19 +674,19 @@ fn show_help_for_current_command(
         return;
     };
     match result.command {
-        crate::lang::completion::parse::CompletionCommand::Known(cmd) => {
+        lang::completion::parse::CompletionCommand::Known(cmd) => {
             let text = format!("    {}\n\n{}", cmd.signature(), cmd.short_help());
             if last_shown.as_deref() == Some(text.as_str()) {
                 return;
             }
-            let colors = crate::util::highlight::highlight_colors(global_env);
+            let colors = crush_lang::util::highlight::highlight_colors(global_env);
             let width = global_state.printer().width();
-            if let Ok(rendered) = crate::util::md::render(&text, width, colors) {
+            if let Ok(rendered) = crush_lang::util::md::render(&text, width, colors) {
                 global_state.printer().line(&rendered);
             }
             *last_shown = Some(text);
         }
-        crate::lang::completion::parse::CompletionCommand::Unknown => {
+        lang::completion::parse::CompletionCommand::Unknown => {
             let Some(text) = show_help_for_external_command(result.command_name.as_deref())
             else {
                 return;
@@ -709,12 +724,12 @@ fn show_help_for_current_command(
 fn show_help_for_external_command(name: Option<&str>) -> Option<String> {
     let name = name?;
     if !matches!(
-        crate::lang::command_invocation::resolve_external_command(name),
+        lang::command_invocation::resolve_external_command(name),
         Ok(Some(_))
     ) {
         return None;
     }
-    let info = crate::util::man::lookup(name)?;
+    let info = crush_lang::util::man::lookup(name)?;
     let synopsis = info
         .synopsis
         .lines()

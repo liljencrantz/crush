@@ -1,7 +1,7 @@
 use crate::data::table::ColumnFormat;
 use crate::lang::command::OutputType::Known;
 use crate::lang::errors::{CrushResult, command_error};
-use crate::lang::interactive::config_dir;
+use crate::util::config_dirs::config_dir;
 use crate::lang::pretty::PrettyPrinter;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Scope;

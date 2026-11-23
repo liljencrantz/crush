@@ -1,0 +1,16 @@
+[package]
+name = "crush-interactive"
+version = "0.1.0"
+edition = "2024"
+authors = ["Axel Liljencrantz <liljencrantz@gmail.com>"]
+rust-version = "1.95.0"
+description = "Crush's interactive REPL -- the reedline-based prompt loop, completion/highlighting wiring, Ctrl-C/Ctrl-Z signal handling, and config.crush init-file loading. Physically split out of crush-lang (which now depends on neither this crate nor, consequently, nu-ansi-term/signal-hook) for the same reason native-procs/native-threads are their own crates: a lean consumer of crush-lang -- a native-command binary chief among them -- has no use for an interactive prompt at all."
+
+[dependencies]
+nix = { version = "0.32.0", features = ["signal"] }
+nu-ansi-term = "0.50.0"
+reedline = "0.53.0"
+signal-hook = "0.3.18"
+
+[dependencies.crush-lang]
+path = "../crush-lang"

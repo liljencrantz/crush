@@ -201,7 +201,7 @@ fn is_stale(whatis_db: &std::path::Path) -> bool {
 
 #[cfg(target_os = "macos")]
 fn cache_dir() -> CrushResult<PathBuf> {
-    Ok(crate::lang::interactive::cache_dir()?.join("whatis"))
+    Ok(crate::util::config_dirs::cache_dir()?.join("whatis"))
 }
 
 #[cfg(target_os = "macos")]

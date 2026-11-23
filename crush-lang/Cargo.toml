@@ -28,8 +28,6 @@ parking_lot = "0.12.5"
 lalrpop-util = { version = "0.22.2", features = ["lexer"] }
 chrono = "0.4.45"
 regex = "1.13.1"
-reedline = "0.53.0"
-nu-ansi-term = "0.50.0"
 dirs = "6.0.0"
 serde_json = { version = "1.0.151", features = ["preserve_order"] }
 crossbeam = "0.8.4"
@@ -42,7 +40,6 @@ num-format = { version = "0.4.4", features = ["with-system-locale"] }
 unicode-width = "0.2.2"
 itertools = "0.14.0"
 markdown = "1.0.0"
-signal-hook = "0.3.18"
 const_format = "0.2.36"
 arcstr = { version = "1.2.0", features = ["std"] }
 phf = { version = "0.14.0", features = ["macros"] }

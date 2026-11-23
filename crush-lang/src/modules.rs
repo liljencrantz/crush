@@ -22,7 +22,7 @@ does for a closure literal anywhere else in ordinary code.
 
 Two directories are searched -- the second one's entries win on a name collision, the
 same precedence `$crush/config.crush`'s own two files already use (see
-`interactive::load_init`):
+`crush-interactive`'s own `load_init`):
 
 1. `sys_conf_dir().join("crush/modules")` -- `/etc/crush/modules`, for modules
    installed system-wide.
@@ -58,7 +58,7 @@ use crate::lang::ast::source::{Source, SourceType};
 use crate::lang::command::native_exec::{has_setuid_bit, is_root_owned_and_not_group_world_writable};
 use crate::lang::command::{Command, CrushCommand};
 use crate::lang::errors::{CrushResult, error};
-use crate::lang::interactive::{config_dir, sys_conf_dir};
+use crate::util::config_dirs::{config_dir, sys_conf_dir};
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::scope::{Scope, ScopeLoader};
 use crate::lang::value::{Value, ValueDefinition};

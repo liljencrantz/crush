@@ -1,4 +1,5 @@
 pub mod byte_unit;
+pub mod config_dirs;
 pub mod directory_lister;
 pub mod display_non_recursive;
 pub mod escape;
