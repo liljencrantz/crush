@@ -1081,6 +1081,272 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// The deeper bug a later review found underneath the fix above: `Scope::lock_for`
+    /// used to hold a namespace's own mutex for the *entire* duration its loader ran.
+    /// Resolving a bareword at `root` walks `root`'s own `uses` list (`comp`/`cond`/
+    /// .../`control`/`fs`/`io`/..., in `root.r#use` call order) -- so if a module
+    /// command merged into one of those `use`d namespaces (see
+    /// `merge_into_existing_namespace`) is reached *before* the namespace that
+    /// actually holds the bareword being looked up, resolving that merged command's
+    /// own body (which, to compile at all, also needs to resolve some bareword, via
+    /// `validate`'s early-binding pass) walks back through the exact same chain, on
+    /// the exact same thread, re-entering the still-loading merged subtree's own
+    /// `lock_for` call -- deadlocking forever with the pre-fix code, on *any* plain,
+    /// unrelated bareword lookup, not just one touching the merged command itself.
+    /// Confirmed directly: reverting the `Scope::lock_for` fix (restoring the old
+    /// "hold the lock for the whole loader call" behavior) hangs this exact test,
+    /// caught by the bounded `recv_timeout` below rather than left to hang the test
+    /// binary itself.
+    ///
+    /// Uses two synthetic stand-ins (`fakecontrol`/`fakeio`) for a real root-`use`d
+    /// builtin namespace and the namespace that actually holds the looked-up
+    /// bareword (like `control`/`io`), rather than the real ones, so the test doesn't
+    /// depend on which exact bareword happens to live in which real namespace today.
+    #[test]
+    fn a_plain_bareword_lookup_does_not_hang_while_an_earlier_used_namespaces_merged_subtree_loads()
+    {
+        use crate::lang::any_sequence::AnySequence;
+        use crate::lang::command::OutputType;
+        use crate::lang::state::contexts::CommandContext;
+        use crate::lang::value::ValueType;
+
+        fn stub_echo(context: CommandContext) -> CrushResult<()> {
+            context.output.send(Value::from("echo ran"))
+        }
+
+        let global_state = test_global_state();
+        let dir = scratch_dir("plain_lookup_through_merged_subtree");
+        let greet_path = dir.join("greet.crush");
+        // The merged command's own body does a real bareword lookup (`echo`), not a
+        // literal -- compiling it (as part of loading the detached subtree it ends
+        // up in) must itself resolve `echo`, the same way the top-level lookup below
+        // does.
+        fs::write(&greet_path, b"{|| echo \"hi\"}\n").unwrap();
+
+        let root = Scope::create_root();
+
+        // Stand-in for a real builtin namespace that `root` itself `use`s (like
+        // `control`), reached by root's own bareword resolution *before* the
+        // namespace that actually holds `echo`.
+        let fakecontrol = root
+            .create_namespace(
+                "fakecontrol",
+                "A fake root-used namespace, for testing the merge/lookup path.",
+                None,
+                Box::new(|loader: &mut ScopeLoader| loader.declare("dummy", Value::from(1))),
+            )
+            .unwrap();
+        root.r#use(&fakecontrol);
+
+        // Stand-in for the real namespace that actually holds `echo` (like `io`),
+        // `use`d *after* `fakecontrol` -- root's own `uses` walk must pass through
+        // `fakecontrol` (and its merged subtree) first.
+        let fakeio = root
+            .create_namespace(
+                "fakeio",
+                "A fake root-used namespace that actually holds `echo`.",
+                None,
+                Box::new(move |loader: &mut ScopeLoader| {
+                    loader.declare(
+                        "echo",
+                        Value::Command(<dyn CrushCommand>::command(
+                            stub_echo,
+                            false,
+                            AnySequence::Borrowed(&[AnyStr::Borrowed("echo")]),
+                            "echo",
+                            "test echo stub",
+                            None::<&str>,
+                            OutputType::Known(ValueType::String),
+                            AnySequence::Borrowed(&[]),
+                            None,
+                            None,
+                        )),
+                    )
+                }),
+            )
+            .unwrap();
+        root.r#use(&fakeio);
+
+        // Merge `greet` into `fakecontrol`, exactly like a real module command
+        // merged into a real root-`use`d builtin namespace (`register_root_entry`'s
+        // merge branch) -- this is also what forces `fakecontrol` itself to fully
+        // load right now (`merge_into_existing_namespace`'s own `is_read_only()`
+        // check), *before* anything ever looks up a bareword at `root`.
+        let discovered = ModuleEntry::Namespace(
+            vec![("greet".to_string(), ModuleEntry::Command(greet_path))]
+                .into_iter()
+                .collect(),
+        );
+        register_root_entry(&root, "fakecontrol".to_string(), discovered, &global_state);
+
+        let (done_tx, done_rx) = crossbeam::channel::bounded(1);
+        std::thread::spawn(move || {
+            // A plain, unrelated bareword lookup -- not touching `fakecontrol`/
+            // `greet` at all as far as the caller is concerned. Resolving it is
+            // exactly what used to hang the instant this module existed: walking
+            // `root`'s own `uses` reaches `fakecontrol` first, which (not having
+            // `echo` itself) falls through to its own merged subtree -- forcing
+            // that subtree's first ever load, which in turn needs to resolve this
+            // exact same bareword again to compile `greet`'s body, re-entering the
+            // still-loading subtree on the same thread.
+            let result = root.get("echo");
+            let _ = done_tx.send(result);
+        });
+
+        match done_rx.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(Ok(Some(Value::Command(_)))) => {}
+            Ok(Ok(other)) => panic!(
+                "expected the real `echo` builtin to resolve, got {:?}",
+                other.map(|v| v.value_type())
+            ),
+            Ok(Err(e)) => panic!("plain bareword lookup failed: {}", e.message()),
+            Err(_) => panic!(
+                "a plain, unrelated bareword lookup hung while an earlier-used namespace's \
+                 merged subtree was loading -- `Scope::lock_for`'s reentrant-locking fix \
+                 regressed"
+            ),
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A sibling reference *within* a namespace merged into an existing builtin
+    /// (e.g. `host/a.crush` referring to `$host.b`, with `b` also discovered in the
+    /// very same merge) used to hang the same way as the plain-bareword-lookup case
+    /// above, but even more directly: compiling `a`'s own body needs to resolve `b`,
+    /// which is declared in the very same detached subtree `a` itself is being
+    /// loaded from -- re-entering that subtree's own still-held lock on the same
+    /// thread. Confirmed directly: reverting the `Scope::lock_for` fix hangs this
+    /// exact test.
+    #[test]
+    fn a_sibling_reference_within_a_merged_namespace_resolves_correctly_and_does_not_hang() {
+        let global_state = test_global_state();
+        let dir = scratch_dir("merged_sibling_reference");
+        let a_path = dir.join("a.crush");
+        let b_path = dir.join("b.crush");
+        fs::write(&a_path, b"{|| $fakehost2.b}\n").unwrap();
+        fs::write(&b_path, b"{|| \"sibling value\"}\n").unwrap();
+
+        let root = Scope::create_root();
+        root.create_namespace(
+            "fakehost2",
+            "A fake builtin namespace, for testing a merged sibling reference.",
+            None,
+            Box::new(|loader: &mut ScopeLoader| loader.declare("existing_member", Value::from(1))),
+        )
+        .unwrap();
+
+        let discovered = ModuleEntry::Namespace(
+            vec![
+                ("a".to_string(), ModuleEntry::Command(a_path)),
+                ("b".to_string(), ModuleEntry::Command(b_path)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        register_root_entry(&root, "fakehost2".to_string(), discovered, &global_state);
+
+        let (done_tx, done_rx) = crossbeam::channel::bounded(1);
+        std::thread::spawn(move || {
+            let result = (|| -> CrushResult<Value> {
+                let (output_sender, output_receiver) = crate::lang::pipe::pipe();
+                crate::lang::execute::string(
+                    &root,
+                    "$fakehost2.a",
+                    LanguageMode::Command,
+                    &output_sender,
+                    &global_state,
+                    crate::lang::state::handles::JobType::Background,
+                    false,
+                )?;
+                output_receiver.recv()
+            })();
+            let _ = done_tx.send(result);
+        });
+
+        match done_rx.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(Ok(Value::String(s))) => assert_eq!(s.to_string(), "sibling value"),
+            Ok(Ok(other)) => panic!(
+                "expected the sibling command's own return value, got a value of type {:?}",
+                other.value_type()
+            ),
+            Ok(Err(e)) => panic!("sibling reference invocation failed: {}", e.message()),
+            Err(_) => panic!(
+                "a sibling reference within a merged namespace hung -- the subtree's own \
+                 `lock_for` reentrant fix regressed"
+            ),
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The pre-existing version of the same bug, confirmed by the review to already
+    /// exist on completely unmodified, pre-merge-work code: an ordinary, *non-merged*
+    /// module namespace whose own command refers to a sibling in the same namespace
+    /// while that namespace is still loading. This exercises `register_root_entry`'s
+    /// own plain `root.create_namespace` path (nothing by this name already
+    /// reachable at all), never touching `merge_into_existing_namespace`. Confirmed
+    /// directly: reverting the `Scope::lock_for` fix hangs this exact test.
+    #[test]
+    fn a_sibling_reference_within_an_ordinary_non_merged_namespace_resolves_correctly_and_does_not_hang()
+     {
+        let global_state = test_global_state();
+        let dir = scratch_dir("ordinary_sibling_reference");
+        let a_path = dir.join("a.crush");
+        let b_path = dir.join("b.crush");
+        fs::write(&a_path, b"{|| $mymod.b}\n").unwrap();
+        fs::write(&b_path, b"{|| \"sibling value\"}\n").unwrap();
+
+        let root = Scope::create_root();
+
+        // Brand new namespace name, colliding with nothing -- `register_root_entry`'s
+        // own `None` branch (plain `root.create_namespace`), never touching
+        // `merge_into_existing_namespace` at all.
+        let discovered = ModuleEntry::Namespace(
+            vec![
+                ("a".to_string(), ModuleEntry::Command(a_path)),
+                ("b".to_string(), ModuleEntry::Command(b_path)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        register_root_entry(&root, "mymod".to_string(), discovered, &global_state);
+
+        let (done_tx, done_rx) = crossbeam::channel::bounded(1);
+        std::thread::spawn(move || {
+            let result = (|| -> CrushResult<Value> {
+                let (output_sender, output_receiver) = crate::lang::pipe::pipe();
+                crate::lang::execute::string(
+                    &root,
+                    "$mymod.a",
+                    LanguageMode::Command,
+                    &output_sender,
+                    &global_state,
+                    crate::lang::state::handles::JobType::Background,
+                    false,
+                )?;
+                output_receiver.recv()
+            })();
+            let _ = done_tx.send(result);
+        });
+
+        match done_rx.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(Ok(Value::String(s))) => assert_eq!(s.to_string(), "sibling value"),
+            Ok(Ok(other)) => panic!(
+                "expected the sibling command's own return value, got a value of type {:?}",
+                other.value_type()
+            ),
+            Ok(Err(e)) => panic!("sibling reference invocation failed: {}", e.message()),
+            Err(_) => panic!(
+                "a sibling reference within an ordinary, non-merged namespace hung -- this is \
+                 the pre-existing bug `Scope::lock_for`'s reentrant-locking fix must also \
+                 resolve"
+            ),
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// Fix for a reopened version of the exact bug this whole merge mechanism exists
     /// to prevent (see this module's own doc comment, "Collision handling"): a child
     /// that doesn't collide with anything in `existing` itself can still become
