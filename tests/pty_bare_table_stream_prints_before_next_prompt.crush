@@ -1,6 +1,16 @@
 # `files`, typed bare at the prompt, used to hang the whole session completely --
-# not a slow return, an actual deadlock, reproducible every single time in this
-# repo's own working directory (any directory with more than 20 entries).
+# not a slow return, an actual deadlock, reproducible every single time against
+# any directory with more than 20 entries. Pointed at a dedicated, checked-in
+# fixture directory (tests/fixtures/pty_bare_table_stream_fixture, 25 placeholder
+# files, nothing else ever adds to or removes from it) rather than this repo's
+# own root -- an earlier version of this test ran bare `files` against the repo's
+# own working directory specifically because it happened to have more than 20
+# entries, but that entry count isn't stable: it grows and shrinks as the repo's
+# own top-level layout changes (confirmed directly -- adding one more top-level
+# crate directory elsewhere in this same repo was enough to flip this test from
+# reliably passing to reliably failing, an entirely incidental side effect of
+# that crate's own addition, nothing to do with the pretty-printer/deadlock
+# behavior this test actually exists to check).
 #
 # Root cause: `Printer::set_external_sender` was set once for the whole
 # interactive session, routing every line through reedline's own
@@ -28,7 +38,7 @@ source tests/pty_test_helpers.crush
 $t := $(pty_spawn)
 $n := $(pty_enable_counted_prompt $t)
 
-$t.write "files\n"
+$t.write "files tests/fixtures/pty_bare_table_stream_fixture\n"
 # Confirms the table actually printed -- not just that *something* (e.g. an
 # immediate, unrelated error) happened to return control quickly.
 $t.wait_for "permissions"
