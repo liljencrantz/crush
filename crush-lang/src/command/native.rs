@@ -35,7 +35,7 @@ use crate::lang::command::{
 };
 use crate::lang::data::r#struct::Struct;
 use crate::lang::errors::{
-    CrushError, CrushErrorType, CrushResult, error, serialization_error, terminate,
+    CrushError, CrushResult, error, serialization_error, terminate,
 };
 use crate::lang::help::Help;
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
@@ -104,12 +104,12 @@ pub fn bind_native_arguments(
 /// thread's join below, in `eval`). Deliberately narrow: any *other* I/O error kind
 /// (permission denied, disk full, ...) must still propagate as a real failure, so
 /// this is checked with a `matches!` against the specific variant/kind rather than
-/// just "did the writer thread return any `Err` at all".
+/// just "did the writer thread return any `Err` at all". Thin wrapper around
+/// `CrushError::is_broken_pipe`, the shared check every call site that needs this
+/// same benign-broken-pipe treatment uses (see e.g. `native-procs/src/main.rs`'s own
+/// response-writing side of this exact pipe).
 fn is_benign_broken_pipe(err: &CrushError) -> bool {
-    matches!(
-        err.error_type(),
-        CrushErrorType::IOError(e) if e.kind() == std::io::ErrorKind::BrokenPipe
-    )
+    err.is_broken_pipe()
 }
 
 /// Races `done` (any channel reporting the real, final outcome of whatever this call

@@ -180,7 +180,27 @@ fn run() -> CrushResult<()> {
     match result {
         Ok(value) => {
             write_native_response(Ok(value.clone()), &mut std::io::stdout())?;
-            serialize_writer(value, std::io::stdout())?.join()
+            match serialize_writer(value, std::io::stdout())?.join() {
+                Ok(()) => Ok(()),
+                // The downstream consumer (crush's own process, reading this
+                // response back over the same pipe) stopped reading early --
+                // the canonical, entirely normal case of `$host.procs | head 1`
+                // or any other early-exit pipeline stage. The response this
+                // process already had to send is unaffected and was correct as
+                // far as it got; failing *this* process's own exit status over
+                // the recipient simply not wanting the rest of the stream would
+                // just be user-facing noise (a "Broken pipe" message on every
+                // such pipeline) for a condition that isn't a failure of
+                // `procs` itself at all. This mirrors the exact same treatment
+                // crush's own calling side already gives the equivalent
+                // situation on the other end of this same pipe -- see
+                // `CrushError::is_broken_pipe`'s own doc comment and
+                // `crush-lang/src/command/native.rs`'s `is_benign_broken_pipe`.
+                // Any *other* I/O error kind (disk full, permission denied,
+                // etc.) still propagates below as a real failure.
+                Err(err) if err.is_broken_pipe() => Ok(()),
+                Err(err) => Err(err),
+            }
         }
         Err(e) => {
             // `CrushError` has no `Clone` impl, so the message is captured before `e`

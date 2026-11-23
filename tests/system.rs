@@ -502,4 +502,52 @@ fn stop_test_servers() {
     }
 }
 
+/// Regression test for native-procs/src/main.rs's own response-writing side of the
+/// `$host.procs | head 1` early-stop pipe -- see
+/// tests/host_procs_downstream_early_stop_does_not_print_broken_pipe_noise.crush's own
+/// comment for the full story, and the symmetrical calling-side fix/test,
+/// tests/native_command_downstream_early_stop_does_not_fail.crush.
+///
+/// This can't be an ordinary golden test: `test_finder!()`'s own `run_system_test`
+/// only ever checks exit status and stdout, and this bug's only observable symptom is
+/// neither -- the old, unfixed code already left the overall script's exit status at
+/// 0 (the native command's own nonzero exit never propagates through
+/// `NativeCommand::eval`, confirmed directly), and the raw `procs: Broken pipe (os
+/// error 32)` text lands on `native-procs`'s own inherited stderr, never routed
+/// through anything a `try`/`catch` inside the script could capture as a string. A
+/// Rust assertion against the captured stderr is the genuinely-necessary exception
+/// CLAUDE.md's own testing section carves out for exactly this shape of bug -- kept as
+/// narrow as that section asks for too: it checks the structural property (stderr
+/// produced no "Broken pipe" text) rather than demanding stderr be byte-for-byte
+/// empty, so it isn't coupled to incidental warnings this or any other test might
+/// legitimately print.
+#[test]
+fn host_procs_downstream_early_stop_prints_no_broken_pipe_noise() {
+    let script = Path::new("tests/host_procs_downstream_early_stop_does_not_print_broken_pipe_noise.crush");
+    let xdg = std::env::var("HOST_PROCS_XDG_CONFIG_HOME")
+        .expect("HOST_PROCS_XDG_CONFIG_HOME should have been set by start_test_servers");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_crush"))
+        .arg(script.to_str().unwrap())
+        .env("XDG_CONFIG_HOME", xdg)
+        .output()
+        .expect("failed to execute process");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "expected {} to exit successfully, got {:?}\nstdout:\n{}\nstderr:\n{}",
+        script.to_str().unwrap(),
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        stderr,
+    );
+    assert!(
+        !stderr.contains("Broken pipe"),
+        "native-procs should treat a downstream early stop as benign, not print \
+         \"Broken pipe\" noise to stderr; got:\n{}",
+        stderr,
+    );
+}
+
 test_finder!();

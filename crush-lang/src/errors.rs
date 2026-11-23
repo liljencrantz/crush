@@ -154,6 +154,24 @@ impl CrushError {
         matches!(&self.error_type, SendError(_))
     }
 
+    /// True exactly for a `std::io::ErrorKind::BrokenPipe` wrapped as a plain
+    /// `CrushErrorType::IOError` -- the shape a write takes once the other end of a
+    /// pipe has gone away (e.g. a downstream pipeline stage that stopped reading
+    /// early, or a native-command child process that already exited after its own
+    /// stdout write hit `EPIPE`). Deliberately narrow: any *other* I/O error kind
+    /// (permission denied, disk full, ...) must still propagate as a real failure,
+    /// so this is checked with a `matches!` against the specific variant/kind rather
+    /// than just "is this any `IOError` at all". Shared by every call site that needs
+    /// to treat a broken-pipe write as benign rather than a hard error -- see
+    /// `crate::command::native`'s own callers for the reasoning in each specific
+    /// case.
+    pub fn is_broken_pipe(&self) -> bool {
+        matches!(
+            &self.error_type,
+            IOError(e) if e.kind() == std::io::ErrorKind::BrokenPipe
+        )
+    }
+
     pub fn error_type(&self) -> &CrushErrorType {
         &self.error_type
     }

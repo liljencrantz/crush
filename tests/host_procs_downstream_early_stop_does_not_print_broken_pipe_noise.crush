@@ -1,0 +1,26 @@
+# Regression test for the *response-writing* side of the same early-stop pipe that
+# `tests/native_command_downstream_early_stop_does_not_fail.crush` already covers from
+# the *calling* (crush's own) side. This exercises the real `native-procs` binary
+# (native-procs/src/main.rs) itself, as `$host.procs`'s response-writer: once `head 1`
+# takes its one row and stops reading, `native-procs`'s own
+# `serialize_writer(value, std::io::stdout())?.join()` call gets a `BrokenPipe` writing
+# the rest of the (now-unwanted) response -- the old code treated that as a fatal
+# error, printing a raw `procs: Broken pipe (os error 32)` straight to this process's
+# own inherited stderr and exiting 1 (confirmed directly: that message is visible,
+# un-routed through any of crush's own error machinery, even though the one row `head`
+# actually wanted had already round-tripped correctly and the overall pipeline's exit
+# status was unaffected either way). `native-procs` now treats that specific
+# `BrokenPipe` as benign and exits cleanly instead -- see `CrushError::is_broken_pipe`
+# and native-procs/src/main.rs's own `run()`.
+#
+# This script only proves "the pipeline itself completes successfully" -- a bare exit-
+# status/stdout check *cannot* also prove "and prints no stderr noise while doing it",
+# since that noise comes from `native-procs`'s own inherited stderr fd, never routed
+# through anything a `try`/`catch` inside this script could observe. The actual
+# stderr-emptiness assertion is a dedicated Rust test,
+# `host_procs_downstream_early_stop_prints_no_broken_pipe_noise` in tests/system.rs,
+# which spawns this exact file itself and checks its captured stderr -- see that test's
+# own comment for why a Rust assertion (rather than a golden-test convention) is the
+# right, deliberate exception here per this project's own CLAUDE.md.
+$count := $($host.procs | head 1 | count)
+assert ($count == 1) "head should get exactly the one row it asked for"
