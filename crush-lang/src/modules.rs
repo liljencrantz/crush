@@ -246,17 +246,19 @@ fn merge(into: &mut HashMap<String, ModuleEntry>, new_tree: HashMap<String, Modu
 /// never has the side effect of calling it with zero arguments.
 ///
 /// `sibling_names` is every other name module discovery already knows exists at this
-/// same directory level (see `register_children`'s own `sibling_names`), passed
-/// straight through to `validate()`'s `known_module_siblings` -- see
+/// same directory level, *for calls where a bareword reference to one of those names
+/// is actually known to resolve at runtime* (see `register_children`'s own
+/// `allow_sibling_bareword` for a nested/merged namespace, and `register_root_entry`'s
+/// own `sibling_names` doc comment for the top-level case) -- empty otherwise, which
+/// simply falls back to the original, correct "unknown command" rejection. When
+/// non-empty, passed straight through to `validate()`'s `known_module_siblings` -- see
 /// `ValidationContext::known_module_siblings`'s own doc comment for exactly why this
 /// file's own static validation needs it: a bareword reference to one of those names
 /// resolves against `parent_scope` as "not found yet" every time this file is compiled
 /// as part of the same namespace load, even once the sibling's own file has already
 /// been compiled and declared earlier in this same pass, purely because nothing this
 /// load declares is actually committed into the real scope until the whole load
-/// succeeds (`Scope::lock_for`). Empty for `register_root_entry`'s own two calls (a
-/// file sitting directly at a module root, compiled eagerly, one at a time, never
-/// inside a shared `lock_for` load the way a subdirectory's own children are).
+/// succeeds (`Scope::lock_for`).
 fn load_command_file(
     path: &Path,
     parent_scope: &Scope,
@@ -352,7 +354,31 @@ fn load_native_command_file(name: &str, exec: &Path, signature: &Path) -> CrushR
 /// replaces already used): a command file's own top level can't declare anything into
 /// it (the new validation rule leaves nothing there to declare), so there's nothing
 /// for siblings to leak to each other, and nothing lost by sharing it.
-fn register_children(loader: &mut ScopeLoader, children: HashMap<String, ModuleEntry>, global_state: &GlobalState) {
+///
+/// `allow_sibling_bareword` is whether a bareword sibling reference at *this* level
+/// can actually resolve at runtime once the whole level finishes loading -- see
+/// `load_command_file`'s own doc comment on `sibling_names`/`known_module_siblings` for
+/// the mechanism, and `register_root_entry`/`merge_into_existing_namespace` for exactly
+/// when this is `true`. It's `true` only for the direct children of a module namespace
+/// merged into an existing namespace that is itself reachable from `root` via `uses`
+/// (e.g. a module command merged into the real, root-`use`d `control` -- see
+/// `merge_into_existing_namespace`'s own `broader` computation, which this reuses) --
+/// the compile scope's own parent chain for *every other* namespace (an ordinary, fresh
+/// module namespace not merged into anything, or any namespace nested one level deeper
+/// than the merge point itself) never actually includes the namespace being loaded, so
+/// a bareword reference to a sibling declared only in that same, not-actually-reachable
+/// namespace is guaranteed to fail at runtime -- always `false` for those, so the
+/// original, clear "unknown command" load-time rejection applies instead. Always `false`
+/// for the recursive call into a nested `ModuleEntry::Namespace` below, regardless of
+/// this level's own value: a grandchild namespace is never itself attached via `use`
+/// the way this function's own direct subtree is, so the same reachability argument
+/// never holds one level deeper, even when it holds here.
+fn register_children(
+    loader: &mut ScopeLoader,
+    children: HashMap<String, ModuleEntry>,
+    global_state: &GlobalState,
+    allow_sibling_bareword: bool,
+) {
     let compile_scope = loader.create_temporary_namespace();
     // Every name module discovery already knows will end up at this same directory
     // level -- commands, native commands, and nested namespaces alike -- known
@@ -360,8 +386,15 @@ fn register_children(loader: &mut ScopeLoader, children: HashMap<String, ModuleE
     // Passed to each sibling command's own `load_command_file` call below so a
     // bareword reference to one of these names isn't wrongly treated as a hard
     // "unknown command" validation error purely because this whole level is still
-    // loading (see `load_command_file`'s own doc comment on `sibling_names`).
-    let sibling_names: Vec<String> = children.keys().cloned().collect();
+    // loading (see `load_command_file`'s own doc comment on `sibling_names`) --
+    // only when `allow_sibling_bareword` says that reference can actually resolve at
+    // runtime; left empty otherwise, which simply falls back to the original, correct
+    // rejection.
+    let sibling_names: Vec<String> = if allow_sibling_bareword {
+        children.keys().cloned().collect()
+    } else {
+        Vec::new()
+    };
     for (name, entry) in children {
         match entry {
             ModuleEntry::Command(path) => match load_command_file(&path, &compile_scope, global_state, &sibling_names) {
@@ -390,7 +423,10 @@ fn register_children(loader: &mut ScopeLoader, children: HashMap<String, ModuleE
                     format!("The {} module namespace.", name),
                     None,
                     Box::new(move |nested_loader: &mut ScopeLoader| {
-                        register_children(nested_loader, grandchildren.clone(), &my_global_state);
+                        // Always `false`: see `register_children`'s own doc comment on
+                        // `allow_sibling_bareword` for why a nested namespace never
+                        // inherits this level's own value.
+                        register_children(nested_loader, grandchildren.clone(), &my_global_state, false);
                         Ok(())
                     }),
                 );
@@ -453,8 +489,14 @@ pub fn declare(root: &Scope, global_state: &GlobalState) -> CrushResult<()> {
     let mut tree = discover(&sys_conf_dir().join("crush").join("modules"), global_state);
     merge(&mut tree, discover(&config_dir()?.join("modules"), global_state), global_state);
 
+    // Every top-level name module discovery already knows exists, computed once, up
+    // front, before any of them are actually compiled -- see `register_root_entry`'s
+    // own doc comment on `sibling_names` for why this needs to be the *complete* set
+    // known ahead of time, rather than whatever's already been registered into `root`
+    // so far by the time any one file's own turn comes up.
+    let sibling_names: Vec<String> = tree.keys().cloned().collect();
     for (name, entry) in tree {
-        register_root_entry(root, name, entry, global_state);
+        register_root_entry(root, name, entry, global_state, &sibling_names);
     }
     Ok(())
 }
@@ -485,7 +527,27 @@ fn is_already_reachable(scope: &Scope, name: &str) -> bool {
 /// being dropped wholesale -- see `merge_into_existing_namespace`. If it's
 /// reachable but isn't a namespace, there's nothing to merge into, so the whole
 /// subtree is dropped, with a warning, same as any other ambiguous collision.
-fn register_root_entry(root: &Scope, name: String, entry: ModuleEntry, global_state: &GlobalState) {
+///
+/// `sibling_names` is every top-level name module discovery already knows exists,
+/// computed once by `declare` *before* any top-level file is compiled -- passed
+/// straight through to a `ModuleEntry::Command`'s own `load_command_file` call below
+/// (unused by the `Native`/`Namespace` arms). This must be the complete, up-front set,
+/// not just whatever's already been registered into `root` by the time this particular
+/// entry's own turn comes up: `declare`'s own loop iterates a `HashMap`, so top-level
+/// files are compiled in an unpredictable order (`HashMap` iteration order, not a
+/// stable, dependency-respecting one the old "compiled eagerly, one at a time" doc
+/// comment on this parameter assumed) -- a top-level file's own bareword reference to
+/// a sibling top-level file would otherwise intermittently fail or succeed depending on
+/// which happened to be visited first. Suppressing the "unknown command" validation
+/// error for any name in this complete set is always safe here, unlike the equivalent
+/// suppression for a nested/merged namespace's own siblings (see `register_children`'s
+/// own `allow_sibling_bareword`): every top-level entry that loads successfully ends up
+/// declared *directly* in `root`'s own mapping, with no `uses` indirection needed, and
+/// `declare` only ever returns once every single one has had its turn -- so a bareword
+/// reference between two top-level files that both load successfully is guaranteed to
+/// resolve once the process is actually running real code, regardless of which order
+/// they were compiled in.
+fn register_root_entry(root: &Scope, name: String, entry: ModuleEntry, global_state: &GlobalState, sibling_names: &[String]) {
     match entry {
         // A file sitting directly at a module root has no enclosing namespace of
         // its own to defer loading through, unlike everything nested under a
@@ -495,7 +557,7 @@ fn register_root_entry(root: &Scope, name: String, entry: ModuleEntry, global_st
                 warn_shadowed(global_state, &name, &path);
                 return;
             }
-            match load_command_file(&path, root, global_state, &[]) {
+            match load_command_file(&path, root, global_state, sibling_names) {
                 Ok(command) => {
                     if root.declare(name.clone(), Value::Command(command)).is_err() {
                         warn_shadowed(global_state, &name, &path);
@@ -555,7 +617,12 @@ fn register_root_entry(root: &Scope, name: String, entry: ModuleEntry, global_st
                     format!("The {} module namespace.", name),
                     None,
                     Box::new(move |loader: &mut ScopeLoader| {
-                        register_children(loader, children.clone(), &my_global_state);
+                        // A fresh, non-root-used module namespace -- its own compile
+                        // scope's parent chain never actually includes the namespace
+                        // being created (see `register_children`'s own doc comment on
+                        // `allow_sibling_bareword`), so a bareword sibling reference
+                        // here is guaranteed to fail at runtime: always `false`.
+                        register_children(loader, children.clone(), &my_global_state, false);
                         Ok(())
                     }),
                 );
@@ -651,6 +718,23 @@ fn merge_into_existing_namespace(
     }
     if !to_attach.is_empty() {
         let my_global_state = global_state.clone();
+        // Whether a bareword sibling reference among `to_attach`'s own commands can
+        // actually resolve at runtime once this subtree finishes loading -- see
+        // `register_children`'s own doc comment on `allow_sibling_bareword` for the
+        // full reasoning. `broader.is_some()` is exactly "`existing` is one of
+        // `root`'s own `use`d namespaces" (see `register_root_entry`'s own `broader`
+        // computation, the only caller that ever passes `Some`): when that holds,
+        // `subtree_owner` below resolves to `root` itself, and `root`'s own `uses`
+        // chain (`root` -> `existing` -> this subtree, the last link added by
+        // `existing.r#use(&subtree)` just below) genuinely reaches this subtree once
+        // loading completes -- so a bareword sibling reference here really does
+        // resolve, same as the real `control`/`greet.crush` case. `broader` is always
+        // `None` for the one-level-deeper recursive merge call above (a grandchild
+        // colliding with an existing grandchild namespace), which is correct too: that
+        // subtree's own `calling_scope` is `existing_grandchild`'s, not `root`'s, and
+        // nothing walks back from there to `root`, so a sibling reference one level
+        // deeper than the merge point is never actually reachable either.
+        let allow_sibling_bareword = broader.is_some();
         // Built from `existing`'s own *calling* scope, under `existing`'s own
         // name, rather than from `existing` itself under a synthetic one:
         //
@@ -692,7 +776,7 @@ fn merge_into_existing_namespace(
             "Module entries merged into an existing namespace.",
             None,
             Box::new(move |loader: &mut ScopeLoader| {
-                register_children(loader, to_attach.clone(), &my_global_state);
+                register_children(loader, to_attach.clone(), &my_global_state, allow_sibling_bareword);
                 Ok(())
             }),
         );
@@ -973,7 +1057,7 @@ mod tests {
             .into_iter()
             .collect(),
         );
-        register_root_entry(&root, "fakehost".to_string(), discovered, &global_state);
+        register_root_entry(&root, "fakehost".to_string(), discovered, &global_state, &[]);
 
         // `root`'s own `fakehost` entry is still the exact same `Scope` -- never
         // replaced, never re-`declare`d.
@@ -1067,7 +1151,7 @@ mod tests {
                 .into_iter()
                 .collect(),
         );
-        register_root_entry(&root, "fakehost".to_string(), discovered, &global_state);
+        register_root_entry(&root, "fakehost".to_string(), discovered, &global_state, &[]);
 
         let (done_tx, done_rx) = crossbeam::channel::bounded(1);
         std::thread::spawn(move || {
@@ -1203,7 +1287,7 @@ mod tests {
                 .into_iter()
                 .collect(),
         );
-        register_root_entry(&root, "fakecontrol".to_string(), discovered, &global_state);
+        register_root_entry(&root, "fakecontrol".to_string(), discovered, &global_state, &[]);
 
         let (done_tx, done_rx) = crossbeam::channel::bounded(1);
         std::thread::spawn(move || {
@@ -1270,7 +1354,7 @@ mod tests {
             .into_iter()
             .collect(),
         );
-        register_root_entry(&root, "fakehost2".to_string(), discovered, &global_state);
+        register_root_entry(&root, "fakehost2".to_string(), discovered, &global_state, &[]);
 
         let (done_tx, done_rx) = crossbeam::channel::bounded(1);
         std::thread::spawn(move || {
@@ -1336,7 +1420,7 @@ mod tests {
             .into_iter()
             .collect(),
         );
-        register_root_entry(&root, "mymod".to_string(), discovered, &global_state);
+        register_root_entry(&root, "mymod".to_string(), discovered, &global_state, &[]);
 
         let (done_tx, done_rx) = crossbeam::channel::bounded(1);
         std::thread::spawn(move || {
@@ -1369,6 +1453,167 @@ mod tests {
                  resolve"
             ),
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The regression this whole task exists to fix, narrowed back down to its exact
+    /// shape: unlike the test just above (`$mymod.b`, a `GetAttr` access, resolved by
+    /// a completely different mechanism -- `resolve_through_namespace`/
+    /// `scope_tree_still_loading`), a plain *bareword* reference (`helper`, no `$`
+    /// sigil, no explicit namespace) to a sibling declared only inside this same,
+    /// fresh, non-root-used `mymod3` namespace can never resolve at runtime: this
+    /// namespace's own compile scope (`register_children`'s `compile_scope`) has
+    /// `mymod3`'s own `calling_scope` (`root`, set by `register_root_entry`'s plain
+    /// `root.create_namespace` call) as its parent, and `root` never `use`s `mymod3`
+    /// itself, so `root.get("helper")` never finds it, before or after this namespace
+    /// finishes loading. The prior fix's `known_module_siblings` suppression (meant
+    /// only for a namespace merged into a root-`use`d builtin, see the test below)
+    /// wrongly also suppressed this genuinely-unresolvable case -- this must instead
+    /// be rejected at load time, with the original, clear warning, exactly as it was
+    /// before that fix ever existed: `a` stays permanently unavailable, with one
+    /// warning logged naming it, while its unrelated sibling `helper` (which makes no
+    /// bareword reference of its own) still loads and resolves normally.
+    #[test]
+    fn a_bareword_sibling_reference_within_a_fresh_non_root_used_namespace_is_rejected_with_a_warning()
+     {
+        let global_state = test_global_state();
+        let dir = scratch_dir("fresh_namespace_bareword_sibling");
+        let a_path = dir.join("a.crush");
+        let helper_path = dir.join("helper.crush");
+        fs::write(&a_path, b"{|| helper}\n").unwrap();
+        fs::write(&helper_path, b"{|| \"sibling value\"}\n").unwrap();
+
+        let root = Scope::create_root();
+
+        // Brand new namespace name, colliding with nothing, and never `use`d by
+        // `root` -- `register_root_entry`'s own plain `root.create_namespace` path,
+        // the overwhelmingly common shape of an ordinary module namespace.
+        let discovered = ModuleEntry::Namespace(
+            vec![
+                ("a".to_string(), ModuleEntry::Command(a_path)),
+                ("helper".to_string(), ModuleEntry::Command(helper_path)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        register_root_entry(&root, "mymod3".to_string(), discovered, &global_state, &[]);
+
+        let mymod3 = match root.get("mymod3").unwrap() {
+            Some(Value::Scope(s)) => s,
+            other => panic!("expected `mymod3` to be a Scope, got {:?}", other.map(|v| v.value_type())),
+        };
+
+        // `a` was rejected at load time -- never declared at all -- while its
+        // sibling, which makes no bareword reference of its own, is unaffected.
+        assert!(matches!(mymod3.get_local("a"), Ok(None)), "`a` should never have been declared");
+        match mymod3.get_local("helper") {
+            Ok(Some(Value::Command(_))) => {}
+            other => panic!("expected `helper` to still load normally, got {:?}", other.map(|_| "<value>")),
+        }
+
+        let warnings = global_state.warnings();
+        assert_eq!(
+            warnings.len(),
+            1,
+            "expected exactly one warning (for `a`), got {:?}",
+            warnings.iter().map(|w| w.message()).collect::<Vec<_>>()
+        );
+        assert!(warnings[0].message().contains('a'));
+        assert!(
+            warnings[0].message().contains("helper"),
+            "expected the warning to mention the unresolved `helper` reference, got: {}",
+            warnings[0].message()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The companion, confirmed-correct case the fix above must not regress: a plain
+    /// bareword reference to a sibling merged into an existing namespace that *is*
+    /// one of `root`'s own `use`d namespaces (standing in for a real builtin like
+    /// `control` -- see `tests/module_sibling_bareword_reference.crush` for the
+    /// end-to-end version of this exact scenario against the real `control`
+    /// namespace) genuinely does resolve at runtime: `root`'s own `uses` chain
+    /// reaches `fakerootused`, which -- once `greet`/`helper` are merged in -- itself
+    /// `use`s the detached subtree holding them, so `root.get("helper")` really does
+    /// find it once loading completes, even though resolving it *during* that same
+    /// load (while compiling `greet`'s own body) transiently reports "not found yet"
+    /// (`Scope::lock_for`'s reentrant branch). Must load successfully, stay callable,
+    /// and log no warning for either name.
+    #[test]
+    fn a_bareword_sibling_reference_merged_into_a_root_used_namespace_resolves_correctly_and_does_not_hang()
+     {
+        let global_state = test_global_state();
+        let dir = scratch_dir("root_used_namespace_bareword_sibling");
+        let greet_path = dir.join("greet.crush");
+        let helper_path = dir.join("helper.crush");
+        fs::write(&greet_path, b"{|| helper}\n").unwrap();
+        fs::write(&helper_path, b"{|| \"sibling value\"}\n").unwrap();
+
+        let root = Scope::create_root();
+
+        // Stands in for a real, root-`use`d builtin namespace (`control`, `fs`, ...):
+        // declared into `root` *and* `use`d from it, unlike the plain `fakehost`-style
+        // stand-ins the other tests in this file use.
+        let fakerootused = root
+            .create_namespace(
+                "fakerootused",
+                "A fake root-used builtin namespace, for testing the bareword-sibling merge path.",
+                None,
+                Box::new(|loader: &mut ScopeLoader| loader.declare("own_member", Value::from(1))),
+            )
+            .unwrap();
+        root.r#use(&fakerootused);
+
+        let discovered = ModuleEntry::Namespace(
+            vec![
+                ("greet".to_string(), ModuleEntry::Command(greet_path)),
+                ("helper".to_string(), ModuleEntry::Command(helper_path)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        register_root_entry(&root, "fakerootused".to_string(), discovered, &global_state, &[]);
+
+        let (done_tx, done_rx) = crossbeam::channel::bounded(1);
+        let thread_global_state = global_state.clone();
+        std::thread::spawn(move || {
+            let result = (|| -> CrushResult<Value> {
+                let (output_sender, output_receiver) = crate::lang::pipe::pipe();
+                crate::lang::execute::string(
+                    &root,
+                    "$fakerootused.greet",
+                    LanguageMode::Command,
+                    &output_sender,
+                    &thread_global_state,
+                    crate::lang::state::handles::JobType::Background,
+                    false,
+                )?;
+                output_receiver.recv()
+            })();
+            let _ = done_tx.send(result);
+        });
+
+        match done_rx.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(Ok(Value::String(s))) => assert_eq!(s.to_string(), "sibling value"),
+            Ok(Ok(other)) => panic!(
+                "expected the sibling command's own return value, got a value of type {:?}",
+                other.value_type()
+            ),
+            Ok(Err(e)) => panic!("bareword sibling reference invocation failed: {}", e.message()),
+            Err(_) => panic!(
+                "a bareword sibling reference merged into a root-used namespace hung or timed \
+                 out -- the allow_sibling_bareword plumbing regressed"
+            ),
+        }
+
+        let warnings = global_state.warnings();
+        assert!(
+            warnings.is_empty(),
+            "expected no warnings, got {:?}",
+            warnings.iter().map(|w| w.message()).collect::<Vec<_>>()
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1428,7 +1673,7 @@ mod tests {
                 .into_iter()
                 .collect(),
         );
-        register_root_entry(&root, "fakepromoted".to_string(), discovered, &global_state);
+        register_root_entry(&root, "fakepromoted".to_string(), discovered, &global_state, &[]);
 
         // `shadow` doesn't collide with anything in `fakepromoted` itself, but it does
         // collide with the real, bare-reachable `shadow` from `fakeother` -- it must
@@ -1475,7 +1720,7 @@ mod tests {
                 .collect(),
         );
         // Must not panic.
-        register_root_entry(&root, "fakefailing".to_string(), discovered, &global_state);
+        register_root_entry(&root, "fakefailing".to_string(), discovered, &global_state, &[]);
 
         // Nothing was merged in -- `existing` still has no `uses` of its own.
         assert!(existing.get_use().is_empty());
@@ -1517,7 +1762,7 @@ mod tests {
                 .into_iter()
                 .collect(),
         );
-        register_root_entry(&root, "fakehost".to_string(), discovered, &global_state);
+        register_root_entry(&root, "fakehost".to_string(), discovered, &global_state, &[]);
 
         let uses = existing.get_use();
         assert_eq!(uses.len(), 1, "expected exactly one detached subtree attached via `use`");
@@ -1526,6 +1771,109 @@ mod tests {
         assert_eq!(subtree.full_path().unwrap(), existing.full_path().unwrap());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The pre-existing, nondeterministic version of the sibling-bareword bug at the
+    /// TOP level (confirmed by the review to already exist on unmodified code, and
+    /// reproduced failing in 2 of 6 runs there): `declare`'s own loop iterates a
+    /// `HashMap`, so two top-level module files -- unlike anything nested under a
+    /// subdirectory -- are compiled in whatever order `HashMap` iteration happens to
+    /// visit them in, not necessarily the order a bareword reference between them
+    /// would need. `register_root_entry`'s own doc comment on `sibling_names`
+    /// explains why passing the *complete*, up-front set of top-level names (computed
+    /// once by `declare`, before either file is compiled -- simulated directly here,
+    /// rather than via a real `declare` call, to pin down the exact order
+    /// deterministically instead of depending on real `HashMap` iteration) fixes this:
+    /// both orders must succeed, with no warning logged for either name, since a
+    /// top-level command that loads successfully always ends up declared directly in
+    /// `root`, independent of compile order.
+    #[test]
+    fn a_bareword_sibling_reference_between_two_top_level_commands_resolves_regardless_of_registration_order()
+     {
+        fn run_one_order(dir_name: &str, first: &str, second: &str) {
+            let global_state = test_global_state();
+            let dir = scratch_dir(dir_name);
+            let a_path = dir.join("toplevel_a.crush");
+            let b_path = dir.join("toplevel_b.crush");
+            fs::write(&a_path, b"{|| toplevel_b}\n").unwrap();
+            fs::write(&b_path, b"{|| \"sibling value\"}\n").unwrap();
+
+            let root = Scope::create_root();
+            // The complete set of top-level names, exactly as `declare` now computes
+            // it up front -- identical regardless of which order the two entries
+            // below are actually registered in.
+            let sibling_names = vec!["toplevel_a".to_string(), "toplevel_b".to_string()];
+
+            let entries: HashMap<&str, ModuleEntry> = vec![
+                ("toplevel_a", ModuleEntry::Command(a_path)),
+                ("toplevel_b", ModuleEntry::Command(b_path)),
+            ]
+            .into_iter()
+            .collect();
+
+            for key in [first, second] {
+                register_root_entry(&root, key.to_string(), entries[key].clone(), &global_state, &sibling_names);
+            }
+
+            // No enclosing lazy namespace is involved for a top-level command (it was
+            // compiled/declared eagerly, right above), so this can never re-enter a
+            // still-loading `Scope::lock_for` call -- unlike every other test in this
+            // file that actually invokes a loaded command, a plain synchronous call,
+            // with no background thread/timeout, can't deadlock here.
+            let (output_sender, output_receiver) = crate::lang::pipe::pipe();
+            crate::lang::execute::string(
+                &root,
+                "toplevel_a",
+                LanguageMode::Command,
+                &output_sender,
+                &global_state,
+                crate::lang::state::handles::JobType::Background,
+                false,
+            )
+            .unwrap_or_else(|e| {
+                panic!(
+                    "registration order [{}, {}]: invoking toplevel_a failed: {}",
+                    first,
+                    second,
+                    e.message()
+                )
+            });
+            match output_receiver.recv() {
+                Ok(Value::String(s)) => assert_eq!(
+                    s.to_string(),
+                    "sibling value",
+                    "registration order [{}, {}]: toplevel_a should resolve its bareword \
+                     sibling reference to toplevel_b correctly",
+                    first,
+                    second
+                ),
+                other => panic!(
+                    "registration order [{}, {}]: unexpected result {:?}",
+                    first,
+                    second,
+                    other.map(|_| "<value>")
+                ),
+            }
+
+            let warnings = global_state.warnings();
+            assert!(
+                warnings.is_empty(),
+                "registration order [{}, {}]: expected no warnings, got {:?}",
+                first,
+                second,
+                warnings.iter().map(|w| w.message()).collect::<Vec<_>>()
+            );
+
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        // The "lucky" order: the sibling being referenced is already registered by
+        // the time the file referencing it is compiled.
+        run_one_order("toplevel_sibling_order_b_first", "toplevel_b", "toplevel_a");
+        // The "unlucky" order -- the one the pre-fix code got wrong: the referencing
+        // file is compiled *before* its sibling has been registered into `root` at
+        // all, purely because of iteration order.
+        run_one_order("toplevel_sibling_order_a_first", "toplevel_a", "toplevel_b");
     }
 
     /// A fresh scratch directory under the OS temp dir, unique per test (by name) and

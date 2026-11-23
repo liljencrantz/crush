@@ -770,15 +770,21 @@ struct ValidationContext {
     carve_out_cmds: CarveOutCommands,
     /// Sibling file/namespace names module discovery already knows exist at the same
     /// directory level as the file currently being validated (see
-    /// `crate::modules::register_children`'s own `sibling_names`) -- empty for every
-    /// `validate()` call except the one `crate::modules::load_command_file` makes while
-    /// a module namespace is lazily loading. See `resolve_command`'s own `Identifier`
-    /// arm for why this exists: a bareword reference to one of these names, found while
-    /// compiling *another* file at the very same level, resolves against `env` to
-    /// "not found yet" every time (`Scope::lock_for`'s reentrant branch returns the
-    /// scope's real mapping, which this whole load hasn't committed anything into yet --
-    /// see that function's own doc comment), even once the referenced sibling's own file
-    /// has already been compiled and declared earlier in this same pass. That's a
+    /// `crate::modules::register_children`'s own `sibling_names`/`allow_sibling_
+    /// bareword`, and `crate::modules::register_root_entry`'s own `sibling_names` for
+    /// the top-level case) -- empty for every `validate()` call except the ones
+    /// `crate::modules::load_command_file` makes for a namespace/top-level entry
+    /// `crate::modules` has already determined a bareword sibling reference genuinely
+    /// *can* resolve at runtime (see those functions' own doc comments for exactly
+    /// when that holds -- it is deliberately **not** every module file, since for most
+    /// module namespaces it never actually resolves at all, no matter how long you
+    /// wait). For those calls, see `resolve_command`'s own `Identifier` arm for why
+    /// this exists: a bareword reference to one of these names, found while compiling
+    /// *another* file at the very same level, resolves against `env` to "not found
+    /// yet" every time (`Scope::lock_for`'s reentrant branch returns the scope's real
+    /// mapping, which this whole load hasn't committed anything into yet -- see that
+    /// function's own doc comment), even once the referenced sibling's own file has
+    /// already been compiled and declared earlier in this same pass. That's a
     /// transient, load-order artifact, not a real unresolvable name -- the reference
     /// resolves correctly once the namespace finishes loading (confirmed:
     /// `echo $(helper)` at runtime) -- so it must not be flagged as a hard "unknown
