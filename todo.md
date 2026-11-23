@@ -96,3 +96,18 @@
   neither of those two files is touched by that branch, so left unfixed here. The
   real fix: merge the two (three, counting the `src/lang_tests` copy) separate locks
   into one shared lock both files import and lock against.
+* `try { <single bare cmd statement> } catch { ... }` doesn't invoke `catch` at all
+  when the spawned external process exits nonzero -- `try`'s body apparently returns
+  before the job's real exit status is known when it's the body's *only* statement,
+  so the failure never reaches `catch` synchronously; it only surfaces later (if at
+  all), racily, as an unrelated unsynchronized background-thread warning print (see
+  `crush-async-print-threads-are-deliberate`). Adding a second, even-unreachable
+  statement after the failing `cmd` call makes `catch` fire correctly every time --
+  `tests/cmd_nonzero_exit_raises_external_command_error.crush`'s own `try` body
+  already happens to have two statements, which is why it was never affected. Found
+  incidentally while writing a regression test for
+  `scripts/install-native-command.sh`'s `--root` sanity check (install-script
+  hardening task); not specific to that script, a plain interpreter bug. See
+  `tests/try_single_statement_cmd_body_failure_is_not_caught.crush`/`.crush.output`
+  for the minimal repro (documents today's actual, wrong behavior so it stays green,
+  per CLAUDE.md's "write a known-failing test immediately" convention -- not a fix).

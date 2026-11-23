@@ -1,0 +1,37 @@
+# Known, pre-existing bug found incidentally while writing a regression test for
+# scripts/install-native-command.sh's own --root sanity check (that test needed a
+# try/catch around a failing `cmd` invocation, and kept observing $failed staying
+# $false) -- not introduced by this round's own work, and not specific to that
+# script in any way; this is a plain crush interpreter bug.
+#
+# When a `try` block's *entire* body is a single bare `cmd` statement (no second
+# statement after it, and no pipe), `try` returns before the spawned external
+# process's real exit status is known, so a nonzero exit never reaches `catch` at
+# all -- the script sails on as if nothing failed, and the real
+# `ExternalCommandError` only surfaces later (if at all), racily, as an unrelated,
+# unsynchronized background-thread warning print (sometimes visible on stderr,
+# sometimes not, depending entirely on timing -- see `jobs` immediately
+# afterward, which still shows the job as live/orphaned rather than finished).
+#
+# Adding a second, harmless statement after the failing `cmd` (e.g. a trailing
+# `echo` that can never actually run) makes `catch` fire correctly every time --
+# see tests/cmd_nonzero_exit_raises_external_command_error.crush, whose own
+# `try` body already happens to have two statements and was never affected.
+#
+# This test documents the CURRENT (buggy) behavior as its expected output --
+# "after" only, with "catch ran" never printed -- so it stays green in CI rather
+# than becoming a spurious new failure; stderr (where the racy, unsynchronized
+# warning print sometimes shows up) isn't checked by run_system_test at all, so
+# that part of the raciness doesn't affect this test either way. If/when this is
+# fixed, `catch` should run and print "catch ran" before "after" -- update this
+# `.crush.output` at that point. See todo.md for the tracked follow-up; this is
+# just the documented repro per CLAUDE.md's own "write a known-failing test
+# immediately" convention -- not a fix (fixing the interpreter itself is out of
+# scope for the install-script hardening task this was found during).
+try {
+    cmd /bin/sh -c "exit 1"
+} catch {
+    |$e|
+    echo "catch ran"
+}
+echo "after"
