@@ -29,6 +29,18 @@ pass `--root /etc/crush` for a system-wide install). A system-wide install needs
 `--signature` flags to build as yourself first and only copy the result as root. See
 the script's own `--help` for the full flag set.
 
+`scripts/install.sh` is the one-command orchestrator for all of the above: it checks/
+bootstraps a Rust toolchain against this project's own `rust-version` (root
+`Cargo.toml`), builds+installs `crush` itself, then discovers every `[workspace]`
+member whose own `Cargo.toml` has a `[package.metadata.native-command]` table
+(`namespace`, and optionally `setuid`, e.g. `native-procs/Cargo.toml`) and installs
+each one via `install-native-command.sh`. It never escalates its own privileges: run
+as a normal user it builds-but-skips any `setuid = true` native command and prints
+the exact follow-up `sudo install-native-command.sh --binary ... --setuid` command;
+run again under `sudo` it installs everything, setuid or not, directly. Adding a new
+native-command crate to the workspace only requires adding that metadata table — no
+change to `scripts/install.sh` itself.
+
 OS deps must be installed before building (protobuf, openssl/libssl-dev, and on Linux
 libdbus-1-dev + libsystemd-dev) — see README.md for the exact per-OS package lists.
 

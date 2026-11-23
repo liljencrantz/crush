@@ -45,8 +45,22 @@ shell you installed it from, run
 clone this repository,
 
     git clone https://github.com/liljencrantz/crush.git
- 
+
 and run
+
+    cd crush && scripts/install.sh
+
+which checks for a Rust toolchain (bootstrapping one via rustup if it's missing
+or too old), builds and installs the `crush` binary itself, and installs every
+native-command crate in the workspace (e.g. `native-procs`, implementing
+`$host.procs`) into crush's module directory -- the one-command path for a
+normal, per-user install. Run it again under `sudo` to also install any native
+command that needs `--setuid` (the script tells you at the end if one is
+pending and prints the exact command).
+
+For manual or more granular control -- installing just `crush` itself, or just
+one native-command crate, or a system-wide/`sudo` install -- run the two steps
+`scripts/install.sh` wraps directly:
 
     cd crush && cargo install --path .
 
