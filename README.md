@@ -92,4 +92,17 @@ This is baked into the resulting binary at compile time, not read from the
 environment at runtime -- rebuilding (even just `touch build.rs && cargo build`) is
 required to pick up a changed value.
 
+On macOS, `/etc` is itself a symlink to `/private/etc` -- and crush's own
+exec-time safety check for a setuid native command (`ancestors_are_setuid_safe`
+in `crush-lang/src/command/native_exec.rs`) refuses a symlinked ancestor
+directory outright, by design. That means a `--setuid-upgrade` install under
+the *default* `/etc/crush` can never actually be honored there: the installed
+file would look correct (right owner, right mode) but crush will always treat
+it as ineligible and fall back to a non-privileged copy instead. To actually
+get a working setuid native command on macOS, rebuild crush with a
+`CRUSH_SYSCONFDIR` that isn't under a symlink (e.g. `/usr/local/etc`) and point
+`--setuid-upgrade`'s `--root` at the matching path (`/usr/local/etc/crush`).
+`scripts/install.sh` detects and refuses the `/etc/crush` case rather than
+reporting a false success.
+
 Have fun!

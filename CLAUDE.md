@@ -47,8 +47,16 @@ as the shell's own runtime (which does — see `crush-lang/src/command/native_ex
 TOCTOU-safe exec and `crush-lang/src/native_hardening.rs`'s resource-limit clamping).
 `--setuid-upgrade` just `chown root`s and `chmod 4755`s the installed file directly;
 it does not harden `--root`'s ancestor directories or guard against a concurrent
-attacker racing the install itself — point it at a real system directory you control
-(e.g. `/etc/crush`), not a user's home directory.
+attacker racing the install itself — point it at a real system directory you control,
+not a user's home directory. It does refuse (not just warn) a `--root` with a
+symlinked ancestor, since crush's own exec-time check (`ancestors_are_setuid_safe` in
+`crush-lang/src/command/native_exec.rs`) refuses one too, by design — this is a plain
+correctness check, not TOCTOU hardening, since a setuid install under such a `--root`
+would otherwise look correct (right owner, right mode) while crush never actually
+treats it as eligible. This bites the *default* `--root` on macOS specifically: `/etc`
+is itself a symlink to `/private/etc` there, so `/etc/crush` can never work for
+`--setuid-upgrade` — rebuild crush with a non-default `CRUSH_SYSCONFDIR` (e.g.
+`/usr/local/etc`, see README.md) and point `--root` at the matching path instead.
 
 OS deps must be installed before building (protobuf, openssl/libssl-dev, and on Linux
 libdbus-1-dev + libsystemd-dev) — see README.md for the exact per-OS package lists.
