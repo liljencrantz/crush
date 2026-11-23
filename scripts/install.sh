@@ -44,15 +44,29 @@ repo_root=$(cd "$script_dir/.." && pwd)
 root_manifest="$repo_root/Cargo.toml"
 install_native_command_sh="$script_dir/install-native-command.sh"
 
-# The crush config directory crush itself would resolve to for SYSTEM-WIDE
-# module discovery -- i.e. exactly what sys_conf_dir().join("crush") resolves
-# to at runtime in crush-lang/src/interactive/mod.rs (sys_conf_dir() just
-# wraps env!("CRUSH_SYSCONFDIR"), baked in by crush-lang/build.rs at compile
-# time from the CRUSH_SYSCONFDIR env var, defaulting to "/etc" if unset) --
-# so if this same script invocation is also the one building crush itself
-# (step 2 below) with a non-default CRUSH_SYSCONFDIR set in its own
-# environment, this resolves to the SAME system root that build would bake
-# in. Every setuid install this script performs or recommends points here,
+# The sysconfdir crush itself would resolve to at runtime -- i.e. exactly
+# what sys_conf_dir() resolves to in crush-lang/src/interactive/mod.rs
+# (sys_conf_dir() just wraps env!("CRUSH_SYSCONFDIR"), baked in by
+# crush-lang/build.rs at COMPILE time from the CRUSH_SYSCONFDIR env var that
+# was present in cargo's own environment during that build, defaulting to
+# "/etc" if unset). This is genuinely the SAME value a build this script
+# itself performs (step 2 below) will bake in -- in BOTH root and non-root
+# mode. In non-root mode that was always true (build_and_install_crush runs
+# in this same process's own environment, no privilege boundary crossed). In
+# root mode it requires one more thing: run_as_invoker's `sudo -H -u` drop
+# explicitly re-exports CRUSH_SYSCONFDIR into the invoking user's build
+# environment below -- `sudo` resets the environment by default (Debian/
+# Ubuntu's own default /etc/sudoers), which previously meant a root-mode
+# `CRUSH_SYSCONFDIR=/opt/etc sudo bash scripts/install.sh` built a crush
+# binary with the DEFAULT "/etc" baked in while this script itself installed
+# into /opt/etc/crush -- a silent, narrower instance of the same false-
+# success class as the setuid-shadowing bug below (reproduced and fixed; see
+# docs/superpowers/plans/top-level-install-script-report.md). Without that
+# explicit re-export, this comment's claim would be false exactly in that
+# case -- see run_as_invoker's own comment for the fix itself.
+system_sysconfdir="${CRUSH_SYSCONFDIR:-/etc}"
+
+# Every setuid install this script performs or recommends points here,
 # explicitly, via --root -- never at an ambient $XDG_CONFIG_HOME/$HOME, which
 # a setuid install must never rely on (see the header comment on
 # install-native-command.sh's own --root flag, and this script's own
@@ -60,7 +74,7 @@ install_native_command_sh="$script_dir/install-native-command.sh"
 # $HOME is not a safe location for a setuid binary, and under sudo on
 # Debian/Ubuntu it resolves to root's own home, not the real invoking user's --
 # a dead setuid bit that silently reports success).
-system_module_root="${CRUSH_SYSCONFDIR:-/etc}/crush"
+system_module_root="$system_sysconfdir/crush"
 
 usage() {
     cat <<EOF
@@ -299,12 +313,29 @@ determine_invoking_user() {
 # "$invoking_home/.cargo/env" so a CARGO_HOME override already set in this
 # script's own environment (e.g. for testing against a throwaway toolchain
 # install) is respected rather than bypassed.
+#
+# The `sudo -H -u` branch also explicitly re-exports CRUSH_SYSCONFDIR (via
+# `env`) into the command it runs -- `sudo`'s default `env_reset` (Debian/
+# Ubuntu's own default /etc/sudoers, among others) strips everything not on
+# its own `env_keep` allowlist, which CRUSH_SYSCONFDIR is never on. Without
+# this, `build_and_install_crush`'s `cargo build --release` below -- which is
+# exactly what bakes CRUSH_SYSCONFDIR into the built crush binary via
+# crush-lang/build.rs -- would silently build against the compiled-in
+# DEFAULT ("/etc") even when this script's own root-mode environment, and
+# therefore $system_module_root above, was told to use something else: a
+# narrower instance of the exact false-success class the setuid-shadowing fix
+# elsewhere in this script exists to prevent (reproduced directly: before
+# this, `sudo CRUSH_SYSCONFDIR=/opt/etc bash scripts/install.sh` installed
+# into /opt/etc/crush and reported success, while the crush binary it had
+# just built only ever looked in /etc). Harmless to pass unconditionally to
+# every run_as_invoker call (the toolchain-check/rustup-bootstrap commands
+# that also go through this function simply never look at it).
 run_as_invoker() {
     local cmd="$1"
     local cargo_env="${CARGO_HOME:-$invoking_home/.cargo}/env"
     local full="if [ -f '$cargo_env' ]; then . '$cargo_env'; fi; $cmd"
     if [ "$running_as_root" = true ] && [ "$invoking_user" != "$(id -un)" ]; then
-        sudo -H -u "$invoking_user" bash -c "$full"
+        sudo -H -u "$invoking_user" env CRUSH_SYSCONFDIR="$system_sysconfdir" bash -c "$full"
     else
         bash -c "$full"
     fi
@@ -541,6 +572,67 @@ system_setuid_root_usable() {
     return 0
 }
 
+# Prints the per-user crush config directory (the one directly containing
+# modules/) for invoking_user -- mirrors install-native-command.sh's own
+# default --root resolution exactly ($XDG_CONFIG_HOME/crush if set, else
+# $HOME/.config/crush), evaluated as invoking_user would see it: directly,
+# when this script isn't running as root (invoking_user is just us already,
+# so this script's own $HOME/$XDG_CONFIG_HOME already ARE invoking_user's);
+# via the same sudo -H -u drop run_as_invoker uses otherwise, so a root-mode
+# run resolves the REAL invoking user's own per-user config directory
+# (correct $HOME via sudo -H), never root's own.
+#
+# This exists to find (and, below, remove) a pre-existing per-user, non-
+# setuid copy of a native command that a PRIOR non-root run of this script
+# may have installed there (see the per-user install in the non-root,
+# setuid=true branch below) -- crush's own module-merge rule
+# (crush-lang/src/modules.rs: a per-user entry wins over a system-wide one on
+# a name collision) makes that per-user copy permanently SHADOW a correct,
+# later system-wide install at the exact same namespace/name, unless it's
+# removed once the system-wide copy actually lands. Reproduced directly: a
+# user installs non-root (getting a working, non-setuid per-user copy), then
+# either runs the printed privileged follow-up command or a full root-mode
+# `sudo scripts/install.sh` run -- both previously reported "installed and
+# verified setuid-root", exit 0, while that same user's own crush never saw
+# it at all, because their earlier per-user copy won the merge.
+user_module_root() {
+    run_as_invoker 'printf "%s\n" "${XDG_CONFIG_HOME:-$HOME/.config/crush}"'
+}
+
+# Removes a pre-existing per-user copy of $namespace.$name (both the .exec
+# and .signature halves, under user_module_root's own modules/ subtree) for
+# invoking_user, if one exists -- called only AFTER a system-wide install of
+# that same command has already succeeded (never before: if the system-wide
+# install itself fails, the user's own working per-user copy is left alone
+# rather than removing their only working copy for nothing). See
+# user_module_root's own comment for exactly why this is necessary at all.
+#
+# Sets the global shadow_warning_count (never decrements it) if removal
+# itself fails -- main() treats that as a reason to exit nonzero despite the
+# install having otherwise succeeded, since a stale per-user copy that
+# couldn't be removed would leave $namespace.$name's real, effective
+# behavior silently unchanged from before this run (a false success of
+# exactly the same shape this function exists to prevent, just at one more
+# remove: now an unremovable leftover rather than nothing ever checking at
+# all).
+remove_shadowing_user_copy() {
+    local namespace="$1" name="$2"
+    local user_root user_exec user_signature
+    user_root=$(user_module_root)
+    [ -n "$user_root" ] || return 0
+    user_exec="$user_root/modules/$namespace/$name.exec"
+    user_signature="$user_root/modules/$namespace/$name.signature"
+    if [ -e "$user_exec" ] || [ -e "$user_signature" ]; then
+        info "removing pre-existing per-user copy of \$$namespace.$name at $user_exec (and its .signature) for $invoking_user -- crush's own module-merge rule makes a per-user entry win over a system-wide one on a name collision, so leaving it in place would make the system-wide install just completed above invisible to $invoking_user despite reporting success."
+        if rm -f "$user_exec" "$user_signature"; then
+            info "removed the stale per-user copy for $invoking_user -- the system-wide install above is now the only one, and is correctly visible."
+        else
+            shadow_warning_count=$((shadow_warning_count + 1))
+            info "WARNING: could not remove $user_exec / $user_signature -- \$$namespace.$name may still be SHADOWED by this stale per-user copy for $invoking_user, despite the system-wide install above reporting success. Remove it manually: rm -f '$user_exec' '$user_signature'"
+        fi
+    fi
+}
+
 # Step 3: discover every native-command crate -- any [workspace] member
 # whose own Cargo.toml has a [package.metadata.native-command] table --
 # printing one "<member-dir>|<namespace>|<setuid>" line per crate found.
@@ -627,6 +719,7 @@ trap 'rm -f "$followups_file"' EXIT
 discovered_count=0
 installed_count=0
 failed_count=0
+shadow_warning_count=0
 
 # Captured via command substitution, NOT `done < <(discover_native_commands)`
 # (process substitution): discover_native_commands can itself `die` (e.g. a
@@ -691,6 +784,17 @@ while IFS= read -r entry; do
         [ "$effective_setuid" = true ] && args+=(--setuid)
         if "$install_native_command_sh" "${args[@]}"; then
             installed_count=$((installed_count + 1))
+            # The system-wide install above just succeeded -- now check for
+            # (and remove) a pre-existing per-user copy at the same
+            # namespace/name for the real invoking user, which would
+            # otherwise permanently SHADOW this system-wide install via
+            # crush's own module-merge precedence. See
+            # remove_shadowing_user_copy's own comment for why this runs
+            # only AFTER a confirmed success, and for every discovered
+            # command here, not just a setuid one -- the same shadowing
+            # problem applies to any system-wide install colliding with an
+            # earlier per-user one, regardless of setuid.
+            remove_shadowing_user_copy "$namespace" "$name"
         else
             failed_count=$((failed_count + 1))
             info "FAILED installing \$$namespace.$name -- see error above"
@@ -739,7 +843,27 @@ while IFS= read -r entry; do
     fi
 
     if system_setuid_root_usable; then
-        printf '%s\n' "sudo $install_native_command_sh --binary '$bin_path' --signature '$signature_path' --namespace '$namespace' --name '$name' --root '$system_module_root' --setuid" >>"$followups_file"
+        # The per-user, non-setuid copy just installed immediately above
+        # (so $namespace.$name works right away for $invoking_user) would
+        # otherwise permanently SHADOW the system-wide, setuid copy this
+        # follow-up command is about to install, via crush's own
+        # module-merge precedence (a per-user entry wins over a system-wide
+        # one on a name collision -- see crush-lang/src/modules.rs) --
+        # exactly the false-success this command's own whole purpose is to
+        # avoid. The printed command removes it FIRST (as root, so it can
+        # remove invoking_user's own files regardless of their ownership;
+        # `rm -f` is a no-op if it's already gone by the time this is
+        # eventually run), joined with `&&` so a failed removal stops the
+        # command before it can ever report "installed and verified
+        # setuid-root" while that stale per-user copy is still in the way.
+        # $invoking_home's own per-user module root is computed the exact
+        # same way this run just used to install that copy (this run IS
+        # invoking_user, non-root, so $HOME/$XDG_CONFIG_HOME here already
+        # are invoking_user's own).
+        user_root="${XDG_CONFIG_HOME:-$invoking_home/.config/crush}"
+        user_exec_path="$user_root/modules/$namespace/$name.exec"
+        user_signature_path="$user_root/modules/$namespace/$name.signature"
+        printf '%s\n' "sudo rm -f '$user_exec_path' '$user_signature_path' && sudo $install_native_command_sh --binary '$bin_path' --signature '$signature_path' --namespace '$namespace' --name '$name' --root '$system_module_root' --setuid" >>"$followups_file"
     else
         printf '%s\n' "# \$$namespace.$name is already installed above (non-setuid, per-user). A --setuid, system-wide upgrade under $system_module_root is NOT available on this platform: an ancestor directory above it is a symlink (e.g. macOS's own /etc, a symlink to /private/etc), which install-native-command.sh's own --setuid ancestor check always refuses -- see its --help for details." >>"$followups_file"
     fi
@@ -765,6 +889,9 @@ info "native commands installed this run: $installed_count"
 if [ "$failed_count" -gt 0 ]; then
     info "native commands that FAILED to install this run: $failed_count"
 fi
+if [ "$shadow_warning_count" -gt 0 ]; then
+    info "!!! WARNING: $shadow_warning_count stale per-user copy/copies could NOT be removed -- the corresponding native command(s) may STILL be shadowed by them and NOT actually running with the elevated behavior just installed above, despite the install itself succeeding. See the specific 'rm -f' command(s) printed above and run them manually, then re-verify with a real invocation as the affected user."
+fi
 if [ -s "$followups_file" ]; then
     info "optional, privileged (--setuid) upgrade commands (and/or notes on why one isn't available) for native commands that declare setuid = true:"
     while IFS= read -r cmd; do
@@ -774,7 +901,7 @@ if [ -s "$followups_file" ]; then
 fi
 rm -f "$followups_file"
 
-if [ "$failed_count" -gt 0 ]; then
+if [ "$failed_count" -gt 0 ] || [ "$shadow_warning_count" -gt 0 ]; then
     return 1
 fi
 return 0
