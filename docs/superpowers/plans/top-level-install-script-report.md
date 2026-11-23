@@ -340,3 +340,45 @@ redocuments none, so there's nothing for `generate_docs.crush` to pick up.
 - `README.md`: documents `scripts/install.sh` as the recommended one-command path,
   pointing to the existing manual two-step for granular/system-wide control.
 - `CLAUDE.md`: same, in the "Build / test / run" section.
+
+---
+
+## Review round 1 findings
+
+Scaffolding (toolchain detection, version comparison, section-scoped TOML
+parsing, bash 3.2 compatibility, the die-propagation fix, no self-
+escalation) all confirmed solid. But the orchestrator's actual main
+purpose -- finishing a setuid native-command install -- is broken in
+practice, and there's a real regression from the previously-working
+manual flow.
+
+Critical: the setuid path never produces a working install and, on
+Linux, reports a FALSE SUCCESS. Neither root mode nor the printed
+non-root follow-up command passes --root, so install-native-command.sh
+falls back to $XDG_CONFIG_HOME/$HOME resolved under sudo -- on
+Debian/Ubuntu (sudo resets HOME) this installs a setuid-root binary into
+/root/.config/crush/modules, prints "installed and verified", exits 0 --
+exactly the "dead setuid bit that looks like it worked" outcome
+install-native-command.sh's own doc comments call "strictly worse than
+one that fails loudly". Reproduced directly in a container. Where HOME
+is preserved, or on macOS, it's refused by the ancestor check instead
+(fails safe there, but inconsistently).
+
+Important: (1) root mode builds native commands as root via --path,
+contradicting the already-established build-as-user/install-as-root
+split -- fails outright on rustup toolchains (cargo not on sudo's
+secure_path, reproduced) and leaves root-owned files in the user's own
+target/ where it does run. (2) The recommended one-command, non-root
+flow now leaves $host.procs missing entirely -- setuid=true causes
+native-procs to be skipped, and the root path is broken per the Critical
+finding, so a README-following user ends up with NO working $host.procs
+on any platform, a real regression from the pre-orchestrator manual
+flow. (3) A malformed/misconfigured native-command metadata table
+(missing or misspelled namespace) is skipped silently rather than
+failing loudly; separately, namespace = "../escaped" installs OUTSIDE
+modules/ entirely (reproduced) -- a path-safety gap.
+
+Dispatching a fix round for all of the above plus the cheaper minor
+items (prerelease-version arithmetic crash, curl|sh without pipefail,
+misleading "no internal sudo" wording, empty-SUDO_USER error message,
+SUDO_USER="-" edge case).
