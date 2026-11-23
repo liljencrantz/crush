@@ -3,14 +3,18 @@
 //! `procs()`/`PROCS_OUTPUT_TYPE` in `crush`'s own `src/builtins/host.rs`) -- see
 //! that file's git history for the implementation this was migrated from.
 //!
-//! Speaks crush's native-command wire protocol (see
-//! `crush-lang/src/serialization/mod.rs`'s `read_native_request`/
-//! `write_native_response`/`serialize_writer`, and
-//! `docs/superpowers/specs/2026-11-22-native-commands-design.md`) over its own
-//! stdin/stdout: crush's own `NativeCommand::eval` execs this binary, writes a
+//! Speaks crush's native-command wire protocol over its own stdin/stdout:
+//! crush's own `NativeCommand::eval` execs this binary, writes a
 //! `NativeCommandRequest` frame followed by the bound-arguments struct (and,
 //! since `$host.procs` takes no pipeline input, nothing else) to its stdin, and
-//! reads this process's own response back from its stdout.
+//! reads this process's own response back from its stdout. Unlike `crush`
+//! itself (which always uses `crush-lang/src/serialization/mod.rs`'s own full
+//! implementation), this binary reads the request and writes its response
+//! through `crush-native-wire` -- a separate, minimal implementation of the
+//! exact same wire schema that has no code path for anything beyond a small
+//! scalar allowlist plus a streamed table response, so this binary never
+//! compiles in `crush-lang`'s own generic `Value::serialize`/`deserialize` at
+//! all. See that crate's own top doc comment for the full rationale.
 //!
 //! `$host.procs` takes no parameters and expects no pipeline input, so the
 //! request itself is read only to stay a well-behaved party to the protocol
@@ -20,11 +24,12 @@
 //!
 //! This binary deliberately depends on nothing beyond `crush-lang` (the lean
 //! value/type-system + wire-protocol crate split out of `crush` specifically
-//! for this purpose, see its own `Cargo.toml`) and `sysinfo` -- not on `crush`
-//! itself, which still carries every heavy, optional dependency (`tonic`,
-//! `ssh2`, `dbus`, `battery`, ...) this binary has no use for. No
-//! platform-specific crate (`libproc`/`mach2`, used only by the separate,
-//! not-migrated `$host.threads` builtin) is needed here either.
+//! for this purpose, see its own `Cargo.toml`), `crush-native-wire` (the
+//! minimal wire-protocol implementation above), and `sysinfo` -- not on
+//! `crush` itself, which still carries every heavy, optional dependency
+//! (`tonic`, `ssh2`, `dbus`, `battery`, ...) this binary has no use for. No
+//! platform-specific crate (`libproc`/`mach2`, used only by `native-threads`)
+//! is needed here either.
 
 use chrono::Duration;
 use crush_lang::data::table::{ColumnFormat, ColumnType, Row};
@@ -33,10 +38,9 @@ use crush_lang::native_hardening::{
     TemporaryRoot, drop_to_real_identity, harden_process_environment, harden_resource_limits,
 };
 use crush_lang::pipe::streams;
-use crush_lang::serialization::{read_native_request_auto, serialize_writer, write_native_response};
-use crush_lang::state::scope::Scope;
 use crush_lang::util::user_map::create_user_map;
 use crush_lang::value::{Value, ValueType};
+use crush_native_wire::{read_native_request_minimal, serialize_writer_minimal, write_native_response_minimal};
 use std::borrow::Cow;
 use std::sync::Arc;
 use sysinfo::System;
@@ -207,33 +211,32 @@ fn build_result() -> CrushResult<(Value, std::thread::JoinHandle<()>)> {
 }
 
 fn run() -> CrushResult<()> {
-    let env = Scope::create_root();
     // `$host.procs` takes no parameters and never forwards pipeline input, so
     // neither half of the request is actually used -- this exists so a malformed or
     // unreadable request is still surfaced as a real protocol error rather than
-    // silently ignored. `read_native_request_auto` is the privilege-aware entry
-    // point: if this binary is ever installed setuid-root, setgid, or with a Linux
-    // file capability (e.g. `setcap cap_net_raw+ep`, the standard modern way a
-    // binary like `ping` is actually made privileged) by an administrator, it
-    // independently detects that (via its own live `geteuid()`/`getuid()` plus
-    // `AT_SECURE`/`issetugid()`, never trusting whatever the calling side already
-    // validated) and switches to the restricted reader, which would refuse
-    // anything beyond a small set of safe scalar types. `procs` takes no
-    // arguments and no input, so this has no effect on its normal, unprivileged
-    // behavior at all.
-    let (_arguments, _input) = read_native_request_auto(std::io::stdin(), &env)?;
+    // silently ignored. `read_native_request_minimal` (from `crush-native-wire`,
+    // see that crate's own top doc comment) is this process's own read path --
+    // unlike `crush-lang`'s own `read_native_request_auto`, it has no "unrestricted"
+    // mode to fall back to at all, and so no live-privilege check to decide between
+    // the two: every value it reads, setuid or not, goes through the same small,
+    // structural scalar allowlist (the same one `read_native_request_restricted`
+    // already enforces, just with no generic-deserializer code path reachable to
+    // even consider falling back to). `procs` takes no arguments and no input, so
+    // this has no effect on its normal behavior either way.
+    let (_arguments, _input) = read_native_request_minimal(std::io::stdin())?;
 
     let result = build_result();
 
-    // `write_native_response` only ever writes the small response header; on `Ok`,
-    // the real result value (here, a genuine `Value::TableInputStream`) has to be
-    // written separately, afterward, via `serialize_writer`, which needs an owned
-    // destination so it can hand the stream off to its own background thread -- see
-    // that function's own doc comment in `crush-lang/src/serialization/mod.rs`.
+    // `write_native_response_minimal` only ever writes the small response header;
+    // on `Ok`, the real result value (here, a genuine `Value::TableInputStream`)
+    // has to be written separately, afterward, via `serialize_writer_minimal`,
+    // which needs an owned destination so it can hand the stream off to its own
+    // background thread -- see that function's own doc comment in
+    // `crush-native-wire/src/lib.rs`.
     match result {
         Ok((value, producer_handle)) => {
-            write_native_response(Ok(value.clone()), &mut std::io::stdout())?;
-            let write_result = match serialize_writer(value, std::io::stdout())?.join() {
+            write_native_response_minimal(Ok(value.clone()), &mut std::io::stdout())?;
+            let write_result = match serialize_writer_minimal(value, std::io::stdout())?.join() {
                 Ok(()) => Ok(()),
                 // The downstream consumer (crush's own process, reading this
                 // response back over the same pipe) stopped reading early --
@@ -283,7 +286,7 @@ fn run() -> CrushResult<()> {
             // stderr by `main` below (the real, structured error already made it to
             // crush's own process via the response frame just written).
             let message = e.message();
-            write_native_response(Err(e), &mut std::io::stdout())?;
+            write_native_response_minimal(Err(e), &mut std::io::stdout())?;
             error(message)
         }
     }
