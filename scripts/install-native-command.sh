@@ -65,14 +65,40 @@
 #                        --path only): the crate's own package name with a leading
 #                        "native-" stripped, e.g. native-procs -> procs. Required
 #                        with --binary (no crate manifest to infer it from).
+#   --setuid              Install the .exec file setuid-root -- the thing that
+#                        actually makes a native command like procs able to see
+#                        across users (see crush-lang/src/command/native_exec.rs's
+#                        verify_exec_file). This script must itself be running as
+#                        root when --setuid is given (checked up front, before any
+#                        build work, since chown root would fail partway through
+#                        otherwise); it then, after the normal install:
+#                          - chown 0:0 + chmod u+s on the installed .exec file only
+#                            (never .signature -- that file only needs to stay
+#                            root-owned for crush's own discovery-time trust check,
+#                            not the setuid bit itself)
+#                          - chown 0:0, chmod 0755 on <root>/modules/<namespace>,
+#                            <root>/modules, and <root> itself, since
+#                            verify_exec_file's own ancestor walk requires every
+#                            directory up to the module root to be root-owned and
+#                            not group/world-writable, or the setuid bit is
+#                            completely inert
+#                        Before any of that, this script also verifies every
+#                        existing directory ABOVE --root (which it never owns and
+#                        so never touches) already satisfies that same check --
+#                        and refuses outright if not, rather than silently
+#                        "succeeding" into a setuid bit crush will never honor. A
+#                        --root under a normal user's own home directory (e.g. the
+#                        default $HOME/.config/crush) can never pass this: a user's
+#                        home directory is never root-owned. Use a real system
+#                        root, e.g. --root /etc/crush, with --setuid.
 set -euo pipefail
 
 script_name=$(basename "$0")
 
 usage() {
     cat <<EOF
-Usage: $script_name --path <crate-dir> --namespace <namespace> [--root <dir>] [--name <name>]
-   or: $script_name --binary <built-exec> --signature <file> --namespace <namespace> --name <name> [--root <dir>]
+Usage: $script_name --path <crate-dir> --namespace <namespace> [--root <dir>] [--name <name>] [--setuid]
+   or: $script_name --binary <built-exec> --signature <file> --namespace <namespace> --name <name> [--root <dir>] [--setuid]
 
   --path <crate-dir>   Local native-command crate directory to build. Either this
                        or --binary is required.
@@ -92,6 +118,13 @@ Usage: $script_name --path <crate-dir> --namespace <namespace> [--root <dir>] [-
   --name <name>        Final command name. Default (with --path only): the crate's
                        package name with a leading "native-" prefix stripped.
                        Required with --binary.
+  --setuid             Install the .exec file setuid-root, and root-own + lock down
+                       the module directory chain up to --root. Requires running
+                       this script itself as root. Refuses outright if --root sits
+                       under a directory (e.g. a normal user's \$HOME) that can
+                       never satisfy crush's own ancestor-ownership check -- see
+                       the comment block at the top of this script for the full
+                       explanation.
 EOF
 }
 
@@ -100,12 +133,34 @@ die() {
     exit 1
 }
 
+# Prints "<uid> <perm>" for $1 -- <perm> is the lower 3 octal digits of the file's
+# mode (rwxrwxrwx; any file-type/setuid/setgid/sticky digit stripped off), which is
+# exactly the pair --setuid's own ancestor-ownership check below needs (mirrors
+# crush's own is_root_owned_and_not_group_world_writable: root-owned, and
+# `mode & 0o022 == 0`). Tries GNU stat's `-c` syntax first, falling back to BSD/
+# macOS stat's `-f` syntax -- this script otherwise has no platform branch at all,
+# and this check only runs under --setuid, so it's worth keeping portable rather
+# than assuming either one.
+stat_uid_and_perm() {
+    local path="$1" raw uid modeoct
+    if raw=$(stat -c '%u %a' "$path" 2>/dev/null); then
+        uid="${raw%% *}"
+        modeoct="${raw##* }"
+    else
+        raw=$(stat -f '%u %p' "$path")
+        uid="${raw%% *}"
+        modeoct="${raw##* }"
+    fi
+    printf '%s %s\n' "$uid" "${modeoct: -3}"
+}
+
 crate_path=""
 namespace=""
 root=""
 name=""
 binary_path=""
 signature_path=""
+setuid=false
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -139,6 +194,10 @@ while [ $# -gt 0 ]; do
             name="$2"
             shift 2
             ;;
+        --setuid)
+            setuid=true
+            shift
+            ;;
         -h|--help)
             usage
             exit 0
@@ -152,6 +211,16 @@ done
 
 [ -n "$namespace" ] || { usage; die "--namespace is required"; }
 [ -n "$crate_path" ] || [ -n "$binary_path" ] || { usage; die "either --path or --binary is required"; }
+
+# --setuid requires chown-ing the installed .exec file (and the module-directory
+# chain above it) to root, which only root itself can do -- checked here, as the
+# very first thing after basic argument validation, before any build work (a
+# potentially slow release build) or filesystem writes happen, so a doomed
+# --setuid install fails immediately with a clear, specific reason instead of a
+# confusing "Operation not permitted" from chown partway through.
+if [ "$setuid" = true ] && [ "$(id -u)" -ne 0 ]; then
+    die "--setuid requires running this script itself as root (chown root needs root) -- re-run under sudo, e.g.: sudo $script_name ... --setuid"
+fi
 
 build_mode=true
 if [ -n "$binary_path" ]; then
@@ -232,6 +301,40 @@ if [ "$root_base" = "modules" ]; then
     die "--root ($root) looks like a modules/ directory, not a crush config directory -- pass the directory that CONTAINS modules/ (e.g. \$XDG_CONFIG_HOME/crush, \$HOME/.config/crush, /etc/crush), not modules/ itself"
 elif [ "$root_base" != "crush" ]; then
     echo "$script_name: warning: --root ($root) does not end in \"crush\" -- crush's own module-tree convention expects a directory literally named crush (e.g. \$XDG_CONFIG_HOME/crush, \$HOME/.config/crush, /etc/crush). Files installed under $root/modules/$namespace may never be discovered by crush. Continuing, in case this is a deliberate nonstandard --root." >&2
+fi
+
+# --setuid-only: this script owns (and, below, hardens) everything from --root
+# down to the installed .exec file, but it never touches anything ABOVE --root --
+# yet crush's own verify_exec_file (crush-lang/src/command/native_exec.rs,
+# ancestors_are_setuid_safe) walks the *entire* ancestor chain, all the way to the
+# filesystem root, not just the part this script manages. If anything above --root
+# isn't root-owned and non-group/world-writable, the setuid bit this script is
+# about to set is completely inert from crush's own perspective, no matter how
+# carefully everything below --root is hardened -- and that's exactly the case for
+# a --root under a normal (non-root) user's own home directory, like the default
+# $HOME/.config/crush: that user's own home directory can never be root-owned.
+# Refusing outright here, rather than warning and continuing, is deliberate: a
+# --setuid install that "succeeds" but produces a dead setuid bit is strictly
+# worse than one that fails loudly, since it looks like it worked.
+if [ "$setuid" = true ]; then
+    case "$root" in
+        /*) abs_root="$root" ;;
+        *) abs_root="$PWD/$root" ;;
+    esac
+    check_dir=$(dirname "$abs_root")
+    while :; do
+        if [ -e "$check_dir" ]; then
+            anc_line=$(stat_uid_and_perm "$check_dir")
+            anc_uid="${anc_line%% *}"
+            anc_perm="${anc_line##* }"
+            anc_mode_dec=$((8#$anc_perm))
+            if [ "$anc_uid" -ne 0 ] || [ $((anc_mode_dec & 18)) -ne 0 ]; then
+                die "--setuid refused: $check_dir (an ancestor of --root $root) is not root-owned and non-group/world-writable (uid=$anc_uid, perm=$anc_perm). crush's own setuid-eligibility check walks every directory above the installed .exec file, not just the ones this script manages below --root -- so the setuid bit this script would set can never take effect while this directory stays as it is. This is expected (and unfixable by this script) for a --root under a normal user's home directory, like the default \$HOME/.config/crush: point --setuid at a real system root instead, e.g. --root /etc/crush."
+            fi
+        fi
+        [ "$check_dir" = "/" ] && break
+        check_dir=$(dirname "$check_dir")
+    done
 fi
 
 err_file=$(mktemp "${TMPDIR:-/tmp}/install-native-command.XXXXXX")
@@ -315,3 +418,36 @@ signature_dest="$module_dir/$name.signature"
 install_atomic "$signature_path" "$signature_dest" 644
 
 echo "$script_name: installed \$$namespace.$name -> $exec_dest" >&2
+
+if [ "$setuid" = true ]; then
+    # Lock down the module-directory chain this script itself owns -- everything
+    # from --root down to the installed .exec file -- so crush's own
+    # ancestors_are_setuid_safe walk (crush-lang/src/command/native_exec.rs) finds
+    # every directory it checks root-owned and non-group/world-writable, not just
+    # the final .exec file itself. The check just above already refused outright
+    # if anything ABOVE --root (which this script doesn't own) fails the same
+    # test, so fixing this part is sufficient to make the whole chain pass.
+    for dir in "$module_dir" "$root/modules" "$root"; do
+        if [ -L "$dir" ]; then
+            die "--setuid refused: $dir is a symlink -- crush's own ancestor-safety check treats any symlinked directory in the chain as unsafe outright, so a setuid .exec file installed under it would never be honored. Use a real directory, not a symlink, for --root (and everything under it)."
+        fi
+        chown 0:0 "$dir" || die "could not chown $dir to root:root"
+        chmod 0755 "$dir" || die "could not chmod $dir to 0755"
+    done
+
+    # The .exec file itself: root-owned (chown 0:0, i.e. root:root -- "0" is
+    # root's own gid on every target this project supports, Linux's "root" group
+    # and macOS's "wheel" group are both gid 0, so this needs no platform branch),
+    # then the setuid bit on top of the 755 install_atomic already gave it above
+    # (-> 4755). Never the .signature file: verify_exec_file only ever looks at
+    # the .exec file's own setuid bit; modules.rs's load_native_command_file only
+    # requires the .signature file to be root-owned and non-group/world-writable
+    # (already true: install_atomic installed it mode 644) -- it is never itself
+    # exec'd, so giving it the setuid bit would be meaningless, not just
+    # unnecessary.
+    chown 0:0 "$exec_dest" || die "could not chown $exec_dest to root:root"
+    chmod u+s "$exec_dest" || die "could not chmod u+s $exec_dest"
+    chown 0:0 "$signature_dest" || die "could not chown $signature_dest to root:root"
+
+    echo "$script_name: $exec_dest installed setuid-root; verified $module_dir, $root/modules, and $root are root-owned and non-group/world-writable" >&2
+fi
