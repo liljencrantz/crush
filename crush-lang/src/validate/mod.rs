@@ -627,7 +627,28 @@ fn resolve_command(
                 // closure parameter; this just applies it uniformly, since
                 // `job_output_type` now makes `Any` reachable here too (confirmed:
                 // `$messages := $($list.of(...)); ($($messages[0]).len)`).
-                if !matches!(parent_ty, ValueType::Struct | ValueType::Any)
+                //
+                // `ValueType::Scope` needs it for the same reason as `Struct`: its own
+                // `fields()` only ever lists the handful of fixed, built-in methods
+                // every scope has (`local`, `all`, ...), never a member that scope
+                // actually holds dynamically -- an ordinary namespace member, a module
+                // command, or anything merged in via `Scope::r#use`
+                // (`crate::modules::merge_into_existing_namespace`). Most such accesses
+                // (`$fs.create_directories`) never reach this branch at all, since
+                // `resolve_through_namespace` above already resolves a member access
+                // through an already-loaded, read-only namespace directly -- but a
+                // member of a namespace still *loading* for the first time (e.g. a
+                // module command's own body referring to a sibling command in the same,
+                // still-loading namespace, `$mymod.b` from `mymod/a.crush`) falls
+                // through to here, since `resolve_through_namespace`'s own `is_read_only`
+                // gate can't yet confirm it -- and would otherwise be flagged as a false
+                // "missing field" purely because of *when* it's referenced, not because
+                // it doesn't exist. Confirmed directly: without this exclusion, exactly
+                // that shape fails to even load, with "Missing field `b` in value of
+                // type `scope`", regardless of whether the sibling lookup itself
+                // deadlocks or resolves cleanly (see `crate::modules::tests`' own
+                // sibling-reference regression tests).
+                if !matches!(parent_ty, ValueType::Struct | ValueType::Any | ValueType::Scope)
                     && parent_ty.fields().get(method_name.as_ref() as &str).is_none()
                 {
                     errors.push(ValidationError::new(
