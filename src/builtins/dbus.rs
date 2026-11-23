@@ -1372,18 +1372,20 @@ fn call_signal(mut context: CommandContext) -> CrushResult<()> {
     let connection = bus.connect_local()?;
     let received = Rc::new(RefCell::new(Vec::new()));
     let queue = received.clone();
-    connection.add_match(
-        rule,
-        move |_: (), _: &LocalConnection, message: &Message| {
-            if let Ok(message) = message.duplicate() {
-                queue.borrow_mut().push(message);
-            }
-            true
-        },
-    )?;
+    connection
+        .add_match(
+            rule,
+            move |_: (), _: &LocalConnection, message: &Message| {
+                if let Ok(message) = message.duplicate() {
+                    queue.borrow_mut().push(message);
+                }
+                true
+            },
+        )
+        .to_crush("DbusError")?;
 
     loop {
-        connection.process(SIGNAL_POLL_INTERVAL)?;
+        connection.process(SIGNAL_POLL_INTERVAL).to_crush("DbusError")?;
         let messages = received.borrow_mut().drain(..).collect::<Vec<_>>();
         for message in messages {
             let values = collect_values(&mut message.iter_init())?;
