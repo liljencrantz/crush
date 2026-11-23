@@ -1,0 +1,25 @@
+# Run by tests/module_sibling_bareword_reference.crush with $XDG_CONFIG_HOME pointed at
+# tests/fixtures/xdg_config_module_sibling_bareword.
+#
+# Regression test: `control/greet.crush` (merged into the real, root-`use`d builtin
+# `control` namespace) refers to its own sibling `control/helper.crush` as a bareword
+# (`helper`, not `$control.helper`). Compiling `greet`'s own body, as part of `control`'s
+# lazy load, resolves that bareword against the still-loading `control` scope on the same
+# thread -- `Scope::lock_for`'s reentrant fix correctly returns "not loaded yet" rather
+# than hanging, but `validate::resolve_command`'s `Identifier` arm used to treat that as a
+# genuine "Unknown command name" validation error, which `modules::warn_load_failure` made
+# permanent: `greet` was dropped and never retried, with a one-time warning logged, even
+# though `helper` resolves completely fine once the namespace has finished loading. Both
+# must now load successfully and stay available, with no warning logged for either.
+$greet_result := $($control.greet)
+assert ($greet_result == "sibling value") "greet (via its sibling bareword reference) should resolve to helper's own value"
+
+$helper_result := $($control.helper)
+assert ($helper_result == "sibling value") "helper should resolve normally once loading has completed"
+
+$count_warnings := {|$module|
+    $prefix := $("Module `{}`".format $module)
+    $crush.warn.list | where {$message.starts_with $prefix} | count
+}
+assert ($($count_warnings "greet") == 0) "no warning should have been logged for greet"
+assert ($($count_warnings "helper") == 0) "no warning should have been logged for helper"

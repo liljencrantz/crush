@@ -1,0 +1,9 @@
+# Regression test: a sibling bareword reference within a module namespace merged into a
+# root-`use`d builtin namespace (e.g. `control/greet.crush` referring to its sibling
+# `control/helper.crush` by bareword, not `$control.helper`) used to permanently fail to
+# load -- see tests/fixtures/module_sibling_bareword_inner.crush's own comment for the
+# exact mechanism. Run in a nested crush process, since module discovery only happens at
+# startup (see tests/module_autoload.crush).
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = "tests/fixtures/xdg_config_module_sibling_bareword"
+cmd $crush_bin "tests/fixtures/module_sibling_bareword_inner.crush"

@@ -43,28 +43,28 @@ fn parse(source: &str, env: &Scope) -> Vec<Job> {
 fn an_unknown_bareword_command_is_rejected() {
     let env = root_with_builtins();
     let jobs = parse("totally_bogus_command_name_nobody_has 1 2 3", &env);
-    assert!(validate(jobs, &env, false).is_err());
+    assert!(validate(jobs, &env, false, &[]).is_err());
 }
 
 #[test]
 fn a_known_builtin_command_is_accepted() {
     let env = root_with_builtins();
     let jobs = parse("echo hello", &env);
-    assert!(validate(jobs, &env, false).is_ok());
+    assert!(validate(jobs, &env, false, &[]).is_ok());
 }
 
 #[test]
 fn a_type_changing_reassignment_is_rejected() {
     let env = root_with_builtins();
     let jobs = parse("$x := 5\n$x = \"hello\"\n", &env);
-    assert!(validate(jobs, &env, false).is_err());
+    assert!(validate(jobs, &env, false, &[]).is_err());
 }
 
 #[test]
 fn a_same_type_reassignment_is_accepted() {
     let env = root_with_builtins();
     let jobs = parse("$x := 5\n$x = 6\n", &env);
-    assert!(validate(jobs, &env, false).is_ok());
+    assert!(validate(jobs, &env, false, &[]).is_ok());
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn destructuring_declares_every_name_with_unknown_type() {
     let jobs = parse("[$a $b] := $($list.of 1 2)\n$a = \"anything\"\n", &env);
     // $a's type is unknown after a destructure, so reassigning it to any type at
     // all is accepted -- there is nothing to lock it against.
-    assert!(validate(jobs, &env, false).is_ok());
+    assert!(validate(jobs, &env, false, &[]).is_ok());
 }
 
 #[test]
@@ -83,7 +83,7 @@ fn multiple_errors_are_all_collected() {
         "totally_bogus_command_name_one 1\ntotally_bogus_command_name_two 2\n",
         &env,
     );
-    let message = match validate(jobs, &env, false) {
+    let message = match validate(jobs, &env, false, &[]) {
         Ok(_) => panic!("expected validate() to reject both unknown commands"),
         Err(e) => e.message(),
     };
@@ -143,7 +143,7 @@ fn identifiers_after_validate(source: &str, name: &str) -> Vec<String> {
         source,
         name
     );
-    let rewritten = match validate(jobs, &env, false) {
+    let rewritten = match validate(jobs, &env, false, &[]) {
         Ok(jobs) => jobs,
         Err(e) => panic!("expected {:?} to validate, got: {}", source, e.message()),
     };
@@ -383,7 +383,7 @@ fn does_not_bake_a_writable_origin() {
     let local = env.create_child(&env, crate::lang::state::scope::ScopeType::Namespace);
     local.declare("counter", Value::Integer(1)).unwrap();
     let jobs = parse("$later := {|| counter}", &local);
-    let rewritten = validate(jobs, &local, false).unwrap();
+    let rewritten = validate(jobs, &local, false, &[]).unwrap();
     assert!(remaining_identifiers(&rewritten).iter().any(|id| id == "counter"));
 }
 
@@ -396,7 +396,7 @@ fn a_baked_tree_renders_exactly_like_the_original() {
     let source = "echo {|| files; $fs.files; $struct.of a=$true}";
     let jobs = parse(source, &env);
     let before: Vec<String> = jobs.iter().map(|j| j.to_string()).collect();
-    let rewritten = validate(jobs, &env, false).unwrap();
+    let rewritten = validate(jobs, &env, false, &[]).unwrap();
     assert!(!remaining_identifiers(&rewritten).iter().any(|id| id == "struct"));
     let after: Vec<String> = rewritten.iter().map(|j| j.to_string()).collect();
     assert_eq!(before, after);
@@ -407,7 +407,7 @@ fn unchanged_jobs_are_returned_as_is() {
     let env = root_with_builtins();
     let jobs = parse("\"hello\"", &env);
     let original = jobs[0].commands().as_ptr();
-    let rewritten = validate(jobs, &env, false).unwrap();
+    let rewritten = validate(jobs, &env, false, &[]).unwrap();
     assert!(std::ptr::eq(original, rewritten[0].commands().as_ptr()));
 }
 
@@ -416,7 +416,7 @@ fn unchanged_jobs_are_returned_as_is() {
 fn assert_validates(source: &str) {
     let env = root_with_builtins();
     let jobs = parse(source, &env);
-    if let Err(e) = validate(jobs, &env, false) {
+    if let Err(e) = validate(jobs, &env, false, &[]) {
         panic!("expected {:?} to validate, got: {}", source, e.message());
     }
 }
@@ -424,7 +424,7 @@ fn assert_validates(source: &str) {
 fn assert_rejected(source: &str) {
     let env = root_with_builtins();
     let jobs = parse(source, &env);
-    assert!(validate(jobs, &env, false).is_err(), "expected {:?} to be rejected", source);
+    assert!(validate(jobs, &env, false, &[]).is_err(), "expected {:?} to be rejected", source);
 }
 
 #[test]
@@ -530,13 +530,13 @@ fn a_getattr_in_value_position_is_a_command() {
 fn several_errors_are_numbered_with_their_own_locations() {
     let env = root_with_builtins();
     let jobs = parse("echo 1\nbogus_one\nbogus_two", &env);
-    let message = validate(jobs, &env, false).err().unwrap().message();
+    let message = validate(jobs, &env, false, &[]).err().unwrap().message();
     assert!(message.starts_with("Found 2 errors:\n"), "{}", message);
     assert!(message.contains("\n1. line 2: Unknown command name `bogus_one`"), "{}", message);
     assert!(message.contains("\n2. line 3: Unknown command name `bogus_two`"), "{}", message);
     // A single error is reported exactly as before.
     let jobs = parse("bogus_one", &env);
-    assert_eq!(validate(jobs, &env, false).err().unwrap().message(), "Unknown command name `bogus_one`");
+    assert_eq!(validate(jobs, &env, false, &[]).err().unwrap().message(), "Unknown command name `bogus_one`");
 }
 
 // --- Task 8: module root-level restriction -- wiring ------------------------------
@@ -549,14 +549,14 @@ fn several_errors_are_numbered_with_their_own_locations() {
 fn is_module_root_rejects_a_non_closure_top_level_statement() {
     let env = root_with_builtins();
     let jobs = parse("echo \"side effect\"", &env);
-    assert!(validate(jobs, &env, true).is_err());
+    assert!(validate(jobs, &env, true, &[]).is_err());
 }
 
 #[test]
 fn is_module_root_false_does_not_apply_the_restriction() {
     let env = root_with_builtins();
     let jobs = parse("echo \"side effect\"", &env);
-    assert!(validate(jobs, &env, false).is_ok());
+    assert!(validate(jobs, &env, false, &[]).is_ok());
 }
 
 // --- static_type_of seeing through a $(...)/(...) substitution ---------------------
@@ -568,7 +568,7 @@ fn a_pipe_type_mismatch_through_a_substitution_is_rejected() {
     // same shape as the already-established `3 | sort` case, just reached through
     // `$(...)` instead of written directly.
     let jobs = parse("$(echo \"x\"; 3) | sort", &env);
-    assert!(validate(jobs, &env, false).is_err());
+    assert!(validate(jobs, &env, false, &[]).is_err());
 }
 
 #[test]
@@ -578,7 +578,7 @@ fn a_method_call_on_a_parenthesized_expression_sees_its_real_type() {
     // (see `Node::val`'s doc comment) -- resolving it via `job_output_type` is
     // what lets this bogus method name be rejected ahead of time at all.
     let jobs = parse("(1h).bogus_method_nobody_has(5)", &env);
-    assert!(validate(jobs, &env, false).is_err());
+    assert!(validate(jobs, &env, false, &[]).is_err());
 }
 
 #[test]
@@ -590,7 +590,7 @@ fn a_struct_receiver_is_never_flagged_for_a_missing_field() {
     // became resolvable at all (confirmed regression, fixed by excluding
     // `Struct` from the "missing field" check).
     let jobs = parse("$p := $(class)\n$p.anything = 1\n", &env);
-    assert!(validate(jobs, &env, false).is_ok());
+    assert!(validate(jobs, &env, false, &[]).is_ok());
 }
 
 #[test]
@@ -601,5 +601,5 @@ fn a_background_job_types_as_its_own_integer_job_id_not_its_last_stage() {
     // `Integer` to it must be accepted, not rejected against whatever the bare
     // `echo "x"` literal job would otherwise resolve to.
     let jobs = parse("$id := $(echo \"x\" &)\necho ($id + 1)\n", &env);
-    assert!(validate(jobs, &env, false).is_ok());
+    assert!(validate(jobs, &env, false, &[]).is_ok());
 }

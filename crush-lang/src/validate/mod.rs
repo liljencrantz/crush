@@ -517,6 +517,7 @@ fn resolve_command(
     type_env: &TypeEnv,
     env: &Scope,
     past_dynamic_scope_mutation: bool,
+    known_module_siblings: &[String],
     errors: &mut Vec<ValidationError>,
 ) {
     match command {
@@ -536,6 +537,18 @@ fn resolve_command(
                         return;
                     }
                 }
+            }
+            if known_module_siblings.iter().any(|s| s == name_str) {
+                // A sibling command/namespace module discovery already knows exists at
+                // this same directory level, but `env.get` just reported unresolved
+                // anyway -- a transient load-order artifact of validating this file as
+                // part of the very same namespace load the sibling is also being loaded
+                // by, not a real unresolvable name (see `ValidationContext::
+                // known_module_siblings`'s own doc comment). Left unchecked, not
+                // flagged -- exactly like the `past_dynamic_scope_mutation` fallback
+                // just below, and for the same reason: a real mistake here still fails
+                // at runtime, just not statically.
+                return;
             }
             if past_dynamic_scope_mutation {
                 // Every real resolution path above just failed -- but an earlier
@@ -697,6 +710,23 @@ struct ValidationContext {
     /// appears textually, so for its body this counts the same as `env_mutated`.
     env_mutated_anywhere: bool,
     carve_out_cmds: CarveOutCommands,
+    /// Sibling file/namespace names module discovery already knows exist at the same
+    /// directory level as the file currently being validated (see
+    /// `crate::modules::register_children`'s own `sibling_names`) -- empty for every
+    /// `validate()` call except the one `crate::modules::load_command_file` makes while
+    /// a module namespace is lazily loading. See `resolve_command`'s own `Identifier`
+    /// arm for why this exists: a bareword reference to one of these names, found while
+    /// compiling *another* file at the very same level, resolves against `env` to
+    /// "not found yet" every time (`Scope::lock_for`'s reentrant branch returns the
+    /// scope's real mapping, which this whole load hasn't committed anything into yet --
+    /// see that function's own doc comment), even once the referenced sibling's own file
+    /// has already been compiled and declared earlier in this same pass. That's a
+    /// transient, load-order artifact, not a real unresolvable name -- the reference
+    /// resolves correctly once the namespace finishes loading (confirmed:
+    /// `echo $(helper)` at runtime) -- so it must not be flagged as a hard "unknown
+    /// command" error, which would otherwise make `warn_load_failure` drop the whole
+    /// referencing command permanently.
+    known_module_siblings: Vec<String>,
 }
 
 /// Pushes a fresh child frame seeded with `seeds` -- `TypeEnv::enter_strict_child_with`
@@ -1899,6 +1929,7 @@ fn walk_jobs(
                             *past_dynamic_scope_mutation
                                 || ctx.env_mutated.get()
                                 || (mode.unknown_call_time && ctx.env_mutated_anywhere),
+                            &ctx.known_module_siblings,
                             errors,
                         );
                         // Argument validation (Task 5): only ever runs for whatever this
@@ -2104,7 +2135,12 @@ pub(crate) fn job_output_type_in_scope(
     checks::job_output_type(job, &scope_seeded_type_env(seeds), env)
 }
 
-pub fn validate(jobs: Vec<Job>, env: &Scope, is_module_root: bool) -> CrushResult<Vec<Job>> {
+pub fn validate(
+    jobs: Vec<Job>,
+    env: &Scope,
+    is_module_root: bool,
+    known_module_siblings: &[String],
+) -> CrushResult<Vec<Job>> {
     let mut type_env = TypeEnv::new();
     let mut errors: Vec<ValidationError> = Vec::new();
     if is_module_root {
@@ -2117,6 +2153,7 @@ pub fn validate(jobs: Vec<Job>, env: &Scope, is_module_root: bool) -> CrushResul
         env_mutating_cmds,
         env_mutated: Cell::new(false),
         carve_out_cmds: carve_out_commands(env),
+        known_module_siblings: known_module_siblings.to_vec(),
     };
     // Once a top-level `source <file>` or `eval <string>` call is seen, an
     // *otherwise-unresolved* bareword/command name in every *later* invocation in this

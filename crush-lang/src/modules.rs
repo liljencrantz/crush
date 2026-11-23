@@ -244,7 +244,25 @@ fn merge(into: &mut HashMap<String, ModuleEntry>, new_tree: HashMap<String, Modu
 /// extracted as a value directly, the same thing `$x := {...}` already does for a
 /// closure literal written anywhere else in ordinary code, so loading a command file
 /// never has the side effect of calling it with zero arguments.
-fn load_command_file(path: &Path, parent_scope: &Scope, global_state: &GlobalState) -> CrushResult<Command> {
+///
+/// `sibling_names` is every other name module discovery already knows exists at this
+/// same directory level (see `register_children`'s own `sibling_names`), passed
+/// straight through to `validate()`'s `known_module_siblings` -- see
+/// `ValidationContext::known_module_siblings`'s own doc comment for exactly why this
+/// file's own static validation needs it: a bareword reference to one of those names
+/// resolves against `parent_scope` as "not found yet" every time this file is compiled
+/// as part of the same namespace load, even once the sibling's own file has already
+/// been compiled and declared earlier in this same pass, purely because nothing this
+/// load declares is actually committed into the real scope until the whole load
+/// succeeds (`Scope::lock_for`). Empty for `register_root_entry`'s own two calls (a
+/// file sitting directly at a module root, compiled eagerly, one at a time, never
+/// inside a shared `lock_for` load the way a subdirectory's own children are).
+fn load_command_file(
+    path: &Path,
+    parent_scope: &Scope,
+    global_state: &GlobalState,
+    sibling_names: &[String],
+) -> CrushResult<Command> {
     let text = fs::read_to_string(path)?;
     if text.trim().is_empty() {
         return error(format!(
@@ -256,7 +274,7 @@ fn load_command_file(path: &Path, parent_scope: &Scope, global_state: &GlobalSta
     let jobs = global_state
         .parser()
         .parse(&source, parent_scope, LanguageMode::Command)?;
-    let jobs = crate::lang::validate::validate(jobs, parent_scope, true)?;
+    let jobs = crate::lang::validate::validate(jobs, parent_scope, true, sibling_names)?;
     // Guaranteed by `validate`'s own `check_module_root` (run above, since
     // `is_module_root` is true): exactly one job, one command invocation, zero
     // arguments, whose own `command()` is a `ClosureDefinition` with a signature.
@@ -336,9 +354,17 @@ fn load_native_command_file(name: &str, exec: &Path, signature: &Path) -> CrushR
 /// for siblings to leak to each other, and nothing lost by sharing it.
 fn register_children(loader: &mut ScopeLoader, children: HashMap<String, ModuleEntry>, global_state: &GlobalState) {
     let compile_scope = loader.create_temporary_namespace();
+    // Every name module discovery already knows will end up at this same directory
+    // level -- commands, native commands, and nested namespaces alike -- known
+    // up front, before any of them actually load (see `discover`'s own doc comment).
+    // Passed to each sibling command's own `load_command_file` call below so a
+    // bareword reference to one of these names isn't wrongly treated as a hard
+    // "unknown command" validation error purely because this whole level is still
+    // loading (see `load_command_file`'s own doc comment on `sibling_names`).
+    let sibling_names: Vec<String> = children.keys().cloned().collect();
     for (name, entry) in children {
         match entry {
-            ModuleEntry::Command(path) => match load_command_file(&path, &compile_scope, global_state) {
+            ModuleEntry::Command(path) => match load_command_file(&path, &compile_scope, global_state, &sibling_names) {
                 Ok(command) => {
                     if loader.declare(name.clone(), Value::Command(command)).is_err() {
                         warn_shadowed(global_state, &name, &path);
@@ -469,7 +495,7 @@ fn register_root_entry(root: &Scope, name: String, entry: ModuleEntry, global_st
                 warn_shadowed(global_state, &name, &path);
                 return;
             }
-            match load_command_file(&path, root, global_state) {
+            match load_command_file(&path, root, global_state, &[]) {
                 Ok(command) => {
                     if root.declare(name.clone(), Value::Command(command)).is_err() {
                         warn_shadowed(global_state, &name, &path);

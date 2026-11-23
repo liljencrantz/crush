@@ -218,7 +218,11 @@ fn source(
     let jobs = global_state
         .parser()
         .parse(command, &global_env, initial_mode)?;
-    let jobs = crate::lang::validate::validate(jobs, global_env, is_module_root)?;
+    // Ordinary execution, never a module file being lazily loaded -- no sibling names
+    // from module discovery apply here (see `ValidationContext::known_module_siblings`'s
+    // own doc comment; `crate::modules::load_command_file` calls `validate()` directly,
+    // not through here, and passes its own real sibling list).
+    let jobs = crate::lang::validate::validate(jobs, global_env, is_module_root, &[])?;
     let last_idx = jobs.len().saturating_sub(1);
     for (idx, job_definition) in jobs.iter().enumerate() {
         // Only the final statement's value (or an earlier `return` -- see
