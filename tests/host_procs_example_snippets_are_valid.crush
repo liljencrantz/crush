@@ -1,0 +1,26 @@
+# Regression test for three real syntax bugs found while spot-checking
+# `$host.procs`-using `example = ...` strings (src/builtins/stream/each.rs,
+# src/builtins/stream/predicate.rs, src/builtins/stream/tee.rs,
+# src/builtins/host.rs's own `$killall` example) once `$host.procs` finally
+# resolved for real and those examples could actually be run instead of just
+# rendered as help text:
+#
+# - A bare comparison (`$status != "Sleeping"`, `$name =~ $victim`) used as a
+#   `where`/closure condition without its own enclosing parens isn't valid
+#   expression-mode syntax -- it must be `($status != "Sleeping")` -- yet
+#   three separate examples (`each`, `host.signal`'s `$killall`) had exactly
+#   this bug.
+# - A `.format` method call with an unnamed argument (`"...".format $name`)
+#   isn't valid *inside* an already-parenthesized expression (`echo (...)`)
+#   either -- it needs its own call-syntax parens, `"...".format($name)`.
+# - `any_match`/`tee`'s own examples compared `$cpu` (a `duration`, the
+#   process's *accumulated* CPU time) against a bare integer (`$cpu > 50`,
+#   meant to read as "more than 50% of a core") -- comparing a duration to an
+#   integer is a real type error, not just a stylistic mismatch, fixed by
+#   comparing against a duration literal (`$cpu > 50s`) instead.
+#
+# Run against a *nested* crush process, same as every other native-command
+# test: module discovery happens once, at startup.
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
+cmd $crush_bin "tests/fixtures/host_procs_example_snippets_are_valid_inner.crush"

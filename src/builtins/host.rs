@@ -340,7 +340,7 @@ mod linux {
     SIGCONT and SIGWINCH.",
     example = "# Create a `killall` command that kills any process whose name matches the specified pattern",
     example = "# The pattern can be a an exact string, a wildcard, or a regex",
-    example = "$killall := { |$victim| $host.signal @$($host.procs|where {$name =~ $victim}|select pid | $list.collect) signal=SIGKILL}",
+    example = "$killall := { |$victim| $host.signal @$($host.procs|where {($name =~ $victim)}|select pid | $list.collect) signal=SIGKILL}",
     example = "# Kill all crush commands",
     example = "killall ^(crush)",
 )]

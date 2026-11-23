@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
     long = "file, counting, etc). `tee`'s own output is the untouched original stream, so",
     long = "it composes directly into a larger pipeline. If a branch fails, the failure is",
     long = "reported via `$crush.warn.list` rather than aborting `tee` or the other branches.",
-    example = "# Write a snapshot to disk while continuing to filter the live stream",
-    example = "$host.procs | tee {$json.to snapshot.json} | where {($cpu > 50)}",
+    example = "# Write a snapshot to disk while continuing to filter for heavy CPU users",
+    example = "$host.procs | tee {$json.to snapshot.json} | where {($cpu > 50s)}",
 )]
 pub struct Tee {
     #[description("one or more pipelines to send an independent copy of the stream through.")]

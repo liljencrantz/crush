@@ -50,8 +50,8 @@ fn evaluate(
     long = "Stops reading input as soon as one matching row is found, rather than always",
     long = "consuming the whole stream. The columns of the row are exported to `condition`",
     long = "by name, exactly like `where`.",
-    example = "# Is there any process using more than 50% of a CPU core?",
-    example = "$host.procs | any_match {($cpu > 50)}",
+    example = "# Is there any process that has used more than 50 seconds of CPU time?",
+    example = "$host.procs | any_match {($cpu > 50s)}",
 )]
 pub struct AnyMatch {
     #[description("the condition to check for each row.")]

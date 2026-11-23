@@ -1,0 +1,35 @@
+# Run by tests/host_procs_example_snippets_are_valid.crush -- see that file's
+# own header comment for the three bugs each snippet below guards against.
+# Every snippet here is the real, fixed `example = ...` string from the
+# builtin it documents (src/builtins/stream/each.rs, .../predicate.rs,
+# .../tee.rs, src/builtins/host.rs), adapted only where running it for real
+# (rather than just rendering it as help text) needs something a doc string
+# doesn't: `killall`'s pattern is changed to one that matches no real process,
+# so this test doesn't actually signal anything on the machine running it.
+
+# each.rs's own example: a bare comparison used as a `where` condition must be
+# parenthesized, and `.format` with an unnamed argument needs its own parens
+# inside an already-parenthesized expression. `echo` always writes straight
+# to stdout regardless of piping/capture, so this prints one "... is sleepy"
+# line per non-"Sleeping" process on the host running this test -- harmless
+# (this test has no .crush.output file, so only its exit status is checked),
+# just noisy, and unavoidable while still running the real example verbatim.
+$host.procs | where {($status != "Sleeping")} | each {echo ("{} is sleepy".format($name))}
+
+# predicate.rs's own `any_match` example: `$cpu` is a duration, so the
+# threshold it's compared against must be one too.
+$any := $($host.procs | any_match {($cpu > 50s)})
+
+# predicate.rs's own `all_match` example.
+$all := $($host.procs | all_match {($user == "root")})
+
+# tee.rs's own example: same duration-vs-integer fix as any_match above.
+$host.procs | tee {$json.to tmp_host_procs_example_snapshot.json} | where {($cpu > 50s)} | count
+$fs.rm tmp_host_procs_example_snapshot.json
+
+# host.rs's own `host.signal` example: a bare `=~` comparison used as a
+# `where` condition must be parenthesized too. Pattern matches nothing real.
+$killall := { |$victim| $host.signal @$($host.procs|where {($name =~ $victim)}|select pid | $list.collect) signal=SIGKILL}
+killall ^(this-process-name-matches-nothing-xyz)
+
+echo "ok"
