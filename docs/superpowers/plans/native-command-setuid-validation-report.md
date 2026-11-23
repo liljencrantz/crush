@@ -388,3 +388,64 @@ which did compile and link it successfully.
 - `docs/superpowers/plans/setuid-validation/run-validation.sh` -- new.
 - `docs/superpowers/plans/setuid-validation/check_bob_visibility.crush` -- new.
 - `docs/superpowers/plans/native-command-setuid-validation-report.md` -- this file.
+
+---
+
+## Review round 1 findings
+
+Core claim CONFIRMED real and independently re-verified: a real setuid-root
+fexecve exec lets $host.procs cross hidepid (reproduced from scratch,
+--no-cache build), and native-procs's own restricted-deserialization reader
+AND rlimit hardening both genuinely engage under real setuid elevation
+(confirmed via a hostile length-prefix probe and /proc/<pid>/limits
+inspection on the live setuid process -- neither was actually checked by
+the original validation itself, the reviewer did this independently).
+
+Three real issues found, none in the core claim:
+
+Important #1 (closest to Critical -- a local root escalation once its
+precondition holds): the --setuid install path chowns/chmods by PATH, not
+by fd, AFTER the binary is already moved into place. If any directory in
+the --root chain was previously writable by a non-root user (exactly the
+misconfiguration this step claims to fix), that user can swap in their own
+file (or a symlink) before the chown/chmod/setuid steps run, and the
+script will dutifully make THEIR file root-owned and setuid. This is the
+exact TOCTOU class crush's own runtime exec path (verify-fd-then-fexecve)
+was built to avoid, reintroduced at install time via careless path-based
+operations.
+
+Important #2: the validation and its own report overclaim what's proven
+on Linux. is_setuid_eligible (crush's own ancestor-ownership check) is
+only consulted on non-Linux targets -- confirmed dead code on Linux via
+compiler warnings and by directly demonstrating the "PASS" result is
+identical even when the ancestor chain is deliberately left world-writable
+or the setuid binary sits outside any module root entirely with /etc/crush
+deleted. This is a natural (if undocumented) consequence of the earlier
+"drop caller-side hardening" decision -- fexecve is always TOCTOU-safe on
+Linux regardless of eligibility, so there was never a reason to gate it on
+ancestor ownership there -- but the report/script comments wrongly claim
+this check is what the setuid-eligibility logic protects on every
+platform, when the real, independently-verified defense on Linux is the
+child's own restricted-deserialization check, not the ancestor walk.
+
+Important #3: on macOS, sys_conf_dir() defaults to /etc, which is itself a
+symlink there, and nothing canonicalizes it -- so crush's own
+ancestors_are_setuid_safe (which uses symlink_metadata and rejects any
+symlink) ALWAYS fails for the documented default root, meaning setuid can
+never actually work from /etc/crush on macOS at all. The install script's
+own BSD-stat-based ancestor check doesn't catch this (follows the symlink
+transparently), so `sudo ... --setuid --root /etc/crush` on macOS reports
+success while installing exactly the dead setuid bit this whole feature
+is supposed to prevent. Pre-existing root cause, but the script's false
+success report is new.
+
+Minor: missing parent directories created by mkdir -p aren't hardened
+(success still reported); "verified" wording is inaccurate (only sets, never
+re-checks); symlinked-ancestor refusal message is misleading; hidepid's
+real mechanism is a default gid=0 group exemption (fsuid-based), not "root
+cannot bypass it" as currently written; a dead trailing line in
+check_bob_visibility.crush.
+
+Dispatching a fix round for the TOCTOU race (highest priority), the
+Linux documentation/claim correction, and the macOS symlink false-success
+issue, plus the cheap minor items.
