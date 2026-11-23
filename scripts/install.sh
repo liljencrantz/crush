@@ -249,7 +249,20 @@ while IFS= read -r member; do
 
     if [ "$setuid" = true ]; then
         info "  \$$namespace.$name can also run setuid-root, so it can see every user's processes, not just yours -- installing that now (may prompt for your password via sudo)..."
-        if ! sudo env "PATH=$PATH" "$script_path" --setuid-upgrade "$member_dir" --namespace "$namespace"; then
+        if sudo env "PATH=$PATH" "$script_path" --setuid-upgrade "$member_dir" --namespace "$namespace"; then
+            # The per-user copy just installed above would otherwise
+            # permanently SHADOW the system-wide, setuid copy that sudo call
+            # just installed: crush's own module-merge rule makes a
+            # per-user entry win over a system-wide one on a name collision
+            # (crush-lang/src/modules.rs), so leaving it in place would mean
+            # this user's own crush never sees the elevated behavior they
+            # just asked for, despite every step above reporting success.
+            # Only removed AFTER the privileged install is confirmed to have
+            # succeeded -- never before, so a failed upgrade never costs the
+            # user their only working (non-setuid) copy.
+            user_root="${XDG_CONFIG_HOME:-$HOME/.config}/crush"
+            rm -f "$user_root/modules/$namespace/$name.exec" "$user_root/modules/$namespace/$name.signature"
+        else
             info "  could not install \$$namespace.$name setuid-root (see sudo's own output above) -- it's still installed and working for you without that upgrade. Retry later with: sudo env \"PATH=\$PATH\" $script_path --setuid-upgrade '$member_dir' --namespace '$namespace'"
         fi
     fi
