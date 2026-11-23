@@ -73,3 +73,14 @@
   encoder itself, which is bigger scope than that task. See
   `tests/json_to_empty_value_is_unsupported.crush`/`.crush.status` for the known-
   failing repro.
+* `PATH_TEST_LOCK` exists as two separate `static`s -- one in
+  `crush-lang/src/util/highlight.rs`, one in `crush-lang/src/completion/mod.rs` (plus
+  a third, matching copy in `src/lang_tests/completion_tests.rs`) -- each guarding
+  tests in its own file that mutate the real process `PATH` env var. Since they're
+  different statics, a highlight test and a completion test can still run
+  concurrently under `cargo test`'s default multi-threaded test runner and race on
+  the same real `PATH`, intermittently flaking either side. Found (not introduced)
+  during the native-command-hardening review round 1 -- pre-existing, confirmed
+  neither of those two files is touched by that branch, so left unfixed here. The
+  real fix: merge the two (three, counting the `src/lang_tests` copy) separate locks
+  into one shared lock both files import and lock against.
