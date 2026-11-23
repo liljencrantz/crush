@@ -27,21 +27,36 @@ When passed, in addition to the script's normal install steps:
    writes -- since `chown root` would fail partway through otherwise anyway,
    and a clear upfront error is strictly better than a confusing failure mid-install.
 2. **Refuses outright** if any directory that already exists *above* `--root`
-   (which this script never owns and so never touches) isn't root-owned and
-   non-group/world-writable. This is the important design decision: crush's
-   own `verify_exec_file` (`crush-lang/src/command/native_exec.rs`,
-   `ancestors_are_setuid_safe`) walks the *entire* ancestor chain up to the
-   real filesystem root, not just the part under `--root` this script
-   manages. A `--root` nested under a normal user's home directory (including
-   this script's own default, `$HOME/.config/crush`) can *never* pass that
-   walk, no matter what this script does to the files below it, because a
-   user's own home directory is never root-owned. Rather than silently
-   "succeeding" into a setuid bit crush will never honor -- a failure mode
-   that's actively worse than an ordinary error, since it looks like it
-   worked -- the script walks every existing ancestor above `--root` itself
-   (mirroring `ancestors_are_setuid_safe`'s own logic) and dies with a
-   specific, actionable message naming the exact directory that fails, before
-   doing anything else.
+   (which this script never owns and so never touches) isn't root-owned,
+   non-group/world-writable, and not itself a symlink. This is the important
+   design decision: crush's own `verify_exec_file`
+   (`crush-lang/src/command/native_exec.rs`, `ancestors_are_setuid_safe`)
+   walks the *entire* ancestor chain up to the real filesystem root, not just
+   the part under `--root` this script manages. A `--root` nested under a
+   normal user's home directory (including this script's own default,
+   `$HOME/.config/crush`) can *never* pass that walk, no matter what this
+   script does to the files below it, because a user's own home directory is
+   never root-owned. Rather than silently "succeeding" into a setuid bit
+   crush will never treat as eligible -- a failure mode that's actively worse
+   than an ordinary error, since it looks like it worked -- the script walks
+   every existing ancestor above `--root` itself (mirroring
+   `ancestors_are_setuid_safe`'s own logic, including its symlink refusal --
+   see "Review round 2" below for why that specifically matters on macOS) and
+   dies with a specific, actionable message naming the exact directory that
+   fails, before doing anything else.
+
+   **Correction (round 2 review):** "a setuid bit crush will never honor" was
+   an overclaim, platform-independent wording for something that is only true
+   on a platform *without* a working fd-based exec primitive (macOS, as
+   things stand). On Linux, crush always execs a native command via
+   `fexecve` on an already-open, already-`fstat`'d descriptor, which the
+   kernel honors as setuid regardless of ancestor ownership -- ancestor
+   eligibility isn't consulted there at all (see Important #2 under "Review
+   round 1 findings" below, and the round-2 fix section at the very end of
+   this file). This script's ancestor hardening is still performed and
+   enforced unconditionally regardless -- it's good hygiene on every
+   platform, and load-bearing specifically on macOS -- but it is not what
+   makes the setuid bit "work" on Linux.
 3. **`chown 0:0` + `chmod u+s`** on the installed `.exec` file only. The
    `.signature` file is also `chown 0:0`'d (it must stay root-owned for
    `modules.rs`'s own discovery-time trust check,
@@ -119,8 +134,10 @@ by direct experiment:
    root, which has no `CAP_SYS_ADMIN` by default.
 
 2. With that in place, the restricted state is real: as root, bob's `sleep`
-   is still fully visible (root is exempt from `hidepid`, confirmed
-   directly); as alice (no special capabilities), it's completely invisible,
+   is still fully visible (root's own *real* gid is 0, which matches
+   `hidepid`'s own default `gid=` exemption -- see the corrected mechanism
+   description below -- so it sees it regardless, confirmed directly); as
+   alice (no special capabilities), it's completely invisible,
    both via `ps aux` and via a plain `ls /proc`:
    ```
    --- as alice: ps aux ---
@@ -160,18 +177,31 @@ this one test):
   for this investigation, then reverted -- not part of the committed
   change), also genuinely showed `geteuid=0`, but still couldn't see bob's
   process (`total_rows=1`, i.e. only itself).
-- The resolution: Linux's own `hidepid` enforcement
-  (`fs/proc/base.c`'s `has_pid_permissions`) ultimately defers to
-  `ptrace_may_access`, which grants access either when the caller's **real**
-  uid matches the target's, or when the caller holds **`CAP_SYS_PTRACE`** in
-  the target's user namespace -- not simply "does the caller have effective
-  uid 0". A setuid-root exec genuinely raises the *effective* uid to 0, but
-  alice's own real uid is still alice's, so the uid-match half of the check
-  still fails, and it falls through to the capability check. On an ordinary,
-  non-containerized Linux host that's a non-issue: a normal process's
-  capability *bounding set* already includes every capability including
-  `CAP_SYS_PTRACE`, and the classic "setuid-root exec raises effective
-  capabilities to the full bounding set" kernel rule hands it over
+- The resolution: Linux's own `hidepid` enforcement (`fs/proc/base.c`'s
+  `has_pid_permissions`) does **not** single out "root" at all, and an
+  earlier draft of this writeup (and of
+  `docs/superpowers/plans/setuid-validation/run-validation.sh`'s own header
+  comment) mischaracterized it that way -- corrected here (round 2 review).
+  The real mechanism, for `hidepid=2`: a caller gets access to another
+  process's `/proc` entries if **either** (a) the caller's **fsgid** matches
+  the mount's own `gid=` option (default: group 0 -- i.e. membership in the
+  "root"/"wheel" group, not specifically uid 0), **or**, failing that, (b)
+  `ptrace_may_access` grants it -- which needs either the caller's **real**
+  uid to match the target's, or **`CAP_SYS_PTRACE`** in the target's user
+  namespace. An ordinary process actually run as root (real gid 0, the
+  normal case for anything root invokes the plain way) gets the exemption
+  through path (a) and needs no capability at all -- which is exactly why
+  root could already see bob's process above with nothing more than
+  `--cap-add SYS_ADMIN`. A setuid-root *exec* is different: it genuinely
+  raises the *effective* uid to 0, but alice's own real uid **and real
+  gid** stay hers -- her real gid is her own primary group, not group 0 --
+  so the gid-based exemption (a) never applies to it, and it falls through
+  entirely to path (b)'s capability check, which only succeeds if
+  `CAP_SYS_PTRACE` is actually in its effective capability set. On an
+  ordinary, non-containerized Linux host that's a non-issue: a normal
+  process's capability *bounding set* already includes every capability
+  including `CAP_SYS_PTRACE`, and the classic "setuid-root exec raises
+  effective capabilities to the full bounding set" kernel rule hands it over
   automatically -- this is exactly why real-world setuid-root tools like
   `ping`/`traceroute` have always just worked. **Docker's own default
   capability bounding set deliberately excludes `CAP_SYS_PTRACE`**,
@@ -181,11 +211,11 @@ this one test):
   Current: cap_chown,cap_dac_override,cap_fowner,cap_fsetid,cap_kill,cap_setgid,cap_setuid,cap_setpcap,cap_net_bind_service,cap_net_raw,cap_sys_chroot,cap_mknod,cap_audit_write,cap_setfcap=ep
   Current IAB: !...,!cap_sys_ptrace,!cap_sys_admin,...
   ```
-  so inside an *unmodified* container, **even the container's own literal
-  root user cannot bypass `hidepid` for another user's process** (this was
-  also confirmed directly, separately from the setuid case) -- and neither
-  can a setuid-elevated process, since the capability-raising rule can only
-  grant what the bounding set already allows.
+  so inside an *unmodified* container, a **setuid-elevated process
+  specifically** (not root in general -- root's real gid of 0 already grants
+  it the exemption via path (a), independent of this capability at all)
+  cannot bypass `hidepid` for another user's process, since the capability-
+  raising rule can only grant what the bounding set already allows.
 - The fix: also pass **`--cap-add SYS_PTRACE`**. With both
   `--cap-add SYS_ADMIN` (for the `hidepid` remount) and
   `--cap-add SYS_PTRACE` (so the bounding set the setuid-raise draws from
@@ -449,3 +479,232 @@ check_bob_visibility.crush.
 Dispatching a fix round for the TOCTOU race (highest priority), the
 Linux documentation/claim correction, and the macOS symlink false-success
 issue, plus the cheap minor items.
+
+---
+
+## Round 2 fix report: TOCTOU race closed, claims corrected, macOS symlink caught
+
+This section covers the actual fixes made in response to "Review round 1
+findings" above, plus independent before/after proof for the highest-priority
+one (the TOCTOU race), done against a real root process and a real non-root
+attacker user in a container -- not just by reasoning about the new code.
+
+### Fix 1: the install-time TOCTOU race (Important #1 above) -- closed
+
+`scripts/install-native-command.sh --setuid` was restructured so that nothing
+is ever widened to root ownership/setuid *by path* after it was placed
+somewhere a non-root user could already reach it:
+
+1. The entire ancestor chain of `--root` is hardened **before** anything is
+   ever written under it. The part this script doesn't own (everything
+   above `--root`) is verified (refusing outright on failure, same as
+   before, now also refusing a symlinked ancestor -- see Fix 3 below). The
+   part it does own (`--root`, `--root/modules`, `--root/modules/<namespace>`)
+   is created (if missing) and hardened to `root:root`, mode `0755`,
+   **top-down, root-most first** -- so by the time an inner directory is ever
+   touched, every directory above it in this script's own chain is already
+   non-writable by anyone but root.
+2. The `.exec` and `.signature` files are no longer written directly into the
+   (now-hardened, but still worth a second layer of protection) destination
+   directory and then chowned/chmoded there by path. Each is instead built in
+   a private temp file created directly under the already-hardened `--root`
+   itself (never under the attacker-reachable module directory), given its
+   **final** root ownership and mode -- `4755` (setuid) for `.exec`, `0644`
+   for `.signature` -- *in that temp location*, and only **then** atomically
+   renamed into its final path. By the time anything appears at the final,
+   attacker-reachable path, it is already fully root-owned and (for `.exec`)
+   setuid; there is no intermediate, partially-privileged state at that path
+   for anything to race against.
+3. A genuine post-install verification pass re-stats every directory and file
+   this hardened and only then prints "installed and verified setuid-root"
+   (previously: "verified" was printed unconditionally after the chown/chmod
+   calls merely didn't error, without ever re-checking the result).
+
+See `scripts/install-native-command.sh`'s own `--setuid` header comment (top
+of the file) for the full, up-to-date explanation, and the new
+`harden_setuid_owned_dir` / `install_privileged` / `verify_hardened_*`
+functions for the implementation.
+
+#### Before/after proof, against a real root process and a real attacker
+
+Built a standalone (outside this repo's own test suite, since it needs a
+real root process plus a real concurrent non-root attacker, deliberately
+racing a privileged install) Docker-based repro:
+
+- Took the *exact* pre-fix script content (`git show HEAD:scripts/install-native-command.sh`
+  as of commit `fafaae19`, the last commit before this fix round) as the
+  "old" (vulnerable) variant, and the fixed script as the "new" variant.
+- Injected one artificial `sleep 4` into each, at the structurally analogous
+  point -- for "old", right before the (by-path) directory-hardening loop
+  that used to run *after* the binary was already placed; for "new", right
+  after the top-down directory-hardening calls that now run *before* the
+  binary is ever placed -- solely to make the race deterministic rather than
+  relying on exact scheduling luck. This widens the window; it does not
+  change which operations happen in which order in either script.
+- Set up, in a disposable container, a `--root` whose entire module-directory
+  chain is already `0777` (world-writable) -- the exact misconfiguration this
+  hardening exists to correct -- and ran `--binary .../true --setuid` against
+  it as root, while a background, unprivileged `attacker` user continuously
+  tried (`ln -sf`) to replace the real `.exec` file with a symlink to their
+  own payload file the instant it appeared.
+- Checked, after each run, whether the attacker's own payload file (which
+  they alone created, in their own home directory) ended up root-owned and
+  setuid -- the actual, concrete escalation: if so, the attacker can
+  thereafter run their own file directly and get a root shell.
+
+Result, reproduced identically across three separate runs:
+
+```
+RESULT[old]: install_exit=0 payload_owner=root payload_mode=4755
+VERDICT[old]: ESCALATION -- attacker's own file was made root-owned AND setuid.
+
+RESULT[new]: install_exit=0 payload_owner=attacker payload_mode=755
+VERDICT[new]: SAFE -- attacker's own file was never made root-owned.
+```
+
+The "new" run's own attacker loop logged `18184` attempted `ln -sf` calls
+during its window, `0` of which succeeded -- not a lucky near-miss, but a
+structural rejection: by the time the real `.exec` file could possibly
+appear at the target path, the containing directory had already been
+`chown root:root`/`chmod 0755`'d, so every one of the attacker's attempts to
+write into it failed outright with a permission error throughout. The "old"
+run, with the identical starting misconfiguration and an equally generous
+window, let the attacker's very first attempt succeed -- the subsequent
+by-path `chown 0:0`/`chmod u+s "$exec_dest"` then genuinely followed the
+symlink and escalated the attacker's own file, confirmed directly via
+`ls -l`/`stat` on that exact file before and after.
+
+This is independent, direct, before/after evidence -- not just "the new code
+looks more careful" -- that the fix actually closes the race the original
+code had, under the exact same starting conditions.
+
+### Fix 2: Linux/non-Linux claim corrected (Important #2 above)
+
+No code behavior changed (as directed -- `is_setuid_eligible` remains
+unconsulted on Linux, and `spawn_native_command`'s own Linux branch is
+untouched). Corrected the documentation that overclaimed what the
+ancestor-ownership hardening gates:
+
+- `scripts/install-native-command.sh`'s own `--setuid` header comment and
+  `--help` text now explicitly say that this hardening only *gates* which
+  exec mechanism `verify_exec_file`/`spawn_native_command` use on a platform
+  without a working fd-based exec primitive (macOS, as things stand); on
+  Linux, `fexecve` is always used and is TOCTOU-safe regardless of ancestor
+  ownership, so the kernel honors the setuid bit there either way. The real
+  defense against a malicious/misconfigured setuid install on Linux is the
+  native command's own restricted-deserialization check in the child
+  process, independent of how it was invoked.
+- This report's own "Part 1: what `--setuid` does" section above has an
+  inline correction note making the same point, rather than silently
+  rewriting what round 1 originally said.
+
+### Fix 3: macOS's own `/etc` symlink now caught (Important #3 above)
+
+`scripts/install-native-command.sh`'s ancestor checks are now symlink-aware,
+matching crush's own `symlink_metadata`-based `ancestors_are_setuid_safe`
+exactly (see the new `is_symlink` helper, used both for the ABOVE-`--root`
+ancestor walk and for each directory this script owns). A symlinked ancestor
+anywhere in the chain -- including `--root` itself -- is refused outright,
+with a message that explains *why* (it's a symlink at all, crush's own check
+never resolves one) rather than confusingly reporting the symlink's own
+(uninformative, always-`rwxrwxrwx`-on-Linux) mode bits.
+
+Confirmed directly in the real container (built from this exact worktree):
+
+```
++ ln -s /real_etc_target /fake_etc
++ /src/scripts/install-native-command.sh ... --root /fake_etc/crush --setuid
+install-native-command.sh: error: --setuid refused: /fake_etc is a symlink --
+crush's own ancestor-safety check (ancestors_are_setuid_safe, via
+symlink_metadata) treats any symlinked directory in a setuid target's
+ancestor chain as unsafe outright, never resolving and checking whatever it
+points to, regardless of that symlink's own permission bits. ... This is
+exactly the situation on macOS, where /etc (crush's own documented default
+system root, sys_conf_dir()) is itself a symlink to /private/etc -- --root
+/etc/crush can never pass this check there. Use a real (non-symlink)
+directory for --root and everything above/under it.
+EXIT=1
+```
+
+and, separately, for `--root` itself (rather than an ancestor above it)
+being the symlink:
+
+```
++ ln -s /real_root_target /sym_crush_root
++ /src/scripts/install-native-command.sh ... --root /sym_crush_root --setuid
+install-native-command.sh: error: --setuid refused: /sym_crush_root is a symlink -- ...
+EXIT=1
+```
+
+Both refuse cleanly, with the clear, non-misleading message, instead of the
+previous behavior (silently following the symlink via a plain, following
+`stat`, and reporting success for a setuid bit macOS would never honor).
+
+### Minor items
+
+- **Missing ancestor directories hardened.** The `--setuid` branch now
+  creates (if missing) and hardens `--root`, `--root/modules`, and the
+  module directory itself, top-down, as one step (`harden_setuid_owned_dir`)
+  -- there's no longer a "directory didn't exist, got created by a plain
+  `mkdir -p`, never chowned/chmoded" gap.
+- **"Verified" now means verified.** See Fix 1 above -- a real post-install
+  re-stat (`verify_hardened_dir`/`verify_hardened_setuid_exec`/
+  `verify_hardened_signature`) now backs the final success message.
+- **Symlink refusal message reworded.** No longer shows the symlink's own
+  (uninformative) permission bits next to an ownership/permission complaint
+  -- see Fix 3 above and `die_symlink_ancestor`'s own comment in the script.
+- **hidepid explanation corrected.** Both
+  `docs/superpowers/plans/setuid-validation/run-validation.sh`'s header
+  comment and this report's own Part 2 above now describe the real
+  mechanism (a default `gid=0` exemption, checked via the caller's real
+  gid/fsgid, independent of effective uid -- not a blanket "root cannot
+  bypass it" rule) instead of the earlier oversimplification.
+- **Dead trailing line in `check_bob_visibility.crush` fixed.** It now
+  actually echoes each matching row (`pid=... user=... name=...`) instead of
+  piping a `select` result nowhere -- confirmed directly: the "AFTER" half of
+  a real container run now prints `pid=26 user=bob name=/usr/bin/sleep`,
+  which the old, dead line never did in any captured transcript.
+
+### Verification
+
+- `cargo build` / `cargo build --release`: clean (one pre-existing,
+  unrelated warning: `is_setuid_eligible` dead-code on this macOS dev
+  machine, since `spawn_native_command`'s Linux branch destructures the
+  field directly rather than calling the getter -- present before this fix
+  round too, nothing to do with this change, and `native_exec.rs` was
+  explicitly out of scope).
+- `cargo test --no-fail-fast`: 333 passed (crush-lang unit tests) + 1 passed
+  (`native_command_lib`); `cargo test --test system`: 317 passed, 2 failed --
+  `test_pty_ctrl_z_nested_cmd_then_bg_signal_shows_terminated` and
+  `test_pty_terminate_and_signal_external_job`, the same two tracked,
+  pre-existing, deterministic pty/job-control flakes as round 1 (see
+  `todo.md`), nothing new. `cargo test -p crush-lang` standalone: all pass.
+  In particular, the three existing install-script golden tests
+  (`native_command_install_script_installs_host_procs`,
+  `..._honors_xdg_config_home_default_root`, `..._rejects_modules_root`) all
+  still pass unchanged against the restructured (non-setuid) install path.
+- The real, container-based `docs/superpowers/plans/setuid-validation/`
+  end-to-end validation (`docker build ... && docker run --rm --cap-add
+  SYS_ADMIN --cap-add SYS_PTRACE ...`) was rebuilt from this exact worktree
+  and re-run twice after all of the above changes: still PASS
+  (`before=0`, `after=1`), with the new script's own "installed and verified
+  setuid-root" message now appearing in place of the old "installed
+  setuid-root; verified ..." wording, and the fixed
+  `check_bob_visibility.crush` now actually printing bob's matching row.
+- The standalone TOCTOU race repro above (old vs. new script, real root
+  process, real non-root attacker, identical starting misconfiguration) was
+  run three times; the contrast (`old` escalates, `new` doesn't) was
+  identical every time.
+
+### Files changed in this round
+
+- `scripts/install-native-command.sh` -- restructured `--setuid` flow (Fixes
+  1-3 and the minor items above); header comment and `--help` text updated
+  to match (Fix 2, Fix 3).
+- `docs/superpowers/plans/setuid-validation/run-validation.sh` -- corrected
+  hidepid mechanism explanation in the header comment (minor item).
+- `docs/superpowers/plans/setuid-validation/check_bob_visibility.crush` --
+  fixed the dead trailing line to actually print matching rows (minor item).
+- `docs/superpowers/plans/native-command-setuid-validation-report.md` --
+  this section, plus inline corrections to Part 1 and Part 2 above (Fix 2
+  and the hidepid minor item).

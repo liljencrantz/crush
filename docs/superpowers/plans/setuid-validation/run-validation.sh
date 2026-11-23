@@ -14,28 +14,44 @@
 # recorded here because it was only found by this validation actually
 # failing on the first attempt (an "after" run that still showed
 # bob_sleep_visible_to_alice_count=0, identical to "before") and tracking
-# down why: Linux's own hidepid enforcement (fs/proc/base.c's
-# has_pid_permissions) ultimately defers to ptrace_may_access, which grants
-# access either when the caller's REAL uid matches the target's uid, or when
-# the caller holds CAP_SYS_PTRACE in the target's user namespace -- it is
-# NOT simply "does the caller have effective uid 0". A setuid-root exec genuinely
-# raises the process's effective/saved uid to 0 (confirmed directly: a
-# throwaway C harness mirroring crush's own fexecve mechanism printed
-# getuid=<alice> geteuid=0), but alice's own REAL uid is unchanged, so the
-# uid-match half of that check still fails; the process falls through to the
-# capability check, which only succeeds if CAP_SYS_PTRACE is actually in its
-# effective capability set. On a real, non-containerized Linux host that's a
-# non-issue: an ordinary process's capability bounding set already includes
-# every capability, including CAP_SYS_PTRACE, so the classic "setuid-root
-# exec raises effective capabilities to the full bounding set" rule hands it
-# over automatically. Docker's own DEFAULT capability bounding set, however,
+# down why. Corrected explanation (an earlier version of this comment
+# oversimplified this as "root cannot bypass hidepid", which isn't the real
+# mechanism and doesn't even match this same file's own Part-2-equivalent
+# finding that literal root *does* see bob's process with nothing more than
+# --cap-add SYS_ADMIN -- see the fix-round report for the full correction):
+#
+# Linux's own hidepid enforcement (fs/proc/base.c's has_pid_permissions)
+# does not single out "root" at all. For hidepid=2, a caller is granted
+# access to another process's /proc entries if EITHER of two independent
+# conditions holds: (a) the caller's fsgid matches the /proc mount's own
+# gid= option (default: group 0 -- i.e. anyone in the "root"/"wheel" group,
+# not specifically uid 0), or (b) failing that, ptrace_may_access() grants
+# it -- which in turn needs either the caller's REAL uid to match the
+# target's, or CAP_SYS_PTRACE in the target's user namespace. An ordinary
+# process actually invoked as root (real gid 0, the normal case for
+# anything root runs the plain way) gets the exemption through path (a) and
+# needs no capability at all -- confirmed directly in this same validation's
+# own development: root, with only --cap-add SYS_ADMIN and no SYS_PTRACE,
+# could already see bob's process. A setuid-root *exec*, however, is
+# different: it raises the process's effective/saved uid (confirmed
+# directly: a throwaway C harness mirroring crush's own fexecve mechanism
+# printed getuid=<alice> geteuid=0), but alice's own REAL uid and REAL gid
+# are unchanged -- her real gid is her own primary group, not group 0 -- so
+# the gid-based exemption (a) never applies to a setuid-elevated process,
+# and it falls through entirely to path (b)'s capability check, which only
+# succeeds if CAP_SYS_PTRACE is actually in its effective capability set.
+# On a real, non-containerized Linux host that's a non-issue: an ordinary
+# process's capability bounding set already includes every capability,
+# including CAP_SYS_PTRACE, so the classic "setuid-root exec raises
+# effective capabilities to the full bounding set" rule hands it over
+# automatically. Docker's own DEFAULT capability bounding set, however,
 # deliberately excludes CAP_SYS_PTRACE (confirmed directly via `capsh
 # --print` inside an ordinary, unmodified container) -- so inside an
-# unmodified container, even the container's own literal root user cannot
-# bypass hidepid for another user's process (confirmed directly too), and
-# neither can a setuid-elevated process, since the capability-raising rule
-# can only grant what the bounding set already allows. This is a property of
-# Docker's own default container hardening, not of crush's setuid design: see
+# unmodified container, a setuid-elevated process specifically (not root in
+# general -- see above) cannot bypass hidepid for another user's process,
+# since the capability-raising rule can only grant what the bounding set
+# already allows. This is a property of Docker's own default container
+# hardening, not of crush's setuid design: see
 # docs/superpowers/plans/native-command-setuid-validation-report.md for the
 # full writeup of why this doesn't undermine the validation's conclusion.
 set -eu

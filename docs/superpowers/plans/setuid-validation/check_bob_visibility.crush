@@ -15,4 +15,17 @@
 $visible := $($host.procs | where {(($user == "bob") and ($($name.ends_with "sleep")))} | materialize)
 $visible_count := $($visible | count)
 echo $("bob_sleep_visible_to_alice_count={}".format $visible_count)
-$visible | select pid user name
+
+# Print the actual matching row(s), not just the count above -- the previous
+# version of this line (a bare `$visible | select pid user name` with its
+# result discarded, never assigned or echoed) was dead code: it produced a
+# table but never actually printed it, so it never showed up in any captured
+# transcript. Explicitly iterating and echoing each row is what actually
+# prints something, regardless of auto-print conventions in whatever context
+# this script is run from (interactively vs. piped through `su -c` as this
+# validation does).
+if ($visible_count > 0) {
+    for row=$($visible | select pid user name) {
+        echo $("  pid={} user={} name={}".format $row.pid $row.user $row.name)
+    }
+}
