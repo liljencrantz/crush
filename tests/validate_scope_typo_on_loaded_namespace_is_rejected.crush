@@ -1,0 +1,27 @@
+# Regression test for a review-found overcorrection: validate's GetAttr "missing field"
+# check excludes ValueType::Scope from its static check so that a namespace member that
+# isn't resolvable *yet* (e.g. a module command's own sibling reference during a lazy
+# namespace load -- see crush-lang/src/modules.rs's own tests, and
+# tests/module_sibling_bareword_reference.crush) isn't wrongly flagged as a permanent
+# error. That exclusion was applied unconditionally, though, which also silently
+# suppressed the check for a genuinely misspelled member of an ALREADY-LOADED,
+# read-only builtin namespace -- $fs is loaded well before this script's own body ever
+# runs, so a typo'd member access on it must still be rejected here at
+# static-validation time, exactly like $struct.ofx/"abc".lenx already are, not silently
+# pass validation (and definitely not just fail at runtime instead).
+$rejected := ""
+try {
+    eval "{|| $fs.definitely_not_a_member}"
+} catch ValidationError { |$e|
+    $rejected = $e.type
+}
+assert ($rejected == "ValidationError") "a misspelled member on an already-loaded builtin namespace must be statically rejected"
+
+# Same shape, a closure-loaded (rather than table-loaded) builtin namespace: $io.
+$rejected_io := ""
+try {
+    eval "{|| $io.ech \"x\"}"
+} catch ValidationError { |$e|
+    $rejected_io = $e.type
+}
+assert ($rejected_io == "ValidationError") "a misspelled member on $io must be statically rejected too"

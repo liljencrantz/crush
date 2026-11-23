@@ -68,6 +68,7 @@ use crate::lang::job::Job;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::value::{Value, ValueDefinition, ValueType};
+use crate::util::identity_arc::Identity;
 use declare::{DeclarationKind, as_declaration};
 use env::TypeEnv;
 use std::cell::Cell;
@@ -456,6 +457,52 @@ fn classify_invocation(command: &ValueDefinition, cmds: &CarveOutCommands, env: 
     }
 }
 
+/// Whether `scope`, or any namespace reachable from it via `Scope::get_use()`
+/// (transitively, since a merged-in namespace can itself have further merged-in
+/// namespaces of its own), is not yet fully loaded -- i.e. whether a member lookup
+/// against `scope` right now could still turn out differently once every namespace it
+/// reaches has finished loading, rather than the lookup having genuinely searched
+/// everything there is to search. Used by `resolve_command`'s `GetAttr` branch to tell
+/// apart a genuine "missing field" on an already-loaded scope from a merely transient
+/// "not resolvable *yet*" on one still loading (see that branch's own doc comment).
+///
+/// Deliberately walks only `uses`, never `parent_scope`: `Scope::get` always checks a
+/// scope's own mapping and its `uses` before ever consulting its parent, so whether
+/// `scope`'s *parent* happens to be loaded or not has no bearing on whether a member
+/// access on `scope` itself can be trusted yet.
+///
+/// This is exactly why checking `parent` alone (the first, simpler version of this
+/// fix) isn't enough: `crate::modules::merge_into_existing_namespace` attaches a
+/// module-discovered namespace's own members to an *already fully loaded* existing
+/// namespace (e.g. the real `control`) via `Scope::r#use`, not by declaring them
+/// directly into it -- so `parent.is_read_only()` can be `true` (the existing
+/// namespace itself, e.g. `control`) while the actual member being looked up only
+/// exists in one of `parent`'s `uses` entries, which may still be loading for the very
+/// first time right now. Confirmed directly: without walking `uses` too, a sibling
+/// `GetAttr` reference inside a namespace merged this way (`crate::modules::tests`'s
+/// own `a_sibling_reference_within_a_merged_namespace_resolves_correctly_and_does_not_hang`)
+/// regressed back to a permanent "Missing field" error, the same shape of false
+/// positive this whole exclusion exists to prevent -- `parent` (`control`) was already
+/// read-only, but the detached subtree `control` had just been `use`d from (holding the
+/// sibling being looked up) was still loading, on this same thread, further down the
+/// call stack.
+///
+/// `seen` guards against walking the same scope twice in one call (a diamond in the
+/// `uses` graph, or -- defensively -- a cycle): a scope already visited is treated as
+/// "not itself still loading" from this second encounter's point of view, since the
+/// first encounter either already answered `true` for the whole walk (short-circuiting
+/// before ever reaching it again) or will answer for it on its own.
+fn scope_tree_still_loading(scope: &Scope, seen: &mut Vec<u64>) -> bool {
+    if seen.contains(&scope.id()) {
+        return false;
+    }
+    seen.push(scope.id());
+    if !matches!(scope.is_read_only(), Ok(true)) {
+        return true;
+    }
+    scope.get_use().iter().any(|used| scope_tree_still_loading(used, seen))
+}
+
 /// Whether the root bareword of `value_def` -- itself, or the innermost parent of a
 /// `GetAttr` chain -- is a name `type_env` has a local binding for, which shadows
 /// whatever the real `env` resolves that name to right now.
@@ -641,27 +688,38 @@ fn resolve_command(
                 // `job_output_type` now makes `Any` reachable here too (confirmed:
                 // `$messages := $($list.of(...)); ($($messages[0]).len)`).
                 //
-                // `ValueType::Scope` needs it for the same reason as `Struct`: its own
-                // `fields()` only ever lists the handful of fixed, built-in methods
-                // every scope has (`local`, `all`, ...), never a member that scope
-                // actually holds dynamically -- an ordinary namespace member, a module
-                // command, or anything merged in via `Scope::r#use`
-                // (`crate::modules::merge_into_existing_namespace`). Most such accesses
-                // (`$fs.create_directories`) never reach this branch at all, since
-                // `resolve_through_namespace` above already resolves a member access
-                // through an already-loaded, read-only namespace directly -- but a
-                // member of a namespace still *loading* for the first time (e.g. a
-                // module command's own body referring to a sibling command in the same,
-                // still-loading namespace, `$mymod.b` from `mymod/a.crush`) falls
-                // through to here, since `resolve_through_namespace`'s own `is_read_only`
-                // gate can't yet confirm it -- and would otherwise be flagged as a false
-                // "missing field" purely because of *when* it's referenced, not because
-                // it doesn't exist. Confirmed directly: without this exclusion, exactly
-                // that shape fails to even load, with "Missing field `b` in value of
-                // type `scope`", regardless of whether the sibling lookup itself
-                // deadlocks or resolves cleanly (see `crate::modules::tests`' own
-                // sibling-reference regression tests).
-                if !matches!(parent_ty, ValueType::Struct | ValueType::Any | ValueType::Scope)
+                // `ValueType::Scope` needs a *conditional* version of the same
+                // exclusion, for a narrower reason than `Struct`/`Any`: unlike those two,
+                // a scope's set of real members genuinely *is* knowable once it's
+                // actually loaded -- `resolve_through_namespace` above already resolves
+                // a member access through an already-loaded, read-only namespace
+                // directly, and returns `None` here only because the member genuinely
+                // doesn't exist (that's the real "Missing field" case this must still
+                // catch, confirmed regression: `$fs.definitely_not_a_member`/
+                // `$io.ech "x"` both used to be, and must still be, rejected here). The
+                // exclusion is only earned for a scope that's still *loading* for the
+                // first time right now (e.g. a module command's own body referring to a
+                // sibling command in the same, still-loading namespace, `$mymod.b` from
+                // `mymod/a.crush`) -- `resolve_through_namespace`'s own `is_read_only`
+                // gate can't yet confirm membership one way or the other there, and
+                // flagging it would be a false "missing field" purely because of *when*
+                // it's referenced, not because it doesn't exist (see
+                // `crate::modules::tests`' own sibling-reference regression tests).
+                // `parent_scope_not_yet_loaded` tells the two cases apart -- see its own
+                // doc comment for why it has to walk `parent`'s whole `uses` chain,
+                // rather than just checking `parent` itself.
+                let parent_scope_not_yet_loaded = matches!(parent_ty, ValueType::Scope)
+                    && match resolve_through_namespace(parent, env) {
+                        Some(Value::Scope(s)) => scope_tree_still_loading(&s, &mut Vec::new()),
+                        // `parent` can't be resolved to a concrete `Scope` at all (e.g. a
+                        // local variable of statically-known type `scope` but unknown
+                        // identity) -- the exclusion is still applied, same as before this
+                        // fix: reduced coverage for that rarer shape, never a new false
+                        // positive.
+                        _ => true,
+                    };
+                if !matches!(parent_ty, ValueType::Struct | ValueType::Any)
+                    && !parent_scope_not_yet_loaded
                     && parent_ty.fields().get(method_name.as_ref() as &str).is_none()
                 {
                     errors.push(ValidationError::new(
