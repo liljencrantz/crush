@@ -24,52 +24,29 @@ native command) to actually work after installing crush, also run
 `scripts/install-native-command.sh --path native-procs --namespace host` (defaults
 to installing into `$XDG_CONFIG_HOME/crush/modules/host`, or
 `~/.config/crush/modules/host` if that's unset, matching crush's own `config_dir()`;
-pass `--root /etc/crush` for a system-wide install). A system-wide install needs
-`sudo`, which often can't run `cargo build` itself -- use the script's own `--binary`/
-`--signature` flags to build as yourself first and only copy the result as root. See
-the script's own `--help` for the full flag set.
+pass `--root /etc/crush --setuid`, run as root, for a system-wide, setuid install).
+See the script's own `--help` for the full flag set.
 
-`scripts/install.sh` is the one-command orchestrator for all of the above: it checks/
-bootstraps a Rust toolchain against this project's own `rust-version` (root
-`Cargo.toml`), builds+installs `crush` itself, then discovers every `[workspace]`
-member whose own `Cargo.toml` has a `[package.metadata.native-command]` table
-(`namespace`, and optionally `setuid`, e.g. `native-procs/Cargo.toml`) and installs
-each one via `install-native-command.sh`. It never escalates its own privileges (the
-only internal `sudo` use drops from root down to the invoking user, never the other
-way). Run as a normal user, it installs every native command, including one with
-`setuid = true`, right away — per-user, without the setuid bit — and additionally
-prints an *optional* follow-up `sudo install-native-command.sh --binary ... --root
-/etc/crush --setuid` command for upgrading that one command to a system-wide,
-setuid-root install (`setuid = true` means "this command CAN be upgraded to setuid",
-never "must be setuid or not installed at all" — skipping the plain install entirely
-would leave `$host.procs` missing after the one-command path, a real regression from
-the pre-orchestrator manual flow). Run again under `sudo`, it builds each discovered
-crate as the invoking user (`$SUDO_USER` — never as root; `cargo` is frequently
-missing from `sudo`'s own restricted `secure_path`, and a build run as root leaves
-root-owned files under this checkout's own `target/`) and installs every one of them,
-setuid or not, system-wide under `/etc/crush`, explicitly via `--root` (never relying
-on an ambient `$XDG_CONFIG_HOME`/`$HOME`, which resolves to *root's own* home under a
-`sudo` that resets `HOME` — the false-success setuid bug a real review round found
-and fixed here: a setuid-root binary silently installed somewhere the real invoking
-user's own `crush` would never discover, while the script still reported success).
-Adding a new native-command crate to the workspace only requires adding that metadata
-table — no change to `scripts/install.sh` itself.
+`scripts/install.sh` is the one-command orchestrator for the per-user case: run as
+yourself (never as root), it checks/bootstraps a Rust toolchain against this
+project's own `rust-version`, builds+installs `crush` itself, then discovers every
+`[workspace]` member whose own `Cargo.toml` has a `[package.metadata.native-command]`
+table (`namespace`, and optionally `setuid`) and installs each one via
+`install-native-command.sh`, per-user, without the setuid bit even if one declares
+`setuid = true` (so it works immediately). For any such command it prints the exact
+follow-up `sudo install-native-command.sh --path ... --root /etc/crush --setuid`
+command, to run yourself, for anyone who wants that one command upgraded to a
+system-wide, setuid-root install. Adding a new native-command crate to the workspace
+only requires adding that metadata table — no change to `scripts/install.sh` itself.
 
-Two more false-success bugs, found in later review rounds, are also fixed: (1) once a
-per-user, non-setuid copy exists (from the non-root flow above), it permanently
-*shadows* a later system-wide, setuid install at the same namespace/name — crush's own
-module-merge rule has a per-user entry win over a system-wide one on a name collision
-(see `crush-lang/src/modules.rs`) — so both the printed privileged follow-up command and
-a full root-mode run now detect that pre-existing per-user copy and remove it once the
-system-wide install has actually succeeded (never before — a failed privileged install
-never costs the user their only working copy), rather than reporting "installed and
-verified setuid-root" while the real invoking user's own crush still silently used the
-stale per-user one. (2) In root mode, `run_as_invoker`'s `sudo -H -u` drop now explicitly
-re-exports `CRUSH_SYSCONFDIR` into the invoking user's build environment — `sudo`'s
-default `env_reset` otherwise stripped it, so `cargo build` baked in the compiled-in
-default (`/etc`) even when this script itself, and `$system_module_root`, were using a
-customized value for the *install* step, making the install invisible to the binary that
-was just built.
+Both scripts are deliberately simple (around 100-150 lines each): a one-time admin
+tool installing a shell onto a machine does not need the same defense-in-depth as
+the shell's own runtime (which does — see `crush-lang/src/command/native_exec.rs`'s
+TOCTOU-safe exec and `crush-lang/src/native_hardening.rs`'s resource-limit clamping).
+`install-native-command.sh --setuid` just `chown root`s and `chmod 4755`s the
+installed file directly; it does not harden `--root`'s ancestor directories or guard
+against a concurrent attacker racing the install itself — point `--setuid` at a real
+system directory you control (e.g. `/etc/crush`), not a user's home directory.
 
 OS deps must be installed before building (protobuf, openssl/libssl-dev, and on Linux
 libdbus-1-dev + libsystemd-dev) — see README.md for the exact per-OS package lists.

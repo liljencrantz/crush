@@ -6,18 +6,6 @@
 * $pbuf.from/to command that takes a protobuf definition and uses it to deserialize protobuf data
 * $avro.from/to command that deserializes avro data
 * Support __str__ method for string rendering
-* scripts/install.sh minor cleanup, deferred after 3 fix cycles on this one
-  script given diminishing returns: system_setuid_root_usable() hangs on a
-  relative CRUSH_SYSCONFDIR (dirname never reaches "/"); the native-command
-  metadata-table header detection still misses a trailing-comment, inline-
-  table, or dotted-key TOML form (same class as an earlier fixed bug, just
-  not every variant); native-command discovery/metadata validation runs
-  only after the full release build completes, so a metadata error fails
-  slow instead of fast; the root-mode setuid-eligibility downgrade warning
-  (e.g. on a symlinked /etc) doesn't appear in the final run summary; a
-  failed per-user install of a setuid-declaring command in non-root mode
-  still gets an optimistic "works as-is" summary line; root with no
-  determinable invoking user skips every step but still exits 0.
 * tests/pty_ctrl_z_nested_cmd_then_bg_signal_shows_terminated.crush and
   tests/pty_terminate_and_signal_external_job.crush have been repeatedly called
   "pre-existing pty flakes" throughout a long run of native-commands review work --
