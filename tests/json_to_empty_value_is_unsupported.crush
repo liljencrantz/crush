@@ -1,0 +1,17 @@
+# Known, pre-existing gap (present on master too, for the same reason, once
+# $host.procs could be exercised for real -- not introduced by this round's own
+# work): src/builtins/io/json.rs's own `to_json` has no match arm for `Value::Empty`,
+# so encoding one hits the generic `v => error(...)` catch-all instead of producing a
+# real `null`. This bites `$host.procs | tee {$json.to ...}` directly, since its own
+# `ppid` column is typed `one_of(integer, empty)` and is genuinely `Value::Empty` for
+# any process with no known parent -- see tests/host_procs_example_snippets_are_valid.crush
+# and src/builtins/stream/tee.rs's own doc example, both adjusted to select only
+# non-`empty`-typed columns before `$json.to` rather than hitting this gap. See
+# todo.md for the tracked follow-up; this is just the documented repro per CLAUDE.md's
+# own "write a known-failing test immediately" convention -- not a fix.
+#
+# `$dict.get` on a missing key is the simplest way to produce a bare `Value::Empty`
+# from script (see src/builtins/types/dict.rs's own `__getitem__`).
+$d := $($dict.of a=1)
+$missing := $($d["no-such-key"])
+$struct.of x=$missing | $json.to | echo

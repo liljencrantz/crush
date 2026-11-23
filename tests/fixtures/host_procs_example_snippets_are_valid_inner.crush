@@ -23,9 +23,40 @@ $any := $($host.procs | any_match {($cpu > 50s)})
 # predicate.rs's own `all_match` example.
 $all := $($host.procs | all_match {($user == "root")})
 
-# tee.rs's own example: same duration-vs-integer fix as any_match above.
-$host.procs | tee {$json.to tmp_host_procs_example_snapshot.json} | where {($cpu > 50s)} | count
-$fs.rm tmp_host_procs_example_snapshot.json
+# tee.rs's own example: same duration-vs-integer fix as any_match above, plus a
+# second, real fix for a genuinely pre-existing gap (present on master too, once
+# $host.procs could be exercised for real, not introduced by this round): $host.procs's
+# own `ppid` column is typed `one_of(integer, empty)` (a process with no parent has
+# `Value::Empty` there), and `$json.to` has no encoding for `Value::Empty` at all
+# (src/builtins/io/json.rs's own `to_json` has no match arm for it, so it hits the
+# catch-all `error(...)` case) -- piping every raw `$host.procs` column straight into
+# `$json.to` therefore fails *inside* `tee`'s own per-branch error-to-warning handling,
+# silently producing a 0-byte snapshot file rather than real JSON content. The fixed
+# example selects only genuinely JSON-serializable columns (pid/name/rss -- all plain
+# integers/strings, no `one_of` column in the mix) before `$json.to`, inside the branch
+# itself so the snapshot still has useful data while the *passthrough* stream `tee`
+# hands downstream (what `where {($cpu > 50s)}` filters below) still has every original
+# column, including `cpu`. See todo.md for the separate, not-fixed-here JSON-encoding
+# gap this sidesteps, and tests/json_to_empty_value_is_unsupported.crush for its repro.
+#
+# The snapshot path is a unique /tmp path (not a bare relative filename in the repo
+# root) so a failing run never leaves a stray file behind in the checkout.
+$snapshot_path := $(convert $file $("/tmp/host_procs_example_snippets_snapshot_{}.json".format $($crush.pid)))
+$host.procs | tee {select pid name rss | $json.to $snapshot_path} | where {($cpu > 50s)} | count
+
+# Strengthen this regression test for real: check the snapshot's actual *content*,
+# not just that some file got written and that an unrelated row count ran -- the
+# original gap this guards against (a 0-byte file from the JSON-encoding failure
+# above) would otherwise go entirely unverified by a bare "did this crash" check.
+$snapshot := $($json.from $snapshot_path)
+$snapshot_count := $($snapshot | count)
+assert ($snapshot_count > 0) "the tee branch's own json snapshot should contain at least one row"
+$first := $snapshot[0]
+assert ($(typeof $first.pid) == $integer) "the snapshot's own pid column should round-trip as an integer"
+assert ($first.pid > 0) "the snapshot's own pid should be a positive process id"
+assert ($(typeof $first.name) == $string) "the snapshot's own name column should round-trip as a string"
+assert ($(typeof $first.rss) == $integer) "the snapshot's own rss column should round-trip as an integer"
+$fs.rm $snapshot_path
 
 # host.rs's own `host.signal` example: a bare `=~` comparison used as a
 # `where` condition must be parenthesized too. Pattern matches nothing real.
