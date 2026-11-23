@@ -1,0 +1,22 @@
+# Run by tests/native_command_install_script_installs_host_procs.crush with
+# $XDG_CONFIG_HOME pointed at the real output of scripts/install-native-command.sh
+# (a throwaway module-tree root, not a checked-in fixture). Mirrors
+# tests/fixtures/host_procs_is_a_real_native_command_inner.crush's own checks,
+# trimmed to just the part that matters here: that $host.procs resolves at all
+# and returns real data, through the install script's real output.
+$help_text := $(help $host.procs format="markdown")
+assert ($help_text =~ ^(Return a table stream containing information on all running processes on this host\.))
+
+$procs := $($host.procs | materialize)
+$row_count := $($procs | count)
+assert ($row_count > 10) $("expected more than a handful of real process rows, found {}".format $row_count)
+
+$my_pid := $($crush.pid)
+$mine := $($procs | where {($pid == $my_pid)} | materialize)
+assert ($($mine | count) == 1) $("expected exactly one row for this process's own pid {}".format $my_pid)
+
+$mine_row := $mine[0]
+assert ($mine_row.rss > 0) "this process's own rss should be a positive number of bytes"
+assert ($($mine_row.name.ends_with "crush")) $("expected this process's own name ({}) to end with crush".format $mine_row.name)
+
+echo "ok"
