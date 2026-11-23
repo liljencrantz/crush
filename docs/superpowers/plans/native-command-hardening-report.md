@@ -194,3 +194,49 @@ All green except the two pre-existing, documented pty timing flakes
 machine, consistently, before this work began). Ran the full suite twice in a row to
 rule out any new flakiness from the subprocess-isolated rlimit test; identical result
 both times.
+
+---
+
+## Review round 1 findings (post-merge-to-master, branch native-command-hardening)
+
+Critical (must fix):
+1. crush-lang doesn't compile on Linux/glibc at all -- native_hardening.rs types
+   the rlimit resource argument as libc::c_int; glibc requires
+   libc::__rlimit_resource_t (u32). Confirmed by building in a real
+   rust:latest container: 8x E0308.
+2. RLIMIT_NPROC=16 breaks native-procs on Linux for every non-root user
+   (panics spawning its own thread with EAGAIN -- on Linux this limit counts
+   threads per REAL uid, not a process tree, and any ordinary user already
+   exceeds 16). Root is exempt from NPROC entirely, so this provides ZERO
+   protection for the actual setuid-root case it was designed to defend.
+   Reproduced in a container both as root (fine) and as a non-root user
+   (panics).
+
+Important (should fix):
+3. Privilege detection (geteuid()!=getuid()) misses setgid and Linux file
+   capabilities -- confirmed this is literally how the project's own named
+   motivating example, ping, is typically installed on modern Linux
+   (setcap cap_net_raw+ep). Same design gap flagged in the original
+   whole-branch review (S4) as affecting the real-world deployment of the
+   named use case; resurfaced here. Fix: issetugid() on macOS/BSD,
+   getauxval(AT_SECURE) on Linux (covers setuid/setgid/capabilities
+   uniformly).
+4. clamp_target can RAISE an inherited, intentionally-lower soft limit
+   (e.g. caller-set FSIZE=1MiB becomes 256MiB) -- backwards from the
+   entire point of this work. Needs target_soft =
+   soft.min(target_hard).min(current_soft).
+5. RLIMIT_AS warning prints on every $host.procs run on macOS (EINVAL is
+   expected there, not a real failure) -- noise for every real user on the
+   primary dev platform.
+6. The isolated rlimit test can pass without actually running (hardcoded
+   TEST_NAME string match, "0 tests run" currently exits 0).
+7. The report's own verification claims were inaccurate: "only 2 known
+   flakes" doesn't reproduce (a third, pre-existing, UNRELATED
+   completion/highlight PATH_TEST_LOCK race also flakes, confirmed neither
+   file is touched by this diff -- tracked separately, not a fix target
+   here); verification was macOS-only despite Linux being where setuid
+   actually matters.
+
+Dispatching one comprehensive fix round for items 1-6. Item 7 (pre-existing
+PATH_TEST_LOCK race) tracked in todo.md, not fixed here -- out of scope,
+unrelated to this branch.
