@@ -382,3 +382,345 @@ Dispatching a fix round for all of the above plus the cheaper minor
 items (prerelease-version arithmetic crash, curl|sh without pipefail,
 misleading "no internal sudo" wording, empty-SUDO_USER error message,
 SUDO_USER="-" edge case).
+
+---
+
+## Fix round -- implementation and verification
+
+Branch: `install-script-orchestrator` (continued). All four review findings,
+plus every minor item, fixed in `scripts/install.sh` only --
+`scripts/install-native-command.sh` was not touched (confirmed via
+`git diff --stat`: only `scripts/install.sh`, `README.md`, `CLAUDE.md`, and
+`native-procs/Cargo.toml`'s own doc comment changed).
+
+Every fix below was reproduced BEFORE being fixed, then re-verified AFTER,
+per the task's own before/after discipline. Reproduction used a real Debian
+`bookworm` Docker container (`debian:bookworm`, `sudo` installed with its
+real, default `/etc/sudoers` -- `Defaults env_reset` and `Defaults
+secure_path=...` both present and unmodified, confirmed by reading the file
+directly) with a non-root `testuser` who installed a real `rustup` toolchain
+under `~/.cargo/bin` (NOT on `secure_path`) -- i.e. exactly the setup the
+original review used, not a simulation of it. The real `scripts/install.sh`
+and `scripts/install-native-command.sh` ran unmodified inside the container;
+only a 14MB tarball of the repo (excluding `target/` and `.git`) was copied
+in, to stay within the container's disk budget.
+
+### Fix 1 (Critical) -- the false-success setuid install path
+
+**Reproduced first, with the OLD code, in the container:**
+
+```
+# real sudo, Debian defaults: HOME reset to /root, PATH restricted to secure_path
+$ sudo env | grep -E '^(HOME|SUDO_USER|PATH)='
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+HOME=/root
+SUDO_USER=testuser
+
+$ sudo bash scripts/install-native-command.sh --binary target/release/native-procs \
+    --signature native-procs/procs.signature --namespace host --name procs --setuid
+install-native-command.sh: installed $host.procs -> /root/.config/crush/modules/host/procs.exec
+install-native-command.sh: /root/.config/crush/modules/host/procs.exec installed and verified setuid-root; ...
+exit=0
+```
+
+-- exactly the bug: a setuid-root binary installed into `/root/.config/crush`
+(invisible to the real invoking user, `testuser`), reporting "installed and
+verified", exit 0. This is precisely how the OLD `scripts/install.sh` invoked
+`install-native-command.sh` in both the root-mode direct-install branch and
+the non-root printed follow-up command: no `--root` at all, so
+`install-native-command.sh`'s own default (`$XDG_CONFIG_HOME`/`$HOME`)
+resolved to root's own home under `sudo`.
+
+**Fix:** added `system_module_root="${CRUSH_SYSCONFDIR:-/etc}/crush"` (matching
+`sys_conf_dir()` in `crush-lang/src/interactive/mod.rs`, which bakes in
+`env!("CRUSH_SYSCONFDIR")` at compile time, default `/etc` -- confirmed by
+reading that function and `crush-lang/build.rs` directly). Every setuid
+install this script performs (root mode) or recommends (the printed non-root
+follow-up) now passes `--root "$system_module_root"` explicitly -- never an
+ambient `$XDG_CONFIG_HOME`/`$HOME`.
+
+Also added `system_setuid_root_usable()`, a cheap preflight symlink check on
+`$system_module_root`'s ancestor chain (mirroring, not reimplementing,
+`install-native-command.sh`'s own ancestor-safety check) so a platform where
+setuid can never work (macOS, whose `/etc` is a symlink to `/private/etc`) is
+detected BEFORE a possibly-slow build, with a clear, specific message, rather
+than discovered only when the already-hardened script refuses partway
+through. Confirmed directly on this macOS host:
+
+```
+$ system_setuid_root_usable; echo $?
+1          # (NOT usable -- /etc is a symlink here, confirmed via `ls -la /etc`)
+```
+
+Where setuid genuinely can't work on the current platform, this script now
+falls back to a non-setuid, but still system-wide (root mode) or per-user
+(non-root mode) install instead of either failing opaquely or claiming a
+setuid install that silently isn't one -- with an explicit, printed reason.
+
+**Re-verified in the container, with the FIXED code, end to end (real `sudo`,
+real build, real install, real `crush` binary):**
+
+```
+$ sudo bash scripts/install.sh      # (as testuser, full run)
+install.sh: running as root, invoked via sudo by testuser -- ...
+install.sh: found rustc 1.100.0 for testuser (>= required 1.95.0) -- toolchain OK
+install.sh: building and installing crush itself as testuser ...
+install.sh: crush itself built and installed for testuser
+install.sh: building $host.procs from .../native-procs as testuser...
+install.sh: installing $host.procs -> /etc/crush (setuid=true), as root...
+install-native-command.sh: installed $host.procs -> /etc/crush/modules/host/procs.exec
+install-native-command.sh: /etc/crush/modules/host/procs.exec installed and verified setuid-root; ...
+install.sh: native commands installed this run: 1
+```
+
+```
+$ find /etc/crush -ls
+... drwxr-xr-x root root /etc/crush
+... drwxr-xr-x root root /etc/crush/modules
+... drwxr-xr-x root root /etc/crush/modules/host
+... -rwsr-xr-x root root 2823224 /etc/crush/modules/host/procs.exec     # setuid bit set, root-owned
+... -rw-r--r-- root root    1555 /etc/crush/modules/host/procs.signature
+$ ls -la /root/.config          # EMPTY -- confirms no stray false-success install
+total 0
+```
+
+And the specific thing the task called out as the real bar -- not just "files
+exist somewhere", but that a NORMAL, non-root `crush` invocation actually
+discovers and uses it:
+
+```
+$ su - testuser -c '/home/testuser/.cargo/bin/crush /tmp/test_procs.crush'
+# ($procs := $($host.procs | materialize); echo $($procs | count))
+5
+exit=0
+```
+
+`$host.procs` resolves and returns real process-table data for `testuser`,
+with no further steps, confirming the setuid-root module placed under
+`/etc/crush` is exactly where crush's own system-wide module discovery
+(`sys_conf_dir().join("crush").join("modules")`, in `crush-lang/src/modules.rs`)
+looks.
+
+### Fix 2 (Important) -- root mode building native commands as root
+
+**Reproduced first, with the OLD code, in the container:** the old root-mode
+branch called `install-native-command.sh --path <member> --namespace <ns>
+[--setuid]` directly, which runs `cargo build --release --manifest-path ...`
+as root itself. Under real `sudo`'s restricted `secure_path` (no
+`~testuser/.cargo/bin`):
+
+```
+$ sudo bash -c 'cd /home/testuser/crush && cargo build --release --manifest-path native-procs/Cargo.toml'
+bash: line 1: cargo: command not found
+exit=127
+```
+
+-- exactly the failure mode described: a rustup-installed toolchain's
+`cargo` is invisible to a root shell under `sudo`.
+
+**Fix:** `cargo_build_release_bin_path()` (previously used only in the
+non-root, setuid-deferred branch) now drops from root to `invoking_user` via
+`sudo -H -u`, exactly like `run_as_invoker`, whenever this script itself is
+running as root. The root-mode native-command loop now always builds via
+this function (as `invoking_user`, never as root) and installs via
+`install-native-command.sh --binary ... --signature ... --root
+"$system_module_root"` -- never `--path` -- so `install-native-command.sh`
+itself never runs `cargo build` at all when invoked from root mode. This is
+exactly the existing, documented, already-reviewed two-step
+build-as-user/install-as-root pattern that script's own `--binary` flag
+exists for, reused rather than duplicated.
+
+**Re-verified in the container, with the FIXED code:** the same real,
+root-mode run above (Fix 1's re-verification) shows `install.sh: building
+$host.procs from .../native-procs as testuser...` -- i.e. the build runs as
+`testuser`, not root -- and succeeds. Confirmed no root-owned files were left
+under the checkout's own `target/` (the other half of this bug, "breaks the
+user's later ordinary builds"):
+
+```
+$ find /home/testuser/crush/target -maxdepth 2 -not -user testuser -ls
+(empty -- no root-owned files anywhere under target/)
+```
+
+### Fix 3 (Important) -- non-root flow leaves `$host.procs` entirely missing
+
+**Reproduced first, with the OLD code, in the container**, a plain,
+non-root run:
+
+```
+$ bash scripts/install.sh           # as testuser, no sudo
+install.sh: native commands installed directly this run: 0
+install.sh: native commands needing a separate, privileged (--setuid) install pass:
+install.sh:   sudo .../install-native-command.sh --binary ... --signature ... --setuid   # (no --root!)
+$ ls /home/testuser/.config/crush/modules/host/
+ls: cannot access '/home/testuser/.config/crush/modules/host/': No such file or directory
+```
+
+-- exactly the regression: `$host.procs` entirely missing after the
+recommended, one-command, non-root install, with zero indication anything is
+wrong (the script still reports success; it just never installed anything).
+
+**Fix:** in non-root mode, a native command declaring `setuid = true` is now
+ALSO installed immediately, per-user, WITHOUT the setuid bit (same
+`--binary`/`--signature` build already produced for the eventual privileged
+upgrade, installed once more via a plain `install-native-command.sh
+--binary ... --signature ... --namespace ... --name ...` call with no
+`--root`/`--setuid`) -- then the optional, privileged upgrade command is
+still printed afterward (now pointed at `--root "$system_module_root"`, per
+Fix 1), or, where `system_setuid_root_usable` says setuid can't work on this
+platform at all, a clear explanatory comment is printed in its place instead
+of a command that would only fail. `native-procs/Cargo.toml`'s own doc
+comment, `README.md`, and `CLAUDE.md` were all updated to describe this
+corrected behavior (previously, `native-procs/Cargo.toml`'s comment itself
+documented the now-regressed behavior as intentional).
+
+**Re-verified in the container, with the FIXED code:**
+
+```
+$ bash scripts/install.sh           # as testuser, no sudo, FIXED code
+install.sh: installing $host.procs from .../native-procs as testuser (without --setuid, so it works immediately for you)...
+install-native-command.sh: installed $host.procs -> /home/testuser/.config/crush/modules/host/procs.exec
+install.sh: native commands installed this run: 1
+install.sh:   sudo .../install-native-command.sh --binary ... --signature ... --namespace 'host' --name 'procs' --root '/etc/crush' --setuid
+
+$ ls -la /home/testuser/.config/crush/modules/host/
+-rwxr-xr-x testuser testuser procs.exec        # per-user, non-setuid, owned by testuser
+-rw-r--r-- testuser testuser procs.signature
+
+$ su - testuser -c '/home/testuser/.cargo/bin/crush /tmp/test_procs.crush'
+5
+exit=0
+```
+
+`$host.procs` works immediately after one plain, non-root run -- no `sudo`
+step required at all, matching the pre-orchestrator manual flow's own
+behavior, while still offering the setuid upgrade as optional.
+
+### Fix 4 (Important) -- malformed metadata silently skipped; no namespace validation
+
+**Reproduced first, with the OLD code**, via three crafted single-member
+workspace fixtures (missing `namespace`, malformed `setuid`, and
+`namespace = "../escaped"`), sourced with `INSTALL_SH_NO_MAIN=1` against the
+OLD `discover_native_commands`:
+
+```
+bad-ns (missing namespace), OLD code:   exit=0, no output at all   # silently "not a native command"
+escaped-ns (namespace=../escaped), OLD code:
+  /tmp/.../escaped-ns|../escaped|false   exit=0   # accepted outright
+```
+
+(`../escaped` being accepted and threaded straight through to
+`--namespace '../escaped'` reproduces the path-escape: `install-native-
+command.sh`'s own `module_dir="$root/modules/$namespace"` then normalizes to
+`$root/escaped` -- one level OUTSIDE `modules/` entirely.)
+
+**Fix:** added `has_toml_section()` (exact-match section-header scan, same
+convention as `toml_get`) so `discover_native_commands` can tell "no
+`[package.metadata.native-command]` table at all" (correctly skipped --
+`grpc-service`, `ssh-service`, `dns-service`, ...) apart from "table present
+but `namespace` missing/empty" (now a loud `die`, not a silent `continue`).
+Added `is_safe_identifier()`/`require_safe_identifier()` (letters, digits,
+`-`, `_` only -- no `.` at all, so `..` and a leading `.` are both
+unrepresentable) and applied it to `namespace` (in discovery) and to the
+derived command `name` (in the main loop, defense in depth even though
+today's only candidate, `native-procs` -> `procs`, is already safe) before
+either is ever used to build a filesystem path.
+
+**Re-verified, with the FIXED code**, same three fixtures:
+
+```
+bad-ns:      bash: error: .../bad-ns/Cargo.toml: [package.metadata.native-command] table is present but 'namespace' is missing or empty -- namespace is required for a native-command crate
+bad-setuid:  bash: error: .../bad-setuid/Cargo.toml: package.metadata.native-command.setuid is 'yes', expected the bareword true or false
+escaped-ns:  bash: error: .../escaped-ns/Cargo.toml: package.metadata.native-command.namespace ('../escaped') is not a safe identifier -- only letters, digits, '-' and '_' are allowed (no '/', no '..', no '.' at all), ...
+```
+
+All three now fail loudly and specifically, with a nonzero exit, instead of
+either silently skipping (misconfiguration case) or silently accepting a
+path-escaping value (the `../escaped` case). Confirmed the real repo's own
+`native-procs/Cargo.toml` still discovers correctly after this change:
+`discover_native_commands` -> `.../native-procs|host|true`.
+
+### Minor items
+
+- **`version_ge` prerelease arithmetic crash:** each dotted component is now
+  stripped to its own leading digits (`"${ac%%[^0-9]*}"`, falling back to `0`
+  if that leaves nothing) before the `((...))` comparison. Reproduced the
+  crash directly with the OLD code (`version_ge 1.95.0-nightly 1.95.0` --
+  bash parses `-nightly` as subtracting the *variable* `$nightly`, unbound
+  under `set -u`) and confirmed the FIXED code handles it correctly:
+  `version_ge 1.95.0-nightly 1.95.0` -> true, `version_ge 1.94.9-nightly
+  1.95.0` -> false, ordinary versions (`1.98.1` vs `1.95.0`) unaffected.
+
+- **`curl | sh` without `pipefail`:** `run_as_invoker`'s rustup-bootstrap
+  command string now starts with `set -o pipefail;` (the nested `bash -c`/
+  `sudo ... bash -c` it runs under doesn't inherit the outer script's own
+  top-level `set -o pipefail`). Reproduced with a fake, always-failing
+  `curl` on `$PATH` and cargo/rustc hidden: the FIXED code now dies with the
+  specific, correct message, `rustup bootstrap failed for testuser -- see
+  its own output above`; the OLD code, under the same conditions, never
+  produces that message at all (bash's command-substitution/`set -e`
+  interaction swallows the failure silently in this environment's bash 3.2,
+  rather than reliably surfacing the originally-described "appeared to
+  succeed" message -- either way, demonstrably broken, now fixed
+  deterministically).
+
+- **Misleading "no internal sudo" wording:** reworded in both the script's
+  header comment and `usage()`'s own help text to: "never escalates its own
+  privileges: the only internal `sudo` use ... drops FROM root down TO the
+  invoking user ... never the reverse."
+
+- **Empty-`$SUDO_USER` error message:** the `main()`-level "skipping crush
+  build/install" message now branches explicitly on `running_as_root` with
+  no determinable `invoking_user`, printing a clear, specific reason instead
+  of interpolating an empty `$invoking_user` (previously: `"...no usable
+  Rust toolchain for "` with nothing after "for" -- confirmed this is the
+  only code path that could ever reach that message, since `ensure_rust_
+  toolchain` only ever returns 1, as opposed to calling `die`, from exactly
+  that one case).
+
+- **`SUDO_USER="-"` edge case:** added `id -u -- "$SUDO_USER"` as a gate
+  before ever doing the `eval echo "~$SUDO_USER"` tilde-expansion lookup.
+  Reproduced directly: with `SUDO_USER="-"` and `OLDPWD` pointed at a real,
+  existing directory (`/tmp`) -- exactly what would fool the old `eval echo
+  ~-`/`-d` check into "succeeding" -- the OLD code resolved `invoking_user=-`,
+  `invoking_home=/tmp` (bash's own "previous directory" tilde syntax, not a
+  real user's home at all); the FIXED code correctly refuses first (`$SUDO_
+  USER (-) does not name an existing user account`), leaving both empty.
+
+### Verification suite
+
+```
+$ cargo build                              # OK (no Rust source changed by this fix round)
+$ cargo build --release                    # OK (no Rust source changed by this fix round)
+$ cargo test --no-fail-fast                 # 333 crush-lang unit tests + 1 native_command_lib
+                                             # test + 317/319 system tests pass;
+$ cargo test --test system                  # same: 317 passed, 2 failed
+$ cargo test -p crush-lang                  # 333 + 1 + 0 doctests: all pass, 0 failed
+```
+
+The only failures, in both full-suite and `--test system` runs:
+
+```
+test test_pty_ctrl_z_nested_cmd_then_bg_signal_shows_terminated ... FAILED
+test test_pty_terminate_and_signal_external_job ... FAILED
+```
+
+Both are confirmed present in `todo.md` as pre-existing, independently
+tracked pty flakes ("have been repeatedly called 'pre-existing pty flakes'
+throughout a long run of native-commands review work") -- not a regression
+from this fix round. No new test failures anywhere.
+
+`docs/builtins.html` was not regenerated: this fix round adds no new builtin
+command and redocuments none (it's entirely shell-script-level), so there's
+nothing for `generate_docs.crush` to pick up.
+
+### Files touched this round
+
+- `scripts/install.sh`: all four fixes plus every minor item.
+- `README.md`: corrected description of what a non-root run installs.
+- `CLAUDE.md`: same correction, plus the "no internal sudo" wording fix.
+- `native-procs/Cargo.toml`: corrected its own doc comment, which had
+  documented the now-fixed regression (skip-on-setuid) as intentional.
+
+`scripts/install-native-command.sh` was deliberately NOT touched -- this
+round is entirely about how `install.sh` orchestrates calls to it.
