@@ -436,3 +436,20 @@ hardening task.
   `tests/native_command_install_script_rejects_modules_root.crush`,
   `tests/try_single_statement_cmd_body_failure_is_not_caught.crush` (+
   `.crush.output`).
+
+---
+
+## Round 2 review: approved
+
+All 5 Round 2 fixes independently reproduced and confirmed: XDG_CONFIG_HOME
+default error/honoring, stale-binary bug fixed via Cargo's own JSON output
+(confirmed via md5 comparison against a deliberately-stale fake binary),
+--root sanity checks (modules/ hard error, non-"crush" basename warning),
+the --binary/--signature two-step flow, and atomic install (confirmed via
+inode change + temp-file cleanup on failure, running under this machine's
+real bash 3.2.57). The documented-but-unfixed try/catch+cmd bug confirmed
+as a genuine interpreter bug, not a misunderstanding. Only Minor items
+remain (doc example reusing a guessed binary path, a misleading error
+message when --binary+--path are combined without --name, a few small
+report inaccuracies, leftover empty-directory state on a failed install)
+-- none blocking. Approved.
