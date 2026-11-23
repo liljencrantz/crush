@@ -24,6 +24,15 @@ assert ($help_text =~ ^(Return a table stream containing information on all runn
 $procs := $($host.procs | materialize)
 $row_count := $($procs | count)
 assert ($row_count > 0) "expected at least one row -- this process's own OS process table is never truly empty"
+# Native-procs now calls `harden_resource_limits` (RLIMIT_NOFILE clamped to a
+# low value, see crush-lang/src/native_hardening.rs) before it does anything
+# else, including before enumerating this very table. A bare "> 0" above
+# would still pass even if that clamp silently starved the enumeration down
+# to just a handful of rows (e.g. by exhausting file descriptors partway
+# through); this stronger floor catches that kind of regression instead --
+# any real, running OS (this test suite's own host included) has well more
+# than a handful of live processes at any given moment.
+assert ($row_count > 10) $("expected more than a handful of rows post-hardening, found {}".format $row_count)
 
 # This script's own pid -- a process real enough that this specific row's
 # presence can only be explained by the native command having actually read

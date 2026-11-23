@@ -29,8 +29,9 @@
 use chrono::Duration;
 use crush_lang::data::table::{ColumnFormat, ColumnType, Row};
 use crush_lang::errors::{CrushResult, error};
+use crush_lang::native_hardening::harden_resource_limits;
 use crush_lang::pipe::streams;
-use crush_lang::serialization::{read_native_request, serialize_writer, write_native_response};
+use crush_lang::serialization::{read_native_request_auto, serialize_writer, write_native_response};
 use crush_lang::state::scope::Scope;
 use crush_lang::util::user_map::create_user_map;
 use crush_lang::value::{Value, ValueType};
@@ -163,12 +164,30 @@ fn build_result() -> CrushResult<Value> {
 }
 
 fn run() -> CrushResult<()> {
+    // The very first thing this process does, before anything else (reading the
+    // request included): clamp this process's own resource limits to low, safe
+    // defaults regardless of whatever it inherited from its caller -- see
+    // `harden_resource_limits`'s own doc comment in `crush-lang`. A failure here
+    // is logged, not fatal: on some unusual host where a particular limit can't
+    // be lowered, refusing to run `$host.procs` at all over that would be a worse
+    // outcome than running slightly less hardened for an ordinary, non-setuid
+    // invocation.
+    if let Err(e) = harden_resource_limits() {
+        eprintln!("procs: warning: {}", e.message());
+    }
+
     let env = Scope::create_root();
     // `$host.procs` takes no parameters and never forwards pipeline input, so
     // neither half of the request is actually used -- this exists so a malformed or
     // unreadable request is still surfaced as a real protocol error rather than
-    // silently ignored.
-    let (_arguments, _input) = read_native_request(std::io::stdin(), &env)?;
+    // silently ignored. `read_native_request_auto` is the setuid-aware entry point:
+    // if this binary is ever installed setuid-root by an administrator, it
+    // independently detects that (via its own live `geteuid()`/`getuid()`, never
+    // trusting whatever the calling side already validated) and switches to the
+    // restricted reader, which would refuse anything beyond a small set of safe
+    // scalar types. `procs` takes no arguments and no input, so this has no effect
+    // on its normal, non-setuid behavior at all.
+    let (_arguments, _input) = read_native_request_auto(std::io::stdin(), &env)?;
 
     let result = build_result();
 
