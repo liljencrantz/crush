@@ -724,3 +724,57 @@ nothing for `generate_docs.crush` to pick up.
 
 `scripts/install-native-command.sh` was deliberately NOT touched -- this
 round is entirely about how `install.sh` orchestrates calls to it.
+
+---
+
+## Review round 2 findings
+
+All four original findings (C1, I1, I2, I3) and the minor items confirmed
+genuinely fixed, independently reproduced before/after in a fresh
+container with hidepid=2 enforced (so a non-setuid vs setuid-root
+$host.procs produces genuinely different, verifiable visibility --
+stronger evidence than the first round's own test).
+
+Two new issues, both introduced by (or exposed through) this fix round
+itself:
+
+Critical: the per-user, non-setuid install Fix 3 added now PERMANENTLY
+SHADOWS the system-wide setuid upgrade, because crush's own module-merge
+rule has per-user entries win over system ones on a name collision. Once
+a user has run the plain install (getting a non-setuid ~/.config/crush/
+modules/host/procs.exec), running EITHER the printed privileged upgrade
+command OR a full root-mode `sudo scripts/install.sh` run successfully
+installs a correct setuid-root binary into /etc/crush/modules/host/ --
+and every script reports "installed and verified setuid-root", exit 0 --
+but that user's own crush never sees it, since their per-user copy wins
+the merge. Reproduced on both documented upgrade paths. Fails safe
+(less privilege than claimed, not more), but is still a real,
+user-visible false success on the exact "upgrade" path this whole
+feature exists to support.
+
+Important: in root mode, CRUSH_SYSCONFDIR is read from ROOT's own
+environment (for deciding where to install), but crush itself is BUILT
+via `sudo -H -u <user>`, which resets the environment and drops any
+customized CRUSH_SYSCONFDIR back to the compiled-in default (/etc).
+Reproduced: `sudo CRUSH_SYSCONFDIR=/opt/etc bash scripts/install.sh`
+installs into /opt/etc/crush and reports success, but the actual built
+crush binary still looks in /etc -- the install is invisible to it. Same
+false-success class as the original Critical finding, narrower blast
+radius (only affects CRUSH_SYSCONFDIR customization, not the default
+path).
+
+Minor, not re-dispatching for these given diminishing returns -- tracking
+in todo.md instead: system_setuid_root_usable hangs on a relative
+CRUSH_SYSCONFDIR; metadata-table header detection still misses a
+trailing-comment/inline-table/dotted-key TOML form; discovery runs after
+the full release build rather than before (slower failure for a metadata
+error); root-mode setuid-downgrade warning doesn't appear in the final
+summary; a failed per-user install in non-root mode still gets an
+optimistic summary line; root-with-no-determinable-user exits 0 despite
+skipping everything.
+
+Dispatching one more fix round for the Critical (shadowing) and
+Important (CRUSH_SYSCONFDIR) findings. This is the third fix cycle on
+install.sh specifically -- after this round lands and is reviewed clean,
+treat the remaining minor items as tracked, deferred work rather than
+continuing to chase every new finding.
