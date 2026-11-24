@@ -10,10 +10,10 @@
 # that round trip), which echoes the bound arguments struct back unchanged, so a
 # successful bind all the way through to a real process is confirmed by checking one
 # of its own fields came back unchanged.
-$help_text := $(help $net.ping format="markdown")
+$help_text := $(help $io.ping format="markdown")
 assert ($help_text =~ ^(Sends ICMP echo requests to a host\.))
 
-$result := $($net.ping "x")
+$result := $($io.ping "x")
 assert ($result.host == "x")
 
 # Reachable only if every assertion above actually passed -- see

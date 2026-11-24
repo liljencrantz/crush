@@ -1,5 +1,5 @@
-//! The real, standalone native-command binary for `$net.ping`: ICMP echo
-//! requests. `$net.ping` has existed only as a `--native-test-fixture`
+//! The real, standalone native-command binary for `$io.ping`: ICMP echo
+//! requests. `$io.ping` has existed only as a `--native-test-fixture`
 //! stand-in used to exercise the generic native-command discovery/dispatch
 //! machinery (see `tests/native_command_is_discovered.crush` and friends)
 //! and as the hypothetical "full worked example" in
@@ -8,8 +8,8 @@
 //!
 //! `PingArgs` (argument struct, `parse()`, and the `.signature` JSON this
 //! binary's own `build.rs` writes to disk) all come from one
-//! `#[native_signature(...)]`-annotated definition in `src/args.rs` --
-//! see that file's own doc comment, and `signature::native_signature`'s,
+//! `#[restricted_signature(...)]`-annotated definition in `src/args.rs` --
+//! see that file's own doc comment, and `signature::restricted_signature`'s,
 //! for the macro itself.
 //!
 //! Needs a raw socket (`SOCK_RAW`/`IPPROTO_ICMP`), which needs root on both
@@ -40,7 +40,7 @@
 //! optional-with-a-meaningful-absence parameter here uses an explicit,
 //! documented sentinel instead -- `0`/`0s`/`""` -- the same convention many
 //! real-world tools already use for "no limit"/"not set"), matching bare
-//! `ping`'s own default of "run until interrupted": `$net.ping host | head
+//! `ping`'s own default of "run until interrupted": `$io.ping host | head
 //! 20` or an interactive Ctrl-C both work exactly as they would against any
 //! other crush pipeline, reusing `cmd.rs`'s existing job-control wiring
 //! (terminating this process's own child kills the row-producing loop with
@@ -66,10 +66,10 @@
 //! out rather than silently diverging from `ping`'s own timing.
 
 use chrono::Duration;
-use crush_native_lang::errors::{NativeResult, data_error, error};
-use crush_native_lang::hardening::{drop_to_real_identity, harden_process_environment, harden_resource_limits};
-use crush_native_lang::value::{NativeColumnType, NativeTableInput, NativeValue, NativeValueType, native_table_stream};
-use crush_native_lang::{NativeOutcome, read_native_request_minimal, serialize_writer_minimal, write_native_response_minimal};
+use crush_restricted_lang::errors::{RestrictedResult, data_error, error};
+use crush_restricted_lang::hardening::{drop_to_real_identity, harden_process_environment, harden_resource_limits};
+use crush_restricted_lang::value::{RestrictedColumnType, RestrictedTableInput, RestrictedValue, RestrictedValueType, restricted_table_stream};
+use crush_restricted_lang::{RestrictedOutcome, read_restricted_request_minimal, serialize_writer_minimal, write_restricted_response_minimal};
 use nix::sys::socket::{AddressFamily, MsgFlags, SockFlag, SockProtocol, SockType, SockaddrIn, sockopt};
 use nix::sys::time::TimeVal;
 use std::net::{Ipv4Addr, ToSocketAddrs};
@@ -85,43 +85,43 @@ use std::time::{Duration as StdDuration, Instant};
 /// this project (`$host.procs`, `where`, `group`, ...): compose with the
 /// existing stream operators rather than baking in a second way to do the
 /// same thing.
-fn ping_column_types() -> Vec<NativeColumnType> {
+fn ping_column_types() -> Vec<RestrictedColumnType> {
     vec![
-        NativeColumnType::new("seq", NativeValueType::Integer),
-        NativeColumnType::new(
+        RestrictedColumnType::new("seq", RestrictedValueType::Integer),
+        RestrictedColumnType::new(
             "bytes",
-            NativeValueType::OneOf(vec![NativeValueType::Integer, NativeValueType::Empty]),
+            RestrictedValueType::OneOf(vec![RestrictedValueType::Integer, RestrictedValueType::Empty]),
         ),
-        NativeColumnType::new(
+        RestrictedColumnType::new(
             "from",
-            NativeValueType::OneOf(vec![NativeValueType::String, NativeValueType::Empty]),
+            RestrictedValueType::OneOf(vec![RestrictedValueType::String, RestrictedValueType::Empty]),
         ),
-        NativeColumnType::new(
+        RestrictedColumnType::new(
             "ttl",
-            NativeValueType::OneOf(vec![NativeValueType::Integer, NativeValueType::Empty]),
+            RestrictedValueType::OneOf(vec![RestrictedValueType::Integer, RestrictedValueType::Empty]),
         ),
-        NativeColumnType::new(
+        RestrictedColumnType::new(
             "time",
-            NativeValueType::OneOf(vec![NativeValueType::Duration, NativeValueType::Empty]),
+            RestrictedValueType::OneOf(vec![RestrictedValueType::Duration, RestrictedValueType::Empty]),
         ),
-        NativeColumnType::new("status", NativeValueType::String),
+        RestrictedColumnType::new("status", RestrictedValueType::String),
     ]
 }
 
 // `PingArgs` itself -- struct, `parse()`, and the `.signature` JSON this
 // binary's own `build.rs` writes out -- all come from this one
-// `#[native_signature(...)]`-annotated definition, `include!`d so the
+// `#[restricted_signature(...)]`-annotated definition, `include!`d so the
 // exact same source also compiles (and is read back out, as JSON) inside
 // `build.rs`'s own, separate compilation. See `args.rs`'s own doc comment.
 include!("args.rs");
 
-/// `#[native_signature(...)]`'s own generated `PingArgs::parse` has no way
+/// `#[restricted_signature(...)]`'s own generated `PingArgs::parse` has no way
 /// to express this struct's one semantic (not just type-level) constraint
 /// -- `size` has to be a real ICMP payload length, not just "some
 /// `usize`" -- so it stays here, as an ordinary post-parse check, the same
 /// separation `native-procs`/`native-threads` already draw between
 /// mechanical argument extraction and this binary's own domain rules.
-fn validate_args(args: &PingArgs) -> NativeResult<()> {
+fn validate_args(args: &PingArgs) -> RestrictedResult<()> {
     if !(0..=65507).contains(&args.size) {
         return data_error("ping: `size` must be between 0 and 65507 bytes");
     }
@@ -134,7 +134,7 @@ fn validate_args(args: &PingArgs) -> NativeResult<()> {
 /// port is never used, `ToSocketAddrs` just requires one. Only ever called
 /// after `drop_to_real_identity`: resolution needs no privilege, so it
 /// never runs during the one privileged window this binary has.
-fn resolve_ipv4(host: &str) -> NativeResult<Ipv4Addr> {
+fn resolve_ipv4(host: &str) -> RestrictedResult<Ipv4Addr> {
     let addrs = format!("{host}:0")
         .to_socket_addrs()
         .map_err(|e| format!("ping: could not resolve `{host}`: {e}"))?;
@@ -272,7 +272,7 @@ fn parse_icmp_packet(buf: &[u8], expected_id: u16, expected_seq: u16) -> IcmpRep
     }
 }
 
-fn create_raw_icmp_socket() -> NativeResult<OwnedFd> {
+fn create_raw_icmp_socket() -> RestrictedResult<OwnedFd> {
     nix::sys::socket::socket(AddressFamily::Inet, SockType::Raw, SockFlag::empty(), SockProtocol::Icmp)
         .map_err(|e| format!("ping: socket(AF_INET, SOCK_RAW, IPPROTO_ICMP): {e}").into())
 }
@@ -283,7 +283,7 @@ fn create_raw_icmp_socket() -> NativeResult<OwnedFd> {
 /// the underlying `IPPROTO_IP`/`IP_TTL` option exists on macOS too. A
 /// `ttl` of `0` (the sentinel for "not requested", see `PingArgs::ttl`'s
 /// own doc comment) is never applied at all, leaving the OS's own default.
-fn set_ttl(fd: RawFd, ttl: i32) -> NativeResult<()> {
+fn set_ttl(fd: RawFd, ttl: i32) -> RestrictedResult<()> {
     if ttl == 0 {
         return Ok(());
     }
@@ -302,7 +302,7 @@ fn set_ttl(fd: RawFd, ttl: i32) -> NativeResult<()> {
     Ok(())
 }
 
-/// Builds the real result: a `NativeTableInput` populated with one row per
+/// Builds the real result: a `RestrictedTableInput` populated with one row per
 /// echo request, sent and awaited one at a time (see this file's own top
 /// doc comment on why this doesn't pipeline several in flight the way real
 /// `ping` can). The raw socket itself was already created, with root, by
@@ -311,7 +311,7 @@ fn set_ttl(fd: RawFd, ttl: i32) -> NativeResult<()> {
 fn build_result(
     sock: OwnedFd,
     args: PingArgs,
-) -> NativeResult<(NativeTableInput, std::thread::JoinHandle<()>)> {
+) -> RestrictedResult<(RestrictedTableInput, std::thread::JoinHandle<()>)> {
     let target = resolve_ipv4(&args.host)?;
     set_ttl(sock.as_raw_fd(), args.ttl)?;
     if !args.source.is_empty() {
@@ -325,7 +325,7 @@ fn build_result(
         set_dont_fragment(sock.as_raw_fd())?;
     }
 
-    let (output, input) = native_table_stream(ping_column_types());
+    let (output, input) = restricted_table_stream(ping_column_types());
 
     let producer_handle = std::thread::Builder::new()
         .name("native-ping-producer".to_string())
@@ -346,7 +346,7 @@ fn run_ping_loop(
     sock: OwnedFd,
     target: Ipv4Addr,
     args: PingArgs,
-    output: crush_native_lang::value::NativeTableOutput,
+    output: crush_restricted_lang::value::RestrictedTableOutput,
 ) {
     let fd = sock.as_raw_fd();
     let id = (std::process::id() & 0xFFFF) as u16;
@@ -372,12 +372,12 @@ fn run_ping_loop(
         let row = match nix::sys::socket::sendto(fd, &request, &dest, MsgFlags::empty()) {
             Ok(_) => await_reply(fd, id, seq as u16, timeout, sent_at),
             Err(e) => vec![
-                NativeValue::from(seq as i128),
-                NativeValue::Empty,
-                NativeValue::Empty,
-                NativeValue::Empty,
-                NativeValue::Empty,
-                NativeValue::from(format!("error: send failed: {e}")),
+                RestrictedValue::from(seq as i128),
+                RestrictedValue::Empty,
+                RestrictedValue::Empty,
+                RestrictedValue::Empty,
+                RestrictedValue::Empty,
+                RestrictedValue::from(format!("error: send failed: {e}")),
             ],
         };
         if output.send(row).is_err() {
@@ -396,18 +396,18 @@ fn run_ping_loop(
 /// ICMP error attributable to this exchange; any *other* packet received
 /// in the meantime (someone else's ping traffic on the same host) is
 /// silently skipped, not treated as this exchange's own answer.
-fn await_reply(fd: RawFd, id: u16, seq: u16, timeout: StdDuration, sent_at: Instant) -> Vec<NativeValue> {
+fn await_reply(fd: RawFd, id: u16, seq: u16, timeout: StdDuration, sent_at: Instant) -> Vec<RestrictedValue> {
     let mut buf = [0u8; 2048];
     loop {
         let remaining = timeout.saturating_sub(sent_at.elapsed());
         if remaining.is_zero() {
             return vec![
-                NativeValue::from(seq as i128),
-                NativeValue::Empty,
-                NativeValue::Empty,
-                NativeValue::Empty,
-                NativeValue::Empty,
-                NativeValue::from("timeout"),
+                RestrictedValue::from(seq as i128),
+                RestrictedValue::Empty,
+                RestrictedValue::Empty,
+                RestrictedValue::Empty,
+                RestrictedValue::Empty,
+                RestrictedValue::from("timeout"),
             ];
         }
         let _ = nix::sys::socket::setsockopt(&unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) }, sockopt::ReceiveTimeout, &timeval_from(remaining));
@@ -416,22 +416,22 @@ fn await_reply(fd: RawFd, id: u16, seq: u16, timeout: StdDuration, sent_at: Inst
                 IcmpReply::EchoReply { seq: reply_seq, ttl, len } if reply_seq == seq => {
                     let from = from.map(|a| a.ip().to_string()).unwrap_or_else(|| "?".to_string());
                     return vec![
-                        NativeValue::from(seq as i128),
-                        NativeValue::from(len as i128),
-                        NativeValue::from(from.as_str()),
-                        NativeValue::from(ttl as i128),
-                        NativeValue::Duration(Duration::nanoseconds(sent_at.elapsed().as_nanos() as i64)),
-                        NativeValue::from("ok"),
+                        RestrictedValue::from(seq as i128),
+                        RestrictedValue::from(len as i128),
+                        RestrictedValue::from(from.as_str()),
+                        RestrictedValue::from(ttl as i128),
+                        RestrictedValue::Duration(Duration::nanoseconds(sent_at.elapsed().as_nanos() as i64)),
+                        RestrictedValue::from("ok"),
                     ];
                 }
                 IcmpReply::Error { kind } => {
                     return vec![
-                        NativeValue::from(seq as i128),
-                        NativeValue::Empty,
-                        NativeValue::Empty,
-                        NativeValue::Empty,
-                        NativeValue::Empty,
-                        NativeValue::from(kind),
+                        RestrictedValue::from(seq as i128),
+                        RestrictedValue::Empty,
+                        RestrictedValue::Empty,
+                        RestrictedValue::Empty,
+                        RestrictedValue::Empty,
+                        RestrictedValue::from(kind),
                     ];
                 }
                 _ => continue, // not ours -- keep waiting out the remaining timeout
@@ -440,22 +440,22 @@ fn await_reply(fd: RawFd, id: u16, seq: u16, timeout: StdDuration, sent_at: Inst
             // platforms this binary targets -- a single arm, not two.
             Err(nix::errno::Errno::EAGAIN) => {
                 return vec![
-                    NativeValue::from(seq as i128),
-                    NativeValue::Empty,
-                    NativeValue::Empty,
-                    NativeValue::Empty,
-                    NativeValue::Empty,
-                    NativeValue::from("timeout"),
+                    RestrictedValue::from(seq as i128),
+                    RestrictedValue::Empty,
+                    RestrictedValue::Empty,
+                    RestrictedValue::Empty,
+                    RestrictedValue::Empty,
+                    RestrictedValue::from("timeout"),
                 ];
             }
             Err(e) => {
                 return vec![
-                    NativeValue::from(seq as i128),
-                    NativeValue::Empty,
-                    NativeValue::Empty,
-                    NativeValue::Empty,
-                    NativeValue::Empty,
-                    NativeValue::from(format!("error: recv failed: {e}")),
+                    RestrictedValue::from(seq as i128),
+                    RestrictedValue::Empty,
+                    RestrictedValue::Empty,
+                    RestrictedValue::Empty,
+                    RestrictedValue::Empty,
+                    RestrictedValue::from(format!("error: recv failed: {e}")),
                 ];
             }
         }
@@ -477,7 +477,7 @@ fn timeval_from(d: StdDuration) -> TimeVal {
 /// `target_os` split at all, since the two kernels expose "don't fragment
 /// this socket's own packets" through genuinely different options.
 #[cfg(target_os = "macos")]
-fn set_dont_fragment(fd: RawFd) -> NativeResult<()> {
+fn set_dont_fragment(fd: RawFd) -> RestrictedResult<()> {
     let value: i32 = 1;
     let ret = unsafe {
         nix::libc::setsockopt(
@@ -495,7 +495,7 @@ fn set_dont_fragment(fd: RawFd) -> NativeResult<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn set_dont_fragment(fd: RawFd) -> NativeResult<()> {
+fn set_dont_fragment(fd: RawFd) -> RestrictedResult<()> {
     let value: i32 = nix::libc::IP_PMTUDISC_DO;
     let ret = unsafe {
         nix::libc::setsockopt(
@@ -512,12 +512,12 @@ fn set_dont_fragment(fd: RawFd) -> NativeResult<()> {
     Ok(())
 }
 
-fn run(sock: OwnedFd) -> NativeResult<()> {
+fn run(sock: OwnedFd) -> RestrictedResult<()> {
     // See native-procs::run's own doc comment for why the request is
-    // always read regardless -- identical here, except `$net.ping` *does*
+    // always read regardless -- identical here, except `$io.ping` *does*
     // use its own bound arguments (unlike `$host.procs`/`$host.threads`,
     // which take none).
-    let (arguments, _input) = read_native_request_minimal(std::io::stdin())?;
+    let (arguments, _input) = read_restricted_request_minimal(std::io::stdin())?;
     let args = PingArgs::parse(&arguments)?;
     validate_args(&args)?;
 
@@ -525,11 +525,11 @@ fn run(sock: OwnedFd) -> NativeResult<()> {
 
     match result {
         Ok((input, producer_handle)) => {
-            write_native_response_minimal(Ok(()), &mut std::io::stdout())?;
-            let write_result = match serialize_writer_minimal(NativeOutcome::Table(input), std::io::stdout())?.join() {
+            write_restricted_response_minimal(Ok(()), &mut std::io::stdout())?;
+            let write_result = match serialize_writer_minimal(RestrictedOutcome::Table(input), std::io::stdout())?.join() {
                 Ok(()) => Ok(()),
                 // See native-procs::run's own doc comment: the downstream
-                // consumer stopping early (e.g. `$net.ping host | head 5`)
+                // consumer stopping early (e.g. `$io.ping host | head 5`)
                 // is entirely ordinary, not a failure of `ping` itself.
                 Err(err) if err.is_broken_pipe() => Ok(()),
                 Err(err) => Err(err),
@@ -545,7 +545,7 @@ fn run(sock: OwnedFd) -> NativeResult<()> {
         }
         Err(e) => {
             let message = e.message();
-            write_native_response_minimal(Err(message.clone().into()), &mut std::io::stdout())?;
+            write_restricted_response_minimal(Err(message.clone().into()), &mut std::io::stdout())?;
             error(message)
         }
     }

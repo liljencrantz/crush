@@ -4,11 +4,11 @@
 # tests/native_command_is_discovered.crush's own wrapping.
 #
 # Unlike that test (which only checks the short help's own first line), this prints the
-# *whole* markdown-rendered help text for `$net.ping`, to confirm every piece of the
-# `.signature` file (tests/fixtures/xdg_config_native/crush/modules/net/ping.signature)
+# *whole* markdown-rendered help text for `$io.ping`, to confirm every piece of the
+# `.signature` file (tests/fixtures/xdg_config_native/crush/modules/io/ping.signature)
 # round-trips all the way through `NativeCommand`'s own `Help` impl and `help`'s markdown
 # renderer: the synopsis line (every parameter, with its type annotation or default),
 # the short help, the full multi-line long help (joined as a single flowing paragraph,
 # not one paragraph per JSON array entry), and the declared output signature's column
 # list. `raw=$true` so the string prints unescaped, with real newlines rather than `\n`.
-echo raw=$true $(help $net.ping format="markdown")
+echo raw=$true $(help $io.ping format="markdown")

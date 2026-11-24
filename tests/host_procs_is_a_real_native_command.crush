@@ -1,7 +1,7 @@
 # The migration this whole project set out to prove: `$host.procs` (formerly a
 # builtin, `Procs`/`procs()`/`PROCS_OUTPUT_TYPE` in src/builtins/host.rs) is now a
 # real, standalone native-command binary (native-procs/src/main.rs), discovered
-# and dispatched exactly the way `$net.ping` already is -- see
+# and dispatched exactly the way `$io.ping` already is -- see
 # tests/native_command_is_discovered.crush for that same pattern applied to a
 # `--native-test-fixture` stand-in; this is the first one backed by a real,
 # fully-compiled binary instead.

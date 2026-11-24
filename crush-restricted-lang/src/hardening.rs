@@ -1,13 +1,13 @@
 //! Resource-limit self-hardening for native-command binaries.
 //!
 //! Ported here verbatim from `crush-lang::native_hardening` (same security
-//! logic, unchanged -- only the error type touches `crush_native_lang`'s
-//! own `NativeResult` instead of `crush_lang::errors::CrushResult`, since
+//! logic, unchanged -- only the error type touches `crush_restricted_lang`'s
+//! own `RestrictedResult` instead of `crush_lang::errors::CrushResult`, since
 //! this crate has no real dependency on `crush-lang` at all, see this
 //! crate's own top-of-file doc comment): `native-procs`/`native-threads`
 //! used to depend on `crush-lang` directly just for this one module, which
 //! defeated the whole point of the rest of this crate's own narrowing
-//! work (`NativeValue`/`NativeError`) -- a real dependency on crush-lang
+//! work (`RestrictedValue`/`RestrictedError`) -- a real dependency on crush-lang
 //! at all, for anything, still compiles its entire source as part of
 //! those binaries' own build.
 //!
@@ -32,7 +32,7 @@
 //! hygiene for *any* native command, since a bug in one is still a bug whether or
 //! not the binary is ever installed setuid-root by an administrator.
 
-use crate::errors::{NativeResult, error};
+use crate::errors::{RestrictedResult, error};
 use nix::libc;
 use std::mem::MaybeUninit;
 
@@ -298,7 +298,7 @@ macro_rules! try_lower {
 /// proceeds rather than refusing to run at all, since a hardening failure on
 /// some unusual host is a worse failure mode for an ordinary, non-setuid
 /// invocation than running slightly less hardened.
-pub fn harden_resource_limits() -> NativeResult<()> {
+pub fn harden_resource_limits() -> RestrictedResult<()> {
     let mut failures: Vec<String> = Vec::new();
 
     // Non-negotiable, no exceptions: see this function's own doc comment.
@@ -516,7 +516,7 @@ fn current_nofile_soft_limit() -> libc::rlim_t {
 /// (`CAP_SETGID`/root) to call *at all*, regardless of direction, so it has
 /// to happen before dropping euid -- after that, there would be no way to
 /// call it again, successfully, for the rest of this process's life.
-pub fn drop_to_real_identity() -> NativeResult<()> {
+pub fn drop_to_real_identity() -> RestrictedResult<()> {
     // Nothing to drop, and nothing privileged enough to even attempt it
     // with: `setgroups` requires root (or CAP_SETGID) to call *at all*,
     // regardless of direction, so an ordinary, non-setuid invocation --
@@ -634,7 +634,7 @@ impl TemporaryRoot {
     /// swallowed the same way. A caller holding `Ok(guard)` either way can
     /// still trust euid is genuinely 0, for as long as `guard` stays
     /// alive, exactly when `guard` actually holds a real uid to restore.
-    pub fn acquire() -> NativeResult<Self> {
+    pub fn acquire() -> RestrictedResult<Self> {
         let real_uid = unsafe { libc::getuid() };
         // Safety: `seteuid` takes a plain `uid_t` value, no further
         // preconditions.

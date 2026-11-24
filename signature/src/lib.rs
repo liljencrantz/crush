@@ -11,7 +11,7 @@ use simple_signature::SimpleSignature;
 use syn::spanned::Spanned;
 use syn::{Attribute, Item};
 
-mod native_signature;
+mod restricted_signature;
 mod signature;
 mod simple_signature;
 mod value_type_tokens;
@@ -329,61 +329,6 @@ fn generate_signature(path: &[String], signature: Vec<String>) -> String {
     }
 }
 
-fn is_alnum(s: &str) -> bool {
-    for ch in s.chars() {
-        if !ch.is_alphanumeric() {
-            return false;
-        }
-    }
-    true
-}
-
-fn token_tree_to_markdown(tree: &TokenTree) -> String {
-    let s = match tree {
-        TokenTree::Group(g) => g.stream().to_string(),
-        TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => tree.to_string(),
-    };
-
-    let v = if s.ends_with("usize") {
-        s[0..s.len() - 5].to_string()
-    } else if s.starts_with("Number::Float(") && s.ends_with(")") {
-        s[14..s.len() - 1].to_string()
-    } else if s.starts_with("Duration::seconds(") && s.ends_with(")") {
-        format!("{}s", &s[18..s.len() - 1])
-    } else if s.starts_with("\"") && s.ends_with("\"") && is_alnum(&s[1..s.len() - 1]) {
-        s[1..s.len() - 1].to_string()
-    } else if s == "i128::max_value()" {
-        i128::max_value().to_string()
-    } else {
-        s
-    };
-
-    format!("`{}`", v)
-}
-
-fn token_trees_to_markdown(v: &[TokenTree]) -> String {
-    v.iter()
-        .map(|t| token_tree_to_markdown(t))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn default_and_allowed_as_markdown(
-    default_value: &Option<TokenTree>,
-    allowed: &Option<Vec<TokenTree>>,
-) -> String {
-    match (default_value, allowed) {
-        (Some(d), Some(a)) => format!(
-            " (default: {}, allowed: {})",
-            token_tree_to_markdown(d),
-            token_trees_to_markdown(a)
-        ),
-        (Some(d), None) => format!(" (default: {})", token_tree_to_markdown(d)),
-        (None, Some(a)) => format!(" (allowed: {})", token_trees_to_markdown(a)),
-        (None, None) => "".to_string(),
-    }
-}
-
 fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<TokenStream> {
     let metadata_location = metadata.span();
     let metadata = parse_metadata(metadata)?;
@@ -447,7 +392,6 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
             let mut had_unnamed_target = false;
             let mut had_named_target = false;
             let struct_name = s.ident.clone();
-            let mut had_field_description = false;
 
             let mut argument_desciptions = quote! {};
             // Whether every field's `Parameter` (built into `argument_desciptions` below)
@@ -508,7 +452,6 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                 completion_data_const_eligible &=
                     default_value.is_none() && allowed_values.is_none();
                 let name = &field.ident.clone().unwrap();
-                let name_string = Literal::string(&unraw(name));
 
                 let type_data = Signature::new(
                     &field.ty,
@@ -518,6 +461,17 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                     allowed_values,
                 )?
                 .type_data()?;
+
+                // `type_data.bullet_name`, when set (only ever for a
+                // `#[named()]` `OrderedStringMap<T>` collector field, see
+                // its own doc comment), overrides what this parameter's own
+                // `Parameter.name` shows in help/completion -- "<any>=$type"
+                // instead of the real Rust field name, since the field
+                // itself has no single fixed name a caller would ever write
+                // at all. Not used anywhere else in this macro, so there's
+                // nothing else that still needs the raw field name once this
+                // is built.
+                let name_string = Literal::string(&type_data.bullet_name.clone().unwrap_or_else(|| unraw(name)));
 
                 // `List`/`Dict` box their inner `ValueType`(s) (`Box<ValueType>`), and a
                 // `Box` always has drop glue -- it deallocates on drop, regardless of what
@@ -543,70 +497,6 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                     named_fallback.extend(mappings)
                 } else {
                     named_matchers.extend(mappings);
-                }
-
-                if let Some(description) = &description {
-                    if !had_field_description {
-                        if has_content {
-                            section_stmts.extend(quote! { _sections.push(crate::lang::any_str::AnyStr::Borrowed("")); });
-                        }
-                        section_stmts.extend(quote! {
-                            _sections.push(crate::lang::any_str::AnyStr::Borrowed("## Input signature"));
-                            _sections.push(crate::lang::any_str::AnyStr::Borrowed(""));
-                            _sections.push(crate::lang::any_str::AnyStr::Borrowed("This command accepts the following arguments:"));
-                            _sections.push(crate::lang::any_str::AnyStr::Borrowed(""));
-                        });
-                        has_content = true;
-                        had_field_description = true;
-                    }
-                    let bullet_name = type_data
-                        .bullet_name
-                        .clone()
-                        .unwrap_or_else(|| unraw(name));
-
-                    // The type is only shown when there's no default -- a defaulted argument's
-                    // bullet already communicates its shape via the default value itself (e.g.
-                    // `(default: 5)`), so adding the type too would be redundant. Every piece
-                    // here -- `crush_internal_type`'s real value, `simple_name()`/`Display` on
-                    // it, `token_trees_to_markdown` -- runs right now, during the macro's own
-                    // compilation, against the real `types::ValueType` the field actually has;
-                    // the whole bullet line below is therefore a single string known in full
-                    // at macro-expansion time, not assembled piecemeal at `create_command()`
-                    // runtime.
-                    let type_and_default: String = match (&default_value, &type_data.allowed_values) {
-                        (Some(_), _) => default_and_allowed_as_markdown(
-                            &default_value,
-                            &type_data.allowed_values,
-                        ),
-                        (None, Some(a)) => {
-                            let type_name = type_data
-                                .crush_internal_type
-                                .simple_name()
-                                .map(|s| s.to_string())
-                                .unwrap_or_else(|| type_data.crush_internal_type.to_string());
-                            format!(
-                                " ({}, allowed: {})",
-                                type_name,
-                                token_trees_to_markdown(a)
-                            )
-                        }
-                        (None, None) => {
-                            let type_name = type_data
-                                .crush_internal_type
-                                .simple_name()
-                                .map(|s| s.to_string())
-                                .unwrap_or_else(|| type_data.crush_internal_type.to_string());
-                            format!(" ({})", type_name)
-                        }
-                    };
-
-                    let bullet_lit = Literal::string(&format!(
-                        "* `{}`{} {}",
-                        bullet_name, type_and_default, description
-                    ));
-                    section_stmts.extend(quote! {
-                        _sections.push(crate::lang::any_str::AnyStr::Borrowed(#bullet_lit));
-                    });
                 }
 
                 if !had_unnamed_target || default_value.is_some() {
@@ -637,6 +527,23 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                     }
                 };
 
+                // `Some(AnyStr::Borrowed(...))`, not `Some(#description.into())`, for the
+                // same const-context reason the comment just below gives for `name` --
+                // this is what lets `SimpleCommand`/`ConditionCommand`'s own `long_help()`
+                // build a real "## Input signature" section at help-render time straight
+                // from this real, already-parsed `Parameter` list (see
+                // `crate::lang::command::input_signature_section`), instead of this macro
+                // baking a separate copy of the same bullet text into `long_help` itself up
+                // front -- the two would drift (and did: this field used to always be
+                // `None`, with the bullet text built as a second, parallel copy here).
+                let description_tokens = match &description {
+                    Some(d) => {
+                        let lit = Literal::string(d);
+                        quote! { Some(crate::lang::any_str::AnyStr::Borrowed(#lit)) }
+                    }
+                    None => quote! { None },
+                };
+
                 argument_desciptions = quote! {
                     #argument_desciptions
                     crate::lang::command::Parameter {
@@ -648,7 +555,7 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                         name: crate::lang::any_str::AnyStr::Borrowed(#name_string),
                         value_type: #crush_internal_type,
                         allowed: #allowed_values,
-                        description: None,
+                        description: #description_tokens,
                         complete: #completion_command,
                         named: #is_named_target,
                         unnamed: #is_unnamed_target,
@@ -798,18 +705,18 @@ pub fn signature(
     }
 }
 
-/// See `native_signature.rs`'s own top doc comment -- this is the
+/// See `restricted_signature.rs`'s own top doc comment -- this is the
 /// native-command sibling of `#[signature(...)]` above, generating a
 /// `parse()` method plus the JSON a `.signature` file's own `parameters`/
 /// `short_help`/`long_help`/`example` fields need, from one struct
 /// definition, for a native-command binary that has no dependency on
 /// crush-lang at all.
 #[proc_macro_attribute]
-pub fn native_signature(
+pub fn restricted_signature(
     metadata: proc_macro::TokenStream,
     input: proc_macro::TokenStream,
 ) -> proc_macro::TokenStream {
-    match native_signature::native_signature_real(TokenStream::from(metadata), TokenStream::from(input)) {
+    match restricted_signature::restricted_signature_real(TokenStream::from(metadata), TokenStream::from(input)) {
         Ok(res) | Err(res) => proc_macro::TokenStream::from(res),
     }
 }

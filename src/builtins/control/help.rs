@@ -137,15 +137,23 @@ To get a list of everything in your namespace, write `$var.list`. To list the
 members of a value, write `dir <value>`.
 "#
         }
-        Some(o) => match o.long_help() {
-            None => &format!("    {}\n\n{}", o.signature(), o.short_help()),
-            Some(long_help) => &format!(
-                "    {}\n\n{}\n\n{}",
-                o.signature(),
-                o.short_help(),
-                long_help
-            ),
-        },
+        Some(o) => {
+            // `wrap_signature` already puts two leading spaces on every
+            // continuation line of a long signature; re-indenting every
+            // line (not just the first) by the same four spaces keeps the
+            // whole block inside one markdown 4-space-indent code block --
+            // a line with no 4-space prefix at all would otherwise fall
+            // out of it.
+            let signature = crate::lang::help::wrap_signature(&o.signature())
+                .lines()
+                .map(|line| format!("    {line}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            match o.long_help() {
+                None => &format!("{}\n\n{}", signature, o.short_help()),
+                Some(long_help) => &format!("{}\n\n{}\n\n{}", signature, o.short_help(), long_help),
+            }
+        }
     };
 
     match cfg.format.as_str() {

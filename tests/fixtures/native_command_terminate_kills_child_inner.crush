@@ -4,7 +4,7 @@
 # `--native-test-fixture`, which blocks forever until killed -- see
 # `src/lang/execute.rs`'s `native_fixture`).
 $my_pid := $($crush.pid)
-$job_id := $($net.ping "x" &)
+$job_id := $($io.ping "x" &)
 
 # The real OS process `NativeCommand::eval` spawned for the backgrounded job above
 # isn't necessarily visible in a fresh `$host.procs` scan the instant this runs --

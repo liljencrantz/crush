@@ -210,14 +210,30 @@ pub struct NativeCommand {
 }
 
 impl NativeCommand {
+    /// `path` is the dotted namespace path this command is actually reachable
+    /// under (e.g. `["io"]` for `$io.ping`), known by the caller from the
+    /// directory structure discovery walked to find this command's own
+    /// `.exec`/`.signature` pair -- there's no compile-time equivalent of a
+    /// builtin's own `#[signature(module.command_name, ...)]` to bake this in
+    /// ahead of time, so it's threaded in here instead, the one place this
+    /// command's own displayed signature gets built. Mirrors
+    /// `signature::generate_signature`'s own `$<path>.<name>` convention
+    /// exactly (empty `path` means a root-level command, shown bare with no
+    /// `$` prefix at all, same as that function's own `path.is_empty()` case).
     pub fn native_command(
         name: AnyStr,
         signature: NativeSignature,
         exec_path: PathBuf,
+        path: Vec<String>,
     ) -> NativeCommand {
+        let full_name = if path.is_empty() {
+            name.to_string()
+        } else {
+            format!("${}.{}", path.join("."), name)
+        };
         let signature_string = format!(
             "{} {}",
-            name,
+            full_name,
             signature
                 .parameters
                 .iter()
@@ -264,14 +280,23 @@ impl Help for NativeCommand {
     }
 
     fn long_help(&self) -> Option<String> {
-        // Mirrors `SimpleCommand::long_help`'s own combining of its description with
-        // its output type's own "## Output signature" section.
-        let output = self.output.format();
-        match (self.long_help.is_empty(), output) {
-            (false, Some(o)) => Some(format!("{}\n\n{}", self.long_help, o)),
-            (false, None) => Some(self.long_help.clone()),
-            (true, Some(o)) => Some(o),
-            (true, None) => None,
+        // Mirrors `SimpleCommand::long_help`'s own combining of its description
+        // with its own "## Input signature"/"## Output signature" sections --
+        // both built the same shared way now, from a real `Parameter` list,
+        // whether that list came from a macro-generated `completion_data` or,
+        // here, straight from this native command's own parsed `.signature`.
+        let sections: Vec<String> = [
+            (!self.long_help.is_empty()).then(|| self.long_help.clone()),
+            super::input_signature_section(&self.signature_data),
+            self.output.format(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if sections.is_empty() {
+            None
+        } else {
+            Some(sections.join("\n\n"))
         }
     }
 }

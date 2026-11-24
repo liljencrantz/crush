@@ -5,7 +5,7 @@
 //! is a build artifact, same as anything under `target/`.
 //!
 //! The `parameters`/`short_help`/`long_help`/`example` pieces come from
-//! `src/args.rs`'s own `#[native_signature(...)]`-annotated `PingArgs`
+//! `src/args.rs`'s own `#[restricted_signature(...)]`-annotated `PingArgs`
 //! struct -- `include!`d here a second time, in this completely separate
 //! compilation (`build.rs` is its own binary, compiled and run by cargo
 //! *before* `src/main.rs` itself, never linked into the real shipped

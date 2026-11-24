@@ -10,7 +10,7 @@
 # unchanged, over the real wire protocol both directions, so collecting the actual
 # values back out the other end and checking them confirms the real content
 # round-tripped correctly -- not just that the pipeline didn't hang.
-$rows := $(seq 20000 | $net.ping "x" | $list.collect value)
+$rows := $(seq 20000 | $io.ping "x" | $list.collect value)
 assert ($($rows | count) == 20000) "every row sent in should come back out"
 assert ($rows[0] == 0) "the first row's value should round-trip exactly"
 assert ($rows[9999] == 9999) "a middle row's value should round-trip exactly"

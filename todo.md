@@ -113,7 +113,7 @@
   `write_native_response_minimal`'s `Outcome::Error(String)`), and the receiving
   side (`read_native_response` in `crush-lang/src/serialization/mod.rs`) always
   reconstructs it as one generic `command_error(msg)`, regardless of what it
-  actually was. A caller doing `try { $net.ping ... } catch { |$e| ... }` can
+  actually was. A caller doing `try { $io.ping ... } catch { |$e| ... }` can
   never distinguish failure kinds structurally, only by matching on message text.
   Native-procs/native-threads/native-ping's own `NativeError::is_broken_pipe()`
   already proves the *producing* side can tell these apart -- that information

@@ -5,13 +5,13 @@
 //!
 //! Speaks crush's native-command wire protocol over its own stdin/stdout:
 //! crush's own `NativeCommand::eval` execs this binary, writes a
-//! `NativeCommandRequest` frame followed by the bound-arguments struct (and,
+//! `RestrictedCommandRequest` frame followed by the bound-arguments struct (and,
 //! since `$host.procs` takes no pipeline input, nothing else) to its stdin, and
 //! reads this process's own response back from its stdout. Unlike `crush`
 //! itself (which always uses `crush-lang/src/serialization/mod.rs`'s own full,
 //! `crush_lang::value::Value`-based implementation), this binary reads the
-//! request and writes its response through `crush-native-lang` -- a separate,
-//! minimal value representation (`NativeValue`) and matching wire-protocol
+//! request and writes its response through `crush-restricted-lang` -- a separate,
+//! minimal value representation (`RestrictedValue`) and matching wire-protocol
 //! implementation that has no code path for anything beyond a small scalar
 //! allowlist plus a streamed table response, and never names
 //! `crush_lang::value::Value` anywhere in this binary's own code at all. See
@@ -24,7 +24,7 @@
 //! optional input value is actually used.
 //!
 //! This binary has no dependency on `crush-lang` at all, not even narrowly:
-//! `errors`/`hardening`/`user_map` all come from `crush-native-lang` itself
+//! `errors`/`hardening`/`user_map` all come from `crush-restricted-lang` itself
 //! (see that crate's own `hardening.rs`/`user_map.rs` doc comments for why
 //! they live there instead of being reused from crush-lang directly -- a real
 //! dependency on crush-lang, for anything, still compiles its entire source
@@ -40,10 +40,10 @@
 //! dependency (`tonic`, `ssh2`, `dbus`, `battery`, ...) this binary has no
 //! use for.
 
-use crush_native_lang::errors::{NativeResult, error};
-use crush_native_lang::hardening::{drop_to_real_identity, harden_process_environment, harden_resource_limits};
-use crush_native_lang::value::{NativeColumnFormat, NativeColumnType, NativeValueType};
-use crush_native_lang::{NativeOutcome, read_native_request_minimal, serialize_writer_minimal, write_native_response_minimal};
+use crush_restricted_lang::errors::{RestrictedResult, error};
+use crush_restricted_lang::hardening::{drop_to_real_identity, harden_process_environment, harden_resource_limits};
+use crush_restricted_lang::value::{RestrictedColumnFormat, RestrictedColumnType, RestrictedValueType};
+use crush_restricted_lang::{RestrictedOutcome, read_restricted_request_minimal, serialize_writer_minimal, write_restricted_response_minimal};
 
 /// Mirrors `PROCS_OUTPUT_TYPE` in the old builtin exactly: same column names,
 /// order, and types -- shared by both platforms' own `build_result`, exactly
@@ -51,19 +51,19 @@ use crush_native_lang::{NativeOutcome, read_native_request_minimal, serialize_wr
 /// regardless of platform (unlike `native-threads`, whose two platforms
 /// genuinely expose different raw fields -- see that binary's own module doc
 /// comment).
-fn procs_column_types() -> Vec<NativeColumnType> {
+fn procs_column_types() -> Vec<RestrictedColumnType> {
     vec![
-        NativeColumnType::new("pid", NativeValueType::Integer),
-        NativeColumnType::new(
+        RestrictedColumnType::new("pid", RestrictedValueType::Integer),
+        RestrictedColumnType::new(
             "ppid",
-            NativeValueType::OneOf(vec![NativeValueType::Integer, NativeValueType::Empty]),
+            RestrictedValueType::OneOf(vec![RestrictedValueType::Integer, RestrictedValueType::Empty]),
         ),
-        NativeColumnType::new("user", NativeValueType::String),
-        NativeColumnType::new_with_format("rss", NativeColumnFormat::ByteUnit, NativeValueType::Integer),
-        NativeColumnType::new_with_format("vms", NativeColumnFormat::ByteUnit, NativeValueType::Integer),
-        NativeColumnType::new("cpu", NativeValueType::Duration),
-        NativeColumnType::new("status", NativeValueType::String),
-        NativeColumnType::new("name", NativeValueType::String),
+        RestrictedColumnType::new("user", RestrictedValueType::String),
+        RestrictedColumnType::new_with_format("rss", RestrictedColumnFormat::ByteUnit, RestrictedValueType::Integer),
+        RestrictedColumnType::new_with_format("vms", RestrictedColumnFormat::ByteUnit, RestrictedValueType::Integer),
+        RestrictedColumnType::new("cpu", RestrictedValueType::Duration),
+        RestrictedColumnType::new("status", RestrictedValueType::String),
+        RestrictedColumnType::new("name", RestrictedValueType::String),
     ]
 }
 
@@ -71,10 +71,10 @@ fn procs_column_types() -> Vec<NativeColumnType> {
 mod macos {
     use super::procs_column_types;
     use chrono::Duration;
-    use crush_native_lang::errors::NativeResult;
-    use crush_native_lang::hardening::TemporaryRoot;
-    use crush_native_lang::user_map::username_for_uid;
-    use crush_native_lang::value::{NativeTableInput, NativeValue, native_table_stream};
+    use crush_restricted_lang::errors::RestrictedResult;
+    use crush_restricted_lang::hardening::TemporaryRoot;
+    use crush_restricted_lang::user_map::username_for_uid;
+    use crush_restricted_lang::value::{RestrictedTableInput, RestrictedValue, restricted_table_stream};
     use libproc::proc_pid::{pidinfo, pidpath};
     use libproc::processes::{ProcFilter, pids_by_type};
     use libproc::task_info::TaskAllInfo;
@@ -116,7 +116,7 @@ mod macos {
         }
     }
 
-    /// Builds the real result: a `NativeTableInput` populated with one row
+    /// Builds the real result: a `RestrictedTableInput` populated with one row
     /// per running process, using `libproc`'s combined `TaskAllInfo`
     /// (`BSDInfo` for pid/ppid/uid/status/name, `TaskInfo` for memory/CPU --
     /// the same two structs the old `sysinfo`-based implementation's own
@@ -131,7 +131,7 @@ mod macos {
     /// `native-threads::macos::build_result`'s own shape exactly, including
     /// why a failed re-elevation panics rather than silently proceeding
     /// unprivileged -- see that function's own doc comment.
-    pub fn build_result() -> NativeResult<(NativeTableInput, std::thread::JoinHandle<()>)> {
+    pub fn build_result() -> RestrictedResult<(RestrictedTableInput, std::thread::JoinHandle<()>)> {
         let records = {
             let _root = TemporaryRoot::acquire()
                 .expect("native-procs-producer: failed to re-elevate for libproc enumeration");
@@ -199,23 +199,23 @@ mod macos {
             records
         };
 
-        let (output, input) = native_table_stream(procs_column_types());
+        let (output, input) = restricted_table_stream(procs_column_types());
 
         let producer_handle = std::thread::Builder::new()
             .name("native-procs-producer".to_string())
             .spawn(move || {
                 for record in records {
                     let row = vec![
-                        NativeValue::from(record.pid),
-                        record.ppid.map(NativeValue::from).unwrap_or(NativeValue::Empty),
+                        RestrictedValue::from(record.pid),
+                        record.ppid.map(RestrictedValue::from).unwrap_or(RestrictedValue::Empty),
                         username_for_uid(record.uid)
-                            .map(NativeValue::from)
-                            .unwrap_or_else(|| NativeValue::from("?")),
-                        NativeValue::from(record.rss),
-                        NativeValue::from(record.vms),
-                        NativeValue::Duration(Duration::nanoseconds(record.cpu_ticks)),
-                        NativeValue::from(record.status),
-                        NativeValue::from(record.name),
+                            .map(RestrictedValue::from)
+                            .unwrap_or_else(|| RestrictedValue::from("?")),
+                        RestrictedValue::from(record.rss),
+                        RestrictedValue::from(record.vms),
+                        RestrictedValue::Duration(Duration::nanoseconds(record.cpu_ticks)),
+                        RestrictedValue::from(record.status),
+                        RestrictedValue::from(record.name),
                     ];
                     // See native-threads::macos::build_result's own identical
                     // comment: the reading side having already stopped
@@ -235,10 +235,10 @@ mod macos {
 mod linux {
     use super::procs_column_types;
     use chrono::Duration;
-    use crush_native_lang::errors::NativeResult;
-    use crush_native_lang::hardening::TemporaryRoot;
-    use crush_native_lang::user_map::username_for_uid;
-    use crush_native_lang::value::{NativeTableInput, NativeValue, native_table_stream};
+    use crush_restricted_lang::errors::RestrictedResult;
+    use crush_restricted_lang::hardening::TemporaryRoot;
+    use crush_restricted_lang::user_map::username_for_uid;
+    use crush_restricted_lang::value::{RestrictedTableInput, RestrictedValue, restricted_table_stream};
     use std::fs;
     use std::os::unix::fs::MetadataExt;
 
@@ -385,7 +385,7 @@ mod linux {
         records
     }
 
-    /// Builds the real result: a `NativeTableInput` populated with one row
+    /// Builds the real result: a `RestrictedTableInput` populated with one row
     /// per running process, reading `/proc` directly instead of going
     /// through `sysinfo`. Mirrors `native-threads::linux::build_result`
     /// exactly: the actual `/proc` walk -- which needs root to see every
@@ -394,14 +394,14 @@ mod linux {
     /// that drops (and so drops privilege back down) the moment it returns,
     /// strictly before any row is built, sent, or even has its uid resolved
     /// to a username.
-    pub fn build_result() -> NativeResult<(NativeTableInput, std::thread::JoinHandle<()>)> {
+    pub fn build_result() -> RestrictedResult<(RestrictedTableInput, std::thread::JoinHandle<()>)> {
         let records = {
             let _root = TemporaryRoot::acquire()
                 .expect("native-procs-producer: failed to re-elevate for /proc enumeration");
             enumerate_processes()
         };
 
-        let (output, input) = native_table_stream(procs_column_types());
+        let (output, input) = restricted_table_stream(procs_column_types());
 
         let producer_handle = std::thread::Builder::new()
             .name("native-procs-producer".to_string())
@@ -409,18 +409,18 @@ mod linux {
                 let clk_tck = clock_ticks_per_second();
                 for record in records {
                     let row = vec![
-                        NativeValue::from(record.pid),
-                        record.ppid.map(NativeValue::from).unwrap_or(NativeValue::Empty),
+                        RestrictedValue::from(record.pid),
+                        record.ppid.map(RestrictedValue::from).unwrap_or(RestrictedValue::Empty),
                         username_for_uid(record.uid)
-                            .map(NativeValue::from)
-                            .unwrap_or_else(|| NativeValue::from("?")),
-                        NativeValue::from(record.rss),
-                        NativeValue::from(record.vms),
-                        NativeValue::Duration(Duration::milliseconds(
+                            .map(RestrictedValue::from)
+                            .unwrap_or_else(|| RestrictedValue::from("?")),
+                        RestrictedValue::from(record.rss),
+                        RestrictedValue::from(record.vms),
+                        RestrictedValue::Duration(Duration::milliseconds(
                             record.cpu_ticks as i64 * 1000 / clk_tck,
                         )),
-                        NativeValue::from(record.status),
-                        NativeValue::from(record.name),
+                        RestrictedValue::from(record.status),
+                        RestrictedValue::from(record.name),
                     ];
                     if output.send(row).is_err() {
                         break;
@@ -438,11 +438,11 @@ use macos::build_result;
 #[cfg(target_os = "linux")]
 use linux::build_result;
 
-fn run() -> NativeResult<()> {
+fn run() -> RestrictedResult<()> {
     // `$host.procs` takes no parameters and never forwards pipeline input, so
     // neither half of the request is actually used -- this exists so a malformed or
     // unreadable request is still surfaced as a real protocol error rather than
-    // silently ignored. `read_native_request_minimal` (from `crush-native-lang`,
+    // silently ignored. `read_restricted_request_minimal` (from `crush-restricted-lang`,
     // see that crate's own top doc comment) is this process's own read path --
     // unlike `crush-lang`'s own `read_native_request_auto`, it has no "unrestricted"
     // mode to fall back to at all, and so no live-privilege check to decide between
@@ -451,19 +451,19 @@ fn run() -> NativeResult<()> {
     // already enforces, just with no generic-deserializer code path reachable to
     // even consider falling back to). `procs` takes no arguments and no input, so
     // this has no effect on its normal behavior either way.
-    let (_arguments, _input) = read_native_request_minimal(std::io::stdin())?;
+    let (_arguments, _input) = read_restricted_request_minimal(std::io::stdin())?;
 
     let result = build_result();
 
-    // `write_native_response_minimal` only ever writes the small response header;
+    // `write_restricted_response_minimal` only ever writes the small response header;
     // on `Ok`, the real result value (here, a genuine table stream) has to be
     // written separately, afterward, via `serialize_writer_minimal`, which needs
     // an owned destination so it can hand the stream off to its own background
-    // thread -- see that function's own doc comment in `crush-native-lang/src/lib.rs`.
+    // thread -- see that function's own doc comment in `crush-restricted-lang/src/lib.rs`.
     match result {
         Ok((input, producer_handle)) => {
-            write_native_response_minimal(Ok(()), &mut std::io::stdout())?;
-            let write_result = match serialize_writer_minimal(NativeOutcome::Table(input), std::io::stdout())?.join() {
+            write_restricted_response_minimal(Ok(()), &mut std::io::stdout())?;
+            let write_result = match serialize_writer_minimal(RestrictedOutcome::Table(input), std::io::stdout())?.join() {
                 Ok(()) => Ok(()),
                 // The downstream consumer (crush's own process, reading this
                 // response back over the same pipe) stopped reading early --
@@ -477,7 +477,7 @@ fn run() -> NativeResult<()> {
                 // `procs` itself at all. This mirrors the exact same treatment
                 // crush's own calling side already gives the equivalent
                 // situation on the other end of this same pipe -- see
-                // `NativeError::is_broken_pipe`'s own doc comment and
+                // `RestrictedError::is_broken_pipe`'s own doc comment and
                 // `crush-lang/src/command/native.rs`'s `is_benign_broken_pipe`.
                 // Any *other* I/O error kind (disk full, permission denied,
                 // etc.) still propagates below as a real failure.
@@ -507,14 +507,14 @@ fn run() -> NativeResult<()> {
             }
         }
         Err(e) => {
-            // `NativeError` has no `Clone` impl, so the message is captured before
-            // `e` is consumed by `write_native_response_minimal` -- used to build a
+            // `RestrictedError` has no `Clone` impl, so the message is captured before
+            // `e` is consumed by `write_restricted_response_minimal` -- used to build a
             // fresh error for this function's own return value, which is only ever
             // reported to stderr by `main` below (the real, structured error
             // already made it to crush's own process via the response frame just
             // written).
             let message = e.message();
-            write_native_response_minimal(Err(message.clone().into()), &mut std::io::stdout())?;
+            write_restricted_response_minimal(Err(message.clone().into()), &mut std::io::stdout())?;
             error(message)
         }
     }
@@ -524,7 +524,7 @@ fn main() {
     // The literal first thing this process does, before even
     // `drop_to_real_identity` below: clamps resource limits, RLIMIT_CORE
     // to exactly zero among them -- see `harden_resource_limits`'s own doc
-    // comment in `crush-native-lang`. This has to run before anything else, not
+    // comment in `crush-restricted-lang`. This has to run before anything else, not
     // merely early: a crash during privilege-dropping itself, while this
     // process may still be sitting at full, inherited euid-0 privilege,
     // must never be able to write a core dump capturing whatever

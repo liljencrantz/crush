@@ -9,8 +9,8 @@
 # and the caught error's own message must be exactly the fixture's message, not some
 # wrapped/truncated/generic variant of it.
 try {
-    $net.ping "x"
-    assert $false "expected $net.ping to fail for the `fail` scenario"
+    $io.ping "x"
+    assert $false "expected $io.ping to fail for the `fail` scenario"
 } catch {
     |$error| assert ($error.message == "fixture failure")
 }

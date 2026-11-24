@@ -805,7 +805,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "crush-native-lang"
+name = "crush-restricted-lang"
 version = "0.1.0"
 dependencies = [
  "chrono",
@@ -2407,7 +2407,7 @@ name = "native-ping"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "crush-native-lang",
+ "crush-restricted-lang",
  "nix 0.32.0",
  "signature 0.1.0",
 ]
@@ -2417,7 +2417,7 @@ name = "native-procs"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "crush-native-lang",
+ "crush-restricted-lang",
  "libproc",
  "mach2",
  "nix 0.32.0",
@@ -2428,7 +2428,7 @@ name = "native-threads"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "crush-native-lang",
+ "crush-restricted-lang",
  "libproc",
  "mach2",
  "nix 0.32.0",

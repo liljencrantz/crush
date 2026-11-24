@@ -12,7 +12,7 @@ package model;
 // unknown field within whatever oneof it would have belonged to -- i.e. as
 // `element: None` -- which this crate's own restricted reader already rejects the
 // same way it rejects any other disallowed kind (see lib.rs's own `deserialize_scalar_value`/
-// `deserialize_named_arguments`). See crush-native-lang/src/lib.rs's own top-of-file
+// `deserialize_named_arguments`). See crush-restricted-lang/src/lib.rs's own top-of-file
 // doc comment, "Wire compatibility", and build.rs for why this file exists as its
 // own, separate schema instead of reusing crush-lang/src/crush.proto directly.
 
@@ -76,7 +76,7 @@ message Duration {
   int32 nanos = 2;
 }
 
-// The arguments wrapper read_native_request_minimal always expects -- deliberately
+// The arguments wrapper read_restricted_request_minimal always expects -- deliberately
 // flat (no code here ever sets `has_parent`/`parent_value`, and
 // deserialize_named_arguments rejects a wire-constructed one that does, same as
 // crush-lang's own check_restricted_arguments).
@@ -95,7 +95,7 @@ message Member {
 
 // Mirrors crush-lang's own Type message's SimpleTypeKind enum verbatim (same
 // numeric values for every member, including the ones this crate's own
-// NativeValueType has no equivalent for -- COMMAND/BINARY/SCOPE/STRUCT/ANY/
+// RestrictedValueType has no equivalent for -- COMMAND/BINARY/SCOPE/STRUCT/ANY/
 // BINARY_STREAM are never constructed here, but keeping their numbers identical
 // costs nothing, since enum variants are just integer constants, not code) --
 // only the `type` oneof itself is narrowed, to simple_type and one_of (dropping
@@ -148,11 +148,11 @@ message OneOf {
     repeated uint64 types = 1;
 }
 
-message NativeCommandRequest {
+message RestrictedCommandRequest {
   bool has_input = 1;
 }
 
-message NativeCommandResponse {
+message RestrictedCommandResponse {
   oneof outcome {
     bool ok = 1;
     string error = 2;

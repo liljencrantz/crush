@@ -1,7 +1,7 @@
 # Regression test: `NativeCommand::eval` must not fail the whole script when the
 # *downstream* consumer of a native command's streamed response stops consuming early
 # (the canonical, entirely normal pipeline case -- e.g. `head 5`). Confirmed repro:
-# `seq 200000 | $net.ping "x" | head 5` -- once `head` has taken its 5 rows and stops
+# `seq 200000 | $io.ping "x" | head 5` -- once `head` has taken its 5 rows and stops
 # reading, the native command child gets `EPIPE` writing more of its own response and
 # exits; once it's gone, it's no longer reading its own stdin either, so the dedicated
 # thread in `eval` that's still writing the *forwarded pipeline input* to that stdin

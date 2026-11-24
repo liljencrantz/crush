@@ -301,8 +301,13 @@ fn load_command_file(
 /// Parses `signature`'s own content (Task 4's `parse_signature`) and, if that
 /// succeeds, builds the `NativeCommand` (Task 8's `<dyn CrushCommand>::native_command`)
 /// it describes, with `exec`'s own path as its `exec_path`. `name` is the stem the pair
-/// was discovered under, used only for this function's own error messages (the actual
-/// command name comes from wherever this gets declared, same as `load_command_file`).
+/// was discovered under, used both for this function's own error messages and, together
+/// with `path` (the dotted namespace path this command will actually be reachable
+/// under, e.g. `["io"]` for `$io.ping` -- known by the caller, since it's exactly the
+/// directory structure discovery already walked to find this pair), to build the
+/// command's own displayed signature (`$io.ping ...`, not just `ping ...`) the same way
+/// a builtin's `#[signature(module.command_name, ...)]` already bakes its own path in
+/// at compile time -- see `NativeCommand::native_command`'s own doc comment.
 ///
 /// Before trusting `signature` at all, checks whether `exec`'s own file mode has the
 /// setuid bit set (a plain `std::fs::metadata` call -- *not* the TOCTOU-safe open-fd
@@ -316,7 +321,7 @@ fn load_command_file(
 /// client-side understanding of a setuid binary's argument list/types/defaults, even
 /// though the setuid binary itself stays independently safe either way (Task 6's own
 /// restricted-deserialization check, unrelated to this).
-fn load_native_command_file(name: &str, exec: &Path, signature: &Path) -> CrushResult<Command> {
+fn load_native_command_file(path: &[String], name: &str, exec: &Path, signature: &Path) -> CrushResult<Command> {
     let json_text = fs::read_to_string(signature)?;
     let parsed_signature = crate::lang::command::parse_signature(&json_text)?;
 
@@ -339,6 +344,7 @@ fn load_native_command_file(name: &str, exec: &Path, signature: &Path) -> CrushR
         AnyStr::from(name.to_string()),
         parsed_signature,
         exec.to_path_buf(),
+        path.to_vec(),
     ))
 }
 
@@ -378,6 +384,7 @@ fn register_children(
     children: HashMap<String, ModuleEntry>,
     global_state: &GlobalState,
     allow_sibling_bareword: bool,
+    path: &[String],
 ) {
     let compile_scope = loader.create_temporary_namespace();
     // Every name module discovery already knows will end up at this same directory
@@ -406,7 +413,7 @@ fn register_children(
                 Err(err) => warn_load_failure(global_state, &name, &path, &err),
             },
             ModuleEntry::Native { exec, signature } => {
-                match load_native_command_file(&name, &exec, &signature) {
+                match load_native_command_file(path, &name, &exec, &signature) {
                     Ok(command) => {
                         if loader.declare(name.clone(), Value::Command(command)).is_err() {
                             warn_shadowed(global_state, &name, &exec);
@@ -418,6 +425,8 @@ fn register_children(
             ModuleEntry::Namespace(grandchildren) => {
                 let my_name = name.clone();
                 let my_global_state = global_state.clone();
+                let mut nested_path = path.to_vec();
+                nested_path.push(name.clone());
                 let result = loader.create_namespace(
                     name.clone(),
                     format!("The {} module namespace.", name),
@@ -426,7 +435,7 @@ fn register_children(
                         // Always `false`: see `register_children`'s own doc comment on
                         // `allow_sibling_bareword` for why a nested namespace never
                         // inherits this level's own value.
-                        register_children(nested_loader, grandchildren.clone(), &my_global_state, false);
+                        register_children(nested_loader, grandchildren.clone(), &my_global_state, false, &nested_path);
                         Ok(())
                     }),
                 );
@@ -573,7 +582,7 @@ fn register_root_entry(root: &Scope, name: String, entry: ModuleEntry, global_st
                 warn_shadowed(global_state, &name, &exec);
                 return;
             }
-            match load_native_command_file(&name, &exec, &signature) {
+            match load_native_command_file(&[], &name, &exec, &signature) {
                 Ok(command) => {
                     if root.declare(name.clone(), Value::Command(command)).is_err() {
                         warn_shadowed(global_state, &name, &exec);
@@ -604,7 +613,7 @@ fn register_root_entry(root: &Scope, name: String, entry: ModuleEntry, global_st
                     .iter()
                     .any(|used| used.id() == existing.id())
                     .then(|| root);
-                merge_into_existing_namespace(&existing, children, global_state, broader);
+                merge_into_existing_namespace(&existing, children, global_state, broader, &[name.clone()]);
             }
             Some(_) => {
                 warn_shadowed_namespace(global_state, &name);
@@ -612,6 +621,7 @@ fn register_root_entry(root: &Scope, name: String, entry: ModuleEntry, global_st
             None => {
                 let my_name = name.clone();
                 let my_global_state = global_state.clone();
+                let my_path = vec![name.clone()];
                 let result = root.create_namespace(
                     name.clone(),
                     format!("The {} module namespace.", name),
@@ -622,7 +632,7 @@ fn register_root_entry(root: &Scope, name: String, entry: ModuleEntry, global_st
                         // being created (see `register_children`'s own doc comment on
                         // `allow_sibling_bareword`), so a bareword sibling reference
                         // here is guaranteed to fail at runtime: always `false`.
-                        register_children(loader, children.clone(), &my_global_state, false);
+                        register_children(loader, children.clone(), &my_global_state, false, &my_path);
                         Ok(())
                     }),
                 );
@@ -678,6 +688,7 @@ fn merge_into_existing_namespace(
     children: HashMap<String, ModuleEntry>,
     global_state: &GlobalState,
     broader: Option<&Scope>,
+    path: &[String],
 ) {
     // `existing` may itself be a lazily-loaded namespace whose loader fails at
     // runtime (e.g. one that talks to an external resource that's currently
@@ -709,7 +720,9 @@ fn merge_into_existing_namespace(
                 }
             }
             (Some(Value::Scope(existing_grandchild)), ModuleEntry::Namespace(grandchildren)) => {
-                merge_into_existing_namespace(&existing_grandchild, grandchildren, global_state, None);
+                let mut grandchild_path = path.to_vec();
+                grandchild_path.push(child_name.clone());
+                merge_into_existing_namespace(&existing_grandchild, grandchildren, global_state, None, &grandchild_path);
             }
             (Some(_), ModuleEntry::Command(path)) => warn_shadowed(global_state, &child_name, &path),
             (Some(_), ModuleEntry::Native { exec, .. }) => warn_shadowed(global_state, &child_name, &exec),
@@ -771,12 +784,20 @@ fn merge_into_existing_namespace(
             ),
             Err(_) => (existing.clone(), AnyStr::Borrowed("merged module entries")),
         };
+        let my_path = path.to_vec();
         let subtree = subtree_owner.create_detached_namespace(
             subtree_name,
             "Module entries merged into an existing namespace.",
             None,
             Box::new(move |loader: &mut ScopeLoader| {
-                register_children(loader, to_attach.clone(), &my_global_state, allow_sibling_bareword);
+                // `my_path` (not a fresh/extended path): this subtree's own
+                // `Scope::full_path()` computes to the exact same path as
+                // `existing`'s own (see this function's own doc comment just
+                // above on why `subtree_owner`/`subtree_name` are built the
+                // way they are) -- so a native command declared here gets
+                // the same `$<path>.<name>` signature prefix a command
+                // declared directly in `existing` would.
+                register_children(loader, to_attach.clone(), &my_global_state, allow_sibling_bareword, &my_path);
                 Ok(())
             }),
         );
@@ -1911,7 +1932,7 @@ mod tests {
         fs::write(&signature_path, br#"{"short_help": "t", "parameters": []}"#).unwrap();
         set_mode(&signature_path, 0o664); // group-writable
 
-        let result = load_native_command_file("ping", &exec_path, &signature_path);
+        let result = load_native_command_file(&[], "ping", &exec_path, &signature_path);
         assert!(result.is_err());
 
         let _ = fs::remove_dir_all(&dir);

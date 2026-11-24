@@ -11,7 +11,7 @@
 # fail the whole script with a raw `Broken pipe (os error 32)` IOError once the
 # now-dead child's stdin-writer thread got `EPIPE` too. This must now complete
 # successfully, with `head` having still received a correct partial result.
-$rows := $(seq 200000 | $net.ping "x" | head 5 | $list.collect value)
+$rows := $(seq 200000 | $io.ping "x" | head 5 | $list.collect value)
 assert ($($rows | count) == 5) "head should get exactly the rows it asked for"
 assert ($rows[0] == 0) "the first row's value should round-trip exactly"
 assert ($rows[4] == 4) "the last (fifth) row's value should round-trip exactly"

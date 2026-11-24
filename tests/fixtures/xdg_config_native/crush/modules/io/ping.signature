@@ -17,7 +17,7 @@
   },
   "examples": [
     "# Ping a host 10 times, 500ms apart",
-    "$net.ping example.com count=10 interval=500ms"
+    "$io.ping example.com count=10 interval=500ms"
   ],
   "parameters": [
     {

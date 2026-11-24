@@ -14,7 +14,7 @@
 $large := $("0123456789".repeat 25000)
 assert ($($large.len) > 200000) "sanity: the test payload should actually exceed a typical pipe buffer"
 
-$result := $($net.ping $large)
+$result := $($io.ping $large)
 assert ($result.host == $large) "the native command's echoed response should match the large argument sent to it"
 
 # Reachable only if every assertion above actually passed -- see

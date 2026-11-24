@@ -1,10 +1,10 @@
-// `$net.ping`'s own bound arguments -- the single source of truth for both
+// `$io.ping`'s own bound arguments -- the single source of truth for both
 // this binary's own `PingArgs::parse(...)` (used by `src/main.rs`) and the
 // `.signature` file `scripts/install.sh` ships next to this binary (built
 // by `build.rs`, which `include!`s this exact file a second time, in its
 // own, completely separate compilation, and writes `PingArgs::
 // PARAMETERS_JSON`/`SHORT_HELP_JSON`/`LONG_HELP_JSON`/`EXAMPLES_JSON` out
-// to `ping.signature`). See `signature::native_signature`'s own top doc
+// to `ping.signature`). See `signature::restricted_signature`'s own top doc
 // comment for the macro itself, and `build.rs`'s own doc comment for why
 // `include!`, not a shared library dependency, is what lets the exact same
 // struct definition generate real parsing code in the shipped binary *and*
@@ -19,7 +19,7 @@
 // arguments, so it has no natural 1:1 struct to derive it from the way
 // `parameters` does. `build.rs` still writes it, just as its own small,
 // hand-written JSON fragment, same as it always was.
-#[signature::native_signature(
+#[signature::restricted_signature(
     short_help = "Sends ICMP echo requests to a host.",
     long_help = "Sends ICMP echo request packets to the given host and reports one row",
     long_help = "per request: whether it was answered, the round-trip time, and the",
@@ -33,16 +33,16 @@
     long_help = "",
     long_help = "This reports one row per request rather than a single summary line --",
     long_help = "use the existing stream commands for statistics, e.g.",
-    long_help = "`$net.ping host | aggregate avg=avg($time) max=max($time)` or",
-    long_help = "`$net.ping host count=20 | where {($status != \"ok\")} | count` for",
+    long_help = "`$io.ping host | aggregate avg=avg($time) max=max($time)` or",
+    long_help = "`$io.ping host count=20 | where {($status != \"ok\")} | count` for",
     long_help = "packet loss.",
     long_help = "",
     long_help = "IPv4/ICMP only. Flood pinging is not supported: real ping itself",
     long_help = "restricts that to the super-user, and this command would otherwise make",
     long_help = "it trivially available to any local user via its own setuid bit.",
-    example = "$net.ping example.com count=10 interval=500ms",
-    example = "$net.ping example.com | head 5",
-    example = "$net.ping example.com count=20 | aggregate avg=avg($time)"
+    example = "$io.ping example.com count=10 interval=500ms",
+    example = "$io.ping example.com | head 5",
+    example = "$io.ping example.com count=20 | aggregate avg=avg($time)"
 )]
 // `build.rs`'s own, separate inclusion of this file never constructs or
 // reads a `PingArgs` at all (it only reads the macro-generated JSON
@@ -53,8 +53,8 @@
 struct PingArgs {
     // No `named`/`unnamed` flag: an ordinary field like this one is
     // already positional-capable by default, the same as a builtin's own
-    // plain field -- `$net.ping example.com` and `$net.ping
-    // host=example.com` both work. See `signature::native_signature`'s
+    // plain field -- `$io.ping example.com` and `$io.ping
+    // host=example.com` both work. See `signature::restricted_signature`'s
     // own doc comment on `FieldMeta` for why there's no `#[unnamed]` here
     // to mark that explicitly: that attribute means something else
     // entirely (a stray-arguments collector), and marking an ordinary

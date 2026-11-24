@@ -5,7 +5,7 @@
 # when called in-memory within a single test process, which is all Task 6's own unit
 # tests (`src/lang/serialization/mod.rs`) ever exercised.
 #
-# This deliberately does *not* go through `$net.ping`/`NativeCommand::eval` at all: a
+# This deliberately does *not* go through `$io.ping`/`NativeCommand::eval` at all: a
 # non-setuid `.exec` fixture binary never takes the restricted path through ordinary
 # dispatch (only a real setuid-root executable would), and there's no portable,
 # CI-safe way to make a test fixture setuid without real root (Task 9's own

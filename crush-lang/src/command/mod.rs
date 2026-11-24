@@ -27,6 +27,7 @@ use crate::lang::serialization::model::{Element, element};
 use crate::lang::serialization::{DeserializationState, Serializable, SerializationState};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::global_state::GlobalState;
+use crate::lang::util::repr::{Repr, ReprExt};
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueDefinition, ValueType};
 use closure::Closure;
@@ -260,14 +261,16 @@ impl dyn CrushCommand {
     /// Builds a `Command` wrapping a `NativeCommand` -- the `CrushCommand` for an
     /// external executable discovered as a `.exec`/`.signature` pair. `signature` is the
     /// already-parsed `.signature` file content (`parse_signature`); `exec_path` is the
-    /// `.exec` file's own path, not yet used by anything (a later task wires up actually
-    /// spawning it).
+    /// `.exec` file's own path. `path` is the dotted namespace path this command will
+    /// actually be reachable under -- see `NativeCommand::native_command`'s own doc
+    /// comment for why that needs to be passed in here rather than inferred later.
     pub fn native_command(
         name: AnyStr,
         signature: NativeSignature,
         exec_path: PathBuf,
+        path: Vec<String>,
     ) -> Command {
-        Arc::from(NativeCommand::native_command(name, signature, exec_path))
+        Arc::from(NativeCommand::native_command(name, signature, exec_path, path))
     }
 
     /// `closure_command`'s side-effect-free sibling: resolves `signature`'s own
@@ -465,13 +468,18 @@ impl Help for SimpleCommand {
     }
 
     fn long_help(&self) -> Option<String> {
-        let output = self.output.format();
-        let long_cat = self.long_help.as_ref().map(|s| s.to_string());
-        match (output, long_cat) {
-            (Some(o), Some(l)) => Some(format!("{}\n\n{}", l, o)),
-            (Some(o), None) => Some(o),
-            (None, Some(o)) => Some(o),
-            (None, None) => None,
+        let sections: Vec<String> = [
+            self.long_help.as_ref().map(|s| s.to_string()),
+            input_signature_section(&self.completion_data),
+            self.output.format(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if sections.is_empty() {
+            None
+        } else {
+            Some(sections.join("\n\n"))
         }
     }
 }
@@ -558,7 +566,18 @@ impl Help for ConditionCommand {
     }
 
     fn long_help(&self) -> Option<String> {
-        self.long_help.map(|s| s.to_string())
+        let sections: Vec<String> = [
+            self.long_help.map(|s| s.to_string()),
+            input_signature_section(&self.completion_data),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if sections.is_empty() {
+            None
+        } else {
+            Some(sections.join("\n\n"))
+        }
     }
 }
 
@@ -617,8 +636,15 @@ impl Display for Parameter {
                 self.name.fmt(f)?;
                 fmt_value_type_annotation(&self.value_type, f)?;
                 if let Some(default) = &self.default {
+                    // `.repr()`, not `Display`: the two disagree exactly for
+                    // the types whose real literal syntax isn't just the bare
+                    // number/word `Display` shows -- a `duration`'s own
+                    // `Display` (`duration_format`, a human-readable,
+                    // clock-style rendering, "1" for one second) isn't
+                    // something a caller could actually type back as this
+                    // parameter's default; its `Repr` ("1s") is.
                     f.write_str(" = ")?;
-                    default.fmt(f)?;
+                    default.repr(f)?;
                 }
                 Ok(())
             }
@@ -637,6 +663,59 @@ impl Display for Parameter {
             (true, true) => Ok(()), // This is an error, but per the API docs, formatting should be considered an infallible operation, so we do nothing.
         }
     }
+}
+
+/// One `Parameter` rendered as a markdown bullet -- shared by every command
+/// kind's own `Help::long_help()` (`SimpleCommand`/`ConditionCommand`, whose
+/// `#[signature(...)]`-generated `completion_data` is a real `Vec<Parameter>`
+/// just like a native command's own parsed `.signature`), so there's exactly
+/// one place that decides what a parameter's own bullet looks like. This
+/// used to be two separate implementations: the macro built its own copy of
+/// this text *at compile time*, by pattern-matching the literal Rust source
+/// tokens of a `#[default(...)]` attribute (e.g. recognizing the text
+/// `"Duration::seconds(1)"` and hand-converting it to `"1s"`) -- which drifts
+/// the moment a default is anything that pattern doesn't anticipate (a
+/// `Duration::minutes(1)`, say), and never backtick-quoted the value at all.
+/// A real, already-parsed `Parameter`'s own `default`/`allowed` are real
+/// `Value`s, so there's no need to approximate from source text at all.
+fn parameter_bullet(p: &Parameter) -> String {
+    let type_name = p
+        .value_type
+        .simple_name()
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| p.value_type.to_string());
+    // `.repr_to_string()`, not `Display`/`to_string()`: a default/allowed
+    // value shown here is meant to look like something the caller could
+    // actually type back (e.g. a `duration`'s own literal syntax, "1s", not
+    // its human-readable `Display`, "1") -- see `ReprExt`'s own doc comment
+    // for the exact bug this avoids. Backtick-quoted so it renders as a
+    // value in markdown, matching how `bullet_name`/every other value shown
+    // in this same bullet already does.
+    let allowed_markdown =
+        |allowed: &[Value]| allowed.iter().map(|v| format!("`{}`", v.repr_to_string())).collect::<Vec<_>>().join(", ");
+    let type_and_default = match (&p.default, &p.allowed) {
+        (Some(d), Some(a)) => format!(" (default: `{}`, allowed: {})", d.repr_to_string(), allowed_markdown(a)),
+        (Some(d), None) => format!(" (default: `{}`)", d.repr_to_string()),
+        (None, Some(a)) => format!(" ({}, allowed: {})", type_name, allowed_markdown(a)),
+        (None, None) => format!(" ({})", type_name),
+    };
+    let description = p.description.as_deref().unwrap_or("");
+    format!("* `{}`{} {}", p.name, type_and_default, description)
+}
+
+/// The "## Input signature" section itself -- `None` unless at least one of
+/// `parameters` has a description, matching the old macro-generated
+/// behavior exactly (a command with no described parameters at all, like
+/// `$host.procs` or `and`/`or`, simply has no input signature to show).
+pub(crate) fn input_signature_section(parameters: &[Parameter]) -> Option<String> {
+    let bullets: Vec<String> = parameters.iter().filter(|p| p.description.is_some()).map(parameter_bullet).collect();
+    if bullets.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "## Input signature\n\nThis command accepts the following arguments:\n\n{}",
+        bullets.join("\n")
+    ))
 }
 
 #[derive(Clone)]

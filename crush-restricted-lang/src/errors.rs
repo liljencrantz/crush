@@ -3,13 +3,13 @@
 //! variants, wrapping error types from `crossbeam`, `regex`, `num_format`,
 //! `chrono`, `nix`, `serde_json`, `markdown`, `prost`, and more -- the
 //! exact same "one big enum covering every kind, so merely *naming* the
-//! type pulls in glue for all of them" shape this crate's own `NativeValue`
+//! type pulls in glue for all of them" shape this crate's own `RestrictedValue`
 //! (see `value.rs`) was designed to avoid for crush-lang's `Value`. Using
 //! `CrushError` at all, even just its `.message()` method, would reintroduce
 //! that problem one level up, and would also be the one thing left tying
 //! this crate to `crush-lang` as a real (non-test) dependency at all.
 //!
-//! `NativeError` is just an owned message string, plus the one extra bit
+//! `RestrictedError` is just an owned message string, plus the one extra bit
 //! `is_broken_pipe()` below needs (see that method's own doc comment).
 //! Nothing that flows through the restricted wire protocol's own error
 //! path (a malformed frame, a disallowed element kind, an I/O error
@@ -18,14 +18,14 @@
 //! CrushError` needs for real Crush scripts, since these errors never
 //! reach one directly: a native command's own `Err` gets flattened to a
 //! plain string before it ever crosses the wire
-//! (`write_native_response_minimal`), and the calling side (`crush`
+//! (`write_restricted_response_minimal`), and the calling side (`crush`
 //! itself, via its own full implementation) reconstructs a real
 //! `CrushError` from that string on its own end.
 
 use std::fmt;
 
 #[derive(Debug)]
-pub struct NativeError {
+pub struct RestrictedError {
     message: String,
     /// Set only by `From<std::io::Error>`, and only to answer
     /// `is_broken_pipe()` -- a plain message string can't tell a broken
@@ -36,7 +36,7 @@ pub struct NativeError {
     io_kind: Option<std::io::ErrorKind>,
 }
 
-impl NativeError {
+impl RestrictedError {
     pub fn message(&self) -> String {
         self.message.clone()
     }
@@ -53,51 +53,51 @@ impl NativeError {
     }
 }
 
-impl fmt::Display for NativeError {
+impl fmt::Display for RestrictedError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)
     }
 }
 
-impl std::error::Error for NativeError {}
+impl std::error::Error for RestrictedError {}
 
-impl From<&str> for NativeError {
+impl From<&str> for RestrictedError {
     fn from(s: &str) -> Self {
-        NativeError { message: s.to_string(), io_kind: None }
+        RestrictedError { message: s.to_string(), io_kind: None }
     }
 }
 
-impl From<String> for NativeError {
+impl From<String> for RestrictedError {
     fn from(s: String) -> Self {
-        NativeError { message: s, io_kind: None }
+        RestrictedError { message: s, io_kind: None }
     }
 }
 
-impl From<std::io::Error> for NativeError {
+impl From<std::io::Error> for RestrictedError {
     fn from(e: std::io::Error) -> Self {
-        NativeError { io_kind: Some(e.kind()), message: e.to_string() }
+        RestrictedError { io_kind: Some(e.kind()), message: e.to_string() }
     }
 }
 
-impl From<std::num::ParseIntError> for NativeError {
+impl From<std::num::ParseIntError> for RestrictedError {
     fn from(e: std::num::ParseIntError) -> Self {
-        NativeError { message: e.to_string(), io_kind: None }
+        RestrictedError { message: e.to_string(), io_kind: None }
     }
 }
 
-pub type NativeResult<T> = Result<T, NativeError>;
+pub type RestrictedResult<T> = Result<T, RestrictedError>;
 
 /// Mirrors `crush_lang::errors::data_error`'s own call shape
 /// (`data_error(msg)` used as an early-return `CrushResult<T>`) -- kept as
 /// its own name, distinct from `error` below, purely so call sites ported
 /// from the full implementation didn't need renaming, even though both
-/// build the exact same `NativeError` here (this crate's error path has no
+/// build the exact same `RestrictedError` here (this crate's error path has no
 /// use for `crush_lang`'s own InvalidData-vs-GenericError distinction --
 /// see this module's own top doc comment for why).
-pub fn data_error<T>(message: impl Into<String>) -> NativeResult<T> {
-    Err(NativeError { message: message.into(), io_kind: None })
+pub fn data_error<T>(message: impl Into<String>) -> RestrictedResult<T> {
+    Err(RestrictedError { message: message.into(), io_kind: None })
 }
 
-pub fn error<T>(message: impl Into<String>) -> NativeResult<T> {
-    Err(NativeError { message: message.into(), io_kind: None })
+pub fn error<T>(message: impl Into<String>) -> RestrictedResult<T> {
+    Err(RestrictedError { message: message.into(), io_kind: None })
 }

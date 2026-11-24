@@ -1,4 +1,4 @@
-//! `#[native_signature(...)]` -- the native-command sibling of
+//! `#[restricted_signature(...)]` -- the native-command sibling of
 //! `#[signature(...)]` (see that macro's own doc comment in `lib.rs`), for
 //! `native-ping` and future native-command binaries. Deliberately a
 //! separate, much smaller macro rather than an extension of the existing
@@ -7,28 +7,28 @@
 //! alias, and constructs real `types::ValueType` values for argument
 //! binding against `Vec<Argument>`'s richer, source-span-tracking model.
 //! Neither applies here -- a native command's own bound arguments arrive
-//! over the wire as a flat `Vec<(String, NativeValue)>` (crush's own
+//! over the wire as a flat `Vec<(String, RestrictedValue)>` (crush's own
 //! client-side binding, on the *calling* side, already resolved
 //! positional-vs-named and applied every declared default before ever
-//! writing the request -- see `crush-native-lang`'s own top doc comment),
-//! and its value types are `crush_native_lang::value::NativeValueType`'s
+//! writing the request -- see `crush-restricted-lang`'s own top doc comment),
+//! and its value types are `crush_restricted_lang::value::RestrictedValueType`'s
 //! small, fixed set, not the full `ValueType`.
 //!
 //! From one struct definition, this generates:
 //! - the struct itself, unchanged,
-//! - `fn parse(args: &[(String, NativeValue)]) -> NativeResult<Self>`,
+//! - `fn parse(args: &[(String, RestrictedValue)]) -> RestrictedResult<Self>`,
 //! - `const PARAMETERS_JSON: &str`, the exact JSON array a `.signature`
 //!   file's own `"parameters"` field needs -- built as a plain string
 //!   *during macro expansion* (every field name/type/description/default
 //!   is already known then), not assembled at runtime.
 //!
-//! This crate doesn't itself need `crush-native-lang` as a dependency at
+//! This crate doesn't itself need `crush-restricted-lang` as a dependency at
 //! all: the generated code below that names
-//! `crush_native_lang::value::NativeValue` etc. is only ever emitted as
+//! `crush_restricted_lang::value::RestrictedValue` etc. is only ever emitted as
 //! plain tokens/text during macro expansion, never actually referenced by
 //! this macro's own compiled form. It type-checks later, when the
 //! *caller's* crate (e.g. `native-ping`, which already depends on
-//! `crush-native-lang` for other reasons) compiles the struct this macro
+//! `crush-restricted-lang` for other reasons) compiles the struct this macro
 //! expanded into.
 //!
 //! See `native-ping/src/args.rs`'s own doc comment for how a `build.rs`
@@ -83,20 +83,20 @@ fn parse_top_level(metadata: TokenStream) -> NativeSignatureResult<TopLevel> {
             "short_help" => short_help = Some(value),
             "long_help" => long_help.push(value),
             "example" => examples.push(value),
-            _ => return fail!(location, "unknown #[native_signature(...)] key"),
+            _ => return fail!(location, "unknown #[restricted_signature(...)] key"),
         }
     }
 
     let Some(short_help) = short_help else {
-        return fail!(location, "#[native_signature(...)] requires `short_help = \"...\"`");
+        return fail!(location, "#[restricted_signature(...)] requires `short_help = \"...\"`");
     };
     Ok(TopLevel { short_help, long_help, examples })
 }
 
 /// The one thing about each field this macro actually needs to know beyond
-/// its name/attributes: which `NativeValue` variant it round-trips through,
+/// its name/attributes: which `RestrictedValue` variant it round-trips through,
 /// and the matching `.signature` JSON `"type"` string. Deliberately a
-/// small, fixed set -- `NativeValue`'s own set, minus `File`/`Glob`/`Time`/
+/// small, fixed set -- `RestrictedValue`'s own set, minus `File`/`Glob`/`Time`/
 /// `Float`/`Empty`, none of which any native command has needed a
 /// parameter of yet; adding one here when that changes is a small, local
 /// edit, not a redesign.
@@ -105,7 +105,7 @@ enum FieldKind {
     Bool,
     Duration,
     /// Any Rust integer type (`i128`, `u64`, `i32`, `usize`, ...) -- the
-    /// wire always carries `NativeValue::Integer(i128)`; narrowing to the
+    /// wire always carries `RestrictedValue::Integer(i128)`; narrowing to the
     /// field's own declared width happens via `TryFrom<i128>` in the
     /// generated `parse()`, matching the hand-written
     /// `native-procs`/`native-ping` code this macro replaces.
@@ -125,10 +125,10 @@ impl FieldKind {
 
 fn field_kind(ty: &Type) -> NativeSignatureResult<FieldKind> {
     let Type::Path(p) = ty else {
-        return fail!(ty.span(), "#[native_signature(...)] does not support this field type");
+        return fail!(ty.span(), "#[restricted_signature(...)] does not support this field type");
     };
     let Some(ident) = p.path.segments.last().map(|s| s.ident.to_string()) else {
-        return fail!(ty.span(), "#[native_signature(...)] does not support this field type");
+        return fail!(ty.span(), "#[restricted_signature(...)] does not support this field type");
     };
     match ident.as_str() {
         "String" => Ok(FieldKind::String),
@@ -141,7 +141,7 @@ fn field_kind(ty: &Type) -> NativeSignatureResult<FieldKind> {
         "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => {
             Ok(FieldKind::Integer)
         }
-        _ => fail!(ty.span(), "#[native_signature(...)] does not support this field type"),
+        _ => fail!(ty.span(), "#[restricted_signature(...)] does not support this field type"),
     }
 }
 
@@ -171,7 +171,7 @@ fn json_escape(s: &str) -> String {
 /// differently from a scalar one, and a single `String` field is never a
 /// valid collector target in the first place. Removing the attribute
 /// entirely, rather than just not using it, means no future
-/// `#[native_signature(...)]` caller can repeat this mistake.
+/// `#[restricted_signature(...)]` caller can repeat this mistake.
 struct FieldMeta {
     description: Option<String>,
     /// The attribute's own token, rendered to JSON as-is for a number/bool
@@ -209,15 +209,15 @@ fn field_meta(attrs: &[syn::Attribute]) -> NativeSignatureResult<FieldMeta> {
     Ok(FieldMeta { description, default_json })
 }
 
-pub fn native_signature_real(metadata: TokenStream, input: TokenStream) -> NativeSignatureResult<TokenStream> {
+pub fn restricted_signature_real(metadata: TokenStream, input: TokenStream) -> NativeSignatureResult<TokenStream> {
     let top = parse_top_level(metadata)?;
     let root: Item = syn::parse2(input).map_err(|e| e.to_compile_error())?;
     let Item::Struct(mut s) = root else {
-        return fail!(Span::call_site(), "#[native_signature(...)] only applies to a struct");
+        return fail!(Span::call_site(), "#[restricted_signature(...)] only applies to a struct");
     };
     let struct_name = s.ident.clone();
     let Fields::Named(fields) = &mut s.fields else {
-        return fail!(struct_name.span(), "#[native_signature(...)] requires named fields");
+        return fail!(struct_name.span(), "#[restricted_signature(...)] requires named fields");
     };
 
     let mut parse_assignments = TokenStream::new();
@@ -225,7 +225,7 @@ pub fn native_signature_real(metadata: TokenStream, input: TokenStream) -> Nativ
 
     for field in fields.named.iter_mut() {
         let Some(name) = field.ident.clone() else {
-            return fail!(field.span(), "#[native_signature(...)] requires named fields");
+            return fail!(field.span(), "#[restricted_signature(...)] requires named fields");
         };
         let name_str = name.to_string();
         let name_lit = Literal::string(&name_str);
@@ -248,32 +248,32 @@ pub fn native_signature_real(metadata: TokenStream, input: TokenStream) -> Nativ
         let out_of_range = format!("argument `{name_str}` is out of range");
         let extraction = match kind {
             FieldKind::String => quote! {
-                match crush_native_lang::find_native_argument(_args, #name_lit) {
-                    Some(crush_native_lang::value::NativeValue::String(s)) => s.clone(),
-                    _ => return crush_native_lang::errors::data_error(#missing_or_wrong_type),
+                match crush_restricted_lang::find_restricted_argument(_args, #name_lit) {
+                    Some(crush_restricted_lang::value::RestrictedValue::String(s)) => s.clone(),
+                    _ => return crush_restricted_lang::errors::data_error(#missing_or_wrong_type),
                 }
             },
             FieldKind::Bool => quote! {
-                match crush_native_lang::find_native_argument(_args, #name_lit) {
-                    Some(crush_native_lang::value::NativeValue::Bool(b)) => *b,
-                    _ => return crush_native_lang::errors::data_error(#missing_or_wrong_type),
+                match crush_restricted_lang::find_restricted_argument(_args, #name_lit) {
+                    Some(crush_restricted_lang::value::RestrictedValue::Bool(b)) => *b,
+                    _ => return crush_restricted_lang::errors::data_error(#missing_or_wrong_type),
                 }
             },
             FieldKind::Duration => quote! {
-                match crush_native_lang::find_native_argument(_args, #name_lit) {
-                    Some(crush_native_lang::value::NativeValue::Duration(d)) => *d,
-                    _ => return crush_native_lang::errors::data_error(#missing_or_wrong_type),
+                match crush_restricted_lang::find_restricted_argument(_args, #name_lit) {
+                    Some(crush_restricted_lang::value::RestrictedValue::Duration(d)) => *d,
+                    _ => return crush_restricted_lang::errors::data_error(#missing_or_wrong_type),
                 }
             },
             FieldKind::Integer => quote! {
-                match crush_native_lang::find_native_argument(_args, #name_lit) {
-                    Some(crush_native_lang::value::NativeValue::Integer(i)) => {
+                match crush_restricted_lang::find_restricted_argument(_args, #name_lit) {
+                    Some(crush_restricted_lang::value::RestrictedValue::Integer(i)) => {
                         match <#ty as std::convert::TryFrom<i128>>::try_from(*i) {
                             Ok(v) => v,
-                            Err(_) => return crush_native_lang::errors::data_error(#out_of_range),
+                            Err(_) => return crush_restricted_lang::errors::data_error(#out_of_range),
                         }
                     }
-                    _ => return crush_native_lang::errors::data_error(#missing_or_wrong_type),
+                    _ => return crush_restricted_lang::errors::data_error(#missing_or_wrong_type),
                 }
             },
         };
@@ -316,7 +316,7 @@ pub fn native_signature_real(metadata: TokenStream, input: TokenStream) -> Nativ
         #s
 
         impl #struct_name {
-            /// Everything `#[native_signature(...)]`'s own field attributes
+            /// Everything `#[restricted_signature(...)]`'s own field attributes
             /// described, as the exact JSON a `.signature` file's own
             /// `"parameters"` array needs -- built once, during this
             /// macro's own expansion, from the struct definition right
@@ -339,7 +339,7 @@ pub fn native_signature_real(metadata: TokenStream, input: TokenStream) -> Nativ
             /// writing the request (see this module's own top doc
             /// comment) -- every field this struct declares is always
             /// present in `_args` for a well-formed request.
-            pub fn parse(_args: &[(String, crush_native_lang::value::NativeValue)]) -> crush_native_lang::errors::NativeResult<Self> {
+            pub fn parse(_args: &[(String, crush_restricted_lang::value::RestrictedValue)]) -> crush_restricted_lang::errors::RestrictedResult<Self> {
                 Ok(#struct_name { #parse_assignments })
             }
         }

@@ -2,7 +2,10 @@
 # A real `.exec` wrapper: invoked by crush's own `NativeCommand::eval`, it talks the
 # real native-command wire protocol (see `write_native_request`/`read_native_response`)
 # by delegating straight to the hidden `--native-test-fixture <scenario>` CLI mode --
-# there is no real `ping` binary yet (out of scope for this phase, see the design doc).
+# a real `ping` binary exists now (native-ping, discovered as `$io.ping` in production),
+# but this fixture deliberately keeps using the test-fixture CLI mode instead: it's
+# testing the generic native-command discovery/dispatch plumbing itself, not ping's own
+# real ICMP behavior, so a cheap, instant stand-in is the right tool here regardless.
 # `$CRUSH_BIN` is inherited from this process's own environment: `spawn_native_command`
 # passes this non-setuid-eligible file the caller's full inherited environment
 # unchanged (see `native_exec.rs`), and `tests/system.rs` sets `CRUSH_BIN` to the real
@@ -13,7 +16,7 @@
 # `$CRUSH_NATIVE_TEST_SCENARIO`, also just inherited the same way, lets a specific test
 # select a different fixture scenario (e.g. `sleep`, for
 # `tests/native_command_terminate_kills_child.crush`) through this exact same
-# discovered `$net.ping` command rather than needing a second `.exec`/`.signature`
+# discovered `$io.ping` command rather than needing a second `.exec`/`.signature`
 # pair; defaulting to `echo` keeps every other caller (which never sets it) behaving
 # exactly as before.
 exec "$CRUSH_BIN" --native-test-fixture "${CRUSH_NATIVE_TEST_SCENARIO:-echo}"

@@ -1,6 +1,6 @@
-//! Proves `crush-native-lang`'s own minimal wire-protocol implementation
+//! Proves `crush-restricted-lang`'s own minimal wire-protocol implementation
 //! is byte-compatible with `crush-lang`'s own full implementation, in both
-//! directions -- see `crush_native_lang`'s own top-of-file doc comment,
+//! directions -- see `crush_restricted_lang`'s own top-of-file doc comment,
 //! "Wire compatibility", for why that's a real, checked claim rather than
 //! just an assertion. An ordinary integration test (`tests/*.rs`), not a
 //! `#[cfg(test)] mod tests` inside `src/lib.rs`: this is the *only* place
@@ -10,12 +10,12 @@
 //! as part of the library itself) is what lets `crush-lang` be a
 //! dev-dependency only -- never a real dependency of the library
 //! `native-procs`/`native-threads` actually link. `cargo build -p
-//! crush-native-lang` (what those two binaries' own builds exercise)
+//! crush-restricted-lang` (what those two binaries' own builds exercise)
 //! never compiles this file or anything it depends on at all; only `cargo
-//! test -p crush-native-lang` does.
+//! test -p crush-restricted-lang` does.
 
-use crush_native_lang::value::{NativeColumnType, NativeValue, NativeValueType, native_table_stream};
-use crush_native_lang::{NativeOutcome, read_native_request_minimal, serialize_writer_minimal, write_native_response_minimal};
+use crush_restricted_lang::value::{RestrictedColumnType, RestrictedValue, RestrictedValueType, restricted_table_stream};
+use crush_restricted_lang::{RestrictedOutcome, read_restricted_request_minimal, serialize_writer_minimal, write_restricted_response_minimal};
 use crush_lang::data::r#struct::Struct;
 use crush_lang::value::{Value, ValueType};
 use std::io::{Cursor, Write};
@@ -24,7 +24,7 @@ use std::thread;
 /// Writes a request with `write_native_request` (crush-lang's own full
 /// implementation -- standing in for the real caller, `crush` itself,
 /// which always uses that one) and reads it back with
-/// `read_native_request_minimal`, proving the two are wire-compatible for
+/// `read_restricted_request_minimal`, proving the two are wire-compatible for
 /// a struct of allowed scalars plus a scalar input value.
 #[test]
 fn a_request_written_by_the_full_implementation_round_trips_through_the_minimal_reader() {
@@ -46,20 +46,20 @@ fn a_request_written_by_the_full_implementation_round_trips_through_the_minimal_
         .join()
         .unwrap();
 
-    let (read_args, read_input) = read_native_request_minimal(Cursor::new(shared.take())).unwrap();
+    let (read_args, read_input) = read_restricted_request_minimal(Cursor::new(shared.take())).unwrap();
     let mut read_args = read_args;
     read_args.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(
         read_args,
         vec![
-            ("b".to_string(), NativeValue::Bool(true)),
-            ("d".to_string(), NativeValue::Duration(chrono::Duration::seconds(3))),
-            ("f".to_string(), NativeValue::Float(1.5)),
-            ("n".to_string(), NativeValue::Integer(5)),
-            ("s".to_string(), NativeValue::String("ok".to_string())),
+            ("b".to_string(), RestrictedValue::Bool(true)),
+            ("d".to_string(), RestrictedValue::Duration(chrono::Duration::seconds(3))),
+            ("f".to_string(), RestrictedValue::Float(1.5)),
+            ("n".to_string(), RestrictedValue::Integer(5)),
+            ("s".to_string(), RestrictedValue::String("ok".to_string())),
         ]
     );
-    assert_eq!(read_input, Some(NativeValue::String("piped in".to_string())));
+    assert_eq!(read_input, Some(RestrictedValue::String("piped in".to_string())));
 }
 
 /// A struct with a `List` field passes crush-lang's own client-side
@@ -77,7 +77,7 @@ fn a_list_argument_is_rejected() {
     ));
     let mut buf = Vec::new();
     crush_lang::serialization::write_native_request(args, false, &mut buf).unwrap();
-    assert!(read_native_request_minimal(Cursor::new(buf)).is_err());
+    assert!(read_restricted_request_minimal(Cursor::new(buf)).is_err());
 }
 
 /// Same wire-constructible parent-chain bypass crush-lang's own
@@ -90,7 +90,7 @@ fn a_struct_with_a_parent_is_rejected() {
     let args = Value::Struct(Struct::new(vec![("n", Value::from(5i128))], Some(parent)));
     let mut buf = Vec::new();
     crush_lang::serialization::write_native_request(args, false, &mut buf).unwrap();
-    assert!(read_native_request_minimal(Cursor::new(buf)).is_err());
+    assert!(read_restricted_request_minimal(Cursor::new(buf)).is_err());
 }
 
 #[test]
@@ -98,12 +98,12 @@ fn a_payload_over_the_byte_cap_is_rejected() {
     let args = Value::Struct(Struct::new(vec![("s", Value::from("x".repeat(2000)))], None));
     let mut buf = Vec::new();
     crush_lang::serialization::write_native_request(args, false, &mut buf).unwrap();
-    assert!(read_native_request_minimal(Cursor::new(buf)).is_err());
+    assert!(read_restricted_request_minimal(Cursor::new(buf)).is_err());
 }
 
-/// Writes a response with `write_native_response_minimal` +
+/// Writes a response with `write_restricted_response_minimal` +
 /// `serialize_writer_minimal` (this crate's own implementation, using its
-/// own `NativeValue`/`NativeTableInput`) and reads it back with
+/// own `RestrictedValue`/`RestrictedTableInput`) and reads it back with
 /// `read_native_response` (crush-lang's own full implementation --
 /// standing in for the real reader, `crush` itself), proving the two are
 /// wire-compatible for a table-stream response -- the shape
@@ -111,30 +111,30 @@ fn a_payload_over_the_byte_cap_is_rejected() {
 #[test]
 fn a_table_stream_response_round_trips_through_the_full_reader() {
     let column_types = vec![
-        NativeColumnType::new("n", NativeValueType::Integer),
-        NativeColumnType::new(
+        RestrictedColumnType::new("n", RestrictedValueType::Integer),
+        RestrictedColumnType::new(
             "maybe",
-            NativeValueType::OneOf(vec![NativeValueType::Integer, NativeValueType::Empty]),
+            RestrictedValueType::OneOf(vec![RestrictedValueType::Integer, RestrictedValueType::Empty]),
         ),
-        NativeColumnType::new("s", NativeValueType::String),
+        RestrictedColumnType::new("s", RestrictedValueType::String),
     ];
-    let (output, input) = native_table_stream(column_types);
+    let (output, input) = restricted_table_stream(column_types);
     thread::spawn(move || {
         output
             .send(vec![
-                NativeValue::Integer(1),
-                NativeValue::Integer(2),
-                NativeValue::from("a"),
+                RestrictedValue::Integer(1),
+                RestrictedValue::Integer(2),
+                RestrictedValue::from("a"),
             ])
             .unwrap();
         output
-            .send(vec![NativeValue::Integer(3), NativeValue::Empty, NativeValue::from("b")])
+            .send(vec![RestrictedValue::Integer(3), RestrictedValue::Empty, RestrictedValue::from("b")])
             .unwrap();
     });
 
     let shared = SharedBuf::new();
-    write_native_response_minimal(Ok(()), &mut shared.clone()).unwrap();
-    serialize_writer_minimal(NativeOutcome::Table(input), shared.clone())
+    write_restricted_response_minimal(Ok(()), &mut shared.clone()).unwrap();
+    serialize_writer_minimal(RestrictedOutcome::Table(input), shared.clone())
         .unwrap()
         .join()
         .unwrap();
@@ -152,11 +152,11 @@ fn a_table_stream_response_round_trips_through_the_full_reader() {
     assert!(stream.recv().is_err());
 }
 
-/// `write_native_response_minimal` now takes this crate's own
-/// `crush_native_lang::errors::NativeResult<()>` (not
+/// `write_restricted_response_minimal` now takes this crate's own
+/// `crush_restricted_lang::errors::RestrictedResult<()>` (not
 /// `crush_lang::errors::CrushResult<Value>` the
 /// way an earlier version did), so the error constructed here is this
-/// crate's own `NativeError` (`Err("boom".into())`), not
+/// crate's own `RestrictedError` (`Err("boom".into())`), not
 /// `crush_lang::errors::command_error("boom")` -- the two are no longer
 /// the same type at all. The *reading* side, `read_native_response`,
 /// still is crush-lang's own full implementation, standing in for the
@@ -165,7 +165,7 @@ fn a_table_stream_response_round_trips_through_the_full_reader() {
 #[test]
 fn an_error_response_round_trips() {
     let mut buf = Vec::new();
-    write_native_response_minimal(Err("boom".into()), &mut buf).unwrap();
+    write_restricted_response_minimal(Err("boom".into()), &mut buf).unwrap();
     let env = crush_lang::state::scope::Scope::create_root();
     let err = match crush_lang::serialization::read_native_response(Cursor::new(buf), &env) {
         Err(e) => e,

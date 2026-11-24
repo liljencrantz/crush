@@ -1,4 +1,4 @@
-    ping $host: $string $count: $integer = 4 $interval: $duration = 1
+    $io.ping $host: $string $count: $integer = 4 $interval: $duration = 1s
 
 Sends ICMP echo requests to a host.
 
@@ -6,6 +6,14 @@ Sends a fixed number of ICMP echo request packets to the given host and
 reports round-trip timing. Requires a raw socket, which is why this
 command is installed setuid-root rather than requiring crush itself to
 run with elevated privilege.
+
+## Input signature
+
+This command accepts the following arguments:
+
+* `host` (string) the hostname or IP address to ping
+* `count` (default: `4`) number of echo requests to send
+* `interval` (default: `1s`) delay between echo requests
 
 ## Output signature
 
