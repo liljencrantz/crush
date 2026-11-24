@@ -46,11 +46,15 @@ message TableStreamFrame {
 // deserialize_named_arguments actually construct or match on -- see each of those
 // functions' own doc comments in lib.rs. Every field number below matches
 // crush-lang's own Element message exactly; every field number NOT listed here
-// (dict=8, closure=9, binary=10, regex=14, user_scope=15, table=20, list=21,
-// command=26, bound_command=27, internal_scope=28, strings=29, tracked_string=30,
-// location=31, source=32) is simply absent from this crate's own schema, not
-// reserved -- there is nothing here for prost to generate drop/encode/decode glue
-// for in the first place.
+// (dict=8, closure=9, regex=14, user_scope=15, table=20, list=21, command=26,
+// bound_command=27, internal_scope=28, strings=29, tracked_string=30, location=31,
+// source=32) is simply absent from this crate's own schema, not reserved -- there
+// is nothing here for prost to generate drop/encode/decode glue for in the first
+// place. binary=10 *is* now kept -- added for a "one_of $string $file $binary"
+// text-like argument (e.g. $io.ping's own host), the same three scalar kinds
+// crush-lang's own Text type (crush-lang/src/signature/text.rs) accepts; this
+// crate's own RestrictedValue doesn't reuse that type (see RestrictedValue's own
+// doc comment on why), just its narrower RestrictedValue::Binary variant.
 message Element {
   oneof element {
     string string = 2;
@@ -59,6 +63,7 @@ message Element {
     Struct struct = 5;
     bytes file = 6;
     double float = 7;
+    bytes binary = 10;
     Duration duration = 11;
     string glob = 13;
     bool bool = 16;

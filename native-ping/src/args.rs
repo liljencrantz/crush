@@ -59,6 +59,14 @@ struct PingArgs {
     // to mark that explicitly: that attribute means something else
     // entirely (a stray-arguments collector), and marking an ordinary
     // scalar field with it is actively broken, not just redundant.
+    //
+    // `#[text]`: the hostname is any textual value (`one_of $string $file
+    // $binary`, the same three wire kinds crush-lang's own `Text` type
+    // accepts -- see `FieldKind::Text`'s own doc comment for why this
+    // crate doesn't just reuse that type), not only a `$string` -- a path-
+    // or binary-valued hostname (e.g. piped in from `$fs.files`/read from
+    // a file) should work the same as a plain string literal does.
+    #[text]
     #[description("the hostname or IP address to ping.")]
     host: String,
 

@@ -249,6 +249,7 @@ fn serialize_scalar_element(value: &RestrictedValue, elements: &mut Vec<Element>
             use std::os::unix::ffi::OsStrExt;
             element::Element::File(f.as_os_str().as_bytes().to_vec())
         }
+        RestrictedValue::Binary(b) => element::Element::Binary(b.clone()),
         RestrictedValue::Float(f) => element::Element::Float(*f),
         RestrictedValue::Bool(b) => element::Element::Bool(*b),
         RestrictedValue::Empty => element::Element::Empty(false),
@@ -298,6 +299,7 @@ fn deserialize_scalar_value(idx: usize, elements: &[Element]) -> RestrictedResul
                 std::ffi::OsString::from_vec(f.clone()),
             )))
         }
+        element::Element::Binary(b) => Ok(RestrictedValue::Binary(b.clone())),
         element::Element::Float(v) => Ok(RestrictedValue::Float(*v)),
         element::Element::Bool(v) => Ok(RestrictedValue::Bool(*v)),
         element::Element::Empty(_) => Ok(RestrictedValue::Empty),
@@ -312,7 +314,7 @@ fn deserialize_scalar_value(idx: usize, elements: &[Element]) -> RestrictedResul
         )),
         _ => data_error(
             "native-wire (minimal) restricted deserialization: disallowed element kind \
-             (not one of integer/float/bool/duration/time/string/file/glob)",
+             (not one of integer/float/bool/duration/time/string/file/glob/binary)",
         ),
     }
 }
@@ -358,6 +360,7 @@ fn serialize_value_type(value_type: &RestrictedValueType, elements: &mut Vec<Ele
         RestrictedValueType::Time => SimpleTypeKind::Time,
         RestrictedValueType::File => SimpleTypeKind::File,
         RestrictedValueType::Glob => SimpleTypeKind::Glob,
+        RestrictedValueType::Binary => SimpleTypeKind::Binary,
         RestrictedValueType::Empty => SimpleTypeKind::Empty,
         RestrictedValueType::OneOf(_) => unreachable!("handled above"),
     };

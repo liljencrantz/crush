@@ -47,6 +47,7 @@ pub enum RestrictedValue {
     Time(chrono::DateTime<chrono::Local>),
     File(PathBuf),
     Glob(String),
+    Binary(Vec<u8>),
     Empty,
 }
 
@@ -105,6 +106,11 @@ impl From<PathBuf> for RestrictedValue {
         RestrictedValue::File(v)
     }
 }
+impl From<Vec<u8>> for RestrictedValue {
+    fn from(v: Vec<u8>) -> Self {
+        RestrictedValue::Binary(v)
+    }
+}
 
 /// `ValueType`'s own restricted-allowlist subset, plus `OneOf` one level
 /// deep over those (exactly what a real nullable column -- e.g. `pid`,
@@ -122,6 +128,7 @@ pub enum RestrictedValueType {
     Time,
     File,
     Glob,
+    Binary,
     Empty,
     OneOf(Vec<RestrictedValueType>),
 }

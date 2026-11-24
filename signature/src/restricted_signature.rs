@@ -110,15 +110,30 @@ enum FieldKind {
     /// generated `parse()`, matching the hand-written
     /// `native-procs`/`native-ping` code this macro replaces.
     Integer,
+    /// A `String` field marked `#[text]`: accepts any of
+    /// `one_of $string $file $binary` on the wire, the same three scalar
+    /// kinds crush-lang's own `Text` type (`crush-lang/src/signature/
+    /// text.rs`) accepts for a builtin's own "any textual value" argument
+    /// -- not that type itself (see `RestrictedValue`'s own doc comment for
+    /// why this crate doesn't reuse crush-lang types at all), just the same
+    /// three wire kinds, normalized to a plain Rust `String` the same way
+    /// `Text::as_string` does (a `File`'s own path must be valid UTF-8, a
+    /// `Binary`'s own bytes must be valid UTF-8 -- neither is silently
+    /// lossy-converted).
+    Text,
 }
 
 impl FieldKind {
+    /// The full JSON `"type"` *value* (already including its own quotes for
+    /// a plain scalar, or `{...}` for `Text`'s own `one_of`) -- not just a
+    /// bare type name, since `Text` has no single name of its own.
     fn json_type(&self) -> &'static str {
         match self {
-            FieldKind::String => "string",
-            FieldKind::Bool => "bool",
-            FieldKind::Duration => "duration",
-            FieldKind::Integer => "integer",
+            FieldKind::String => "\"string\"",
+            FieldKind::Bool => "\"bool\"",
+            FieldKind::Duration => "\"duration\"",
+            FieldKind::Integer => "\"integer\"",
+            FieldKind::Text => "{\"one_of\": [\"string\", \"file\", \"binary\"]}",
         }
     }
 }
@@ -182,11 +197,15 @@ struct FieldMeta {
     /// mismatched default would be: at the point something tries to parse
     /// it back, not here).
     default_json: Option<String>,
+    /// `#[text]` -- see `FieldKind::Text`'s own doc comment. Only valid on
+    /// a plain `String` field; checked where this is consumed, not here.
+    text: bool,
 }
 
 fn field_meta(attrs: &[syn::Attribute]) -> NativeSignatureResult<FieldMeta> {
     let mut description = None;
     let mut default_json = None;
+    let mut text = false;
     for attr in attrs {
         if attr.path.is_ident("description") {
             let lit: syn::LitStr = attr.parse_args().map_err(|e| e.to_compile_error())?;
@@ -199,6 +218,8 @@ fn field_meta(attrs: &[syn::Attribute]) -> NativeSignatureResult<FieldMeta> {
                 syn::Lit::Bool(b) => b.value.to_string(),
                 other => return fail!(other.span(), "#[default(...)] must be a string, integer, or bool literal"),
             });
+        } else if attr.path.is_ident("text") {
+            text = true;
         } else if attr.path.is_ident("unnamed") {
             return fail!(
                 attr.span(),
@@ -206,7 +227,7 @@ fn field_meta(attrs: &[syn::Attribute]) -> NativeSignatureResult<FieldMeta> {
             );
         }
     }
-    Ok(FieldMeta { description, default_json })
+    Ok(FieldMeta { description, default_json, text })
 }
 
 pub fn restricted_signature_real(metadata: TokenStream, input: TokenStream) -> NativeSignatureResult<TokenStream> {
@@ -229,16 +250,24 @@ pub fn restricted_signature_real(metadata: TokenStream, input: TokenStream) -> N
         };
         let name_str = name.to_string();
         let name_lit = Literal::string(&name_str);
-        let kind = field_kind(&field.ty)?;
+        let mut kind = field_kind(&field.ty)?;
         let meta = field_meta(&field.attrs)?;
-        // `description`/`default` are this macro's own helper attributes,
-        // consumed above -- Rust has no automatic "helper attribute"
-        // declaration for a `#[proc_macro_attribute]` (unlike
+        if meta.text {
+            if !matches!(kind, FieldKind::String) {
+                return fail!(field.span(), "#[text] only applies to a `String` field");
+            }
+            kind = FieldKind::Text;
+        }
+        // `description`/`default`/`text` are this macro's own helper
+        // attributes, consumed above -- Rust has no automatic "helper
+        // attribute" declaration for a `#[proc_macro_attribute]` (unlike
         // `#[proc_macro_derive(..., attributes(...))]`), so leaving them
         // in place would make the struct this macro re-emits below fail
         // to compile with "cannot find attribute" the moment anything
         // tries to resolve them as real attributes on their own.
-        field.attrs.retain(|attr| !attr.path.is_ident("description") && !attr.path.is_ident("default"));
+        field.attrs.retain(|attr| {
+            !attr.path.is_ident("description") && !attr.path.is_ident("default") && !attr.path.is_ident("text")
+        });
 
         let ty = &field.ty;
         // No command name prefix -- this macro is generic, reused by
@@ -276,11 +305,32 @@ pub fn restricted_signature_real(metadata: TokenStream, input: TokenStream) -> N
                     _ => return crush_restricted_lang::errors::data_error(#missing_or_wrong_type),
                 }
             },
+            // Matches `Text::as_string` (`crush-lang/src/signature/text.rs`)
+            // exactly: a `File`'s own path, and a `Binary`'s own bytes, must
+            // each be valid UTF-8 or this is a real error -- never silently
+            // lossy-converted.
+            FieldKind::Text => {
+                let invalid_utf8 = format!("argument `{name_str}` is not valid UTF-8");
+                quote! {
+                    match crush_restricted_lang::find_restricted_argument(_args, #name_lit) {
+                        Some(crush_restricted_lang::value::RestrictedValue::String(s)) => s.clone(),
+                        Some(crush_restricted_lang::value::RestrictedValue::File(p)) => match p.to_str() {
+                            Some(s) => s.to_string(),
+                            None => return crush_restricted_lang::errors::data_error(#invalid_utf8),
+                        },
+                        Some(crush_restricted_lang::value::RestrictedValue::Binary(b)) => match String::from_utf8(b.clone()) {
+                            Ok(s) => s,
+                            Err(_) => return crush_restricted_lang::errors::data_error(#invalid_utf8),
+                        },
+                        _ => return crush_restricted_lang::errors::data_error(#missing_or_wrong_type),
+                    }
+                }
+            }
         };
         parse_assignments.extend(quote! { #name: #extraction, });
 
         let mut entry = format!(
-            "{{\"name\": \"{}\", \"type\": \"{}\"",
+            "{{\"name\": \"{}\", \"type\": {}",
             json_escape(&name_str),
             kind.json_type()
         );
