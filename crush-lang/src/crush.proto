@@ -42,7 +42,8 @@ message TableStreamHeader {
 message TableStreamFrame {
   oneof body {
     SerializedValue row = 1;
-    string error = 2;
+    Error error = 2;
+    Log log = 3;
   }
 }
 
@@ -54,7 +55,8 @@ message TableStreamFrame {
 message BinaryStreamFrame {
   oneof body {
     bytes chunk = 1;
-    string error = 2;
+    Error error = 2;
+    Log log = 3;
   }
 }
 
@@ -431,6 +433,23 @@ message NativeCommandRequest {
 message NativeCommandResponse {
   oneof outcome {
     bool ok = 1;
-    string error = 2;
+    Error error = 2;
+    Log log = 3;
   }
+}
+
+message Error {
+  string code = 1;
+  string message = 2;
+}
+
+enum LogLevel {
+  DEBUG = 0;
+  INFO = 1;
+  WARNING = 2;
+}
+
+message Log {
+  string message = 1;
+  LogLevel level = 2;
 }

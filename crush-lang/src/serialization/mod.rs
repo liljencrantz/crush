@@ -28,6 +28,9 @@ mod tracked_string_serializer;
 mod value_serializer;
 mod value_type_serializer;
 
+#[cfg(test)]
+mod proto_roundtrip_tests;
+
 pub mod model {
     include!(concat!(env!("OUT_DIR"), "/model.rs"));
 }
