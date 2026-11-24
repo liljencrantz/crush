@@ -127,20 +127,6 @@ impl CrushErrorType {
     }
 }
 
-/// Manual rather than `#[derive(PartialEq)]`: several variants wrap a third-party type
-/// (e.g. `IOError(std::io::Error)`, `NixError(nix::errno::Errno)`) that doesn't itself
-/// implement `PartialEq`, so a derive can't compile for this enum as a whole. Every
-/// variant *does* already get a usable `Debug` impl (derived on the enum itself, so
-/// each field type is required to support it) -- comparing those `Debug` strings is a
-/// simple, always-available stand-in for structural equality, and is exactly what
-/// round-trip tests for `crush_error_type_from_code` need: two errors built from the
-/// same variant and the same `String` payload produce identical `Debug` output.
-impl PartialEq for CrushErrorType {
-    fn eq(&self, other: &Self) -> bool {
-        format!("{:?}", self) == format!("{:?}", other)
-    }
-}
-
 /// Rebuilds a `CrushErrorType` from the stable wire code produced by `type_name()` --
 /// the inverse of that function for every variant listed below. Used when decoding an
 /// `Error`/`Log` frame received over the wire from a native command or pup child: the
@@ -704,7 +690,7 @@ mod tests {
         let original = CrushErrorType::InvalidData("x".into());
         let code = original.type_name();
         let rebuilt = crush_error_type_from_code(&code, "x".into());
-        assert_eq!(rebuilt, CrushErrorType::InvalidData("x".into()));
+        assert!(matches!(rebuilt, CrushErrorType::InvalidData(m) if m == "x"));
     }
 
     #[test]
