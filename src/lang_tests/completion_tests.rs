@@ -163,3 +163,57 @@ fn fish_completes_git_subcommand_from_plain_bareword_command() {
         completions.iter().map(|c| c.complete(line)).collect::<Vec<_>>()
     );
 }
+
+/// Regression test: a symlink to a directory (e.g. macOS's own `/etc` ->
+/// `/private/etc`) must complete the same way a real directory does -- with
+/// a trailing `/`, not a trailing space. `DirEntry::file_type()`/
+/// `DirEntry::metadata()` both reflect the symlink itself (`lstat`), not
+/// what it points at, so `directory_lister.rs`'s own `is_directory` used to
+/// come back `false` for one. `fs.stat`'s own `destination: Vec<Files>`
+/// parameter has no `#[directories_only]`, so this exercises the ordinary,
+/// not-dirs-only completion path.
+#[test]
+fn symlink_to_directory_completes_with_trailing_slash() {
+    let dir = scratch_dir("symlink_to_directory_completes_with_trailing_slash");
+    std::fs::create_dir(dir.join("real_target")).unwrap();
+    std::os::unix::fs::symlink(dir.join("real_target"), dir.join("link_to_dir")).unwrap();
+
+    let line = format!("stat {}/link_to", dir.to_str().unwrap());
+    let cursor = line.len();
+    let s = Scope::create_root();
+    crate::builtins::declare(&s, &test_global_state()).unwrap();
+    let completions = complete(&line, cursor, &s, &parser(), &directory_lister()).unwrap();
+    let expected = format!("stat {}/link_to_dir/", dir.to_str().unwrap());
+    assert!(
+        completions.iter().any(|c| c.complete(&line) == expected),
+        "expected a completion `{}`, got {:?}",
+        expected,
+        completions.iter().map(|c| c.complete(&line)).collect::<Vec<_>>()
+    );
+}
+
+/// Same bug, the other symptom: a `#[directories_only]` parameter (`fs.cd`'s
+/// own `destination: Files`) used to drop a directory symlink from its
+/// completions entirely, rather than just rendering it without a trailing
+/// slash -- `completion/mod.rs`'s own `dirs_only` filter is `!dirs_only ||
+/// k.is_directory`, so a symlink's wrongly-`false` `is_directory` excluded
+/// it outright.
+#[test]
+fn symlink_to_directory_is_offered_by_a_directories_only_completion() {
+    let dir = scratch_dir("symlink_to_directory_is_offered_by_a_directories_only_completion");
+    std::fs::create_dir(dir.join("real_target")).unwrap();
+    std::os::unix::fs::symlink(dir.join("real_target"), dir.join("link_to_dir")).unwrap();
+
+    let line = format!("cd {}/link_to", dir.to_str().unwrap());
+    let cursor = line.len();
+    let s = Scope::create_root();
+    crate::builtins::declare(&s, &test_global_state()).unwrap();
+    let completions = complete(&line, cursor, &s, &parser(), &directory_lister()).unwrap();
+    let expected = format!("cd {}/link_to_dir/", dir.to_str().unwrap());
+    assert!(
+        completions.iter().any(|c| c.complete(&line) == expected),
+        "expected a completion `{}`, got {:?}",
+        expected,
+        completions.iter().map(|c| c.complete(&line)).collect::<Vec<_>>()
+    );
+}

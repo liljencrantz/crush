@@ -55,10 +55,29 @@ impl Iterator for RealIter {
                return None when read_dir returns None to terminate iteration
             */
             if let Ok(next) = self.read_dir.next()? {
+                let full_path = next.path();
+                // `DirEntry::file_type()`/`DirEntry::metadata()` both reflect
+                // the entry itself, not what a symlink points at (`lstat`,
+                // not `stat`) -- so a symlink to a directory (e.g. macOS's
+                // own `/etc` -> `/private/etc`) would otherwise come back
+                // `is_directory: false`. Only a symlink needs the extra
+                // `fs::metadata` call (which *does* follow it) to find out
+                // what it actually points at; every other entry's own
+                // `file_type()` already answers this without it.
+                let is_directory = next
+                    .file_type()
+                    .map(|ft| {
+                        if ft.is_symlink() {
+                            std::fs::metadata(&full_path).map(|m| m.is_dir()).unwrap_or(false)
+                        } else {
+                            ft.is_dir()
+                        }
+                    })
+                    .unwrap_or(false);
                 return Some(Directory {
                     name: PathBuf::from(next.file_name()),
-                    full_path: PathBuf::from(next.path()),
-                    is_directory: next.metadata().map(|m| m.is_dir()).unwrap_or(false),
+                    full_path,
+                    is_directory,
                 });
             }
         }
