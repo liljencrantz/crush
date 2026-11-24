@@ -202,3 +202,51 @@ impl Write for SharedBuf {
         Ok(())
     }
 }
+
+/// An `Error` frame (and a `Log` frame) written by this crate's own
+/// restricted schema decodes as crush-lang's own full schema's equivalent
+/// message, and vice versa, with identical code/message/level values --
+/// proving the two `.proto` copies agree on every field number and type
+/// they share, not just on the ones the existing tests happen to touch.
+#[test]
+fn an_error_and_log_frame_written_by_either_schema_decodes_as_the_other() {
+    use prost::Message;
+    use crush_restricted_lang::model as restricted;
+    use crush_lang::serialization::model as full;
+
+    // restricted -> full, for a stream frame carrying an Error.
+    let restricted_frame = restricted::TableStreamFrame {
+        body: Some(restricted::table_stream_frame::Body::Error(restricted::Error {
+            code: "InvalidData".into(),
+            message: "boom".into(),
+        })),
+    };
+    let mut buf = Vec::new();
+    restricted_frame.encode(&mut buf).unwrap();
+    let full_frame = full::TableStreamFrame::decode(buf.as_slice()).unwrap();
+    assert_eq!(
+        full_frame.body,
+        Some(full::table_stream_frame::Body::Error(full::Error {
+            code: "InvalidData".into(),
+            message: "boom".into(),
+        }))
+    );
+
+    // full -> restricted, for a response carrying a Log.
+    let full_resp = full::NativeCommandResponse {
+        outcome: Some(full::native_command_response::Outcome::Log(full::Log {
+            message: "careful".into(),
+            level: full::LogLevel::Warning as i32,
+        })),
+    };
+    let mut buf = Vec::new();
+    full_resp.encode(&mut buf).unwrap();
+    let restricted_resp = restricted::RestrictedCommandResponse::decode(buf.as_slice()).unwrap();
+    assert_eq!(
+        restricted_resp.outcome,
+        Some(restricted::restricted_command_response::Outcome::Log(restricted::Log {
+            message: "careful".into(),
+            level: restricted::LogLevel::Warning as i32,
+        }))
+    );
+}

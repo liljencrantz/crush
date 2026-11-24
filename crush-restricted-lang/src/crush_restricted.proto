@@ -34,10 +34,30 @@ message TableStreamHeader {
   repeated uint64 column_types = 2;
 }
 
+// Error, LogLevel and Log are copied exactly from crush-lang's own crush.proto
+// (same names, same field numbers), so an Error/Log frame written by either
+// schema decodes as the other.
+message Error {
+  string code = 1;
+  string message = 2;
+}
+
+enum LogLevel {
+  DEBUG = 0;
+  INFO = 1;
+  WARNING = 2;
+}
+
+message Log {
+  string message = 1;
+  LogLevel level = 2;
+}
+
 message TableStreamFrame {
   oneof body {
     SerializedValue row = 1;
-    string error = 2;
+    Error error = 2;
+    Log log = 3;
   }
 }
 
@@ -160,6 +180,7 @@ message RestrictedCommandRequest {
 message RestrictedCommandResponse {
   oneof outcome {
     bool ok = 1;
-    string error = 2;
+    Error error = 2;
+    Log log = 3;
   }
 }
