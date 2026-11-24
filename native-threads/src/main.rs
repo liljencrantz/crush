@@ -467,7 +467,7 @@ fn main() {
         std::process::exit(1);
     }
 
-    harden_process_environment();
+    harden_process_environment(&[]);
 
     if let Err(e) = run() {
         eprintln!("threads: {}", e.message());

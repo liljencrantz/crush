@@ -1,12 +1,8 @@
 {
   "short_help": "Return a table stream containing information on all running processes on this host.",
   "long_help": [
-    "$host.procs accepts no arguments.",
-    "",
-    "A real, standalone native-command binary (see native-procs/src/main.rs),",
-    "discovered here under the real $host namespace -- crush's module system",
-    "merges a module-discovered namespace into an existing builtin one of the",
-    "same name per child name, rather than shadowing the whole thing outright."
+    "$host.procs accepts no arguments and returns one row per process",
+    "currently running on this host."
   ],
   "output": {
     "kind": "known",
@@ -18,7 +14,7 @@
         {"name": "rss", "type": "integer", "description": "the process's resident set size, i.e. physical memory in use."},
         {"name": "vms", "type": "integer", "description": "the process's virtual memory size."},
         {"name": "cpu", "type": "duration", "description": "the total CPU time the process has used."},
-        {"name": "status", "type": "string", "description": "the OS-level process state (e.g. \"Runnable\", \"Sleeping\", \"Stopped\", \"Zombie\") -- see sysinfo's `ProcessStatus`."},
+        {"name": "status", "type": "string", "description": "the OS-level process state (e.g. \"Runnable\", \"Sleeping\", \"Stopped\", \"Zombie\")."},
         {"name": "name", "type": "string", "description": "the process's executable path, or its name if the path isn't known."}
       ]
     }

@@ -416,7 +416,19 @@ const MAX_FDS_TO_SCAN: libc::rlim_t = 65536;
 /// from being cleared. This function never returns an error for that
 /// reason -- unlike `harden_resource_limits`, there is no meaningful
 /// "some of this failed" case worth surfacing to the caller here.
-pub fn harden_process_environment() {
+/// `keep_fds` is almost always empty (`native-procs`/`native-threads` both
+/// pass `&[]`): those two create no fd of their own before this runs, so
+/// there's nothing to preserve. `native-ping` is the one caller that
+/// passes its own raw ICMP socket's fd here -- that socket has to be
+/// created *before* `drop_to_real_identity` (it's the one operation in
+/// that whole binary that needs root at all), which means it already
+/// exists, open, by the time this function's own fd-closing sweep below
+/// would otherwise indiscriminately close it along with everything else
+/// `>= 3`. Found directly: an earlier version of this function took no
+/// such list at all, and `native-ping`'s own raw socket came back `EBADF`
+/// the moment anything tried to use it, having been silently closed out
+/// from under it by this exact sweep.
+pub fn harden_process_environment(keep_fds: &[libc::c_int]) {
     // Safety: `std::env::remove_var` is unsafe only because it's unsound to
     // call concurrently with something else reading/writing the process
     // environment (another thread calling `std::env::var`/`vars`, or any C
@@ -434,17 +446,20 @@ pub fn harden_process_environment() {
 
     let _ = std::env::set_current_dir("/");
 
-    close_inherited_fds();
+    close_inherited_fds(keep_fds);
 }
 
-/// Closes every fd `>= 3`, up to (but not including) whatever
-/// `RLIMIT_NOFILE` soft limit is currently in force (capped by
-/// `MAX_FDS_TO_SCAN`) -- see `harden_process_environment`'s own doc
-/// comment for why. `close()` on an fd that was never open is simply
+/// Closes every fd `>= 3` except those listed in `keep_fds`, up to (but not
+/// including) whatever `RLIMIT_NOFILE` soft limit is currently in force
+/// (capped by `MAX_FDS_TO_SCAN`) -- see `harden_process_environment`'s own
+/// doc comment for why. `close()` on an fd that was never open is simply
 /// ignored, same as `native_exec.rs`'s own `close_fds_except`.
-fn close_inherited_fds() {
+fn close_inherited_fds(keep_fds: &[libc::c_int]) {
     let upper_bound = current_nofile_soft_limit().min(MAX_FDS_TO_SCAN);
     for fd in 3..(upper_bound as i32) {
+        if keep_fds.contains(&fd) {
+            continue;
+        }
         unsafe {
             libc::close(fd);
         }
@@ -1065,7 +1080,7 @@ mod tests {
         };
         check!(extra_fd >= 3, "expected a real fd >= 3, got {}", extra_fd);
 
-        harden_process_environment();
+        harden_process_environment(&[]);
 
         check!(
             std::env::var_os(CANARY_ENV_VAR).is_none(),

@@ -1,0 +1,57 @@
+[package]
+name = "native-ping"
+version = "0.1.0"
+edition = "2024"
+authors = ["Axel Liljencrantz <liljencrantz@gmail.com>"]
+publish = false
+description = "The real, standalone native-command binary implementing $net.ping -- ICMP echo requests -- as its own executable (<name>.exec), speaking crush's native-command wire protocol over stdin/stdout via crush-native-lang's own minimal NativeValue-based implementation. Needs a raw socket (SOCK_RAW/IPPROTO_ICMP), which needs root -- the motivating example the native-commands design doc itself used for why setuid helpers exist at all. Has NO dependency on crush-lang at all, not even narrowly: errors/hardening all come from crush-native-lang itself. Depends only on crush-native-lang, chrono, and nix (for the raw socket itself, plus the receive-timeout/TTL sockopts) -- not on crush itself, which still carries every heavy, optional dependency this binary has no use for. No platform-specific crate needed: unlike native-procs/native-threads, raw ICMP echo is the same syscall-level protocol on macOS and Linux, so there's no macos/linux module split here."
+
+# See native-procs/Cargo.toml's own comment on this table for the full
+# explanation of namespace/setuid. $net.ping needs setuid for the same
+# reason native-procs/native-threads do -- here, specifically, a raw
+# socket (SOCK_RAW, IPPROTO_ICMP) can only be created by root (or a
+# process with CAP_NET_RAW) on both platforms this binary targets.
+[package.metadata.native-command]
+namespace = "net"
+setuid = true
+
+[dependencies]
+chrono = "0.4.45"
+
+# "net"/"socket" for the raw socket itself (AddressFamily::Inet,
+# SockType::Raw, SockProtocol::Icmp, sendto/recvfrom/SockaddrIn) and the
+# ReceiveTimeout sockopt. IP_TTL/IP_DONTFRAG/IP_MTU_DISCOVER are set via a
+# raw `nix::libc::setsockopt` call instead of nix's own typed sockopt
+# wrappers, since `Ipv4Ttl` is `#[cfg(any(linux_android,
+# target_os = "freebsd"))]` only -- it doesn't exist for macOS at all,
+# even though the underlying IPPROTO_IP/IP_TTL option itself does; see
+# src/main.rs's own `set_ttl`/`set_dont_fragment` for the only places this
+# binary drops to a bare setsockopt call to stay portable without a
+# target_os split anywhere else. `nix::libc` (not a separate `libc`
+# dependency) is the same re-export `crush-native-lang::hardening` already
+# uses for the same reason.
+nix = { version = "0.32.0", default-features = false, features = ["net", "socket"] }
+
+[dependencies.crush-native-lang]
+path = "../crush-native-lang"
+
+[dependencies.signature]
+path = "../signature"
+
+# build.rs needs the exact same two dependencies as `[dependencies]` above
+# (minus `nix`, which the included struct in `src/args.rs` never
+# references): it `include!`s `src/args.rs` a second time, in its own,
+# separate compilation, to read `PingArgs::PARAMETERS_JSON` etc. back out
+# as plain strings -- see `build.rs`'s own doc comment. That second
+# expansion of `#[native_signature(...)]` needs `signature` itself
+# available to run, and needs `crush-native-lang`/`chrono` available for
+# the generated `parse()` method (never actually called from `build.rs`,
+# but still compiled and type-checked there) to resolve.
+[build-dependencies]
+chrono = "0.4.45"
+
+[build-dependencies.signature]
+path = "../signature"
+
+[build-dependencies.crush-native-lang]
+path = "../crush-native-lang"

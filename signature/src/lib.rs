@@ -11,6 +11,7 @@ use simple_signature::SimpleSignature;
 use syn::spanned::Spanned;
 use syn::{Attribute, Item};
 
+mod native_signature;
 mod signature;
 mod simple_signature;
 mod value_type_tokens;
@@ -793,6 +794,22 @@ pub fn signature(
     input: proc_macro::TokenStream,
 ) -> proc_macro::TokenStream {
     match signature_real(TokenStream::from(metadata), TokenStream::from(input)) {
+        Ok(res) | Err(res) => proc_macro::TokenStream::from(res),
+    }
+}
+
+/// See `native_signature.rs`'s own top doc comment -- this is the
+/// native-command sibling of `#[signature(...)]` above, generating a
+/// `parse()` method plus the JSON a `.signature` file's own `parameters`/
+/// `short_help`/`long_help`/`example` fields need, from one struct
+/// definition, for a native-command binary that has no dependency on
+/// crush-lang at all.
+#[proc_macro_attribute]
+pub fn native_signature(
+    metadata: proc_macro::TokenStream,
+    input: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    match native_signature::native_signature_real(TokenStream::from(metadata), TokenStream::from(input)) {
         Ok(res) | Err(res) => proc_macro::TokenStream::from(res),
     }
 }

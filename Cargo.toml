@@ -46,6 +46,7 @@ members = [
     "dns-service",
     "native-procs",
     "native-threads",
+    "native-ping",
     "crush-native-lang",
     "crush-interactive",
 ]

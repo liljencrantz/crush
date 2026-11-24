@@ -570,7 +570,7 @@ fn main() {
     // the row-producing thread briefly re-elevates back to root later (via
     // `TemporaryRoot`), and a library loaded *before* that point, while
     // unprivileged, would still be live in this same process once it does.
-    harden_process_environment();
+    harden_process_environment(&[]);
 
     if let Err(e) = run() {
         eprintln!("procs: {}", e.message());

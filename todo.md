@@ -106,6 +106,26 @@
   neither of those two files is touched by that branch, so left unfixed here. The
   real fix: merge the two (three, counting the `src/lang_tests` copy) separate locks
   into one shared lock both files import and lock against.
+* True error propagation for native external commands: a native command's own
+  error -- whatever real distinction it had (a bad argument vs. a broken pipe vs.
+  a genuine I/O failure vs. an internal panic) -- is always flattened to a plain
+  message string before it crosses the wire (`write_native_response`/
+  `write_native_response_minimal`'s `Outcome::Error(String)`), and the receiving
+  side (`read_native_response` in `crush-lang/src/serialization/mod.rs`) always
+  reconstructs it as one generic `command_error(msg)`, regardless of what it
+  actually was. A caller doing `try { $net.ping ... } catch { |$e| ... }` can
+  never distinguish failure kinds structurally, only by matching on message text.
+  Native-procs/native-threads/native-ping's own `NativeError::is_broken_pipe()`
+  already proves the *producing* side can tell these apart -- that information
+  just doesn't survive the trip across the wire. Would need either a richer
+  `Outcome::Error` wire shape (an error kind enum, not just a string) or at
+  least a few well-known kinds (bad-argument/io/broken-pipe/internal) crush's
+  own side can map back onto real `CrushErrorType` variants. Not investigated
+  for a concrete design yet.
+* Consider more setuid native commands following the native-procs/native-threads/
+  native-ping pattern -- candidates: `chsh` (changing a user's own shell needs root
+  to write /etc/passwd), `mount`/`umount` (need root or CAP_SYS_ADMIN). Not
+  investigated yet -- noted as a direction, not scoped or designed.
 * `try { <single bare cmd statement> } catch { ... }` doesn't invoke `catch` at all
   when the spawned external process exits nonzero -- `try`'s body apparently returns
   before the job's real exit status is known when it's the body's *only* statement,

@@ -9,3 +9,8 @@ src/lang/serialization/model.rs
 # a build artifact here, not a checked-in source file like
 # native-procs/procs.signature.
 native-threads/threads.signature
+# Generated at build time by native-ping/build.rs from src/args.rs's own
+# #[native_signature(...)]-annotated struct (see that file's own doc
+# comment) -- a build artifact, not hand-maintained, unlike
+# native-procs/procs.signature.
+native-ping/ping.signature

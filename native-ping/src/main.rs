@@ -1,0 +1,590 @@
+//! The real, standalone native-command binary for `$net.ping`: ICMP echo
+//! requests. `$net.ping` has existed only as a `--native-test-fixture`
+//! stand-in used to exercise the generic native-command discovery/dispatch
+//! machinery (see `tests/native_command_is_discovered.crush` and friends)
+//! and as the hypothetical "full worked example" in
+//! `docs/superpowers/specs/2026-11-22-native-commands-design.md`'s own
+//! `.signature` grammar section -- this is the first real implementation.
+//!
+//! `PingArgs` (argument struct, `parse()`, and the `.signature` JSON this
+//! binary's own `build.rs` writes to disk) all come from one
+//! `#[native_signature(...)]`-annotated definition in `src/args.rs` --
+//! see that file's own doc comment, and `signature::native_signature`'s,
+//! for the macro itself.
+//!
+//! Needs a raw socket (`SOCK_RAW`/`IPPROTO_ICMP`), which needs root on both
+//! platforms this binary targets -- the design doc's own motivating example
+//! for why setuid helpers exist at all (see its "Intent and why" section).
+//! Unlike `native-procs`/`native-threads`, the privileged window here is a
+//! *single* elevation at startup, not a repeated one: creating a raw socket
+//! is the only operation that needs root; sending/receiving on an
+//! already-open raw socket, and configuring it (TTL, source address,
+//! don't-fragment), needs no privilege at all. So `main` creates the socket
+//! first, then calls `drop_to_real_identity` once, permanently -- the rest
+//! of this process, including DNS resolution of the caller's own `host`
+//! argument, runs fully unprivileged on that one already-open fd. This is a
+//! *smaller* privileged window than either existing native command needs.
+//!
+//! No macOS/Linux module split: raw ICMP echo is the same syscall-level
+//! protocol on both platforms (unlike `/proc` vs `libproc` enumeration), so
+//! `build_result` below is shared, platform-agnostic code -- the one
+//! exception is `set_ttl`, which drops to a bare `nix::libc::setsockopt` call
+//! since `nix`'s own typed `Ipv4Ttl` sockopt wrapper doesn't exist for
+//! macOS at all (see `Cargo.toml`'s own comment on this).
+//!
+//! `count` defaults to unbounded (`0` -- see `ping_column_types`'s sibling,
+//! the `.signature` file's own parameter descriptions, for why `0` and not
+//! a `one_of(integer, empty)` default of "empty": the native-command
+//! `.signature` JSON grammar's own `default` literal has no way to express
+//! "empty" as a literal, only a plain JSON string/number/bool, so every
+//! optional-with-a-meaningful-absence parameter here uses an explicit,
+//! documented sentinel instead -- `0`/`0s`/`""` -- the same convention many
+//! real-world tools already use for "no limit"/"not set"), matching bare
+//! `ping`'s own default of "run until interrupted": `$net.ping host | head
+//! 20` or an interactive Ctrl-C both work exactly as they would against any
+//! other crush pipeline, reusing `cmd.rs`'s existing job-control wiring
+//! (terminating this process's own child kills the row-producing loop with
+//! it) rather than this binary needing any signal-handling code of its own.
+//!
+//! Deliberately does *not* implement flood (`-f`) or preload (`-l`) ping's
+//! own flags support: real `ping` already gates both behind "only the
+//! super-user may use this... can be very hard on a network, use with
+//! caution". Making flood-ping trivially available to *any* local user (not
+//! just root) via a setuid helper would be a misuse-enabling feature, not a
+//! nice-to-have, so there's no code path for it here at all.
+//!
+//! IPv4/ICMP only -- IPv6/ICMPv6 is a distinct protocol and socket family,
+//! deliberately left as a separate follow-up rather than branching this
+//! first version.
+//!
+//! No per-packet pipelining: this sends one echo request, waits up to
+//! `timeout` for its own matching reply (or a `Destination Unreachable`/
+//! `Time Exceeded` naming it), then sleeps out the rest of `interval`
+//! before the next one -- not real `ping`'s own behavior of keeping
+//! several requests in flight when `interval` is shorter than the RTT. A
+//! reasonable, honest simplification for a first version, worth calling
+//! out rather than silently diverging from `ping`'s own timing.
+
+use chrono::Duration;
+use crush_native_lang::errors::{NativeResult, data_error, error};
+use crush_native_lang::hardening::{drop_to_real_identity, harden_process_environment, harden_resource_limits};
+use crush_native_lang::value::{NativeColumnType, NativeTableInput, NativeValue, NativeValueType, native_table_stream};
+use crush_native_lang::{NativeOutcome, read_native_request_minimal, serialize_writer_minimal, write_native_response_minimal};
+use nix::sys::socket::{AddressFamily, MsgFlags, SockFlag, SockProtocol, SockType, SockaddrIn, sockopt};
+use nix::sys::time::TimeVal;
+use std::net::{Ipv4Addr, ToSocketAddrs};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::time::{Duration as StdDuration, Instant};
+
+/// Mirrors `ping.signature`'s own `output` block exactly -- one row per
+/// echo request, not real `ping`'s own flat per-line text: `bytes`/`from`/
+/// `ttl`/`time` are all `one_of(_, empty)` since a `timeout`/`unreachable`/
+/// `ttl_exceeded`/`error` row has none of them. No built-in min/avg/max/
+/// stddev summary -- that's `| aggregate avg=avg($time) ...`'s job, not
+/// this command's own, matching every other stream-producing command in
+/// this project (`$host.procs`, `where`, `group`, ...): compose with the
+/// existing stream operators rather than baking in a second way to do the
+/// same thing.
+fn ping_column_types() -> Vec<NativeColumnType> {
+    vec![
+        NativeColumnType::new("seq", NativeValueType::Integer),
+        NativeColumnType::new(
+            "bytes",
+            NativeValueType::OneOf(vec![NativeValueType::Integer, NativeValueType::Empty]),
+        ),
+        NativeColumnType::new(
+            "from",
+            NativeValueType::OneOf(vec![NativeValueType::String, NativeValueType::Empty]),
+        ),
+        NativeColumnType::new(
+            "ttl",
+            NativeValueType::OneOf(vec![NativeValueType::Integer, NativeValueType::Empty]),
+        ),
+        NativeColumnType::new(
+            "time",
+            NativeValueType::OneOf(vec![NativeValueType::Duration, NativeValueType::Empty]),
+        ),
+        NativeColumnType::new("status", NativeValueType::String),
+    ]
+}
+
+// `PingArgs` itself -- struct, `parse()`, and the `.signature` JSON this
+// binary's own `build.rs` writes out -- all come from this one
+// `#[native_signature(...)]`-annotated definition, `include!`d so the
+// exact same source also compiles (and is read back out, as JSON) inside
+// `build.rs`'s own, separate compilation. See `args.rs`'s own doc comment.
+include!("args.rs");
+
+/// `#[native_signature(...)]`'s own generated `PingArgs::parse` has no way
+/// to express this struct's one semantic (not just type-level) constraint
+/// -- `size` has to be a real ICMP payload length, not just "some
+/// `usize`" -- so it stays here, as an ordinary post-parse check, the same
+/// separation `native-procs`/`native-threads` already draw between
+/// mechanical argument extraction and this binary's own domain rules.
+fn validate_args(args: &PingArgs) -> NativeResult<()> {
+    if !(0..=65507).contains(&args.size) {
+        return data_error("ping: `size` must be between 0 and 65507 bytes");
+    }
+    Ok(())
+}
+
+/// `format!("{host}:0").to_socket_addrs()` is the standard, dependency-free
+/// way to resolve a hostname via the system's own resolver (`getaddrinfo`
+/// under the hood) without a DNS crate of this binary's own -- the `:0`
+/// port is never used, `ToSocketAddrs` just requires one. Only ever called
+/// after `drop_to_real_identity`: resolution needs no privilege, so it
+/// never runs during the one privileged window this binary has.
+fn resolve_ipv4(host: &str) -> NativeResult<Ipv4Addr> {
+    let addrs = format!("{host}:0")
+        .to_socket_addrs()
+        .map_err(|e| format!("ping: could not resolve `{host}`: {e}"))?;
+    for addr in addrs {
+        if let std::net::SocketAddr::V4(v4) = addr {
+            return Ok(*v4.ip());
+        }
+    }
+    data_error(format!("ping: `{host}` has no IPv4 address"))
+}
+
+/// Standard ICMP/IP one's-complement checksum: sum every 16-bit big-endian
+/// word (a trailing odd byte is padded with a zero low byte), fold any
+/// carry back into the low 16 bits, then complement. The caller always
+/// computes this with the checksum field itself still zeroed.
+fn icmp_checksum(data: &[u8]) -> u16 {
+    let mut sum: u32 = 0;
+    let mut chunks = data.chunks_exact(2);
+    for chunk in &mut chunks {
+        sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
+    }
+    if let [last] = *chunks.remainder() {
+        sum += (last as u32) << 8;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+const ICMP_ECHO_REPLY: u8 = 0;
+const ICMP_DEST_UNREACHABLE: u8 = 3;
+const ICMP_ECHO_REQUEST: u8 = 8;
+const ICMP_TIME_EXCEEDED: u8 = 11;
+
+/// Builds one ICMP echo request: 8-byte header (type/code/checksum/id/seq)
+/// followed by `payload_len` bytes of filler, the same incrementing-byte
+/// pattern real `ping` uses for its own pad bytes (data-dependent network
+/// problems are occasionally pattern-sensitive, so a varying fill is more
+/// useful than all-zero padding).
+fn build_echo_request(id: u16, seq: u16, payload_len: usize) -> Vec<u8> {
+    let mut packet = vec![0u8; 8 + payload_len];
+    packet[0] = ICMP_ECHO_REQUEST;
+    packet[1] = 0; // code
+    packet[4..6].copy_from_slice(&id.to_be_bytes());
+    packet[6..8].copy_from_slice(&seq.to_be_bytes());
+    for (i, b) in packet[8..].iter_mut().enumerate() {
+        *b = (i % 256) as u8;
+    }
+    let checksum = icmp_checksum(&packet);
+    packet[2..4].copy_from_slice(&checksum.to_be_bytes());
+    packet
+}
+
+/// What a received packet turned out to be, once its IP header has been
+/// skipped and its ICMP header read.
+enum IcmpReply {
+    /// A real echo reply matching our own `id`+`seq` -- `ttl` is the
+    /// reply's own IP-header TTL, `len` is the ICMP message's own total
+    /// length (header + data, matching real `ping`'s "64 bytes" framing).
+    EchoReply { seq: u16, ttl: u8, len: usize },
+    /// `Destination Unreachable` or `Time Exceeded` -- these encapsulate
+    /// the original IP+ICMP header we sent as their own payload, which is
+    /// how this is attributed to the right outstanding request (see
+    /// `parse_icmp_packet`'s own handling of this case); by the time this
+    /// variant is constructed that attribution has already happened, so
+    /// there's nothing left for the caller to re-check.
+    Error { kind: &'static str },
+    /// A real ICMP packet, just not one relevant to this exchange (someone
+    /// else's echo reply/request, or too short/malformed to be either of
+    /// the above) -- the caller keeps waiting out the rest of its own
+    /// timeout rather than treating this as a failure.
+    Irrelevant,
+}
+
+/// Skips the IP header (length from the IHL nibble, since the raw socket
+/// hands back the *whole* IP packet on both platforms this binary targets,
+/// not just the ICMP payload) and classifies the ICMP message that
+/// follows. `expected_id` filters out another ping process's own echo
+/// traffic on the same host; `expected_seq` is only used to accept the one
+/// exchange this call is actually waiting on.
+fn parse_icmp_packet(buf: &[u8], expected_id: u16, expected_seq: u16) -> IcmpReply {
+    if buf.len() < 20 {
+        return IcmpReply::Irrelevant;
+    }
+    let ihl = (buf[0] & 0x0F) as usize * 4;
+    if buf.len() < ihl + 8 {
+        return IcmpReply::Irrelevant;
+    }
+    let reply_ttl = buf[8];
+    let icmp = &buf[ihl..];
+    match icmp[0] {
+        ICMP_ECHO_REPLY => {
+            let id = u16::from_be_bytes([icmp[4], icmp[5]]);
+            let seq = u16::from_be_bytes([icmp[6], icmp[7]]);
+            if id == expected_id {
+                IcmpReply::EchoReply { seq, ttl: reply_ttl, len: icmp.len() }
+            } else {
+                IcmpReply::Irrelevant
+            }
+        }
+        kind @ (ICMP_DEST_UNREACHABLE | ICMP_TIME_EXCEEDED) => {
+            // The original IP header we sent, then its own ICMP header,
+            // follow this error's own 8-byte header -- reading the
+            // original seq (not id: a damaged/truncated inner header is
+            // common enough in the wild that treating a readable seq as
+            // good enough, without also insisting the inner id matches, is
+            // the more useful default) is how this is attributed to the
+            // right outstanding request.
+            let label = if kind == ICMP_DEST_UNREACHABLE { "unreachable" } else { "ttl_exceeded" };
+            let inner_ip_start = 8;
+            if icmp.len() < inner_ip_start + 20 + 8 {
+                // Too short to carry a readable inner header at all --
+                // since this exchange only ever has one request
+                // outstanding at a time (see this file's own top doc
+                // comment on why there's no pipelining), attributing an
+                // otherwise-unattributable error to it is still the more
+                // useful default over silently discarding it.
+                return IcmpReply::Error { kind: label };
+            }
+            let inner_ihl = (icmp[inner_ip_start] & 0x0F) as usize * 4;
+            let inner_icmp_start = inner_ip_start + inner_ihl;
+            let seq = if icmp.len() >= inner_icmp_start + 8 {
+                Some(u16::from_be_bytes([icmp[inner_icmp_start + 6], icmp[inner_icmp_start + 7]]))
+            } else {
+                None
+            };
+            if seq.is_none_or(|s| s == expected_seq) {
+                IcmpReply::Error { kind: label }
+            } else {
+                IcmpReply::Irrelevant
+            }
+        }
+        _ => IcmpReply::Irrelevant,
+    }
+}
+
+fn create_raw_icmp_socket() -> NativeResult<OwnedFd> {
+    nix::sys::socket::socket(AddressFamily::Inet, SockType::Raw, SockFlag::empty(), SockProtocol::Icmp)
+        .map_err(|e| format!("ping: socket(AF_INET, SOCK_RAW, IPPROTO_ICMP): {e}").into())
+}
+
+/// Sets `IP_TTL` via a bare `nix::libc::setsockopt` call rather than `nix`'s own
+/// typed `Ipv4Ttl` wrapper -- see `Cargo.toml`'s own comment: that wrapper
+/// is `#[cfg(any(linux_android, target_os = "freebsd"))]` only, even though
+/// the underlying `IPPROTO_IP`/`IP_TTL` option exists on macOS too. A
+/// `ttl` of `0` (the sentinel for "not requested", see `PingArgs::ttl`'s
+/// own doc comment) is never applied at all, leaving the OS's own default.
+fn set_ttl(fd: RawFd, ttl: i32) -> NativeResult<()> {
+    if ttl == 0 {
+        return Ok(());
+    }
+    let ret = unsafe {
+        nix::libc::setsockopt(
+            fd,
+            nix::libc::IPPROTO_IP,
+            nix::libc::IP_TTL,
+            &ttl as *const i32 as *const nix::libc::c_void,
+            std::mem::size_of::<i32>() as nix::libc::socklen_t,
+        )
+    };
+    if ret != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+/// Builds the real result: a `NativeTableInput` populated with one row per
+/// echo request, sent and awaited one at a time (see this file's own top
+/// doc comment on why this doesn't pipeline several in flight the way real
+/// `ping` can). The raw socket itself was already created, with root, by
+/// `main` before `drop_to_real_identity` -- everything here, including DNS
+/// resolution of `args.host`, runs fully unprivileged.
+fn build_result(
+    sock: OwnedFd,
+    args: PingArgs,
+) -> NativeResult<(NativeTableInput, std::thread::JoinHandle<()>)> {
+    let target = resolve_ipv4(&args.host)?;
+    set_ttl(sock.as_raw_fd(), args.ttl)?;
+    if !args.source.is_empty() {
+        let source_addr = resolve_ipv4(&args.source)?;
+        let octets = source_addr.octets();
+        let bind_addr = SockaddrIn::new(octets[0], octets[1], octets[2], octets[3], 0);
+        nix::sys::socket::bind(sock.as_raw_fd(), &bind_addr)
+            .map_err(|e| format!("ping: could not bind to source `{}`: {e}", args.source))?;
+    }
+    if args.dont_fragment {
+        set_dont_fragment(sock.as_raw_fd())?;
+    }
+
+    let (output, input) = native_table_stream(ping_column_types());
+
+    let producer_handle = std::thread::Builder::new()
+        .name("native-ping-producer".to_string())
+        .spawn(move || {
+            run_ping_loop(sock, target, args, output);
+        })
+        .expect("failed to spawn native-ping's own row-producing thread");
+
+    Ok((input, producer_handle))
+}
+
+/// The actual send/wait/report loop, run entirely on the producer thread
+/// (sending, sleeping, and waiting for replies all block, so this can't
+/// run on the thread that still has to write the response header first --
+/// the same reason `native-procs`/`native-threads` already split producer
+/// from writer).
+fn run_ping_loop(
+    sock: OwnedFd,
+    target: Ipv4Addr,
+    args: PingArgs,
+    output: crush_native_lang::value::NativeTableOutput,
+) {
+    let fd = sock.as_raw_fd();
+    let id = (std::process::id() & 0xFFFF) as u16;
+    let octets = target.octets();
+    let dest = SockaddrIn::new(octets[0], octets[1], octets[2], octets[3], 0);
+    let start = Instant::now();
+    let interval = std_duration(args.interval);
+    let timeout = std_duration(args.timeout);
+    let deadline = if args.deadline.is_zero() { None } else { Some(std_duration(args.deadline)) };
+
+    let mut seq: u64 = 0;
+    loop {
+        if args.count != 0 && seq >= args.count {
+            break;
+        }
+        if let Some(d) = deadline {
+            if start.elapsed() >= d {
+                break;
+            }
+        }
+        let sent_at = Instant::now();
+        let request = build_echo_request(id, seq as u16, args.size);
+        let row = match nix::sys::socket::sendto(fd, &request, &dest, MsgFlags::empty()) {
+            Ok(_) => await_reply(fd, id, seq as u16, timeout, sent_at),
+            Err(e) => vec![
+                NativeValue::from(seq as i128),
+                NativeValue::Empty,
+                NativeValue::Empty,
+                NativeValue::Empty,
+                NativeValue::Empty,
+                NativeValue::from(format!("error: send failed: {e}")),
+            ],
+        };
+        if output.send(row).is_err() {
+            break; // downstream consumer stopped reading early -- see native-procs::build_result's own identical comment
+        }
+        seq += 1;
+        let elapsed = sent_at.elapsed();
+        if elapsed < interval {
+            std::thread::sleep(interval - elapsed);
+        }
+    }
+}
+
+/// Waits up to `timeout` (shrinking the actual `recvfrom` wait as time
+/// passes, via `SO_RCVTIMEO`) for either our own matching echo reply or an
+/// ICMP error attributable to this exchange; any *other* packet received
+/// in the meantime (someone else's ping traffic on the same host) is
+/// silently skipped, not treated as this exchange's own answer.
+fn await_reply(fd: RawFd, id: u16, seq: u16, timeout: StdDuration, sent_at: Instant) -> Vec<NativeValue> {
+    let mut buf = [0u8; 2048];
+    loop {
+        let remaining = timeout.saturating_sub(sent_at.elapsed());
+        if remaining.is_zero() {
+            return vec![
+                NativeValue::from(seq as i128),
+                NativeValue::Empty,
+                NativeValue::Empty,
+                NativeValue::Empty,
+                NativeValue::Empty,
+                NativeValue::from("timeout"),
+            ];
+        }
+        let _ = nix::sys::socket::setsockopt(&unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) }, sockopt::ReceiveTimeout, &timeval_from(remaining));
+        match nix::sys::socket::recvfrom::<SockaddrIn>(fd, &mut buf) {
+            Ok((n, from)) => match parse_icmp_packet(&buf[..n], id, seq) {
+                IcmpReply::EchoReply { seq: reply_seq, ttl, len } if reply_seq == seq => {
+                    let from = from.map(|a| a.ip().to_string()).unwrap_or_else(|| "?".to_string());
+                    return vec![
+                        NativeValue::from(seq as i128),
+                        NativeValue::from(len as i128),
+                        NativeValue::from(from.as_str()),
+                        NativeValue::from(ttl as i128),
+                        NativeValue::Duration(Duration::nanoseconds(sent_at.elapsed().as_nanos() as i64)),
+                        NativeValue::from("ok"),
+                    ];
+                }
+                IcmpReply::Error { kind } => {
+                    return vec![
+                        NativeValue::from(seq as i128),
+                        NativeValue::Empty,
+                        NativeValue::Empty,
+                        NativeValue::Empty,
+                        NativeValue::Empty,
+                        NativeValue::from(kind),
+                    ];
+                }
+                _ => continue, // not ours -- keep waiting out the remaining timeout
+            },
+            // `EAGAIN`/`EWOULDBLOCK` are the same errno value on both
+            // platforms this binary targets -- a single arm, not two.
+            Err(nix::errno::Errno::EAGAIN) => {
+                return vec![
+                    NativeValue::from(seq as i128),
+                    NativeValue::Empty,
+                    NativeValue::Empty,
+                    NativeValue::Empty,
+                    NativeValue::Empty,
+                    NativeValue::from("timeout"),
+                ];
+            }
+            Err(e) => {
+                return vec![
+                    NativeValue::from(seq as i128),
+                    NativeValue::Empty,
+                    NativeValue::Empty,
+                    NativeValue::Empty,
+                    NativeValue::Empty,
+                    NativeValue::from(format!("error: recv failed: {e}")),
+                ];
+            }
+        }
+    }
+}
+
+fn std_duration(d: Duration) -> StdDuration {
+    d.to_std().unwrap_or(StdDuration::ZERO)
+}
+
+fn timeval_from(d: StdDuration) -> TimeVal {
+    // `suseconds_t` is `i32` on macOS but `i64` on Linux -- cast through
+    // that platform type directly rather than picking one width by hand.
+    TimeVal::new(d.as_secs() as nix::libc::time_t, d.subsec_micros() as nix::libc::suseconds_t)
+}
+
+/// `IP_DONTFRAG` (macOS) vs `IP_MTU_DISCOVER`/`IP_PMTUDISC_DO` (Linux) --
+/// the one place this binary's otherwise platform-agnostic logic needs a
+/// `target_os` split at all, since the two kernels expose "don't fragment
+/// this socket's own packets" through genuinely different options.
+#[cfg(target_os = "macos")]
+fn set_dont_fragment(fd: RawFd) -> NativeResult<()> {
+    let value: i32 = 1;
+    let ret = unsafe {
+        nix::libc::setsockopt(
+            fd,
+            nix::libc::IPPROTO_IP,
+            nix::libc::IP_DONTFRAG,
+            &value as *const i32 as *const nix::libc::c_void,
+            std::mem::size_of::<i32>() as nix::libc::socklen_t,
+        )
+    };
+    if ret != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn set_dont_fragment(fd: RawFd) -> NativeResult<()> {
+    let value: i32 = nix::libc::IP_PMTUDISC_DO;
+    let ret = unsafe {
+        nix::libc::setsockopt(
+            fd,
+            nix::libc::IPPROTO_IP,
+            nix::libc::IP_MTU_DISCOVER,
+            &value as *const i32 as *const nix::libc::c_void,
+            std::mem::size_of::<i32>() as nix::libc::socklen_t,
+        )
+    };
+    if ret != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+fn run(sock: OwnedFd) -> NativeResult<()> {
+    // See native-procs::run's own doc comment for why the request is
+    // always read regardless -- identical here, except `$net.ping` *does*
+    // use its own bound arguments (unlike `$host.procs`/`$host.threads`,
+    // which take none).
+    let (arguments, _input) = read_native_request_minimal(std::io::stdin())?;
+    let args = PingArgs::parse(&arguments)?;
+    validate_args(&args)?;
+
+    let result = build_result(sock, args);
+
+    match result {
+        Ok((input, producer_handle)) => {
+            write_native_response_minimal(Ok(()), &mut std::io::stdout())?;
+            let write_result = match serialize_writer_minimal(NativeOutcome::Table(input), std::io::stdout())?.join() {
+                Ok(()) => Ok(()),
+                // See native-procs::run's own doc comment: the downstream
+                // consumer stopping early (e.g. `$net.ping host | head 5`)
+                // is entirely ordinary, not a failure of `ping` itself.
+                Err(err) if err.is_broken_pipe() => Ok(()),
+                Err(err) => Err(err),
+            };
+            match (producer_handle.join(), write_result) {
+                (Ok(()), write_result) => write_result,
+                (Err(_), Err(e)) => Err(e),
+                (Err(_), Ok(())) => error(
+                    "native-ping's own row-producing thread panicked mid-exchange -- \
+                     the echo sequence above may be incomplete",
+                ),
+            }
+        }
+        Err(e) => {
+            let message = e.message();
+            write_native_response_minimal(Err(message.clone().into()), &mut std::io::stdout())?;
+            error(message)
+        }
+    }
+}
+
+fn main() {
+    if let Err(e) = harden_resource_limits() {
+        eprintln!("ping: FATAL: failed to harden resource limits: {}", e.message());
+        std::process::exit(1);
+    }
+
+    // Create the raw socket *before* dropping privilege -- this is the one
+    // and only operation in this whole process that needs root (see this
+    // file's own top doc comment). Everything configured on it afterward
+    // (TTL, source address, don't-fragment) needs no privilege at all,
+    // which is why those happen later, in `build_result`, well after the
+    // drop below.
+    let sock = match create_raw_icmp_socket() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("ping: FATAL: failed to create a raw ICMP socket: {}", e.message());
+            std::process::exit(1);
+        }
+    };
+
+    if let Err(e) = drop_to_real_identity() {
+        eprintln!("ping: FATAL: failed to drop privileges: {}", e.message());
+        std::process::exit(1);
+    }
+
+    // The raw socket's own fd has to survive this call -- see
+    // `harden_process_environment`'s own doc comment on `keep_fds` for why
+    // this is the one native command that needs to pass anything here at
+    // all (found directly: an earlier version of this call passed none,
+    // and the socket came back `EBADF` the moment `run` tried to use it).
+    harden_process_environment(&[sock.as_raw_fd()]);
+
+    if let Err(e) = run(sock) {
+        eprintln!("ping: {}", e.message());
+        std::process::exit(1);
+    }
+}

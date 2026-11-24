@@ -32,17 +32,9 @@ use std::io::Write;
 const MACOS_SIGNATURE: &str = r#"{
   "short_help": "Return a table stream containing information on all running threads on this host.",
   "long_help": [
-    "$host.threads accepts no arguments.",
-    "",
-    "A real, standalone native-command binary (see native-threads/src/main.rs),",
-    "discovered here under the real $host namespace -- crush's module system",
-    "merges a module-discovered namespace into an existing builtin one of the",
-    "same name per child name, rather than shadowing the whole thing outright.",
-    "",
-    "This is the macOS-specific schema (real per-thread scheduling priority",
-    "and a user/kernel CPU-time split, from libproc/mach2) -- see",
-    "native-threads/src/main.rs's own Linux implementation for why that",
-    "platform's own schema differs instead of matching this one."
+    "$host.threads accepts no arguments and returns one row per thread",
+    "currently running on this host, reporting each thread's own scheduling",
+    "priority and a user/kernel CPU-time split."
   ],
   "output": {
     "kind": "known",
@@ -64,18 +56,9 @@ const MACOS_SIGNATURE: &str = r#"{
 const LINUX_SIGNATURE: &str = r#"{
   "short_help": "Return a table stream containing information on all running threads on this host.",
   "long_help": [
-    "$host.threads accepts no arguments.",
-    "",
-    "A real, standalone native-command binary (see native-threads/src/main.rs),",
-    "discovered here under the real $host namespace -- crush's module system",
-    "merges a module-discovered namespace into an existing builtin one of the",
-    "same name per child name, rather than shadowing the whole thing outright.",
-    "",
-    "This is the Linux-specific schema (the owning user's name and rss/vms",
-    "memory use, from sysinfo's own thread_kind()-tagged process entries --",
-    "sysinfo has no per-thread support on macOS at all) -- see",
-    "native-threads/src/main.rs's own macOS implementation for why that",
-    "platform's own schema differs instead of matching this one."
+    "$host.threads accepts no arguments and returns one row per thread",
+    "currently running on this host, reporting the owning user's name and",
+    "memory use."
   ],
   "output": {
     "kind": "known",
