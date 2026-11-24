@@ -44,6 +44,14 @@ pub enum CrushErrorType {
     /// when a downstream consumer like `head` stops reading early is normal, not a
     /// command failure).
     ExternalCommandError(String),
+    /// Synthesized host-side -- never raised directly by a builtin -- when a
+    /// native-command or pup-child process's exit status turns out to be
+    /// nonzero/signal-killed and no structured `Error` frame was already received for
+    /// that response (see the "Exit-status backstop" design note: the specific error a
+    /// command already reported wins over this generic one). A dedicated variant so a
+    /// `catch` block can discriminate this failure mode by `$e.type ==
+    /// "ExecutionError"`, without depending on message wording.
+    ExecutionError(String),
     /// A user-raised error from the `throw` builtin: `(error_type, message)`. Unlike
     /// every other variant, its `type_name()` is the caller's own string rather than
     /// the Rust variant name -- see `type_name()`'s special case below -- so a script
@@ -119,6 +127,63 @@ impl CrushErrorType {
     }
 }
 
+/// Manual rather than `#[derive(PartialEq)]`: several variants wrap a third-party type
+/// (e.g. `IOError(std::io::Error)`, `NixError(nix::errno::Errno)`) that doesn't itself
+/// implement `PartialEq`, so a derive can't compile for this enum as a whole. Every
+/// variant *does* already get a usable `Debug` impl (derived on the enum itself, so
+/// each field type is required to support it) -- comparing those `Debug` strings is a
+/// simple, always-available stand-in for structural equality, and is exactly what
+/// round-trip tests for `crush_error_type_from_code` need: two errors built from the
+/// same variant and the same `String` payload produce identical `Debug` output.
+impl PartialEq for CrushErrorType {
+    fn eq(&self, other: &Self) -> bool {
+        format!("{:?}", self) == format!("{:?}", other)
+    }
+}
+
+/// Rebuilds a `CrushErrorType` from the stable wire code produced by `type_name()` --
+/// the inverse of that function for every variant listed below. Used when decoding an
+/// `Error`/`Log` frame received over the wire from a native command or pup child: the
+/// code travels as a plain string (see `type_name()`), and this turns it back into a
+/// real `CrushErrorType` locally.
+///
+/// One match arm per existing variant whose shape is exactly `SomeVariant(String)` --
+/// reusing that variant's own constructor and its own name, which is exactly what
+/// `type_name()` already produces for it. Every other variant (wrapping a third-party
+/// type with no sensible String-only reconstruction, carrying extra fields, or
+/// carrying no payload at all -- e.g. `RegexError(regex::Error)`, `NixError`,
+/// `Thrown(String, String)`, `ParseError(String, Option<Location>)`, `EOFError`) isn't
+/// listed here at all, so a code naming one of those falls through to the same `_ =>`
+/// fallback as a genuinely unrecognized/future code: `External`, built from this
+/// call's own `code`/`message`.
+///
+/// `External`'s first field is `&'static str`, but `code` arrives here as a borrowed
+/// `&str` slice of an owned `String` read off the wire -- there's no `'static` string
+/// to reference. This leaks a one-off `Box<str>` per call via `Box::leak` rather than
+/// threading a lifetime through `CrushErrorType` or standing up a global interning
+/// cache: this function runs once per *received* error frame, not in a hot per-row
+/// loop, so the leaked bytes are bounded by the number of distinct unrecognized/foreign
+/// error codes a process ever receives over its entire lifetime -- negligible in
+/// practice, and simpler than a `Mutex<HashSet<...>>` interner for the same result.
+pub fn crush_error_type_from_code(code: &str, message: String) -> CrushErrorType {
+    match code {
+        "InvalidArgument" => InvalidArgument(message),
+        "InvalidData" => InvalidData(message),
+        "GenericError" => GenericError(message),
+        "AssertionError" => AssertionError(message),
+        "ValidationError" => ValidationError(message),
+        "ExternalCommandError" => ExternalCommandError(message),
+        "ExecutionError" => ExecutionError(message),
+        "SendError" => SendError(message),
+        "PoisonError" => PoisonError(message),
+        "ByteUnitError" => ByteUnitError(message),
+        "LoginsError" => LoginsError(message),
+        "SerializationError" => SerializationError(message),
+        "InvalidJump" => InvalidJump(message),
+        _ => External(Box::leak(code.to_string().into_boxed_str()), message),
+    }
+}
+
 #[derive(Debug)]
 pub struct CrushError {
     error_type: CrushErrorType,
@@ -178,7 +243,7 @@ impl CrushError {
 
     pub fn message(&self) -> String {
         match &self.error_type {
-            InvalidArgument(s) | InvalidData(s) | GenericError(s) | AssertionError(s) | ValidationError(s) | ExternalCommandError(s) => s.clone(),
+            InvalidArgument(s) | InvalidData(s) | GenericError(s) | AssertionError(s) | ValidationError(s) | ExternalCommandError(s) | ExecutionError(s) => s.clone(),
             Thrown(_, message) => message.clone(),
             SendError(e) => e.to_string(),
             EOFError => "EOF error".to_string(),
@@ -627,5 +692,29 @@ impl<V> CrushResultExtra for CrushResult<V> {
                 trace: scope.stack_trace().ok(),
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_code_round_trips_through_type_name() {
+        let original = CrushErrorType::InvalidData("x".into());
+        let code = original.type_name();
+        let rebuilt = crush_error_type_from_code(&code, "x".into());
+        assert_eq!(rebuilt, CrushErrorType::InvalidData("x".into()));
+    }
+
+    #[test]
+    fn unrecognized_code_falls_back_to_external() {
+        let rebuilt = crush_error_type_from_code("SomeFutureVariant", "x".into());
+        assert!(matches!(rebuilt, CrushErrorType::External(_, msg) if msg == "x"));
+    }
+
+    #[test]
+    fn execution_error_type_name_is_stable() {
+        assert_eq!(CrushErrorType::ExecutionError("x".into()).type_name(), "ExecutionError");
     }
 }
