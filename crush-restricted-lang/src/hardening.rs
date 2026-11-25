@@ -32,7 +32,7 @@
 //! hygiene for *any* native command, since a bug in one is still a bug whether or
 //! not the binary is ever installed setuid-root by an administrator.
 
-use crate::errors::{RestrictedResult, error};
+use crate::errors::{RestrictedResult, io_error};
 use nix::libc;
 use std::mem::MaybeUninit;
 
@@ -343,7 +343,7 @@ pub fn harden_resource_limits() -> RestrictedResult<()> {
     if failures.is_empty() {
         Ok(())
     } else {
-        error(format!(
+        io_error(format!(
             "failed to lower resource limit(s): {}",
             failures.join("; ")
         ))
@@ -548,7 +548,7 @@ pub fn drop_to_real_identity() -> RestrictedResult<()> {
     // `libc::setgroups` declaration actually wants, the same reasoning
     // `try_lower!`'s own doc comment explains for `RLIMIT_*`.
     if unsafe { libc::setgroups(0, std::ptr::null()) } != 0 {
-        return error(format!(
+        return io_error(format!(
             "failed to clear supplementary groups: {}",
             std::io::Error::last_os_error()
         ));
@@ -557,14 +557,14 @@ pub fn drop_to_real_identity() -> RestrictedResult<()> {
     // Safety: `setegid`/`seteuid` take a plain `gid_t`/`uid_t` value, no
     // further preconditions.
     if unsafe { libc::setegid(real_gid) } != 0 {
-        return error(format!(
+        return io_error(format!(
             "failed to drop effective gid to the real gid ({}): {}",
             real_gid,
             std::io::Error::last_os_error()
         ));
     }
     if unsafe { libc::seteuid(real_uid) } != 0 {
-        return error(format!(
+        return io_error(format!(
             "failed to drop effective uid to the real uid ({}): {}",
             real_uid,
             std::io::Error::last_os_error()
@@ -643,7 +643,7 @@ impl TemporaryRoot {
             if err.raw_os_error() == Some(libc::EPERM) {
                 return Ok(TemporaryRoot { real_uid: None });
             }
-            return error(format!("failed to re-elevate euid to root: {}", err));
+            return io_error(format!("failed to re-elevate euid to root: {}", err));
         }
         Ok(TemporaryRoot {
             real_uid: Some(real_uid),
