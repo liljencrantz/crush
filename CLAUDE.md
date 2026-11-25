@@ -36,8 +36,9 @@ the setuid bit even if one declares `setuid = true` (so it works immediately eve
 the next step fails or is declined). For any such command it then shells out to
 `sudo` itself (prompting for a password if needed) to also install that one command
 system-wide, setuid-root, in the same run — `--install`/`--setuid-upgrade` are both
-just this same script, dispatching on their first argument to the one
-`install_native_command` function that does the actual build+copy+chown+chmod work;
+just this same script, dispatching on their first argument to one of two functions,
+`install_user`/`install_setuid`, that share a `build_native_command` build step and
+differ only in which of `install_user_copy`/`install_setuid_copy` places the result;
 there is no separate script. Adding a new native-command crate to the workspace only
 requires adding that metadata table — no change to `scripts/install.sh` itself.
 
@@ -45,10 +46,27 @@ This script is deliberately simple (a few hundred lines, in one file): a one-tim
 admin tool installing a shell onto a machine does not need the same defense-in-depth
 as the shell's own runtime (which does — see `crush-lang/src/command/native_exec.rs`'s
 TOCTOU-safe exec and `crush-lang/src/native_hardening.rs`'s resource-limit clamping).
-`--setuid-upgrade` just `chown root`s and `chmod 4755`s the installed file directly;
-it does not harden `--root`'s ancestor directories or guard against a concurrent
-attacker racing the install itself — point it at a real system directory you control,
-not a user's home directory. The default `--root` (`/etc/crush`) works correctly on
+It does still hold one hard invariant throughout, though: **`cargo build` is never
+run as root, for either installation tier.** Building a Rust project isn't inert —
+it executes `build.rs` scripts, proc-macros, and anything a project-local
+`.cargo/config.toml` names (`rustc-wrapper`, a custom linker) as whoever runs the
+build — so `build_native_command` (the only place in the script that ever invokes
+`cargo build`) refuses outright to run as root, and `install_setuid` (what
+`--setuid-upgrade` dispatches to) — despite requiring root itself, for the final
+placement — re-derives an unprivileged user to actually build as (preferring
+`$SUDO_USER`, set by a real `sudo` invocation; falling back to the target crate
+directory's own owner for a literal root login with no `$SUDO_USER`, e.g. a
+container's default root user) and runs the build de-escalated via
+`sudo -u <that user> ... --build-only <crate-dir>` (an internal, undocumented
+sub-command) before touching anything as root. The ONLY thing that ever runs as
+root is `install_setuid_copy`: given an already-built binary+signature pair, it
+copies each into a temp file in the destination's own directory, `chown root` +
+`chmod 4755`/`644`s that temp file, then atomically renames it into place — never
+`chmod`/`chown`s the destination path in place, which could hand a torn or
+momentarily world-writable/setuid binary to a concurrent reader. None of this
+hardens `--root`'s ancestor directories or guards against a concurrent attacker
+racing the install itself — point it at a real system directory you control, not a
+user's home directory. The default `--root` (`/etc/crush`) works correctly on
 macOS despite `/etc` being a symlink to `/private/etc` there: crush's own exec-time
 check (`ancestors_are_setuid_safe`/`verify_exec_file` in
 `crush-lang/src/command/native_exec.rs`) resolves the target's full path once, up

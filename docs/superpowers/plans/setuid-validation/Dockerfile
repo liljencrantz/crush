@@ -1,14 +1,21 @@
 # Builds crush + native-procs from this repo's own source, then (via
-# run-validation.sh, the container's entrypoint) demonstrates the real,
-# end-to-end effect of installing procs.exec setuid-root with
-# scripts/install-native-command.sh --setuid: an unprivileged user ("alice")
-# running $host.procs should NOT be able to see another unprivileged user's
-# ("bob"'s) process without the setuid bit, and SHOULD see it with it.
+# run-validation.sh, the container's entrypoint) demonstrates two things about
+# scripts/install.sh end to end, against the real script, not just by reading
+# it:
+#
+#   1. Setuid actually matters: an unprivileged user ("alice") running
+#      $host.procs should NOT be able to see another unprivileged user's
+#      ("bob"'s) process without the setuid bit, and SHOULD see it with it.
+#   2. The build-privilege fix actually holds: a malicious rustc-wrapper
+#      named by a project-local .cargo/config.toml, planted in the source
+#      tree scripts/install.sh --setuid-upgrade builds from, fires only as
+#      the unprivileged build user -- never as root -- even though
+#      --setuid-upgrade itself runs as root throughout.
 #
 # See docs/superpowers/plans/native-command-setuid-validation-report.md for the
-# full writeup of why a container needs extra configuration at all to make this
-# a meaningful test (short version: a container's own /proc defaults to fully
-# visible across users unless explicitly remounted with hidepid, which
+# full writeup of why a container needs extra configuration at all to make
+# finding 1 meaningful (short version: a container's own /proc defaults to
+# fully visible across users unless explicitly remounted with hidepid, which
 # run-validation.sh does itself at container start).
 #
 # Build (run from the repo root, NOT this directory -- the build context has to
@@ -25,10 +32,11 @@ FROM rust:latest
 
 # Matches README.md's own documented Ubuntu/Debian dependency list exactly,
 # plus a handful of tools run-validation.sh itself needs (procps for `ps`,
-# util-linux for a modern `mount` that understands hidepid=invisible).
+# util-linux for a modern `mount` that understands hidepid=invisible, sudo so
+# alice can actually invoke scripts/install.sh --setuid-upgrade the real way).
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential git curl pkg-config libssl-dev libdbus-1-dev libsystemd-dev \
-        protobuf-compiler-grpc procps util-linux \
+        protobuf-compiler-grpc procps util-linux sudo \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src

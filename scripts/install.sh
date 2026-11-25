@@ -15,6 +15,21 @@
 # out to `sudo` itself for that one step -- prompting for your password
 # if needed -- so the whole install happens in this one run.
 #
+# Security model: `cargo build` is never run as root, for ANY installation
+# tier, including the setuid one. Building a Rust project isn't inert -- it
+# executes build.rs scripts, proc-macros, and anything a project-local
+# .cargo/config.toml names (rustc-wrapper, custom linker) as whoever runs
+# the build -- so the build always happens as an unprivileged user (see
+# build_native_command below). The ONLY action this script ever performs as
+# root is install_setuid_copy: taking an already-built binary and signature
+# file and atomically installing them (chown root, chmod 4755, then rename
+# into place) -- no compilation, no script execution, nothing Turing-complete
+# runs as root. A --setuid-upgrade invoked as root (whether via `sudo` or a
+# literal root login) re-derives an unprivileged user to build as --
+# preferring $SUDO_USER when set, otherwise falling back to the target
+# crate directory's own owner -- and runs the actual build as that user via
+# `sudo -u`/de-escalation, before ever touching anything as root itself.
+#
 # Usage:
 #   scripts/install.sh [--help]
 #   scripts/install.sh --install <crate-dir> --namespace <ns> [--root <dir>]
@@ -45,6 +60,9 @@ per-user. Run as yourself, not root/sudo.
     Builds and installs one native-command crate system-wide,
     setuid-root (--root defaults to /etc/crush). Requires running as
     root -- this is the exact command the plain run above prints for you.
+    The build itself still happens as an unprivileged user (preferring
+    \$SUDO_USER, else the crate directory's own owner) -- only the final
+    chown/chmod/placement of the already-built binary runs as root.
 EOF
 }
 
@@ -114,21 +132,24 @@ command_name_of() {
     printf '%s\n' "${pkg_name#native-}"
 }
 
-# Builds and installs one native-command crate's <name>.exec/<name>.signature
-# pair into <root>/modules/<namespace>/. With setuid=true, chowns the
-# installed .exec to root and sets the setuid bit -- requires running as
-# root. This is a one-time admin action, not part of the shell's own
-# runtime, so it doesn't defend against a concurrent attacker racing the
-# install itself (see crush-lang/src/command/native_exec.rs for the shell's
-# own, much more careful exec-time checks).
-install_native_command() {
-    local crate_path="$1" namespace="$2" root="$3" setuid="$4"
-    # Checked first, before any build/mkdir work, so a doomed --setuid
-    # install fails immediately with a clear reason instead of a
-    # confusing "permission denied" from mkdir/chown partway through.
-    if [ "$setuid" = true ] && [ "$(id -u)" -ne 0 ]; then
-        die "a setuid install requires running this script as root, e.g.: sudo env \"PATH=\$PATH\" $script_path --setuid-upgrade $crate_path --namespace $namespace --root ${root:-/etc/crush}"
-    fi
+# Prints the owning username of path $1, trying GNU stat's syntax first
+# (Linux) and falling back to BSD stat's (macOS) -- there's no portable
+# `stat` flag spelling across the two.
+owner_of() {
+    stat -c '%U' "$1" 2>/dev/null || stat -f '%Su' "$1" 2>/dev/null
+}
+
+# Builds one native-command crate's release binary and locates its
+# .signature file, entirely as the invoking user. This is the ONLY place in
+# this script that ever invokes `cargo build` (or anything else that runs
+# a crate's own build.rs/proc-macros/a project-local .cargo/config.toml's
+# rustc-wrapper) -- it refuses outright to run as root, so that property
+# holds everywhere else below too. On success, prints the built binary's
+# own path and the signature file's path, one per line, to stdout.
+build_native_command() {
+    local crate_path="$1"
+    [ "$(id -u)" -ne 0 ] \
+        || die "refusing to build $crate_path as root -- building a Rust project executes build.rs/proc-macros/a project-local .cargo/config.toml's rustc-wrapper as whoever runs the build; it must run as an unprivileged user"
     local manifest="$crate_path/Cargo.toml"
     [ -f "$manifest" ] || die "no Cargo.toml in $crate_path"
     local pkg_name name signature_path
@@ -141,15 +162,7 @@ install_native_command() {
     # native-threads, see its own build.rs) generates it fresh as part of
     # that same build -- it may not exist yet on a clean checkout.
 
-    # Mirrors crush's own per-user config-dir resolution (config_dir() in
-    # crush-lang/src/interactive/mod.rs).
-    [ -n "$root" ] || root="${XDG_CONFIG_HOME:-$HOME/.config}/crush"
-    [ "$(basename "$root")" != "modules" ] \
-        || die "--root ($root) looks like a modules/ directory -- pass the directory that contains modules/ instead"
-    local module_dir="$root/modules/$namespace"
-    mkdir -p "$module_dir" || die "could not create $module_dir -- check you have write access to $root"
-
-    info "building $pkg_name (release)..."
+    info "building $pkg_name (release) as $(id -un)..."
     # Ask cargo where it put the binary rather than guessing target/release/
     # <pkg_name>: that guess ignores a non-default target-dir and can
     # silently pick up a stale binary from an earlier build.
@@ -163,22 +176,129 @@ install_native_command() {
     [ -n "$bin_path" ] || die "could not find a built \"bin\" target executable for $pkg_name in cargo's own output"
     [ -f "$signature_path" ] || die "missing signature file: $signature_path (if this crate's own build.rs generates it, the build above should have just created it)"
 
+    printf '%s\n%s\n' "$bin_path" "$signature_path"
+}
+
+# Copies an already-built binary+signature pair into
+# <module_dir>/<name>.exec and <name>.signature, as the invoking user --
+# no privilege change, no chown. Used for the per-user (non-setuid) tier,
+# where there is no privilege boundary to cross at all.
+install_user_copy() {
+    local bin_path="$1" signature_path="$2" module_dir="$3" name="$4"
     local exec_dest="$module_dir/$name.exec" signature_dest="$module_dir/$name.signature"
     cp "$bin_path" "$exec_dest"
     cp "$signature_path" "$signature_dest"
     chmod 755 "$exec_dest"
     chmod 644 "$signature_dest"
+}
 
-    if [ "$setuid" = true ]; then
-        # Owner only, not "root:root" -- not every platform has a group
-        # named "root" (macOS's is "wheel"). The mode below already
-        # excludes group/other write, so the group doesn't need to be root.
-        chown root "$exec_dest" "$signature_dest"
-        chmod 4755 "$exec_dest"
-        info "installed \$$namespace.$name -> $exec_dest (setuid-root)"
-    else
-        info "installed \$$namespace.$name -> $exec_dest"
-    fi
+# The ONLY code in this script that ever runs as root, and the only
+# privileged step at all: takes an already-built binary+signature pair
+# (built unprivileged -- see build_native_command above) and installs it
+# into <module_dir>, root-owned and setuid, atomically. Never
+# chmod/chown/overwrite the destination path in place -- that could hand a
+# torn, partially-written, or momentarily world-writable/setuid binary to
+# a concurrent reader (e.g. a process that already opened the old file via
+# a verified fd). Instead: copy to a temp file in the SAME directory as
+# the destination, chown+chmod the temp file, then atomically rename it
+# into place (rename is atomic within one filesystem). This is a one-time
+# admin action, not part of the shell's own runtime, so it doesn't defend
+# against a concurrent attacker racing the install itself beyond that (see
+# crush-lang/src/command/native_exec.rs for the shell's own, much more
+# careful exec-time checks).
+install_setuid_copy() {
+    local bin_path="$1" signature_path="$2" module_dir="$3" name="$4"
+    local exec_dest="$module_dir/$name.exec" signature_dest="$module_dir/$name.signature"
+    local exec_tmp signature_tmp
+    exec_tmp=$(mktemp "$module_dir/.$name.exec.XXXXXX")
+    signature_tmp=$(mktemp "$module_dir/.$name.signature.XXXXXX")
+    cp "$bin_path" "$exec_tmp"
+    cp "$signature_path" "$signature_tmp"
+    # Owner only, not "root:root" -- not every platform has a group named
+    # "root" (macOS's is "wheel"). The mode below already excludes
+    # group/other write, so the group doesn't need to be root.
+    chown root "$exec_tmp" "$signature_tmp"
+    chmod 4755 "$exec_tmp"
+    chmod 644 "$signature_tmp"
+    mv -f "$exec_tmp" "$exec_dest"
+    mv -f "$signature_tmp" "$signature_dest"
+}
+
+# Builds (as the invoking user) and installs one native-command crate
+# per-user, no privilege change involved anywhere.
+install_user() {
+    local crate_path="$1" namespace="$2" root="$3"
+    # Mirrors crush's own per-user config-dir resolution (config_dir() in
+    # crush-lang/src/interactive/mod.rs).
+    [ -n "$root" ] || root="${XDG_CONFIG_HOME:-$HOME/.config}/crush"
+    [ "$(basename "$root")" != "modules" ] \
+        || die "--root ($root) looks like a modules/ directory -- pass the directory that contains modules/ instead"
+    local name module_dir build_output bin_path signature_path
+    name=$(command_name_of "$crate_path")
+    module_dir="$root/modules/$namespace"
+    mkdir -p "$module_dir" || die "could not create $module_dir -- check you have write access to $root"
+
+    build_output=$(build_native_command "$crate_path") || die "build failed -- see its own output above"
+    bin_path=$(printf '%s\n' "$build_output" | sed -n '1p')
+    signature_path=$(printf '%s\n' "$build_output" | sed -n '2p')
+    install_user_copy "$bin_path" "$signature_path" "$module_dir" "$name"
+    info "installed \$$namespace.$name -> $module_dir/$name.exec"
+}
+
+# Builds (as an unprivileged user, NEVER as root -- see build_native_command)
+# and installs one native-command crate system-wide, setuid-root. Requires
+# running as root itself (for the final chown/chmod/placement only).
+install_setuid() {
+    local crate_path="$1" namespace="$2" root="$3"
+    [ -n "$root" ] || root="/etc/crush"
+    [ "$(basename "$root")" != "modules" ] \
+        || die "--root ($root) looks like a modules/ directory -- pass the directory that contains modules/ instead"
+    # Checked first, before any build/mkdir work, so a doomed --setuid
+    # install fails immediately with a clear reason instead of a
+    # confusing "permission denied" partway through.
+    [ "$(id -u)" -eq 0 ] \
+        || die "a setuid install requires running this script as root, e.g.: sudo env \"PATH=\$PATH\" $script_path --setuid-upgrade $crate_path --namespace $namespace --root $root"
+
+    # The build itself must never run as root (see build_native_command's
+    # own doc comment) -- so re-derive an unprivileged user to run it as,
+    # even though this function itself is running as root. Prefer
+    # $SUDO_USER (set by `sudo` itself, so it names whoever actually
+    # invoked this): falls back to the target crate directory's own owner
+    # for the case of a literal root login/shell with no $SUDO_USER (e.g.
+    # a container's default root user) invoking this directly.
+    local build_user="${SUDO_USER:-}"
+    [ -n "$build_user" ] || build_user=$(owner_of "$crate_path")
+    [ -n "$build_user" ] && [ "$build_user" != "root" ] \
+        || die "could not determine an unprivileged user to build $crate_path as (neither \$SUDO_USER nor the crate directory's own owner give one that isn't root) -- building as root is refused; invoke this via sudo as the unprivileged user who should own the build, or make sure $crate_path is owned by that user"
+
+    local name module_dir build_output bin_path signature_path
+    name=$(command_name_of "$crate_path")
+    module_dir="$root/modules/$namespace"
+
+    # Forward PATH always (so the de-escalated build can find cargo at
+    # all); also forward RUSTUP_HOME/CARGO_HOME when the invoking
+    # environment set them -- most rustup installs don't (they resolve
+    # ~/.rustup / ~/.cargo off whichever user's $HOME `sudo -u` itself
+    # already switches to), but a system-wide toolchain install that
+    # points them somewhere shared needs them preserved to be found at
+    # all, same spirit as forwarding PATH itself.
+    local -a env_args=("PATH=$PATH")
+    [ -z "${RUSTUP_HOME:-}" ] || env_args+=("RUSTUP_HOME=$RUSTUP_HOME")
+    [ -z "${CARGO_HOME:-}" ] || env_args+=("CARGO_HOME=$CARGO_HOME")
+
+    info "building $(basename "$crate_path") (release) as $build_user, never as root..."
+    build_output=$(sudo -u "$build_user" env "${env_args[@]}" "$script_path" --build-only "$crate_path") \
+        || die "unprivileged build (as $build_user) failed -- see its own output above"
+    bin_path=$(printf '%s\n' "$build_output" | sed -n '1p')
+    signature_path=$(printf '%s\n' "$build_output" | sed -n '2p')
+    [ -n "$bin_path" ] && [ -f "$bin_path" ] \
+        || die "internal error: unprivileged build did not report a usable binary path"
+    [ -n "$signature_path" ] && [ -f "$signature_path" ] \
+        || die "internal error: unprivileged build did not report a usable signature path"
+
+    mkdir -p "$module_dir" || die "could not create $module_dir"
+    install_setuid_copy "$bin_path" "$signature_path" "$module_dir" "$name"
+    info "installed \$$namespace.$name -> $module_dir/$name.exec (setuid-root)"
 }
 
 # --install / --setuid-upgrade <crate-dir> --namespace <ns> [--root <dir>]:
@@ -187,11 +307,23 @@ install_native_command() {
 # everything flow below. --setuid-upgrade is what a plain run prints as a
 # follow-up for anyone who wants one native command installed system-wide
 # and setuid-root; --install is the plain, per-user equivalent.
+#
+# --build-only <crate-dir> is internal, not meant to be run directly: it's
+# how install_setuid (above) gets a crate built as an unprivileged user
+# (via `sudo -u <user> ... "$script_path" --build-only ...`) while it itself
+# keeps running as root -- see build_native_command's own doc comment for
+# why that split exists at all.
 case "${1:-}" in
+    --build-only)
+        shift
+        crate_path="${1:-}"
+        [ -n "$crate_path" ] || die "--build-only requires a crate directory"
+        build_native_command "$crate_path"
+        exit 0
+        ;;
     --install|--setuid-upgrade)
         mode="$1"; shift
         crate_path="" namespace="" root=""
-        [ "$mode" = "--setuid-upgrade" ] && root="/etc/crush"
         while [ $# -gt 0 ]; do
             case "$1" in
                 --namespace) namespace="$2"; shift 2 ;;
@@ -200,7 +332,11 @@ case "${1:-}" in
             esac
         done
         [ -n "$crate_path" ] && [ -n "$namespace" ] || { usage >&2; die "$mode requires a crate directory and --namespace"; }
-        install_native_command "$crate_path" "$namespace" "$root" "$([ "$mode" = "--setuid-upgrade" ] && echo true || echo false)"
+        if [ "$mode" = "--setuid-upgrade" ]; then
+            install_setuid "$crate_path" "$namespace" "$root"
+        else
+            install_user "$crate_path" "$namespace" "$root"
+        fi
         exit 0
         ;;
 esac
@@ -249,7 +385,7 @@ while IFS= read -r member; do
     setuid=$(toml_get "$manifest" "package.metadata.native-command" "setuid")
     name=$(command_name_of "$member_dir")
 
-    install_native_command "$member_dir" "$namespace" "" false
+    install_user "$member_dir" "$namespace" ""
     installed=$((installed + 1))
 
     if [ "$setuid" = true ]; then
