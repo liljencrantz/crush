@@ -40,6 +40,8 @@
     long_help = "IPv4/ICMP only. Flood pinging is not supported: real ping itself",
     long_help = "restricts that to the super-user, and this command would otherwise make",
     long_help = "it trivially available to any local user via its own setuid bit.",
+    long_help = "`interval` therefore has a hard floor of 0.1s (100ms); any smaller",
+    long_help = "value is rejected rather than silently clamped.",
     example = "$io.ping example.com count=10 interval=500ms",
     example = "$io.ping example.com | head 5",
     example = "$io.ping example.com count=20 | aggregate avg=avg($time)"
@@ -78,7 +80,9 @@ struct PingArgs {
     #[default(0)]
     count: u64,
 
-    #[description("delay between sending each echo request.")]
+    #[description(
+        "delay between sending each echo request. Must be at least 0.1s (100ms) -- flood pinging is not supported by this command, see this command's own long help."
+    )]
     #[default("1s")]
     interval: chrono::Duration,
 

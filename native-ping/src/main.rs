@@ -51,7 +51,15 @@
 //! super-user may use this... can be very hard on a network, use with
 //! caution". Making flood-ping trivially available to *any* local user (not
 //! just root) via a setuid helper would be a misuse-enabling feature, not a
-//! nice-to-have, so there's no code path for it here at all.
+//! nice-to-have, so there's no code path for it here at all. `validate_args`
+//! below backs this up with an actual floor on `interval` (0.1s/100ms,
+//! rejected rather than silently clamped) -- without it, `interval=0s`
+//! would let any local user drive the root-created raw socket as fast as
+//! the kernel allows, i.e. exactly the flood-ping behavior this paragraph
+//! says is unsupported. `timeout=0s` has no such floor: it just means every
+//! request is reported as timed out immediately, which is wasteful but
+//! bounded by `interval` the same as any other run, not an unthrottled-send
+//! vector on its own.
 //!
 //! IPv4/ICMP only -- IPv6/ICMPv6 is a distinct protocol and socket family,
 //! deliberately left as a separate follow-up rather than branching this
@@ -124,6 +132,17 @@ include!("args.rs");
 fn validate_args(args: &PingArgs) -> RestrictedResult<()> {
     if !(0..=65507).contains(&args.size) {
         return data_error("ping: `size` must be between 0 and 65507 bytes");
+    }
+    // `interval` is the one knob standing between this setuid helper and an
+    // unprivileged user getting real `ping -f` (flood ping) behavior for
+    // free: with no floor, `interval=0s` (or anything sub-100ms) lets a
+    // caller fire ICMP echo requests from the root-created raw socket as
+    // fast as the kernel will let it, which is exactly the misuse this
+    // binary's own `long_help` above says flood ping is deliberately *not*
+    // available here. 100ms matches `interval`'s own `#[description(...)]`
+    // floor in `args.rs` -- keep both in sync if this ever changes.
+    if args.interval < Duration::milliseconds(100) {
+        return data_error("ping: `interval` must be at least 0.1s (100ms) -- flood pinging is not supported by this command");
     }
     Ok(())
 }
@@ -816,6 +835,47 @@ mod run_with_request_tests {
         let e = decode_error(&buf);
         assert_eq!(e.code, "InvalidData");
         assert!(e.message.contains("size"), "message was: {}", e.message);
+    }
+
+    /// Regression test for the flood-ping-via-`interval=0` finding: an
+    /// `interval` below the 100ms floor `validate_args` now enforces must
+    /// still produce a real, structured `Error` response frame on the wire
+    /// -- same shape as `invalid_size_argument_still_produces_a_structured_error_response`
+    /// above, just for the other validated field.
+    #[test]
+    fn interval_below_the_floor_still_produces_a_structured_error_response() {
+        let request = encode_request(default_ping_args(vec![(
+            "interval",
+            model::element::Element::Duration(model::Duration { secs: 0, nanos: 50_000_000 }),
+        )]));
+
+        let mut buf = Vec::new();
+        let _ = run_with_request(std::io::Cursor::new(request), dummy_sock(), &mut buf);
+
+        let e = decode_error(&buf);
+        assert_eq!(e.code, "InvalidData");
+        assert!(e.message.contains("interval"), "message was: {}", e.message);
+    }
+
+    /// The flip side of the test above: `interval` set to exactly the 100ms
+    /// floor must be *accepted* by `validate_args` -- proven the same way
+    /// `io_error_from_build_result_reports_as_io_error_on_the_wire` proves
+    /// `ttl=64` makes it past validation (`dummy_sock()` isn't a real
+    /// socket, so `set_ttl`'s `setsockopt` call fails with a real OS error
+    /// once execution actually reaches `build_result`, which it only does
+    /// after `validate_args` itself has already returned `Ok`).
+    #[test]
+    fn interval_at_the_floor_is_accepted_and_reaches_build_result() {
+        let request = encode_request(default_ping_args(vec![
+            ("interval", model::element::Element::Duration(model::Duration { secs: 0, nanos: 100_000_000 })),
+            ("ttl", model::element::Element::SmallInteger(64)),
+        ]));
+
+        let mut buf = Vec::new();
+        let _ = run_with_request(std::io::Cursor::new(request), dummy_sock(), &mut buf);
+
+        let e = decode_error(&buf);
+        assert_eq!(e.code, "IOError");
     }
 
     /// Finding 2 regression test, variant 2 -- a malformed/unreadable
