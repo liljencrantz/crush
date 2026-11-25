@@ -133,7 +133,7 @@ fn a_table_stream_response_round_trips_through_the_full_reader() {
     });
 
     let shared = SharedBuf::new();
-    write_restricted_response_minimal(Ok(()), &mut shared.clone()).unwrap();
+    write_restricted_response_minimal(&[], Ok(()), &mut shared.clone()).unwrap();
     serialize_writer_minimal(RestrictedOutcome::Table(input), shared.clone())
         .unwrap()
         .join()
@@ -165,7 +165,7 @@ fn a_table_stream_response_round_trips_through_the_full_reader() {
 #[test]
 fn an_error_response_round_trips() {
     let mut buf = Vec::new();
-    write_restricted_response_minimal(Err("boom".into()), &mut buf).unwrap();
+    write_restricted_response_minimal(&[], Err("boom".into()), &mut buf).unwrap();
     let env = crush_lang::state::scope::Scope::create_root();
     let err = match crush_lang::serialization::read_native_response(Cursor::new(buf), &env) {
         Err(e) => e,
