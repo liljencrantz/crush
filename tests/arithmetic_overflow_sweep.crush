@@ -1,0 +1,106 @@
+# More instances of the bug class tests/numeric_overflow_errors.crush covers: user
+# values flowing into arithmetic that panics on overflow (or into chrono, whose own
+# operators and plain constructors panic on out-of-range results) instead of erroring.
+# Each case below panicked before being fixed; each must now be a catchable error, and
+# ordinary, in-range usage of the same command must still work. Every expression is
+# routed through `eval` so the validator can't reject it ahead of time.
+
+$msg := ""
+
+# convert to duration used plain chrono::Duration::seconds, which panics (killing the
+# main thread, i.e. the whole shell) for any count of seconds chrono can't represent.
+try { eval "convert \$duration \"9223372036854775807\"" } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*range*"))) "an out-of-range duration conversion should be a catchable error"
+assert (($(convert $duration "5")) == 5s) "ordinary duration conversion should still work"
+
+# chrono's own TimeDelta::checked_mul only checks its result against the i64 range,
+# not TimeDelta's own (much narrower) range, so it could return an invalid duration
+# that later panicked when printed or used.
+$msg = ""
+try { eval "echo ((106751991167300s) * 1000)" } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*overflow*"))) "a duration multiplication overflowing chrono's range should be a catchable error"
+assert ((2s) * 3 == 6s) "ordinary duration multiplication should still work"
+
+# time +/- duration used chrono's own panicking DateTime operators.
+$msg = ""
+try { eval "echo (\$(\$time.now) + 106751991167300s)" } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*overflow*"))) "time + huge duration should be a catchable error"
+$msg = ""
+try { eval "echo (\$(\$time.now) - 106751991167300s)" } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*overflow*"))) "time - huge duration should be a catchable error"
+$t := $($time.now)
+assert (($t + 1s) - $t == 1s) "ordinary time arithmetic should still work"
+assert (($t - 1s) < $t) "ordinary time subtraction should still work"
+
+# The smallest integer divided by (or taken modulo) -1 overflows; Rust panics on both.
+$msg = ""
+try { eval "echo ((0 - 170141183460469231731687303715884105727 - 1) / (0 - 1))" } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*overflow*"))) "integer MIN / -1 should be a catchable error"
+$msg = ""
+try { eval "echo \$((0 - 170141183460469231731687303715884105727 - 1).__rem__ (0 - 1))" } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*overflow*"))) "integer MIN rem -1 should be a catchable error"
+$msg = ""
+try { eval "echo \$((0 - 170141183460469231731687303715884105727 - 1).__mod__ (0 - 1))" } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*overflow*"))) "integer MIN mod -1 should be a catchable error"
+# `__mod__` used to compute `(a % b + b) % b`, whose intermediate sum overflows for a
+# large positive a and b even though the true result is perfectly representable.
+assert (($(170141183460469231731687303715884105726.__mod__ 170141183460469231731687303715884105727)) == 170141183460469231731687303715884105726) \
+    "a large in-range mod should not overflow internally"
+assert (($(7.__mod__ 3)) == 1) "ordinary mod should still work"
+assert (($((0 - 7).__mod__ 3)) == 2) "mod of a negative number should still be the least positive residue"
+assert (($(7.__mod__ (0 - 3))) == (0 - 2)) "mod by a negative divisor should keep its old sign convention"
+assert (($(7.__rem__ 3)) == 1) "ordinary rem should still work"
+assert (7 / 2 == 3) "ordinary integer division should still work"
+
+# The stream aggregations accumulated row after row with plain `+`/`*`, so a long
+# enough (or large-valued enough) input overflowed: an integer panic in debug builds
+# and a silently wrapped, wrong result in release; a duration panic in both.
+# 9223372036854775s is (just under) the largest duration chrono can represent.
+$msg = ""
+try { eval "\$list.of 170141183460469231731687303715884105727 1 | sum" } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*overflow*"))) "an overflowing integer sum should be a catchable error"
+$msg = ""
+try { eval "\$list.of 9223372036854775s 9223372036854775s | sum" } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*overflow*"))) "an overflowing duration sum should be a catchable error"
+$msg = ""
+try { eval "\$list.of 170141183460469231731687303715884105727 1 | avg" } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*overflow*"))) "an overflowing integer average should be a catchable error"
+$msg = ""
+try { eval "\$list.of 9223372036854775s 9223372036854775s | avg" } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*overflow*"))) "an overflowing duration average should be a catchable error"
+$msg = ""
+try { eval "\$list.of 170141183460469231731687303715884105727 2 | prod" } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*overflow*"))) "an overflowing product should be a catchable error"
+# The same overflows through a column of type `any` (sum/avg's separate code path).
+$msg = ""
+try { eval "seq 2 | select value={170141183460469231731687303715884105727} | sum value" } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*overflow*"))) "an overflowing integer sum over an any column should be a catchable error"
+$msg = ""
+try { eval "seq 2 | select value={9223372036854775s} | avg value" } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*overflow*"))) "an overflowing duration average over an any column should be a catchable error"
+# median of two huge values: their true midpoint is representable, only the naive
+# `(low + high) / 2` intermediate overflows -- so this must now succeed, not error.
+assert (($($list.of 170141183460469231731687303715884105727 170141183460469231731687303715884105725 | median)) == 170141183460469231731687303715884105726) \
+    "median of two huge integers should not overflow internally"
+assert (($($list.of (0 - 170141183460469231731687303715884105727) (0 - 170141183460469231731687303715884105725) | median)) == (0 - 170141183460469231731687303715884105726)) \
+    "median of two huge negative integers should not overflow internally"
+assert (($($list.of 9223372036854775s 9223372036854775s | median)) == 9223372036854775s) \
+    "median of two huge durations should not overflow internally"
+assert (($(seq 5 | sum)) == 10) "ordinary sum should still work"
+assert (($(seq 5 | avg)) == 2) "ordinary avg should still work"
+assert (($(seq 1 5 | prod)) == 24) "ordinary prod should still work"
+assert (($(seq 4 | median)) == 1) "ordinary even-length median should still work"
+assert (($($list.of (0 - 3) 0 | median)) == (0 - 1)) "ordinary median should still round toward zero"
+assert (($($list.of 1s 2s | median)) == 1500ms) "ordinary duration median should still work"
+assert (($($list.of 1s 2s | avg)) == 1500ms) "ordinary duration average should still work"
+assert (($($list.of 1s 2s | sum)) == 3s) "ordinary duration sum should still work"
+
+# seq's counter used a plain `idx += step`.
+$msg = ""
+try { eval "seq from=170141183460469231731687303715884105726 step=10 | count" } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*overflow*"))) "an unbounded seq running past the integer range should be a catchable error"
+assert (($(seq from=170141183460469231731687303715884105720 to=170141183460469231731687303715884105727 step=5 | count)) == 2) \
+    "a bounded seq whose next step would overflow should just end"
+assert (($(seq from=(0 - 170141183460469231731687303715884105720) to=(0 - 170141183460469231731687303715884105727) step=(0 - 5) | count)) == 2) \
+    "a bounded descending seq whose next step would overflow should just end"
+assert (($(seq 3 | count)) == 3) "ordinary seq should still work"

@@ -70,7 +70,14 @@ pub fn seq(mut context: CommandContext) -> CrushResult<()> {
             }
         }
         output.send(Row::new(vec![Value::Integer(idx)]))?;
-        idx += step;
+        // checked, not `+=`: overflow panics in debug builds and silently wraps
+        // around in release. With an upper/lower bound, an unrepresentable next
+        // value is necessarily past that bound, so the sequence just ends there.
+        idx = match idx.checked_add(step) {
+            Some(next) => next,
+            None if to.is_some() => break,
+            None => return command_error("Integer overflow in seq"),
+        };
     }
     Ok(())
 }

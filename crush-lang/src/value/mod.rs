@@ -710,7 +710,11 @@ impl Value {
             })),
             ValueType::String => Ok(Value::from(str_val)),
             ValueType::Time => error("invalid convert"),
-            ValueType::Duration => Ok(Value::Duration(Duration::seconds(i64::from_str(&str_val)?))),
+            // `try_seconds`, not `seconds`: the latter panics for a count chrono can't represent.
+            ValueType::Duration => match Duration::try_seconds(i64::from_str(&str_val)?) {
+                Some(d) => Ok(Value::Duration(d)),
+                None => error(format!("Duration `{}s` is out of range", str_val)),
+            },
             ValueType::Command => error("invalid convert"),
             ValueType::TableInputStream(_) => error("invalid convert"),
             ValueType::TableOutputStream(_) => error("invalid convert"),

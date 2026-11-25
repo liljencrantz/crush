@@ -3,7 +3,7 @@ use crate::lang::argument::ValidationArgument;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
 use crate::lang::command::{OutputType, PipeInputType};
-use crate::lang::errors::CrushResult;
+use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::signature::duration_or_time::DurationOrTime;
 use crate::lang::state::argument_vector::ArgumentVector;
 use crate::lang::state::contexts::CommandContext;
@@ -41,7 +41,22 @@ struct Add {
     term: Duration,
 }
 
-binary_op!(__add__, time, Duration, Time, |a, b| a + b);
+// Not binary_op!: DateTime's own `+ Duration` panics when the result falls outside
+// chrono's representable range, and binary_op!'s operation can't return an error.
+fn __add__(mut context: CommandContext) -> CrushResult<()> {
+    context.arguments.check_len(1)?;
+    let this = context.this.time()?;
+    match context.arguments.value(0)? {
+        Value::Duration(v) => match this.checked_add_signed(v) {
+            Some(res) => context.output.send(Value::Time(res)),
+            None => command_error("Time overflow"),
+        },
+        other => command_error(format!(
+            "Incompatible argument type `{}` for arithmetic operation.",
+            other.value_type()
+        )),
+    }
+}
 
 /// `time.__sub__`'s own `dynamic_output`: `Time - Duration` stays a `Time`, `Time - Time`
 /// produces a `Duration` -- mirrors `duration::add_dynamic_output`'s shape, swapped.
@@ -73,7 +88,12 @@ fn __sub__(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Sub = Sub::parse(context.remove_arguments(), &context.global_state.printer())?;
     let this = context.this.time()?;
     match cfg.term {
-        DurationOrTime::Duration(v) => context.output.send(Value::Time(this - v)),
+        // checked, not `-`: DateTime's own `- Duration` panics on an out-of-range result.
+        DurationOrTime::Duration(v) => match this.checked_sub_signed(v) {
+            Some(res) => context.output.send(Value::Time(res)),
+            None => command_error("Time overflow"),
+        },
+        // Can't overflow: chrono's whole DateTime range spans far less than Duration's.
         DurationOrTime::Time(v) => context.output.send(Value::Duration(this - v)),
     }
 }

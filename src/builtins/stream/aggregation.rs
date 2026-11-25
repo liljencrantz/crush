@@ -100,13 +100,80 @@ fn numeric_or_duration_dynamic_output(
     }
 }
 
+/// Overflow-checked arithmetic for the types the aggregations below accumulate over.
+/// A plain `+`/`*` row after row overflows for a long enough or large-valued enough
+/// input: an `i128` panics in debug builds and silently wraps in release, and
+/// chrono's `Duration` operators panic in both. `f64` saturates to infinity on its
+/// own, so it never fails.
+trait Accumulate: Sized + Copy {
+    fn add(self, other: Self) -> CrushResult<Self>;
+    fn mul(self, other: Self) -> CrushResult<Self>;
+    /// The midpoint of two values, without overflowing on the intermediate sum.
+    fn midpoint(self, other: Self) -> Self;
+}
+
+impl Accumulate for i128 {
+    fn add(self, other: Self) -> CrushResult<Self> {
+        self.checked_add(other).ok_or_else(|| command_error::<()>("Integer overflow").unwrap_err())
+    }
+    fn mul(self, other: Self) -> CrushResult<Self> {
+        self.checked_mul(other).ok_or_else(|| command_error::<()>("Integer overflow").unwrap_err())
+    }
+    fn midpoint(self, other: Self) -> Self {
+        match self.checked_add(other) {
+            Some(sum) => sum / 2,
+            // Only reachable when both have the same sign, in which case this equals
+            // the (truncated-toward-zero) `(self + other) / 2` exactly.
+            None => self / 2 + other / 2 + (self % 2 + other % 2) / 2,
+        }
+    }
+}
+
+impl Accumulate for f64 {
+    fn add(self, other: Self) -> CrushResult<Self> {
+        Ok(self + other)
+    }
+    fn mul(self, other: Self) -> CrushResult<Self> {
+        Ok(self * other)
+    }
+    fn midpoint(self, other: Self) -> Self {
+        (self + other) / 2.0
+    }
+}
+
+impl Accumulate for Duration {
+    fn add(self, other: Self) -> CrushResult<Self> {
+        self.checked_add(&other).ok_or_else(|| command_error::<()>("Duration overflow").unwrap_err())
+    }
+    fn mul(self, _other: Self) -> CrushResult<Self> {
+        command_error("Can't multiply durations")
+    }
+    fn midpoint(self, other: Self) -> Self {
+        match self.checked_add(&other) {
+            Some(sum) => sum / 2,
+            // Halving each first can't overflow; it may be off by a nanosecond.
+            None => self / 2 + other / 2,
+        }
+    }
+}
+
+/// Divides an accumulated duration by a row count, for `avg`. chrono only divides
+/// durations by an `i32`, so a count beyond that is an error rather than a silent
+/// `as i32` truncation (which could even become a division by zero).
+fn duration_div_count(sum: Duration, count: usize) -> CrushResult<Duration> {
+    match i32::try_from(count) {
+        Ok(count) if count > 0 => Ok(sum / count),
+        _ => command_error("Too many rows to average a duration over"),
+    }
+}
+
 macro_rules! sum_function {
     ($name:ident, $var_type:ident, $var_initializer:expr, $value_type:ident) => {
         fn $name(mut s: Stream, column: usize) -> CrushResult<Value> {
             let mut res: $var_type = $var_initializer;
             while let Some(row) = s.next_row()? {
                 match &row.cells()[column] {
-                    Value::$value_type(i) => res = res + *i,
+                    Value::$value_type(i) => res = res.add(*i)?,
                     v => return error(format!("Invalid cell value type `{}`.", v.value_type())),
                 }
             }
@@ -123,14 +190,14 @@ fn sum_any(mut s: Stream, column: usize) -> CrushResult<Value> {
     let mut had_integer = false;
     let mut had_float = false;
     let mut had_duration = false;
-    let mut sum_int = 0;
+    let mut sum_int: i128 = 0;
     let mut sum_float = 0.0;
     let mut sum_duration = Duration::seconds(0);
     while let Some(row) = s.next_row()? {
         match &row.cells()[column] {
             Value::Integer(i) => {
                 had_integer = true;
-                sum_int = sum_int + *i
+                sum_int = Accumulate::add(sum_int, *i)?
             }
             Value::Float(f) => {
                 had_float = true;
@@ -138,7 +205,7 @@ fn sum_any(mut s: Stream, column: usize) -> CrushResult<Value> {
             }
             Value::Duration(d) => {
                 had_duration = true;
-                sum_duration = sum_duration + *d
+                sum_duration = sum_duration.add(*d)?
             }
             v => return error(format!("Invalid cell value type `{}`.", v.value_type())),
         }
@@ -189,16 +256,16 @@ fn sum(mut context: CommandContext) -> CrushResult<()> {
 }
 
 macro_rules! avg_function {
-    ($name:ident, $var_type:ident, $var_initializer:expr, $value_type:ident, $count_type:ident) => {
+    ($name:ident, $var_type:ident, $var_initializer:expr, $value_type:ident, $divide:expr) => {
         fn $name(mut s: Stream, column: usize) -> CrushResult<Value> {
             let mut res: $var_type = $var_initializer;
-            let mut count: i128 = 0;
+            let mut count: usize = 0;
             loop {
                 match s.next_row()? {
                     Some(row) => {
                         count += 1;
                         match row.cells()[column] {
-                            Value::$value_type(i) => res = res + i,
+                            Value::$value_type(i) => res = res.add(i)?,
                             _ => return error("Invalid cell value"),
                         }
                     }
@@ -208,21 +275,21 @@ macro_rules! avg_function {
             if count == 0 {
                 error("Can't calculate average of empty set")
             } else {
-                Ok(Value::$value_type(res / (count as $count_type)))
+                Ok(Value::$value_type($divide(res, count)?))
             }
         }
     };
 }
 
-avg_function!(avg_int, i128, 0, Integer, i128);
-avg_function!(avg_float, f64, 0.0, Float, f64);
-avg_function!(avg_duration, Duration, Duration::seconds(0), Duration, i32);
+avg_function!(avg_int, i128, 0, Integer, |s: i128, c: usize| -> CrushResult<i128> { Ok(s / c as i128) });
+avg_function!(avg_float, f64, 0.0, Float, |s: f64, c: usize| -> CrushResult<f64> { Ok(s / c as f64) });
+avg_function!(avg_duration, Duration, Duration::seconds(0), Duration, duration_div_count);
 
 fn avg_any(mut s: Stream, column: usize) -> CrushResult<Value> {
     let mut had_integer = false;
     let mut had_float = false;
     let mut had_duration = false;
-    let mut sum_int = 0;
+    let mut sum_int: i128 = 0;
     let mut sum_float = 0.0;
     let mut sum_duration = Duration::seconds(0);
     let mut count: usize = 0;
@@ -230,7 +297,7 @@ fn avg_any(mut s: Stream, column: usize) -> CrushResult<Value> {
         match &row.cells()[column] {
             Value::Integer(i) => {
                 had_integer = true;
-                sum_int += *i
+                sum_int = Accumulate::add(sum_int, *i)?
             }
             Value::Float(f) => {
                 had_float = true;
@@ -238,7 +305,7 @@ fn avg_any(mut s: Stream, column: usize) -> CrushResult<Value> {
             }
             Value::Duration(d) => {
                 had_duration = true;
-                sum_duration += *d
+                sum_duration = sum_duration.add(*d)?
             }
             v => return error(format!("Invalid cell value type `{}`.", v.value_type())),
         }
@@ -247,7 +314,7 @@ fn avg_any(mut s: Stream, column: usize) -> CrushResult<Value> {
     match (had_integer, had_float, had_duration) {
         (true, false, false) => Ok(Value::Integer(sum_int / count as i128)),
         (false, true, false) => Ok(Value::Float(sum_float / count as f64)),
-        (false, false, true) => Ok(Value::Duration(sum_duration / count as i32)),
+        (false, false, true) => Ok(Value::Duration(duration_div_count(sum_duration, count)?)),
         (false, false, false) => error("Can't calculate average of empty set"),
         _ => error("Received multiple types in average"),
     }
@@ -296,7 +363,7 @@ fn never_nan<T>(_: T) -> bool {
 }
 
 macro_rules! median_function {
-    ($name:ident, $var_type:ident, $var_initializer:expr, $value_type:ident, $count_type:ident, $halver:expr, $is_nan:expr) => {
+    ($name:ident, $var_type:ident, $value_type:ident, $is_nan:expr) => {
         fn $name(mut s: Stream, column: usize) -> CrushResult<Value> {
             let mut res: Vec<$var_type> = Vec::new();
             loop {
@@ -324,23 +391,15 @@ macro_rules! median_function {
             } else {
                 let low = res[(res.len() / 2) - 1];
                 let high = res[(res.len() / 2)];
-                Ok(Value::$value_type((low + high) / $halver))
+                Ok(Value::$value_type(low.midpoint(high)))
             }
         }
     };
 }
 
-median_function!(median_int, i128, 0, Integer, i128, 2, never_nan);
-median_function!(median_float, f64, 0.0, Float, f64, 2.0, f64::is_nan);
-median_function!(
-    median_duration,
-    Duration,
-    Duration::seconds(0),
-    Duration,
-    i32,
-    2,
-    never_nan
-);
+median_function!(median_int, i128, Integer, never_nan);
+median_function!(median_float, f64, Float, f64::is_nan);
+median_function!(median_duration, Duration, Duration, never_nan);
 
 fn median_dynamic_output(
     _receiver: Option<crate::lang::argument::ArgumentValue>,
@@ -543,7 +602,7 @@ macro_rules! prod_function {
             let mut res: $var_type = $var_initializer;
             while let Some(row) = s.next_row()? {
                 match row.cells()[column] {
-                    Value::$value_type(i) => res = res * i,
+                    Value::$value_type(i) => res = res.mul(i)?,
                     _ => return error("Invalid cell value"),
                 }
             }

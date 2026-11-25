@@ -61,8 +61,25 @@ fn format_size(numerator: i128, denominator: i128, multiplier: i128, prefixes: &
             format!("{} {}", numerator, prefixes[0])
         } else {
             let sz = (numerator as f64) / (denominator as f64);
-            let dec = 4 - (sz as usize).to_string().len();
+            // saturating: at the largest prefix, `sz` is unbounded and may have more
+            // than 4 integer digits, which used to underflow (and panic).
+            let dec = 4usize.saturating_sub((sz as usize).to_string().len());
             format!("{:.*} {}", dec, sz, prefixes[0])
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Above 9999 of the largest prefix, the formatted integer part has more than 4
+    /// digits; computing the decimal count used to underflow a usize and panic.
+    #[test]
+    fn huge_sizes_format_without_panicking() {
+        let pib: i128 = 1024i128.pow(5);
+        assert_eq!(ByteUnit::Binary.format(100_000 * pib, Grouping::Posix), "100000 PiB");
+        assert_eq!(ByteUnit::Decimal.format(i128::MAX, Grouping::Posix).ends_with(" PB"), true);
+        assert_eq!(ByteUnit::Binary.format(1536, Grouping::Posix), "1.500 kiB");
     }
 }

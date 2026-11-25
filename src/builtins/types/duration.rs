@@ -143,9 +143,15 @@ fn __mul__(mut context: CommandContext) -> CrushResult<()> {
                 Ok(factor) => factor,
                 Err(_) => return command_error("Factor is too large."),
             };
+            // chrono's own checked_mul only rejects results outside the *i64* range of
+            // seconds, not outside Duration::MIN..=MAX (which is 1000x narrower), so it
+            // can return an invalid duration that later panics in e.g.
+            // num_milliseconds(). Range-check its result ourselves too.
             match this.checked_mul(factor) {
-                Some(res) => context.output.send(Value::Duration(res)),
-                None => command_error("Duration overflow"),
+                Some(res) if res >= Duration::MIN && res <= Duration::MAX => {
+                    context.output.send(Value::Duration(res))
+                }
+                _ => command_error("Duration overflow"),
             }
         }
         other => command_error(format!(

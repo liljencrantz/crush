@@ -168,7 +168,11 @@ fn __div__(mut context: CommandContext) -> CrushResult<()> {
             if v == 0 {
                 return command_error("Division by zero");
             }
-            context.output.send(Value::Integer(this / v))
+            // checked: the smallest integer divided by -1 overflows, and panics.
+            match this.checked_div(v) {
+                Some(res) => context.output.send(Value::Integer(res)),
+                None => command_error("Integer overflow"),
+            }
         }
         Value::Float(v) => context.output.send(Value::Float(this as f64 / v)),
         other => command_error(format!(
@@ -200,7 +204,11 @@ fn __rem__(mut context: CommandContext) -> CrushResult<()> {
             if v == 0 {
                 return command_error("Division by zero");
             }
-            context.output.send(Value::Integer(this % v))
+            // checked: the smallest integer rem -1 overflows, and panics.
+            match this.checked_rem(v) {
+                Some(res) => context.output.send(Value::Integer(res)),
+                None => command_error("Integer overflow"),
+            }
         }
         other => command_error(format!(
             "Incompatible argument type `{}` for arithmetic operation.",
@@ -232,7 +240,15 @@ fn __mod__(mut context: CommandContext) -> CrushResult<()> {
             if v == 0 {
                 return command_error("Division by zero");
             }
-            context.output.send(Value::Integer((this % v + v) % v))
+            // Same result as `(this % v + v) % v` (sign follows the divisor), without
+            // that formula's own intermediate `+ v`, which overflows for large operands
+            // even when the result is representable. `checked_rem` because the smallest
+            // integer rem -1 overflows, and panics.
+            match this.checked_rem(v) {
+                Some(r) if r != 0 && (r < 0) != (v < 0) => context.output.send(Value::Integer(r + v)),
+                Some(r) => context.output.send(Value::Integer(r)),
+                None => command_error("Integer overflow"),
+            }
         }
         other => command_error(format!(
             "Incompatible argument type `{}` for arithmetic operation.",
