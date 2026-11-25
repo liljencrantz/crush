@@ -4,6 +4,7 @@ use super::model;
 use super::model::{Element, element};
 use super::{DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::data::dict::Dict;
+use crate::lang::value::value_type::ValueTypeExt;
 use crate::util::identity_arc::Identity;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
@@ -57,10 +58,11 @@ impl Serializable<Arc<Dict>> for Arc<Dict> {
                 state.trace_first_visit(idx);
 
                 // The types directly, not wrapped in `Value`s: the reader reads them as
-                // bare `ValueType`s, one nesting level each, not two.
+                // bare `ValueType`s, one nesting level each, not two. Materialized for
+                // the same reason as a list's element type, see `List::serialize`.
                 let mut dd = model::Dict {
-                    key_type: self.key_type().serialize(elements, state)? as u64,
-                    value_type: self.value_type().serialize(elements, state)? as u64,
+                    key_type: self.key_type().materialize()?.serialize(elements, state)? as u64,
+                    value_type: self.value_type().materialize()?.serialize(elements, state)? as u64,
                     elements: Vec::with_capacity(self.len() * 2),
                 };
                 for (key, value) in self.elements() {

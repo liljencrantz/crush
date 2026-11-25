@@ -1,21 +1,28 @@
 # Dict::materialize used to hold its entries lock for the whole function while
 # recursively materializing each value -- so a dict that (directly or indirectly)
-# contains itself deadlocked the job on $pup.to (which materializes before
-# serializing). Fixed by releasing the lock before recursing and tracking
-# in-progress dict ids so a cycle is reported as a normal error instead of
-# deadlocking (or, once the lock issue alone is fixed, overflowing the stack).
+# contains itself deadlocked the job. Fixed by releasing the lock before recursing
+# and tracking in-progress dict ids so a cycle is reported as a normal error instead
+# of deadlocking (or, once the lock issue alone is fixed, overflowing the stack).
+# `$json.to` materializes its input, so it exercises that.
 $cyclic := $($(dict $string $any).new)
 $cyclic["self"] = $cyclic
 $cyclic["n"] = 1
 
 $msg := ""
 try {
-    val $cyclic | $pup.to ./.test_file_cyclic_dict
+    val $cyclic | $json.to
 } catch {
     |$e| $msg = $e.message
 }
 assert ($msg == "Can't materialize a dict that (directly or indirectly) contains itself") \
-    "a self-referential dict should fail to materialize/serialize cleanly, not hang or crash"
+    "a self-referential dict should fail to materialize cleanly, not hang or crash"
+
+# pup doesn't materialize (it walks the value directly, sharing included), so it
+# round-trips the cycle itself.
+val $cyclic | $pup.to ./.test_file_cyclic_dict
+$restored_cycle := $($pup.from ./.test_file_cyclic_dict)
+$restored_cycle["n"] = 5
+assert ($restored_cycle["self"]["self"]["n"] == 5) "a self-referential dict should round-trip through pup with its cycle intact"
 
 # A normal, non-cyclic dict must still round-trip through pup unchanged.
 $normal := $($dict.of a=1 b=2)

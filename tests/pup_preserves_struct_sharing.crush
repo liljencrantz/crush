@@ -1,0 +1,36 @@
+# pup preserves sharing between structs: a struct referenced from two places is
+# written once and read back as one struct, not two unrelated copies. (This used to
+# be lost: `build_serialized_value` called `Value::materialize` first, which copies
+# every member struct, so the writer's own identity dedup never saw the sharing.)
+$inner := $(class)
+$inner.leaf = 1
+$outer := $(class)
+$outer.x = $inner
+$outer.y = $inner
+val $outer | $pup.to ./.test_pup_preserves_struct_sharing
+$back := $($pup.from ./.test_pup_preserves_struct_sharing)
+assert ($back.y.leaf == 1) "the shared struct's contents should survive the round trip"
+$back.x.leaf = 3
+assert ($back.y.leaf == 3) "both fields should still hold the same struct after a pup round trip"
+
+# Lists and dicts, likewise.
+$l := $($list.of 1 2)
+$d := $($dict.of a=1)
+$holder := $($struct.of l1=$l l2=$l d1=$d d2=$d)
+val $holder | $pup.to ./.test_pup_preserves_struct_sharing
+$hb := $($pup.from ./.test_pup_preserves_struct_sharing)
+$hb.l1.push 3
+assert ($hb.l2 == $($list.of 1 2 3)) "both fields should still hold the same list"
+$hb.d1["b"] = 2
+assert ($hb.d2["b"] == 2) "both fields should still hold the same dict"
+
+# A shared struct DAG is written once per distinct struct, not once per path: 16
+# levels of `x` and `y` both pointing at the level below used to write 3.4 MB
+# (doubling per level); now it's a few hundred bytes.
+$n := $($struct.of leaf=1)
+for i=$(seq 16) { $n = $($struct.of x=$n y=$n) }
+val $n | $pup.to ./.test_pup_preserves_struct_sharing
+$size := $(files ./.test_pup_preserves_struct_sharing | $list.collect size)
+assert ($size[0] < 10000) $("a shared struct DAG should serialize to a small file, got {} bytes".format $size[0])
+$nb := $($pup.from ./.test_pup_preserves_struct_sharing)
+assert ($nb.x.y.x.y.x.y.x.y.x.y.x.y.x.y.x.y.leaf == 1) "the DAG's leaf should be reachable after the round trip"

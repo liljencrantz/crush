@@ -9,9 +9,9 @@
 # twice: a closure serialized to run in another process captures its own
 # lexical scope, including sibling variables it never actually references --
 # a second `$users.me.do {...}` call here, with an still-in-scope stream
-# variable from the first sitting unread/half-consumed, failed with "Can't
-# serialize streams" trying to send that captured scope across, a separate,
-# pre-existing issue not chased down further here. Each assertion's own
+# variable from the first sitting unread/half-consumed, would send that captured
+# scope across too -- which used to fail with "Can't serialize streams", and now
+# drains the stream instead (see todo.md), a separate issue. Each assertion's own
 # condition is also computed in its own `:=` step first, rather than nesting
 # a pipeline directly inside assert's own parens (`assert (($result | count)
 # == 5) ...`) -- confirmed directly that the latter misevaluates,

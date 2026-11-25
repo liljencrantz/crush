@@ -47,7 +47,7 @@
 * syntax highlighting does not understand closure parameters
 * Regular file completion of strings
 * Static validation pass: close the open gaps in docs/static_validation_limitations.md (missing-required-parameter check, quadratic validation cost, ...)
-* pup serialization is now incremental for the simple case -- a *top-level* table_input_stream/binary_stream value, not one nested inside a struct field, table cell, etc. (still out of scope; those still go through Value::materialize's existing eager, read-everything-first handling, and error out exactly as before if they contain a stream). See src/lang/serialization/mod.rs's own doc comments (serialize_writer/deserialize_reader, the StreamHeader/TableStreamFrame/BinaryStreamFrame framing in crush.proto) and the new TableInputStream::with_producer/BinaryReader::set_producer generalization in src/lang/pipe.rs/src/lang/data/binary.rs. execute::pup's own output (used by both `sudo`/users.rs's `do` and $remote.exec/$remote.pexec) and users.rs's `do` input side both use this now, confirmed end to end with a genuinely unbounded producer (`$users.me.do {schedule 1s}`, read incrementally via `| head`). Remaining gap: src/builtins/remote.rs's own `run_remote` (the SSH path) only updated to speak the new framing correctly -- it still buffers the whole SSH response into memory before decoding (its own polling loop, interleaved with job-control messages, isn't a plain `Read` `deserialize_reader` can be handed directly) -- making that genuinely incremental too is a separate follow-up.
+* pup serialization is now incremental for the simple case -- a *top-level* table_input_stream/binary_stream value, not one nested inside a struct field, table cell, etc. (still not incremental; the serializer drains such a nested stream eagerly, read-everything-first, into a table/binary as it reaches it -- see `Value::serialize_unguarded`). See src/lang/serialization/mod.rs's own doc comments (serialize_writer/deserialize_reader, the StreamHeader/TableStreamFrame/BinaryStreamFrame framing in crush.proto) and the new TableInputStream::with_producer/BinaryReader::set_producer generalization in src/lang/pipe.rs/src/lang/data/binary.rs. execute::pup's own output (used by both `sudo`/users.rs's `do` and $remote.exec/$remote.pexec) and users.rs's `do` input side both use this now, confirmed end to end with a genuinely unbounded producer (`$users.me.do {schedule 1s}`, read incrementally via `| head`). Remaining gap: src/builtins/remote.rs's own `run_remote` (the SSH path) only updated to speak the new framing correctly -- it still buffers the whole SSH response into memory before decoding (its own polling loop, interleaved with job-control messages, isn't a plain `Read` `deserialize_reader` can be handed directly) -- making that genuinely incremental too is a separate follow-up.
 * Add support for external commands that are crush-native via pup serialization.
 * Move proc as an external pup-native command
 * A module command nested two or more directories below a root-level namespace
@@ -153,18 +153,6 @@
   `ct.cell_type.is(cell)` like `validate` does needs care, since `Value::materialize`
   may leave a materialized table's column types saying `table_input_stream`. Found
   during the same sweep.
-* Serializing a struct that contains itself (`$s := $(class); $s.self = $s;
-  val $s | $pup.to f`) deadlocks forever with no CPU use, instead of serializing
-  it -- the pup serializer itself handles such cycles (`with_id`), but
-  `build_serialized_value` calls `Value::materialize` first, and
-  `Struct::materialize` (`crush-lang/src/data/struct.rs`) takes the struct's own
-  lock (`struct.rs:219`) and then, still holding it, materializes every member
-  (`struct.rs:227`), so the `self` member re-locks it.
-  Materializing a member cycle also needs to preserve the cycle rather than
-  recursing forever once the lock is no longer held. Pre-existing; found during
-  review of the pup deserializer bounds sweep. See
-  `tests/pup_self_referential_struct_deadlock_bug.crush` for the repro (passes only
-  while the hang still reproduces, bounded by `timeout`; not a fix).
 * Defining a closure whose parameter default is a struct, list, dict, binary or
   table value (e.g. `$f := {|$x=$($struct.of a=1)| val $x}`) panics the whole
   process. Building the closure's signature string (`create_signature_string` ->
@@ -190,12 +178,10 @@
   levels deep while leaving the runtime cost reachable without pup, so it was
   removed -- see `tests/pup_round_trips_closure_from_shallow_recursion.crush`. A
   crafted pup value can therefore now hand the runtime such a DAG directly too.)
-* pup loses sharing between structs, and its output is exponential in the value's
-  size for a shared struct DAG (20 levels of `$($struct.of x=$n y=$n)` write 57 MB).
-  `build_serialized_value` calls `Value::materialize` first, and `Struct::materialize`
-  (`crush-lang/src/data/struct.rs`) copies every member struct, so a struct held in two
-  fields comes back as two unrelated structs. The pup format already shares elements
-  (`SerializationState::with_id`); materialize needs to preserve identity (likely the
-  same fix as the self-referential struct deadlock above). Found during the pup
-  writer/reader symmetry fix. See `tests/pup_shared_struct_is_unshared_bug.crush`
-  (passes only while the bug reproduces; not a fix).
+* Writing a closure (or any scope) with pup -- `$users.me.do`, `$remote.exec` --
+  writes its captured scopes' variables too, including ones it never uses, and a
+  `table_input_stream`/`binary_stream` among them is drained into a table/binary on
+  the way out, consuming the caller's own stream:
+  `$x := $(seq 5); $users.me.do {val "hi"}; $x | count` gives 0. (Before pup
+  stopped materializing values first, this failed with "Can't serialize streams"
+  instead; a stream nested in a struct field was already drained the same way.)

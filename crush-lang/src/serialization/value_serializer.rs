@@ -2,7 +2,7 @@ use crate::lang::command::CrushCommand;
 use crate::lang::data::dict::Dict;
 use crate::lang::data::list::List;
 use crate::lang::data::r#struct::Struct;
-use crate::lang::data::table::Table;
+use crate::lang::data::table::{ColumnType, ColumnTypeExt, Table};
 use crate::lang::errors::{CrushResult, data_error, error};
 use crate::lang::serialization::model;
 use crate::lang::serialization::model::{Element, element};
@@ -193,9 +193,36 @@ impl Value {
             Value::Struct(s) => s.serialize(elements, state),
             Value::Dict(d) => d.serialize(elements, state),
             Value::Scope(s) => s.serialize(elements, state),
-            Value::TableOutputStream(_)
-            | Value::TableInputStream(_)
-            | Value::BinaryInputStream(_) => error("Can't serialize streams"),
+            // A stream nested somewhere inside the value being written (a struct
+            // field, a list element, a table cell, a scope variable, ...). The wire
+            // format can't represent "this cell is still an open channel", so it is
+            // drained right here into the concrete value it stands for and that is
+            // written instead -- what `Value::materialize` does to it, but without
+            // `materialize`'s copy of every struct/list/dict around it, which would
+            // destroy their sharing. A *top-level* stream never gets here: see
+            // `serialize_writer`, which streams it frame by frame instead.
+            Value::TableInputStream(stream) => {
+                let mut rows = Vec::new();
+                // Not `while let Ok(..)`: only a disconnection is a clean end of
+                // stream, any other error is the producer's own and must surface --
+                // see `Value::materialize`.
+                loop {
+                    match stream.recv() {
+                        Ok(row) => rows.push(row),
+                        Err(e) if e.is_disconnected() => break,
+                        Err(e) => return Err(e),
+                    }
+                }
+                let table = Table::from((ColumnType::materialize(stream.types())?, rows));
+                Arc::new(table).serialize(elements, state)
+            }
+            Value::BinaryInputStream(reader) => {
+                let mut reader = reader.as_ref().clone();
+                let mut bytes = Vec::new();
+                std::io::copy(reader.as_mut(), &mut bytes)?;
+                serialize_simple(&Value::from(bytes), elements, state)
+            }
+            Value::TableOutputStream(_) => error("Can't serialize streams"),
         }
     }
 }

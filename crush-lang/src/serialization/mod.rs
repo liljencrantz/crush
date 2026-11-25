@@ -589,7 +589,12 @@ fn build_serialized_value(value: Value) -> CrushResult<SerializedValue> {
     on_pup_stack(move || {
         let mut res = SerializedValue::default();
         let mut state = new_serialization_state();
-        res.root = value.materialize()?.serialize(&mut res.elements, &mut state)? as u64;
+        // Not `value.materialize()` first: that copies every struct/list/dict in the
+        // value, so two references to one struct would be written as two unrelated
+        // structs (and a shared DAG exponentially large) -- the writer's own
+        // identity dedup (`with_id`) keeps them one. A stream nested anywhere inside
+        // is drained as it is reached instead, see `Value::serialize`.
+        res.root = value.serialize(&mut res.elements, &mut state)? as u64;
         Ok(res)
     })
 }
@@ -605,7 +610,7 @@ pub(crate) fn trace_round_trip(value: Value, env: &Scope) -> CrushResult<(Trace,
         let mut sv = SerializedValue::default();
         let mut w = new_serialization_state();
         w.trace = Some(Trace::default());
-        sv.root = value.materialize()?.serialize(&mut sv.elements, &mut w)? as u64;
+        sv.root = value.serialize(&mut sv.elements, &mut w)? as u64;
         let mut r = new_deserialization_state(&env, sv.elements.len());
         r.trace = Some(Trace::default());
         let read = Value::deserialize(sv.root as usize, &sv.elements, &mut r).map(|_| r.trace.take().unwrap());
@@ -738,11 +743,10 @@ impl CompletionHandle {
 /// for the real end of that write.
 ///
 /// For every value except a bare, top-level `table_input_stream`/
-/// `binary_stream` (nested inside something else -- e.g. a struct field, a
-/// table cell -- is out of scope for now, and still goes through
-/// `Value::materialize`'s own existing, eager, read-everything-into-memory-
-/// first handling, unchanged), this writes a `StreamHeader{value: true}` frame
-/// followed by one ordinary, already-fully-materialized `SerializedValue`
+/// `binary_stream` (a stream nested inside something else -- e.g. a struct
+/// field, a table cell -- is drained into a table/binary, eagerly, as the
+/// serializer reaches it; see `Value::serialize`), this writes a
+/// `StreamHeader{value: true}` frame followed by one ordinary `SerializedValue`
 /// frame, synchronously, and returns an already-`done` handle: there is
 /// nothing to wait for beyond the call itself having returned.
 ///
@@ -874,7 +878,8 @@ pub fn serialize_writer_sync(value: Value, destination: &mut dyn Write) -> Crush
 /// `serialize_writer`'s own background path for a top-level `table_input_stream`
 /// -- writes the `TableStreamHeader` (the stream's own column types, which are
 /// known upfront) first, then one `TableStreamFrame` per row as it actually
-/// arrives, until a clean end of stream. A row that fails to materialize, or a
+/// arrives, until a clean end of stream. A row that fails to serialize (e.g. a
+/// nested stream in one of its cells failing while it is drained), or a
 /// genuine (not clean-end-of-stream) error reading the next one, is reported as
 /// an `error`-bodied frame before this returns it as this thread's own result --
 /// see `read_table_stream`'s matching doc comment for why the reading side needs
@@ -890,18 +895,17 @@ fn write_table_stream(
             Err(e) if e.is_disconnected() => return Ok(()),
             Err(e) => return report_table_error(destination.as_mut(), e),
         };
-        let row = match row.materialize() {
-            Ok(row) => row,
+        // The row as is, not `row.materialize()`d first, for the same reason as
+        // `build_serialized_value`: materializing would unshare structs its cells
+        // share. (Sharing *between* rows is lost regardless: every row is its own
+        // frame, with its own elements.)
+        let frame = match table_row_frame(&row) {
+            Ok(frame) => frame,
             Err(e) => return report_table_error(destination.as_mut(), e),
         };
-        if let Err(e) = write_table_row_frame(destination.as_mut(), &row) {
-            return match e.error_type() {
-                // A failure writing to `destination` itself can't usefully be reported
-                // by writing yet another frame to that same destination.
-                crate::lang::errors::CrushErrorType::IOError(_) => Err(e),
-                _ => report_table_error(destination.as_mut(), e),
-            };
-        }
+        // A failure writing to `destination` itself can't usefully be reported by
+        // writing yet another frame to that same destination.
+        write_length_delimited(destination.as_mut(), &frame)?;
     }
 }
 
@@ -927,19 +931,27 @@ pub(crate) fn write_table_stream_header(
     write_length_delimited(destination, &stream_header)
 }
 
-/// Writes one `TableStreamFrame{row: ...}` frame for an already-materialized
-/// `row` -- see `write_table_stream_header` for why this is `pub(crate)`.
+/// Writes one `TableStreamFrame{row: ...}` frame for `row` -- see
+/// `write_table_stream_header` for why this is `pub(crate)`.
 pub(crate) fn write_table_row_frame(destination: &mut dyn Write, row: &Row) -> CrushResult<()> {
+    let frame = table_row_frame(row)?;
+    write_length_delimited(destination, &frame)
+}
+
+/// Serializes `row` into the `TableStreamFrame{row: ...}` frame that carries it.
+/// Separate from writing it so `write_table_stream` can tell a failure to
+/// serialize the row (reported as an `error` frame) from a failure to write to
+/// the destination (which can't be).
+fn table_row_frame(row: &Row) -> CrushResult<model::TableStreamFrame> {
     let mut row_state = new_serialization_state();
     let mut elements = Vec::new();
     let root = row.serialize(&mut elements, &mut row_state)? as u64;
-    let frame = model::TableStreamFrame {
+    Ok(model::TableStreamFrame {
         body: Some(model::table_stream_frame::Body::Row(SerializedValue {
             root,
             elements,
         })),
-    };
-    write_length_delimited(destination, &frame)
+    })
 }
 
 /// The wire form of `e`: its stable `type_name()` as the code (see

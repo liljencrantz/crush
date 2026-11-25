@@ -1,0 +1,13 @@
+# A struct that contains itself -- `$s.self = $s` -- round-trips through pup, with
+# the cycle intact. (This used to deadlock: `build_serialized_value` called
+# `Value::materialize` first, and `Struct::materialize` holds the struct's own mutex
+# while materializing each member, so the `self` member re-locked it. pup no longer
+# materializes; the writer's identity dedup handles the cycle.)
+$s := $(class)
+$s.v = 1
+$s.self = $s
+val $s | $pup.to ./.test_pup_round_trips_self_referential_struct
+$back := $($pup.from ./.test_pup_round_trips_self_referential_struct)
+assert ($back.self.self.v == 1) "the self-reference should survive the round trip"
+$back.self.v = 2
+assert ($back.v == 2) "the self member should be the very struct it's in, not a copy"

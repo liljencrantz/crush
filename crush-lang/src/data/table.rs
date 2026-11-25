@@ -342,7 +342,9 @@ impl Serializable<Arc<Table>> for Arc<Table> {
         let idx = elements.len();
         elements.push(model::Element::default());
         let mut stable = model::Table::default();
-        for t in self.types() {
+        // Materialized for the same reason as a list's element type (see
+        // `List::serialize`): a stream cell is drained into a table/binary on the way out.
+        for t in &ColumnType::materialize(self.types())? {
             stable
                 .column_types
                 .push(t.serialize(elements, state)? as u64);

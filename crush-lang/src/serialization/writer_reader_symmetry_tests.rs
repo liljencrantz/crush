@@ -455,10 +455,10 @@ impl Rng {
 /// scopes with any combination of parent, calling and several uses, lists,
 /// dicts, closures (with bodies referring to other nodes), bound commands and
 /// plain leaves. Links only ever point at earlier nodes (so the link graph is
-/// acyclic, as the runtime's always is), struct/list/dict members likewise (a
-/// struct containing itself deadlocks `materialize`, a separate known bug), but
-/// scope members may point anywhere -- including back at the scope's own
-/// descendants through closures, the honest back-reference shape.
+/// acyclic, as the runtime's always is), but members may point anywhere: struct,
+/// list and dict members can close member cycles (a struct containing itself),
+/// and scope members can point back at the scope's own descendants through
+/// closures, the honest back-reference shape.
 fn random_graph(rng: &mut Rng, n: usize, global: &Scope, state: &GlobalState) -> Value {
     let mut nodes: Vec<Value> = Vec::new();
     // `global` has a full path, so it is written by reference (`InternalScope`) and
@@ -569,6 +569,24 @@ fn random_graph(rng: &mut Rng, n: usize, global: &Scope, state: &GlobalState) ->
             }
         };
         nodes.push(value);
+    }
+    // Extra struct/list/dict members, anywhere -- including the node itself or a
+    // later node holding it, so member cycles.
+    for v in nodes.clone().iter() {
+        if !rng.chance(25) {
+            continue;
+        }
+        let target = nodes[rng.below(nodes.len())].clone();
+        match v {
+            Value::Struct(s) => {
+                s.set("late", target);
+            }
+            Value::List(l) => l.append(&mut vec![target]).unwrap(),
+            Value::Dict(d) => {
+                d.insert(Value::from("late".to_string()), target).unwrap();
+            }
+            _ => {}
+        }
     }
     // Scope members (and return values), anywhere.
     for s in scopes.iter().skip(1) {
