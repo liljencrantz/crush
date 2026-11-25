@@ -191,12 +191,29 @@ use std::process::{ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 /// of this module otherwise exists to close.
 pub struct VerifiedExec {
     file: File,
-    // Only read by `spawn_native_command` on a target without `fexecve`
-    // (see its own doc comment) -- genuinely write-only in non-test
-    // production code on Linux/Android, where `fexecve` always execs
-    // `file` directly regardless of eligibility.
-    #[cfg_attr(any(target_os = "linux", target_os = "android"), allow(dead_code))]
+    // On a target without `fexecve` (macOS, as things stand), this gates
+    // which of the two exec mechanisms `spawn_native_command` uses (exec the
+    // verified path directly for an eligible target, vs. exec a fresh,
+    // unprivileged copy for an ordinary one -- see that function's own doc
+    // comment). On Linux/Android, where `fexecve` always execs `file`
+    // directly regardless, this instead gates an explicit refusal (see
+    // `has_setuid_bit` below, and `spawn_native_command`'s own doc comment)
+    // -- it is genuinely read on every platform now, just for two different
+    // purposes.
     is_setuid_eligible: bool,
+    // Whether the verified file itself has the setuid bit set, independent
+    // of whether it passed the rest of the eligibility check (root
+    // ownership, safe permission bits, safe ancestor directories, no
+    // symlinked final component). Only consulted by `spawn_native_command`
+    // on Linux/Android: `fexecve` honors the kernel's own setuid semantics
+    // purely from the fd's file bits, with no mechanism analogous to
+    // macOS's copy-to-strip-privilege fallback, so without this field
+    // nothing would stop a setuid-root binary sitting under a misconfigured
+    // (e.g. world-writable) install directory from still getting real root
+    // privilege from the kernel. See `spawn_native_command`'s own doc
+    // comment for how this and `is_setuid_eligible` combine there.
+    #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+    has_setuid_bit: bool,
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     path: PathBuf,
 }
@@ -370,7 +387,8 @@ pub fn verify_exec_file(path: &Path) -> CrushResult<VerifiedExec> {
         return error(format!("`{}` is not a regular file", resolved_path.display()));
     }
 
-    let is_setuid_eligible = has_setuid_bit(file_meta.mode())
+    let file_has_setuid_bit = has_setuid_bit(file_meta.mode());
+    let is_setuid_eligible = file_has_setuid_bit
         && is_root_owned_and_not_group_world_writable(&file_meta)
         && ancestors_are_setuid_safe(&resolved_path)?
         && !final_component_is_symlink;
@@ -380,6 +398,7 @@ pub fn verify_exec_file(path: &Path) -> CrushResult<VerifiedExec> {
         path: resolved_path,
         file,
         is_setuid_eligible,
+        has_setuid_bit: file_has_setuid_bit,
     })
 }
 
@@ -596,16 +615,40 @@ pub fn spawn_native_command(
 
     let VerifiedExec {
         file,
-        // Only read on a target without `fexecve` (see the `exec_target`
-        // assignment below) -- discarded here on Linux/Android, where
-        // `exec_target` always execs `file` directly regardless.
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        is_setuid_eligible: _,
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         is_setuid_eligible,
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        has_setuid_bit,
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        has_setuid_bit: _,
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         path,
     } = verified;
+
+    // On every target with `fexecve` (Linux/Android), `exec_target` below
+    // always execs `file` directly, with no mechanism analogous to macOS's
+    // copy-to-strip-privilege fallback (see that platform's own
+    // `exec_target` assignment, and this file's own top doc comment for why
+    // that fallback doesn't exist here): the kernel will honor a real
+    // setuid-root bit on `file` from its own fd-level view regardless of
+    // where it came from. Without this check, `ancestors_are_setuid_safe`'s
+    // own ancestor-directory walk -- the defense-in-depth safety net
+    // against a misconfigured, attacker-writable install location -- would
+    // compute a real answer and then simply never be consulted: a setuid
+    // binary sitting under a world-writable (or otherwise unsafe) ancestor
+    // directory would still get real root privilege purely because
+    // `fexecve` doesn't care. Refuse outright rather than silently granting
+    // that privilege -- matching, in spirit, the fact that macOS's own
+    // `exec_target` branch below never execs an ineligible-but-setuid
+    // target with its privilege intact either.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if has_setuid_bit && !is_setuid_eligible {
+        return error(
+            "refusing to exec native command: its executable has the setuid bit set, but it \
+             (or one of its ancestor directories) is not root-owned and free of group/world \
+             write permission -- this looks like a misconfigured, attacker-writable install \
+             location",
+        );
+    }
 
     // argv: just a fixed placeholder argv[0]. The real argument values (bound
     // against the `.signature` file's own parameter list, see
@@ -1095,8 +1138,93 @@ mod tests {
         let verified = VerifiedExec {
             file,
             is_setuid_eligible: true,
+            has_setuid_bit: true,
             path: script_path.clone(),
         };
+
+        let context = test_command_context();
+        let (pid, stdin, mut stdout, receiver) = spawn_native_command(verified, &context).unwrap();
+        assert!(pid > 0);
+        drop(stdin);
+
+        let mut output = Vec::new();
+        stdout.read_to_end(&mut output).unwrap();
+        assert_eq!(output, b"hi\n");
+
+        let wait_result = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(wait_result.is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Regression test for the Linux/Android gap this task fixes: unlike
+    /// macOS (see `spawn_native_command_execs_a_setuid_eligible_target_by_its_verified_path_without_fexecve`
+    /// above), `fexecve` has no "copy to strip privilege" fallback, so without
+    /// an explicit check a setuid-bit file sitting under a world-writable
+    /// ancestor directory -- the exact misconfigured-install-location
+    /// scenario `ancestors_are_setuid_safe` exists to catch -- would still get
+    /// real root privilege from the kernel purely because `fexecve` execs the
+    /// fd regardless of `is_setuid_eligible`. `verify_exec_file` itself
+    /// already reports this file as ineligible (its own ancestor-directory
+    /// check, same as `a_world_writable_directory_in_the_path_disqualifies_setuid_eligibility`
+    /// above, which only exercises `verify_exec_file`); this confirms
+    /// `spawn_native_command` now actually acts on that, refusing to exec it
+    /// at all, rather than silently `fexecve`'ing it anyway. As with that
+    /// test, this process is never actually root, so `is_setuid_eligible` is
+    /// false here for two combined reasons (ownership and the unsafe
+    /// ancestor) rather than the ancestor check alone -- `has_setuid_bit`
+    /// (the raw mode bit, independent of ownership) is what proves this is
+    /// still the right scenario: a file that looks like it carries real
+    /// setuid privilege, reached through an ancestor directory any local
+    /// user could have tampered with.
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn spawn_native_command_refuses_a_setuid_file_under_a_world_writable_ancestor_directory() {
+        let base = scratch_dir("linux_setuid_world_writable_ancestor_refused");
+        let writable_subdir = base.join("writable");
+        std::fs::create_dir_all(&writable_subdir).unwrap();
+        set_mode(&writable_subdir, 0o777);
+
+        let file_path = writable_subdir.join("fixture");
+        std::fs::write(&file_path, b"#!/bin/sh\necho hi\n").unwrap();
+        set_mode(&file_path, 0o4755);
+
+        let verified = verify_exec_file(&file_path).unwrap();
+        assert!(
+            !verified.is_setuid_eligible,
+            "this test process is not root, and the ancestor is world-writable either way"
+        );
+
+        let context = test_command_context();
+        let result = spawn_native_command(verified, &context);
+        assert!(
+            result.is_err(),
+            "expected spawn_native_command to refuse a setuid-bit file under an unsafe ancestor directory"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The flip side of the test above: a genuinely eligible target (hand-
+    /// built here, same reasoning as the mac-only
+    /// `spawn_native_command_execs_a_setuid_eligible_target_by_its_verified_path_without_fexecve`
+    /// test, since `verify_exec_file` itself can never produce
+    /// `is_setuid_eligible == true` without real root ownership) must still
+    /// exec normally via `fexecve` -- the new check above must not refuse an
+    /// actually-eligible setuid target, only an ineligible one.
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn spawn_native_command_still_execs_a_setuid_eligible_target_via_fexecve() {
+        use std::io::Read;
+        use std::time::Duration;
+
+        let dir = scratch_dir("linux_setuid_eligible_still_execs");
+        let script_path = dir.join("fixture.sh");
+        std::fs::write(&script_path, b"#!/bin/sh\necho hi\n").unwrap();
+        set_mode(&script_path, 0o755);
+
+        let file = std::fs::File::open(&script_path).unwrap();
+        let verified = VerifiedExec { file, is_setuid_eligible: true, has_setuid_bit: true };
 
         let context = test_command_context();
         let (pid, stdin, mut stdout, receiver) = spawn_native_command(verified, &context).unwrap();
