@@ -431,7 +431,7 @@ fn run() -> RestrictedResult<()> {
     // this whole response/join sequence -- identical here.
     match result {
         Ok((input, producer_handle)) => {
-            write_restricted_response_minimal(Ok(()), &mut std::io::stdout())?;
+            write_restricted_response_minimal(&[], Ok(()), &mut std::io::stdout())?;
             let write_result = match serialize_writer_minimal(RestrictedOutcome::Table(input), std::io::stdout())?.join() {
                 Ok(()) => Ok(()),
                 Err(err) if err.is_broken_pipe() => Ok(()),
@@ -448,7 +448,7 @@ fn run() -> RestrictedResult<()> {
         }
         Err(e) => {
             let message = e.message();
-            write_restricted_response_minimal(Err(message.clone().into()), &mut std::io::stdout())?;
+            write_restricted_response_minimal(&[], Err(message.clone().into()), &mut std::io::stdout())?;
             error(message)
         }
     }

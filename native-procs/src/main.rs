@@ -462,7 +462,7 @@ fn run() -> RestrictedResult<()> {
     // thread -- see that function's own doc comment in `crush-restricted-lang/src/lib.rs`.
     match result {
         Ok((input, producer_handle)) => {
-            write_restricted_response_minimal(Ok(()), &mut std::io::stdout())?;
+            write_restricted_response_minimal(&[], Ok(()), &mut std::io::stdout())?;
             let write_result = match serialize_writer_minimal(RestrictedOutcome::Table(input), std::io::stdout())?.join() {
                 Ok(()) => Ok(()),
                 // The downstream consumer (crush's own process, reading this
@@ -514,7 +514,7 @@ fn run() -> RestrictedResult<()> {
             // already made it to crush's own process via the response frame just
             // written).
             let message = e.message();
-            write_restricted_response_minimal(Err(message.clone().into()), &mut std::io::stdout())?;
+            write_restricted_response_minimal(&[], Err(message.clone().into()), &mut std::io::stdout())?;
             error(message)
         }
     }

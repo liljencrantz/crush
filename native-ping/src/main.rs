@@ -525,7 +525,7 @@ fn run(sock: OwnedFd) -> RestrictedResult<()> {
 
     match result {
         Ok((input, producer_handle)) => {
-            write_restricted_response_minimal(Ok(()), &mut std::io::stdout())?;
+            write_restricted_response_minimal(&[], Ok(()), &mut std::io::stdout())?;
             let write_result = match serialize_writer_minimal(RestrictedOutcome::Table(input), std::io::stdout())?.join() {
                 Ok(()) => Ok(()),
                 // See native-procs::run's own doc comment: the downstream
@@ -545,7 +545,7 @@ fn run(sock: OwnedFd) -> RestrictedResult<()> {
         }
         Err(e) => {
             let message = e.message();
-            write_restricted_response_minimal(Err(message.clone().into()), &mut std::io::stdout())?;
+            write_restricted_response_minimal(&[], Err(message.clone().into()), &mut std::io::stdout())?;
             error(message)
         }
     }

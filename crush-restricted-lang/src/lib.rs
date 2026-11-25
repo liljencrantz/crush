@@ -488,11 +488,24 @@ pub fn read_restricted_request_minimal(
     Ok((arguments, input))
 }
 
-/// Writes a native command's own response header: on `Ok`, a
-/// `RestrictedCommandResponse{outcome: Ok(true)}` frame and nothing else -- the
-/// caller still owes the real result value, via `serialize_writer_minimal`,
-/// afterward; on `Err`, the error message and nothing further.
-pub fn write_restricted_response_minimal(result: RestrictedResult<()>, destination: &mut dyn Write) -> RestrictedResult<()> {
+/// Writes a native command's own response header: first, one
+/// `RestrictedCommandResponse{log: ...}` frame per entry in `logs`, in order;
+/// then, on `Ok`, a `RestrictedCommandResponse{outcome: Ok(true)}` frame and
+/// nothing else -- the caller still owes the real result value, via
+/// `serialize_writer_minimal`, afterward; on `Err`, a
+/// `RestrictedCommandResponse{error: Error{code, message}}` frame and nothing
+/// further.
+pub fn write_restricted_response_minimal(
+    logs: &[model::Log],
+    result: RestrictedResult<()>,
+    destination: &mut dyn Write,
+) -> RestrictedResult<()> {
+    for log in logs {
+        let response = model::RestrictedCommandResponse {
+            outcome: Some(model::restricted_command_response::Outcome::Log(log.clone())),
+        };
+        write_length_delimited(destination, &response)?;
+    }
     match result {
         Ok(()) => {
             let response = model::RestrictedCommandResponse {
@@ -502,7 +515,10 @@ pub fn write_restricted_response_minimal(result: RestrictedResult<()>, destinati
         }
         Err(e) => {
             let response = model::RestrictedCommandResponse {
-                outcome: Some(model::restricted_command_response::Outcome::Error(e.message())),
+                outcome: Some(model::restricted_command_response::Outcome::Error(model::Error {
+                    code: e.code().to_string(),
+                    message: e.message(),
+                })),
             };
             write_length_delimited(destination, &response)
         }
@@ -552,8 +568,10 @@ pub enum RestrictedOutcome {
 /// columns, then one `TableStreamFrame` per row as it actually arrives
 /// from the stream's own producer. For `RestrictedOutcome::Scalar`, this writes
 /// a single `StreamHeader{value: true}` frame followed by one
-/// `SerializedValue` frame, synchronously, and returns an already-`done`
-/// handle.
+/// `TableStreamFrame{row: SerializedValue{...}}` frame -- the exact same
+/// message type real table rows use, treating the atomic value as "a
+/// one-row response" rather than inventing a separate wrapper message --
+/// synchronously, and returns an already-`done` handle.
 pub fn serialize_writer_minimal(
     result: RestrictedOutcome,
     destination: impl Write + Send + 'static,
@@ -573,7 +591,10 @@ pub fn serialize_writer_minimal(
             write_length_delimited(&mut destination, &header)?;
             let mut elements = Vec::new();
             let root = serialize_scalar_element(&value, &mut elements)? as u64;
-            write_length_delimited(&mut destination, &model::SerializedValue { root, elements })?;
+            let frame = model::TableStreamFrame {
+                body: Some(model::table_stream_frame::Body::Row(model::SerializedValue { root, elements })),
+            };
+            write_length_delimited(&mut destination, &frame)?;
             Ok(CompletionHandle::done())
         }
     }
@@ -716,6 +737,57 @@ mod tests {
         }
 
         // Stream ends right after the Error frame -- no further frame written.
+        let trailing: Option<model::TableStreamFrame> = read_length_delimited(&mut cursor, None).unwrap();
+        assert!(trailing.is_none());
+    }
+
+    #[test]
+    fn write_restricted_response_minimal_flushes_logs_before_the_outcome() {
+        let logs = vec![model::Log { message: "careful".into(), level: model::LogLevel::Info as i32 }];
+        let mut buf = Vec::new();
+        write_restricted_response_minimal(&logs, Ok(()), &mut buf).unwrap();
+
+        let mut cursor = Cursor::new(buf);
+        let frame1: model::RestrictedCommandResponse = read_length_delimited(&mut cursor, None).unwrap().unwrap();
+        match frame1.outcome {
+            Some(model::restricted_command_response::Outcome::Log(log)) => {
+                assert_eq!(log.message, "careful");
+                assert_eq!(log.level, model::LogLevel::Info as i32);
+            }
+            _ => panic!("expected Log frame"),
+        }
+
+        let frame2: model::RestrictedCommandResponse = read_length_delimited(&mut cursor, None).unwrap().unwrap();
+        assert!(matches!(frame2.outcome, Some(model::restricted_command_response::Outcome::Ok(true))));
+
+        let trailing: Option<model::RestrictedCommandResponse> = read_length_delimited(&mut cursor, None).unwrap();
+        assert!(trailing.is_none());
+    }
+
+    #[test]
+    fn scalar_outcome_is_written_as_a_table_stream_frame_sequence() {
+        let shared = SharedBuf(Arc::new(Mutex::new(Vec::new())));
+        serialize_writer_minimal(RestrictedOutcome::Scalar(RestrictedValue::Integer(1)), shared.clone())
+            .unwrap().join().unwrap();
+        let buf = shared.0.lock().unwrap().clone();
+
+        let mut cursor = Cursor::new(buf);
+        let header: model::StreamHeader = read_length_delimited(&mut cursor, None).unwrap().unwrap();
+        assert!(matches!(header.kind, Some(model::stream_header::Kind::Value(true))));
+
+        let frame: model::TableStreamFrame = read_length_delimited(&mut cursor, None).unwrap().unwrap();
+        match frame.body {
+            Some(model::table_stream_frame::Body::Row(sv)) => {
+                assert_eq!(sv.root, 0);
+                assert_eq!(sv.elements.len(), 1);
+                assert!(matches!(
+                    sv.elements[0].element,
+                    Some(model::element::Element::SmallInteger(1))
+                ));
+            }
+            _ => panic!("expected Row frame"),
+        }
+
         let trailing: Option<model::TableStreamFrame> = read_length_delimited(&mut cursor, None).unwrap();
         assert!(trailing.is_none());
     }
