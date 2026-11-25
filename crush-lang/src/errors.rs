@@ -46,9 +46,12 @@ pub enum CrushErrorType {
     ExternalCommandError(String),
     /// Synthesized host-side -- never raised directly by a builtin -- when a child
     /// process's exit status turns out to be a failure that is neither a known exit
-    /// code nor a known signal (in practice: a remote exit known only as a failure
-    /// flag; a local child gets `ProcessExitedWithStatus`/`ProcessKilledBySignal`
-    /// below instead) and no structured `Error` frame was already received for
+    /// code nor a known signal, or whose detail the caller didn't pass along (in
+    /// practice: `$remote.exec`, whose `remote.rs` reads the SSH channel's real exit
+    /// code and exit signal but currently collapses them into a bare success flag
+    /// before the backstop sees them -- it could report the specific variants below,
+    /// but doesn't yet; a local child gets `ProcessExitedWithStatus`/
+    /// `ProcessKilledBySignal` below instead) and no structured `Error` frame was already received for
     /// that response (see the "Exit-status backstop" design note: the specific error a
     /// command already reported wins over this generic one). A dedicated variant so a
     /// `catch` block can discriminate this failure mode by `$e.type ==
@@ -62,8 +65,9 @@ pub enum CrushErrorType {
     ProcessExitedWithStatus(String),
     /// The same as `ProcessExitedWithStatus`, for a child killed by a signal instead
     /// (including a crash such as `SIGSEGV`). `ExecutionError` stays the fallback for
-    /// an exit status that is neither (or one only known as a bare success/failure
-    /// flag, e.g. a remote exit reported over SSH).
+    /// an exit status that is neither, and for a caller that discards the detail --
+    /// currently `remote.rs`, which reduces the SSH channel's real exit code/signal to
+    /// a bare success flag before the backstop sees them.
     ProcessKilledBySignal(String),
     /// A user-raised error from the `throw` builtin: `(error_type, message)`. Unlike
     /// every other variant, its `type_name()` is the caller's own string rather than

@@ -17,7 +17,7 @@
     long_help = "* `signal`: kills itself with signal `signal_number`.",
     long_help = "* `segfault`: kills itself with SIGSEGV.",
     long_help = "* `error`: sends a structured error (`error_kind`, `error_message`) as the",
-    long_help = "  stream's last frame, then exits cleanly.",
+    long_help = "  stream's last frame, then exits with status `exit_code` anyway.",
     example = "$test.fault exit exit_code=7 | count",
     example = "$test.fault signal signal_number=9 | count",
     example = "$test.fault error error_kind=io_error warnings=2 | count"
@@ -36,7 +36,7 @@ struct FaultArgs {
     #[default(0)]
     warnings: u64,
 
-    #[description("the exit status to exit with, for mode=exit (0-255).")]
+    #[description("the exit status to exit with, for mode=exit and mode=error (0-255).")]
     #[default(1)]
     exit_code: i64,
 

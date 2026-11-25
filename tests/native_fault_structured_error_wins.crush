@@ -1,12 +1,13 @@
 # The exit-status backstop's override policy: a structured `Error` frame the command
 # sent itself always wins. `$test.fault error` (see tests/native_fault_exit_status.crush)
-# streams three rows, then ends its stream with a structured error and exits cleanly --
-# the caught error is that structured one, with its own type and message, never one of
-# the backstop's own.
+# streams three rows, ends its stream with a structured error, then exits nonzero
+# anyway (status `exit_code`, default 1) -- a real conflict between the structured
+# error and the exit status. The caught error must be the structured one, with its own
+# type and message, never the backstop's `ProcessExitedWithStatus`.
 $type := ""
 $msg := ""
 try {
-    $test.fault error error_kind=invalid_data error_message="the real reason" | count
+    $test.fault error error_kind=invalid_data error_message="the real reason" exit_code=7 | count
 } catch {
     |$e| $type = $e.type; $msg = $e.message
 }

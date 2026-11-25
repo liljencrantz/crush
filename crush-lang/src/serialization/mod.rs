@@ -1260,10 +1260,12 @@ pub fn apply_exit_status_backstop<T>(
 
 /// The generic, last-resort error the exit-status backstop reports for command
 /// `name`: a failed exit that the command never explained itself with a structured
-/// `Error` frame, and whose real exit status is unknown beyond "it failed" -- either
-/// because only a success flag is available (a remote exit, `remote.rs`), or because
-/// a local `ExitStatus` carried neither an exit code nor a signal (see
-/// `check_exit_status`).
+/// `Error` frame, and whose real exit status is unknown here beyond "it failed" --
+/// either because the caller passed along only a success flag (currently
+/// `remote.rs`, which does read the SSH channel's real exit code and exit signal, but
+/// collapses them into `exit_ok: bool` first -- it could map them to the specific
+/// variants `check_exit_status` uses, but doesn't yet), or because a local
+/// `ExitStatus` carried neither an exit code nor a signal (see `check_exit_status`).
 pub fn unexpected_exit_status<T>(name: &str) -> CrushResult<T> {
     Err(CrushErrorType::ExecutionError(format!("Unexpected exit status for command `{}`", name)).into())
 }

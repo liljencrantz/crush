@@ -11,12 +11,15 @@
 //! 2. sends three ordinary rows (`seq` 0, 1, 2) -- enough to prove this is a
 //!    real, pipeline-usable streaming command, not a contentless stub;
 //! 3. fails according to `mode`:
-//!    * `error`: a structured `Error` frame as the stream's last frame, then a
-//!      clean exit (status 0) -- the frame itself is the failure signal;
+//!    * `error`: a structured `Error` frame as the stream's last frame, then an
+//!      exit with `exit_code` (default 1) anyway -- so the structured error and a
+//!      nonzero exit status genuinely conflict, which is exactly what the
+//!      backstop's "a structured error always wins" policy has to resolve (an
+//!      exit status of 0 here would leave that policy nothing to override);
 //!    * `exit`: `std::process::exit(exit_code)`;
 //!    * `signal`/`segfault`: raises `signal_number`/`SIGSEGV` against itself.
 //!
-//! For `exit`/`signal`/`segfault`, the exit or raise happens only on the main
+//! For every mode, the exit or raise happens only on the main
 //! thread *after* the whole stream (warnings and rows) has been written and
 //! stdout flushed: the stream itself ends cleanly on the wire, so the host's
 //! exit-status backstop is the only thing that can report the failure -- the
@@ -62,8 +65,7 @@ include!("args.rs");
 /// the stream, rather than on the producer thread.
 #[derive(Debug, PartialEq)]
 enum Fault {
-    /// Nothing more: either `mode=error` (whose failure already went out as a
-    /// structured frame) or `mode=exit exit_code=0`.
+    /// Nothing more: `exit_code=0` with `mode=exit` or `mode=error`.
     None,
     Exit(i32),
     Signal(Signal),
@@ -86,8 +88,10 @@ fn synthetic_error(kind: &str, message: &str) -> RestrictedResult<RestrictedErro
 /// rejected up front rather than silently not producing the requested
 /// outcome.
 fn signal_terminates_by_default(signal: Signal) -> bool {
+    // Discarded by default on macOS/FreeBSD (unlike Linux, where `SIGIO` is
+    // `SIGPOLL` and terminates).
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-    if signal == Signal::SIGINFO {
+    if matches!(signal, Signal::SIGINFO | Signal::SIGIO) {
         return false;
     }
     !matches!(
@@ -109,13 +113,14 @@ fn signal_terminates_by_default(signal: Signal) -> bool {
 /// `error_kind` here, before any output, rather than only once the producer
 /// thread gets to it.
 fn validate_args(args: &FaultArgs) -> RestrictedResult<Fault> {
-    match args.mode.as_str() {
-        "exit" => {
-            if !(0..=255).contains(&args.exit_code) {
-                return data_error(format!("fault: `exit_code` must be between 0 and 255, got {}", args.exit_code));
-            }
-            Ok(if args.exit_code == 0 { Fault::None } else { Fault::Exit(args.exit_code as i32) })
+    let exit_with_code = || {
+        if !(0..=255).contains(&args.exit_code) {
+            return data_error(format!("fault: `exit_code` must be between 0 and 255, got {}", args.exit_code));
         }
+        Ok(if args.exit_code == 0 { Fault::None } else { Fault::Exit(args.exit_code as i32) })
+    };
+    match args.mode.as_str() {
+        "exit" => exit_with_code(),
         "signal" => {
             let signal = i32::try_from(args.signal_number)
                 .ok()
@@ -132,7 +137,7 @@ fn validate_args(args: &FaultArgs) -> RestrictedResult<Fault> {
         "segfault" => Ok(Fault::Signal(Signal::SIGSEGV)),
         "error" => {
             synthetic_error(&args.error_kind, &args.error_message)?;
-            Ok(Fault::None)
+            exit_with_code()
         }
         other => data_error(format!(
             "fault: unknown `mode` `{other}`, expected \"exit\", \"signal\", \"segfault\" or \"error\""
@@ -390,6 +395,7 @@ mod run_with_request_tests {
         assert_eq!(plan("exit", 0, 15), Fault::None);
         assert_eq!(plan("signal", 1, 9), Fault::Signal(Signal::SIGKILL));
         assert_eq!(plan("segfault", 1, 15), Fault::Signal(Signal::SIGSEGV));
-        assert_eq!(plan("error", 1, 15), Fault::None);
+        assert_eq!(plan("error", 1, 15), Fault::Exit(1));
+        assert_eq!(plan("error", 0, 15), Fault::None);
     }
 }
