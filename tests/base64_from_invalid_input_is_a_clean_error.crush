@@ -1,0 +1,6 @@
+# `$base64.from` used to unwrap the decoder's own result, so input that isn't
+# valid Base64 panicked a worker thread; the pipeline then only failed with an
+# unrelated `RecvError` from the dead thread's dropped channel.
+$err_type := ""
+try { "!!!!" | $base64.from | $bin.to ./.test_base64_invalid } catch { |$e| $err_type = $e.type }
+assert ($err_type == "InvalidData") "decoding invalid base64 should fail with InvalidData"

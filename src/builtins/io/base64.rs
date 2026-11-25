@@ -1,5 +1,5 @@
 use crate::lang::command::OutputType::Known;
-use crate::lang::errors::{CrushResult, command_error};
+use crate::lang::errors::{CrushResult, command_error, data_error};
 use crate::lang::signature::binary_input::BinaryInput;
 use crate::lang::signature::binary_input::ToReader;
 use crate::lang::signature::files;
@@ -61,7 +61,11 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
             }
         }
         if pos > 0 {
-            let written = codec.decode_slice(&bufin[0..pos], &mut bufout).unwrap();
+            // The input is arbitrary external data: invalid Base64 is a data error,
+            // not a reason to panic this worker thread.
+            let written = codec
+                .decode_slice(&bufin[0..pos], &mut bufout)
+                .or_else(|e| data_error(format!("Invalid base64 input: {}", e)))?;
             writer.write(&bufout[0..written])?;
         }
         if done {
