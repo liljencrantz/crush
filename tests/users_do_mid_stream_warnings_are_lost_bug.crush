@@ -1,0 +1,28 @@
+# Known gap, not fixed by the task that found it (out of scope -- see
+# .superpowers/sdd/2026-11-24-native-command-error-log-propagation-plan/task-13-14-report.md's
+# "Fix round 1" section): a warning a `$users.me.do` (or `$remote.exec`) closure reports
+# while pup is already producing a *streamed* value is silently lost. `execute::pup_to`
+# only forwards warnings reported before its top-level `ok` outcome frame; after that,
+# `serialize_writer`'s stream writers (`write_table_stream`/`write_binary_stream`) only
+# ever write `Row`/`Chunk`/`Error` frames, never a mid-stream `Log` frame, although the
+# reading side (`read_pup_response`) already turns one into a real warning if it gets one.
+# Run locally (no `do`), the same pipeline reports all three warnings.
+#
+# Per this project's CLAUDE.md convention ("When a bug is found while working on
+# something else, write its repro immediately, even before it's fixed"), this test
+# reproduces the bug and asserts that it still reproduces, the same way
+# tests/bin_from_channel_materialize_bug.crush does. It exits with the dedicated status
+# 7, which `users_do_mid_stream_warnings_are_lost_bug.crush.status` expects, only when
+# the rows survive intact *and* no warning arrived -- this exact gap and nothing else.
+# Any unrelated failure (a broken round trip, a crash) exits 1 instead, and so does this
+# test once the gap is fixed (the warnings arrive). Either way the test then fails; once
+# the gap is fixed, delete the `.crush.status` file and turn the final check into a
+# plain `assert ($messages == ["mid 0", "mid 1", "mid 2"])`.
+$rows := $($users.me.do { seq 3 | select x={$crush.warn.new $("mid {}".format $value); $value} } | $list.collect x)
+assert ($rows == [0, 1, 2]) $("the streamed rows themselves should round-trip intact, got: {}".format $rows)
+$messages := $($crush.warn.list | select message | $list.collect message)
+$message_count := $($messages | count)
+if ($message_count == 0) {
+    exit status=7
+}
+assert $false $("the gap seems to be fixed (or changed shape) -- update this test; warnings: {}".format $messages)

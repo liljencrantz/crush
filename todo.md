@@ -141,3 +141,13 @@
   `tests/try_single_statement_cmd_body_failure_is_not_caught.crush`/`.crush.output`
   for the minimal repro (documents today's actual, wrong behavior so it stays green,
   per CLAUDE.md's "write a known-failing test immediately" convention -- not a fix).
+* Warnings a `$users.me.do`/`$remote.exec` closure reports while pup is already
+  producing a *streamed* value are silently lost: `execute::pup_to` only forwards
+  warnings reported before its top-level `ok` outcome frame, and `serialize_writer`'s
+  stream writers (`write_table_stream`/`write_binary_stream`) never write a mid-stream
+  `Log` frame (the reading side, `read_pup_response`, already handles one). Fixing it
+  needs the stream writers to interleave newly reported warnings between rows/chunks.
+  Found while adding pup's top-level outcome frame (native-command error/log
+  propagation plan, Tasks 13+14). See
+  `tests/users_do_mid_stream_warnings_are_lost_bug.crush`/`.crush.status` for the
+  repro (exits 7 only while the gap still reproduces; not a fix).
