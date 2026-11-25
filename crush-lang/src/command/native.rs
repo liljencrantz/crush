@@ -28,8 +28,9 @@
 //! Once the response is fully resolved -- immediately, for an atomic value; only once a
 //! streamed value has been drained to its end, by whoever consumes it -- the child's
 //! exit status is the backstop for any failure the command never explained itself: a
-//! nonzero/signal-killed exit becomes an `ExecutionError`, unless a structured `Error`
-//! frame was already received, which always wins. See `eval`'s own comments for how
+//! nonzero exit becomes a `ProcessExitedWithStatus`, a signal-killed one a
+//! `ProcessKilledBySignal` (see `serialization::check_exit_status`), unless a
+//! structured `Error` frame was already received, which always wins. See `eval`'s own comments for how
 //! the streaming case defers this to the stream's completion step without racing it.
 
 use crate::lang::any_str::AnyStr;

@@ -1,16 +1,16 @@
 # See tests/native_command_exit_status_backstop.crush.
 
 # Atomic response, zero bytes written, nonzero exit: the exit status is the only
-# explanation there is, so it becomes an `ExecutionError` -- not the old generic
-# "exited without writing a response" data error.
+# explanation there is, so it becomes a `ProcessExitedWithStatus` -- not the old
+# generic "exited without writing a response" data error.
 $crush.env["CRUSH_NATIVE_TEST_SCENARIO"] = "crash"
 $caught := $false
 try {
     $ignored := $($io.ping "x")
 } catch {
     |$e|
-    assert ($e.type == "ExecutionError") $("crash: expected an ExecutionError, got {}: {}".format $e.type $e.message)
-    assert ($e.message == "Unexpected exit status for command `ping`") $("crash: unexpected message: {}".format $e.message)
+    assert ($e.type == "ProcessExitedWithStatus") $("crash: expected a ProcessExitedWithStatus, got {}: {}".format $e.type $e.message)
+    assert ($e.message == "command `ping` exited with status 1") $("crash: unexpected message: {}".format $e.message)
     $caught = $true
 }
 assert $caught "crash: expected $io.ping to fail"
@@ -23,7 +23,8 @@ try {
     $ignored := $($io.ping "x")
 } catch {
     |$e|
-    assert ($e.type == "ExecutionError") $("echo-then-exit-nonzero: expected an ExecutionError, got {}: {}".format $e.type $e.message)
+    assert ($e.type == "ProcessExitedWithStatus") $("echo-then-exit-nonzero: expected a ProcessExitedWithStatus, got {}: {}".format $e.type $e.message)
+    assert ($e.message == "command `ping` exited with status 5") $("echo-then-exit-nonzero: unexpected message: {}".format $e.message)
     $caught = $true
 }
 assert $caught "echo-then-exit-nonzero: expected $io.ping to fail"
@@ -37,7 +38,8 @@ try {
     $ignored := $($io.ping "x" | $list.collect n)
 } catch {
     |$e|
-    assert ($e.type == "ExecutionError") $("stream-then-crash: expected an ExecutionError, got {}: {}".format $e.type $e.message)
+    assert ($e.type == "ProcessExitedWithStatus") $("stream-then-crash: expected a ProcessExitedWithStatus, got {}: {}".format $e.type $e.message)
+    assert ($e.message == "command `ping` exited with status 4") $("stream-then-crash: unexpected message: {}".format $e.message)
     $caught = $true
 }
 assert $caught "stream-then-crash: expected draining $io.ping's stream to fail"

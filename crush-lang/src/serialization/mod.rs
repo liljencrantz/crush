@@ -1258,9 +1258,12 @@ pub fn apply_exit_status_backstop<T>(
     result
 }
 
-/// The error the exit-status backstop reports for command `name`: a nonzero or
-/// signal-killed exit that the command never explained itself with a structured
-/// `Error` frame.
+/// The generic, last-resort error the exit-status backstop reports for command
+/// `name`: a failed exit that the command never explained itself with a structured
+/// `Error` frame, and whose real exit status is unknown beyond "it failed" -- either
+/// because only a success flag is available (a remote exit, `remote.rs`), or because
+/// a local `ExitStatus` carried neither an exit code nor a signal (see
+/// `check_exit_status`).
 pub fn unexpected_exit_status<T>(name: &str) -> CrushResult<T> {
     Err(CrushErrorType::ExecutionError(format!("Unexpected exit status for command `{}`", name)).into())
 }
@@ -1270,9 +1273,20 @@ pub fn unexpected_exit_status<T>(name: &str) -> CrushResult<T> {
 /// command managed to send first. Callers only consult this via
 /// `apply_exit_status_backstop`, i.e. only when no structured `Error` frame was
 /// received for the response -- a structured error is always the better explanation.
+///
+/// Reports the specific variant the real status calls for: `ProcessExitedWithStatus`
+/// for a clean nonzero exit, `ProcessKilledBySignal` for a signal-killed one, so a
+/// `catch` block can tell a deliberate failure exit from a crash. `ExecutionError`
+/// (`unexpected_exit_status`) remains the fallback for a status that is neither,
+/// which on Unix should be unreachable for a reaped child.
 pub fn check_exit_status(name: &str, status: std::process::ExitStatus) -> CrushResult<()> {
+    use std::os::unix::process::ExitStatusExt;
     if status.success() {
         Ok(())
+    } else if let Some(code) = status.code() {
+        Err(CrushErrorType::ProcessExitedWithStatus(format!("command `{}` exited with status {}", name, code)).into())
+    } else if let Some(signal) = status.signal() {
+        Err(CrushErrorType::ProcessKilledBySignal(format!("command `{}` was killed by signal {}", name, signal)).into())
     } else {
         unexpected_exit_status(name)
     }
@@ -1971,6 +1985,50 @@ mod response_frame_tests {
         assert!(matches!(err.error_type(), CrushErrorType::ExecutionError(_)));
         assert!(!ctx.saw_structured_error());
         assert!(*ran.lock().unwrap());
+    }
+}
+
+/// `check_exit_status`'s classification of a real, raw wait status into the
+/// exit-status backstop's specific error variants.
+#[cfg(test)]
+mod check_exit_status_tests {
+    use super::*;
+    use crate::lang::errors::CrushErrorType;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn a_successful_exit_passes() {
+        assert!(check_exit_status("fault", std::process::ExitStatus::from_raw(0)).is_ok());
+    }
+
+    /// A raw wait status of `7 << 8` is a clean `exit(7)`.
+    #[test]
+    fn a_nonzero_exit_is_process_exited_with_status() {
+        let err = check_exit_status("fault", std::process::ExitStatus::from_raw(7 << 8)).unwrap_err();
+        assert!(
+            matches!(err.error_type(), CrushErrorType::ProcessExitedWithStatus(m) if m == "command `fault` exited with status 7"),
+            "got {:?}",
+            err.error_type()
+        );
+    }
+
+    /// A raw wait status of `11` is "terminated by SIGSEGV".
+    #[test]
+    fn a_signal_killed_exit_is_process_killed_by_signal() {
+        let err = check_exit_status("fault", std::process::ExitStatus::from_raw(11)).unwrap_err();
+        assert!(
+            matches!(err.error_type(), CrushErrorType::ProcessKilledBySignal(m) if m == "command `fault` was killed by signal 11"),
+            "got {:?}",
+            err.error_type()
+        );
+    }
+
+    /// Neither `.code()` nor `.signal()` alone ever covers an unknown status, so the
+    /// remote-exit-flag path still reports the generic fallback.
+    #[test]
+    fn the_flag_only_fallback_is_still_execution_error() {
+        let err = unexpected_exit_status::<()>("ssh").unwrap_err();
+        assert!(matches!(err.error_type(), CrushErrorType::ExecutionError(_)));
     }
 }
 

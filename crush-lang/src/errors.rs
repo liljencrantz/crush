@@ -44,14 +44,27 @@ pub enum CrushErrorType {
     /// when a downstream consumer like `head` stops reading early is normal, not a
     /// command failure).
     ExternalCommandError(String),
-    /// Synthesized host-side -- never raised directly by a builtin -- when a
-    /// native-command or pup-child process's exit status turns out to be
-    /// nonzero/signal-killed and no structured `Error` frame was already received for
+    /// Synthesized host-side -- never raised directly by a builtin -- when a child
+    /// process's exit status turns out to be a failure that is neither a known exit
+    /// code nor a known signal (in practice: a remote exit known only as a failure
+    /// flag; a local child gets `ProcessExitedWithStatus`/`ProcessKilledBySignal`
+    /// below instead) and no structured `Error` frame was already received for
     /// that response (see the "Exit-status backstop" design note: the specific error a
     /// command already reported wins over this generic one). A dedicated variant so a
     /// `catch` block can discriminate this failure mode by `$e.type ==
     /// "ExecutionError"`, without depending on message wording.
     ExecutionError(String),
+    /// The exit-status backstop's specific error for a locally spawned child that
+    /// exited cleanly but with a nonzero status, without first sending a structured
+    /// `Error` frame (see `serialization::check_exit_status`). Built host-side from
+    /// the child's real, observed `ExitStatus` -- never reconstructed from a wire
+    /// code, which is why `crush_error_type_from_code` has no arm for it.
+    ProcessExitedWithStatus(String),
+    /// The same as `ProcessExitedWithStatus`, for a child killed by a signal instead
+    /// (including a crash such as `SIGSEGV`). `ExecutionError` stays the fallback for
+    /// an exit status that is neither (or one only known as a bare success/failure
+    /// flag, e.g. a remote exit reported over SSH).
+    ProcessKilledBySignal(String),
     /// A user-raised error from the `throw` builtin: `(error_type, message)`. Unlike
     /// every other variant, its `type_name()` is the caller's own string rather than
     /// the Rust variant name -- see `type_name()`'s special case below -- so a script
@@ -229,7 +242,8 @@ impl CrushError {
 
     pub fn message(&self) -> String {
         match &self.error_type {
-            InvalidArgument(s) | InvalidData(s) | GenericError(s) | AssertionError(s) | ValidationError(s) | ExternalCommandError(s) | ExecutionError(s) => s.clone(),
+            InvalidArgument(s) | InvalidData(s) | GenericError(s) | AssertionError(s) | ValidationError(s) | ExternalCommandError(s) | ExecutionError(s)
+            | ProcessExitedWithStatus(s) | ProcessKilledBySignal(s) => s.clone(),
             Thrown(_, message) => message.clone(),
             SendError(e) => e.to_string(),
             EOFError => "EOF error".to_string(),
@@ -702,5 +716,17 @@ mod tests {
     #[test]
     fn execution_error_type_name_is_stable() {
         assert_eq!(CrushErrorType::ExecutionError("x".into()).type_name(), "ExecutionError");
+    }
+
+    /// Both are built host-side from a real `ExitStatus`, never from a wire code, so
+    /// `type_name()`'s ordinary `Debug`-derived fallback is all that names them.
+    #[test]
+    fn process_exit_variants_have_stable_type_names_and_messages() {
+        let exited: CrushError = CrushErrorType::ProcessExitedWithStatus("exited 7".into()).into();
+        assert_eq!(exited.error_type().type_name(), "ProcessExitedWithStatus");
+        assert_eq!(exited.message(), "exited 7");
+        let killed: CrushError = CrushErrorType::ProcessKilledBySignal("signal 11".into()).into();
+        assert_eq!(killed.error_type().type_name(), "ProcessKilledBySignal");
+        assert_eq!(killed.message(), "signal 11");
     }
 }

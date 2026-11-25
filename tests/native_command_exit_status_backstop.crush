@@ -1,6 +1,7 @@
 # Regression test for `NativeCommand::eval`'s exit-status backstop: after a native
 # command's response is fully resolved (its stream fully drained, for a streamed
-# response), a nonzero/signal-killed exit status becomes an `ExecutionError` --
+# response), a nonzero exit status becomes a `ProcessExitedWithStatus` (a
+# signal-killed one a `ProcessKilledBySignal`, see tests/native_fault_signal.crush) --
 # unless the command already sent a structured `Error` frame, which always wins.
 # Each case selects a different scenario of the hidden `--native-test-fixture` CLI
 # mode (see `crush-lang/src/execute.rs`'s `native_fixture`) via

@@ -3,7 +3,7 @@
 # top-level `NativeCommandResponse{error}` frame (see `execute::pup`), and `do` reads
 # it before anything else, reconstructing the original error type and message. The
 # structured error also wins over the child's nonzero exit status: this must *not*
-# come back as a generic "Unexpected exit status" `ExecutionError`.
+# come back as the exit-status backstop's own `ProcessExitedWithStatus`.
 #
 # Before the top-level outcome frame existed, this hung forever: the child's own
 # serializer thread waited on a value the failed closure never sent.
