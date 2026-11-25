@@ -66,7 +66,7 @@
 //! out rather than silently diverging from `ping`'s own timing.
 
 use chrono::Duration;
-use crush_restricted_lang::errors::{RestrictedResult, data_error, error};
+use crush_restricted_lang::errors::{RestrictedError, RestrictedResult, data_error, error};
 use crush_restricted_lang::hardening::{drop_to_real_identity, harden_process_environment, harden_resource_limits};
 use crush_restricted_lang::value::{RestrictedColumnType, RestrictedTableInput, RestrictedValue, RestrictedValueType, restricted_table_stream};
 use crush_restricted_lang::{RestrictedOutcome, read_restricted_request_minimal, serialize_writer_minimal, write_restricted_response_minimal};
@@ -551,9 +551,24 @@ fn run(sock: OwnedFd) -> RestrictedResult<()> {
     }
 }
 
+/// See `native-procs`'s own identical function for the full doc comment --
+/// extracted the same way, for the same reason (unit-testable without
+/// invoking `std::process::exit`).
+fn report_hardening_failure(context: &str, error: RestrictedError, destination: &mut dyn std::io::Write) -> RestrictedResult<()> {
+    let contextualized = match error {
+        RestrictedError::InvalidData(message) => RestrictedError::InvalidData(format!("{context}: {message}")),
+        RestrictedError::IoError { message, broken_pipe } => {
+            RestrictedError::IoError { message: format!("{context}: {message}"), broken_pipe }
+        }
+    };
+    write_restricted_response_minimal(&[], Err(contextualized), destination)
+}
+
 fn main() {
     if let Err(e) = harden_resource_limits() {
-        eprintln!("ping: FATAL: failed to harden resource limits: {}", e.message());
+        let message = e.message();
+        let _ = report_hardening_failure("resource limits", e, &mut std::io::stdout());
+        eprintln!("ping: FATAL: failed to harden resource limits: {}", message);
         std::process::exit(1);
     }
 
@@ -572,7 +587,9 @@ fn main() {
     };
 
     if let Err(e) = drop_to_real_identity() {
-        eprintln!("ping: FATAL: failed to drop privileges: {}", e.message());
+        let message = e.message();
+        let _ = report_hardening_failure("privilege drop", e, &mut std::io::stdout());
+        eprintln!("ping: FATAL: failed to drop privileges: {}", message);
         std::process::exit(1);
     }
 
@@ -586,5 +603,32 @@ fn main() {
     if let Err(e) = run(sock) {
         eprintln!("ping: {}", e.message());
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod hardening_failure_tests {
+    use super::*;
+    use crush_restricted_lang::model;
+    use prost::Message;
+
+    #[test]
+    fn hardening_failure_is_written_as_a_structured_error_response() {
+        let mut buf = Vec::new();
+        report_hardening_failure(
+            "resource limits",
+            RestrictedError::IoError { message: "denied".into(), broken_pipe: false },
+            &mut buf,
+        )
+        .unwrap();
+
+        let response = model::RestrictedCommandResponse::decode_length_delimited(buf.as_slice()).unwrap();
+        match response.outcome {
+            Some(model::restricted_command_response::Outcome::Error(e)) => {
+                assert_eq!(e.code, "IOError");
+                assert!(e.message.contains("denied"), "message was: {}", e.message);
+            }
+            other => panic!("expected an Error outcome, got {other:?}"),
+        }
     }
 }

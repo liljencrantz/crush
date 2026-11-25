@@ -40,7 +40,7 @@
 //! dependency (`tonic`, `ssh2`, `dbus`, `battery`, ...) this binary has no
 //! use for.
 
-use crush_restricted_lang::errors::{RestrictedResult, error};
+use crush_restricted_lang::errors::{RestrictedError, RestrictedResult, error};
 use crush_restricted_lang::hardening::{drop_to_real_identity, harden_process_environment, harden_resource_limits};
 use crush_restricted_lang::value::{RestrictedColumnFormat, RestrictedColumnType, RestrictedValueType};
 use crush_restricted_lang::{RestrictedOutcome, read_restricted_request_minimal, serialize_writer_minimal, write_restricted_response_minimal};
@@ -520,6 +520,29 @@ fn run() -> RestrictedResult<()> {
     }
 }
 
+/// Builds a structured `RestrictedCommandResponse{error: ...}` for a
+/// hardening/identity-drop failure in `main()` below and writes it to
+/// `destination` -- extracted out of `main()`'s own body (which never
+/// returns a `Result` and calls `std::process::exit` directly) so this
+/// logic is unit-testable without actually exiting the process.
+///
+/// `context` is prefixed onto `error`'s own message (e.g. `"resource
+/// limits: <os error message>"`), the same context `main()`'s matching
+/// `eprintln!` already names, so a caller reading the wire response alone
+/// -- not just a human watching stderr -- can still tell which
+/// hardening/identity-drop step actually failed. The error's own `code()`
+/// (and, for an `IoError`, its `broken_pipe` flag) is preserved unchanged;
+/// only the message gains the prefix.
+fn report_hardening_failure(context: &str, error: RestrictedError, destination: &mut dyn std::io::Write) -> RestrictedResult<()> {
+    let contextualized = match error {
+        RestrictedError::InvalidData(message) => RestrictedError::InvalidData(format!("{context}: {message}")),
+        RestrictedError::IoError { message, broken_pipe } => {
+            RestrictedError::IoError { message: format!("{context}: {message}"), broken_pipe }
+        }
+    };
+    write_restricted_response_minimal(&[], Err(contextualized), destination)
+}
+
 fn main() {
     // The literal first thing this process does, before even
     // `drop_to_real_identity` below: clamps resource limits, RLIMIT_CORE
@@ -538,7 +561,9 @@ fn main() {
     // ever carries root privilege any further, not just log a warning and
     // carry on regardless.
     if let Err(e) = harden_resource_limits() {
-        eprintln!("procs: FATAL: failed to harden resource limits: {}", e.message());
+        let message = e.message();
+        let _ = report_hardening_failure("resource limits", e, &mut std::io::stdout());
+        eprintln!("procs: FATAL: failed to harden resource limits: {}", message);
         std::process::exit(1);
     }
 
@@ -555,7 +580,9 @@ fn main() {
     // at full privilege after a failed drop would be worse than refusing
     // to run at all.
     if let Err(e) = drop_to_real_identity() {
-        eprintln!("procs: FATAL: failed to drop privileges: {}", e.message());
+        let message = e.message();
+        let _ = report_hardening_failure("privilege drop", e, &mut std::io::stdout());
+        eprintln!("procs: FATAL: failed to drop privileges: {}", message);
         std::process::exit(1);
     }
 
@@ -575,5 +602,32 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("procs: {}", e.message());
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crush_restricted_lang::model;
+    use prost::Message;
+
+    #[test]
+    fn hardening_failure_is_written_as_a_structured_error_response() {
+        let mut buf = Vec::new();
+        report_hardening_failure(
+            "resource limits",
+            RestrictedError::IoError { message: "denied".into(), broken_pipe: false },
+            &mut buf,
+        )
+        .unwrap();
+
+        let response = model::RestrictedCommandResponse::decode_length_delimited(buf.as_slice()).unwrap();
+        match response.outcome {
+            Some(model::restricted_command_response::Outcome::Error(e)) => {
+                assert_eq!(e.code, "IOError");
+                assert!(e.message.contains("denied"), "message was: {}", e.message);
+            }
+            other => panic!("expected an Error outcome, got {other:?}"),
+        }
     }
 }

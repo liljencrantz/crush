@@ -38,6 +38,11 @@ path = "../crush-restricted-lang"
 [dependencies.signature]
 path = "../signature"
 
+[dev-dependencies]
+# Only used by this crate's own tests -- see native-procs/Cargo.toml's own
+# identical comment for why this binary's non-test code never names it.
+prost = "0.14.4"
+
 # build.rs needs the exact same two dependencies as `[dependencies]` above
 # (minus `nix`, which the included struct in `src/args.rs` never
 # references): it `include!`s `src/args.rs` a second time, in its own,

@@ -2409,6 +2409,7 @@ dependencies = [
  "chrono",
  "crush-restricted-lang",
  "nix 0.32.0",
+ "prost",
  "signature 0.1.0",
 ]
 
@@ -2421,6 +2422,7 @@ dependencies = [
  "libproc",
  "mach2",
  "nix 0.32.0",
+ "prost",
 ]
 
 [[package]]
@@ -2432,6 +2434,7 @@ dependencies = [
  "libproc",
  "mach2",
  "nix 0.32.0",
+ "prost",
 ]
 
 [[package]]
