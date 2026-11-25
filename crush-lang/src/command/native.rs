@@ -141,8 +141,10 @@ fn is_benign_broken_pipe(err: &CrushError) -> bool {
 ///
 /// Generic over `T` (and over `done`'s own element type, `CrushResult<T>`) precisely
 /// so `eval` below can reuse this one function for both of its two genuinely
-/// independent waits -- waiting for the child's response (`T = Value`) and waiting
-/// for the child's actual exit (`T = ()`) -- each racing the *same* `control` channel
+/// independent waits -- waiting for the child's response (`T = CrushResult<Value>`:
+/// the inner result is reading the response's own outcome, kept apart from this
+/// function's own job-control errors) and waiting for the child's actual exit
+/// (`T = ExitStatus`, for the exit-status backstop) -- each racing the *same* `control` channel
 /// against a different "done" signal, rather than duplicating this whole
 /// Pause/Resume/Terminate dance a second time. See `eval`'s own comment for why those
 /// two waits are kept separate (and in that order) rather than combined into one

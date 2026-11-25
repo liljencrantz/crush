@@ -209,6 +209,46 @@ pub fn serialize_writer(
     serialize_writer_boxed(value, Box::new(destination))
 }
 
+/// Writes a native command's own *response* value to `destination` -- the
+/// counterpart to `read_native_response`'s value half, written after
+/// `write_native_response`'s `Ok` outcome frame. Identical to `serialize_writer`
+/// for a top-level table/binary stream; an atomic value, though, is written as
+/// `StreamHeader{value}` then a `TableStreamFrame{row}` holding it -- "an atomic
+/// value is a one-row response", the same shape `crush-restricted-lang`'s
+/// `serialize_writer_minimal` writes, so `Log`/`Error` frames can precede it the way
+/// they can precede a real stream's rows.
+///
+/// Deliberately a separate entry point rather than a change to `serialize_writer`
+/// itself: that one also writes values the *request* direction reads as a bare
+/// `SerializedValue` (a native command's forwarded input, read by
+/// `crush-restricted-lang`'s own minimal request reader) and pup's own values
+/// (including `$pup.to`'s files on disk), none of which this shape applies to.
+pub fn serialize_native_response_value(
+    value: Value,
+    destination: impl Write + Send + 'static,
+) -> CrushResult<CompletionHandle> {
+    match value {
+        Value::TableInputStream(_) | Value::BinaryInputStream(_) => serialize_writer(value, destination),
+        other => {
+            let mut destination = destination;
+            write_length_delimited(
+                &mut destination,
+                &model::StreamHeader {
+                    kind: Some(model::stream_header::Kind::Value(true)),
+                },
+            )?;
+            let sv = build_serialized_value(other)?;
+            write_length_delimited(
+                &mut destination,
+                &model::TableStreamFrame {
+                    body: Some(model::table_stream_frame::Body::Row(sv)),
+                },
+            )?;
+            Ok(CompletionHandle::done())
+        }
+    }
+}
+
 fn serialize_writer_boxed(
     value: Value,
     mut destination: Box<dyn Write + Send>,
@@ -432,14 +472,13 @@ fn deserialize_reader_impl(
     env: &Scope,
     max_len: Option<usize>,
 ) -> CrushResult<Value> {
-    deserialize_reader_boxed(Box::new(source), env, max_len, None)
+    deserialize_reader_boxed(Box::new(source), env, max_len)
 }
 
 fn deserialize_reader_boxed(
     mut source: Box<dyn Read + Send>,
     env: &Scope,
     max_len: Option<usize>,
-    hooks: Option<StreamHooks>,
 ) -> CrushResult<Value> {
     let Some(header) = read_length_delimited::<model::StreamHeader>(source.as_mut(), max_len)?
     else {
@@ -447,9 +486,9 @@ fn deserialize_reader_boxed(
     };
     match header.kind {
         Some(model::stream_header::Kind::Table(table_header)) => {
-            read_table_stream(table_header, source, env, max_len, hooks)
+            read_table_stream(table_header, source, env, max_len, None)
         }
-        Some(model::stream_header::Kind::Binary(_)) => read_binary_stream(source, max_len, hooks),
+        Some(model::stream_header::Kind::Binary(_)) => read_binary_stream(source, max_len, None),
         Some(model::stream_header::Kind::Value(_)) | None => {
             deserialize_value_frame(source.as_mut(), env, max_len)
         }
@@ -914,7 +953,7 @@ fn read_native_request_auto_with_uids(
 /// hand a real stream off to a background thread) -- something this
 /// function's borrowed `&mut dyn Write` parameter can never provide. The
 /// caller, which holds the real owned destination, is responsible for
-/// calling `serialize_writer(v, owned_destination)` itself afterward when
+/// calling `serialize_native_response_value(v, owned_destination)` itself afterward when
 /// the outcome is `Ok` -- exactly like `users.rs`'s `do` does for the pup
 /// protocol's own command+input pair.
 pub fn write_native_response(result: CrushResult<Value>, destination: &mut dyn Write) -> CrushResult<()> {
@@ -1014,7 +1053,7 @@ fn error_from_wire(e: model::Error) -> CrushError {
 pub type ExitStatusCheck = Box<dyn FnOnce() -> CrushResult<()> + Send>;
 
 /// What a streamed value's reader thread needs from `read_native_response`'s caller
-/// (see `ResponseContext`/`ExitStatusCheck`). `None` (`deserialize_reader`'s own,
+/// (see `ResponseContext`/`ExitStatusCheck`). `None` (`deserialize_reader_boxed`'s own,
 /// context-free path, used by pup) ignores `Log` frames and runs no backstop.
 struct StreamHooks {
     context: ResponseContext,
@@ -1047,10 +1086,12 @@ pub fn read_response_outcome(source: &mut dyn Read, context: &ResponseContext) -
     }
 }
 
-/// The receiving-side counterpart to `write_native_response`: reads the top-level
-/// outcome via `read_response_outcome`, then (only on `ok`) the result value itself,
-/// exactly as `deserialize_reader` would -- this side owns `source` outright, so a
-/// genuine stream result value is fully supported. For a streamed result value,
+/// The receiving-side counterpart to `write_native_response` +
+/// `serialize_native_response_value`: reads the top-level outcome via
+/// `read_response_outcome`, then (only on `ok`) the result value itself -- this side
+/// owns `source` outright, so a genuine stream result value is fully supported. An
+/// atomic value is read as `serialize_native_response_value` writes it (see
+/// `read_atomic_response_value`), not as a bare `SerializedValue`. For a streamed result value,
 /// `Log`/`Error` frames inside the stream are handled the same way as top-level
 /// ones (see `read_table_stream`), and `exit_check` (if any) is the backstop run
 /// once that stream is fully drained -- see `ExitStatusCheck`. For an atomic result
@@ -1063,15 +1104,56 @@ pub fn read_native_response(
     exit_check: Option<ExitStatusCheck>,
 ) -> CrushResult<Value> {
     read_response_outcome(&mut source, context)?;
-    deserialize_reader_boxed(
-        Box::new(source),
-        env,
-        None,
-        Some(StreamHooks {
-            context: context.clone(),
-            exit_check,
-        }),
-    )
+    let mut source: Box<dyn Read + Send> = Box::new(source);
+    let Some(header) = read_length_delimited::<model::StreamHeader>(source.as_mut(), None)? else {
+        return data_error("Native command response had an ok outcome but no value");
+    };
+    let hooks = Some(StreamHooks {
+        context: context.clone(),
+        exit_check,
+    });
+    match header.kind {
+        Some(model::stream_header::Kind::Table(table_header)) => {
+            read_table_stream(table_header, source, env, None, hooks)
+        }
+        Some(model::stream_header::Kind::Binary(_)) => read_binary_stream(source, None, hooks),
+        Some(model::stream_header::Kind::Value(_)) | None => {
+            read_atomic_response_value(source.as_mut(), env, context)
+        }
+    }
+}
+
+/// An atomic response value, as `serialize_native_response_value` (and
+/// `crush-restricted-lang`'s `serialize_writer_minimal`) writes it: zero or more
+/// `TableStreamFrame{log}` frames (each a `Warning`, via `context`), then exactly
+/// one terminal frame -- `row`, the value itself, or `error`, the peer's own
+/// reconstructed error, after marking `context`'s structured-error flag as this
+/// function's last act (read by `NativeCommand::eval` only after receiving this
+/// function's result over a channel, so race-free -- see
+/// `ResponseContext::saw_structured_error`).
+fn read_atomic_response_value(
+    source: &mut dyn Read,
+    env: &Scope,
+    context: &ResponseContext,
+) -> CrushResult<Value> {
+    loop {
+        let Some(frame) = read_length_delimited::<model::TableStreamFrame>(source, None)? else {
+            return data_error("Truncated native command response: missing its value frame");
+        };
+        match frame.body {
+            Some(model::table_stream_frame::Body::Log(log)) => context.log(log),
+            Some(model::table_stream_frame::Body::Row(sv)) => {
+                let mut state = new_deserialization_state(env);
+                return Value::deserialize(sv.root as usize, &sv.elements, &mut state);
+            }
+            Some(model::table_stream_frame::Body::Error(e)) => {
+                let err = error_from_wire(e);
+                context.mark_structured_error();
+                return Err(err);
+            }
+            None => return data_error("Empty native command response value frame"),
+        }
+    }
 }
 
 /// The completion step of a streamed response, run (via `with_producer`/
@@ -1375,7 +1457,7 @@ mod native_command_tests {
         let value = Value::from(42i128);
         let shared = SharedBuf::new();
         write_native_response(Ok(value.clone()), &mut shared.clone()).unwrap();
-        serialize_writer(value.clone(), shared.clone())
+        serialize_native_response_value(value.clone(), shared.clone())
             .unwrap()
             .join()
             .unwrap();
@@ -1547,11 +1629,11 @@ mod response_frame_tests {
     #[test]
     fn a_top_level_log_is_attributed_to_the_given_command_and_source() {
         let global_state = test_global_state();
-        let mut buf = Vec::new();
-        write_length_delimited(&mut buf, &response(model::native_command_response::Outcome::Log(log("careful", model::LogLevel::Warning)))).unwrap();
-        write_native_response(Ok(Value::Empty), &mut buf).unwrap();
-        serialize_writer_sync(Value::from(1i128), &mut buf).unwrap();
-        let value = read_native_response(Cursor::new(buf), &Scope::create_root(), &context(&global_state), None).unwrap();
+        let shared = SharedBuf::new();
+        write_length_delimited(&mut shared.clone(), &response(model::native_command_response::Outcome::Log(log("careful", model::LogLevel::Warning)))).unwrap();
+        write_native_response(Ok(Value::Empty), &mut shared.clone()).unwrap();
+        serialize_native_response_value(Value::from(1i128), shared.clone()).unwrap().join().unwrap();
+        let value = read_native_response(Cursor::new(shared.take()), &Scope::create_root(), &context(&global_state), None).unwrap();
         assert!(value == Value::from(1i128));
         let warnings = global_state.warnings();
         assert_eq!(warnings.len(), 1);
@@ -1559,6 +1641,70 @@ mod response_frame_tests {
         let source = warnings[0].source().as_ref().expect("the warning should carry the call site's source");
         assert_eq!(source.location(), test_source().location());
         assert!(matches!(source.file(), None)); // `SourceType::Input`, as given
+    }
+
+    /// `NativeCommandResponse{ok}`, `StreamHeader{value}`, then whatever `frames`
+    /// writes -- an atomic native response, as `serialize_native_response_value`
+    /// (and `crush-restricted-lang`'s `serialize_writer_minimal`) frames it.
+    fn atomic_response(frames: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+        let mut buf = Vec::new();
+        write_length_delimited(&mut buf, &response(model::native_command_response::Outcome::Ok(true))).unwrap();
+        write_length_delimited(&mut buf, &model::StreamHeader { kind: Some(model::stream_header::Kind::Value(true)) }).unwrap();
+        frames(&mut buf);
+        buf
+    }
+
+    fn value_frame(value: Value) -> model::TableStreamFrame {
+        table_frame(model::table_stream_frame::Body::Row(build_serialized_value(value).unwrap()))
+    }
+
+    #[test]
+    fn an_atomic_value_can_be_preceded_by_logs() {
+        let global_state = test_global_state();
+        let ctx = context(&global_state);
+        let bytes = atomic_response(|buf| {
+            write_length_delimited(buf, &table_frame(model::table_stream_frame::Body::Log(log("first", model::LogLevel::Debug)))).unwrap();
+            write_length_delimited(buf, &table_frame(model::table_stream_frame::Body::Log(log("second", model::LogLevel::Info)))).unwrap();
+            write_length_delimited(buf, &value_frame(Value::from("hi"))).unwrap();
+        });
+        let value = read_native_response(Cursor::new(bytes), &Scope::create_root(), &ctx, None).unwrap();
+        assert!(value == Value::from("hi"));
+        assert_eq!(
+            warning_summary(&global_state),
+            vec![("first".to_string(), LogLevel::Debug), ("second".to_string(), LogLevel::Info)]
+        );
+        assert!(!ctx.saw_structured_error());
+    }
+
+    #[test]
+    fn an_atomic_value_frame_can_be_a_structured_error_instead() {
+        let ctx = context(&test_global_state());
+        let bytes = atomic_response(|buf| {
+            write_length_delimited(buf, &table_frame(model::table_stream_frame::Body::Error(wire_error("InvalidData", "bad")))).unwrap();
+        });
+        let err = match read_native_response(Cursor::new(bytes), &Scope::create_root(), &ctx, None) {
+            Err(e) => e,
+            Ok(_) => panic!("expected the structured error"),
+        };
+        assert!(matches!(err.error_type(), CrushErrorType::InvalidData(m) if m == "bad"));
+        assert!(ctx.saw_structured_error());
+    }
+
+    /// `serialize_native_response_value` and `read_native_response` agree for an
+    /// atomic value -- and the value really is framed, not a bare `SerializedValue`.
+    #[test]
+    fn serialize_native_response_value_frames_an_atomic_value() {
+        let shared = SharedBuf::new();
+        write_native_response(Ok(Value::Empty), &mut shared.clone()).unwrap();
+        serialize_native_response_value(Value::from(7i128), shared.clone()).unwrap().join().unwrap();
+        let bytes = shared.take();
+        let mut cursor = Cursor::new(bytes.clone());
+        read_length_delimited::<model::NativeCommandResponse>(&mut cursor, None).unwrap().unwrap();
+        read_length_delimited::<model::StreamHeader>(&mut cursor, None).unwrap().unwrap();
+        let frame = read_length_delimited::<model::TableStreamFrame>(&mut cursor, None).unwrap().unwrap();
+        assert!(matches!(frame.body, Some(model::table_stream_frame::Body::Row(_))));
+        let value = read_native_response(Cursor::new(bytes), &Scope::create_root(), &context(&test_global_state()), None).unwrap();
+        assert!(value == Value::from(7i128));
     }
 
     #[test]

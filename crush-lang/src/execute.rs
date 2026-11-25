@@ -9,7 +9,8 @@ use crate::lang::pipe::{ValueSender, empty_channel, immediate_pipeline_value, pi
 use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::serialization::{
     deserialize_reader, deserialize_reader_sync, model, read_native_request,
-    read_native_request_restricted, serialize_writer, write_length_delimited,
+    read_native_request_restricted, serialize_native_response_value, serialize_writer,
+    write_length_delimited,
     write_native_response, write_table_row_frame, write_table_stream_header,
 };
 use crate::lang::state::contexts::JobContext;
@@ -120,7 +121,7 @@ pub fn pup(
 /// test process. Mirrors `pup` above: reads a request off stdin, writes a
 /// response to stdout, and -- same reason `write_native_response` itself
 /// never writes the success value -- any `Ok` result value is written
-/// separately afterward via `serialize_writer`, since that needs an owned
+/// separately afterward via `serialize_native_response_value`, since that needs an owned
 /// destination to support a real streaming result.
 ///
 /// `scenario` selects the canned behavior:
@@ -179,14 +180,14 @@ pub fn native_fixture(scenario: &str, global_state: &GlobalState) -> CrushResult
             let (arguments, input) = read_native_request(std::io::stdin(), &env)?;
             let value = input.unwrap_or(arguments);
             write_native_response(Ok(value.clone()), &mut std::io::stdout())?;
-            serialize_writer(value, std::io::stdout())?.join()
+            serialize_native_response_value(value, std::io::stdout())?.join()
         }
 
         "restricted-echo" => {
             let (arguments, input) = read_native_request_restricted(std::io::stdin(), &env)?;
             let value = input.unwrap_or(arguments);
             write_native_response(Ok(value.clone()), &mut std::io::stdout())?;
-            serialize_writer(value, std::io::stdout())?.join()
+            serialize_native_response_value(value, std::io::stdout())?.join()
         }
 
         "fail" => {
@@ -205,7 +206,7 @@ pub fn native_fixture(scenario: &str, global_state: &GlobalState) -> CrushResult
         "echo-then-exit-nonzero" => {
             let (arguments, _) = read_native_request(std::io::stdin(), &env)?;
             write_native_response(Ok(arguments.clone()), &mut std::io::stdout())?;
-            serialize_writer(arguments, std::io::stdout())?.join()?;
+            serialize_native_response_value(arguments, std::io::stdout())?.join()?;
             // `process::exit` skips `stdout`'s own buffered-writer flush.
             std::io::stdout().flush()?;
             std::process::exit(5);
@@ -229,7 +230,7 @@ pub fn native_fixture(scenario: &str, global_state: &GlobalState) -> CrushResult
                 )?;
             }
             write_native_response(Ok(arguments.clone()), &mut stdout)?;
-            serialize_writer(arguments, stdout)?.join()
+            serialize_native_response_value(arguments, stdout)?.join()
         }
 
         "stream-with-log" => {

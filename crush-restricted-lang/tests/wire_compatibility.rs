@@ -265,17 +265,14 @@ fn an_error_and_log_frame_written_by_either_schema_decodes_as_the_other() {
     );
 }
 
-/// Known-failing repro, kept `#[ignore]`d so it doesn't break the suite: since
-/// `serialize_writer_minimal`'s `Scalar` branch started wrapping the value in a
-/// `TableStreamFrame{row}` (the design's "an atomic value is a one-row response"),
-/// the full reader still expects a bare `SerializedValue` after
-/// `StreamHeader{value}` -- the shape crush-lang's own `serialize_writer` (and so
-/// pup, and the `--native-test-fixture` scenarios) still writes -- so the two no
-/// longer agree for an atomic response. No real native command returns a scalar
-/// today (all three return `RestrictedOutcome::Table`), which is why nothing else
-/// fails. Run with `cargo test -p crush-restricted-lang -- --ignored`.
+/// `serialize_writer_minimal`'s `Scalar` branch writes an atomic response value as
+/// `StreamHeader{value}` then a `TableStreamFrame{row}` (the design's "an atomic
+/// value is a one-row response", so `Log`/`Error` frames can precede it) --
+/// confirms `read_native_response` reads exactly that shape back. A regression test:
+/// the two sides once disagreed here, the full reader still expecting a bare
+/// `SerializedValue`, invisible only because no real native command returns a
+/// scalar.
 #[test]
-#[ignore = "known bug: the full reader can't read serialize_writer_minimal's Scalar shape yet"]
 fn a_scalar_response_round_trips_through_the_full_reader() {
     let shared = SharedBuf::new();
     write_restricted_response_minimal(&[], Ok(()), &mut shared.clone()).unwrap();

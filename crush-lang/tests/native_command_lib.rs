@@ -29,7 +29,9 @@ use chrono::Duration;
 
 use crush_lang::data::table::{ColumnType, Row};
 use crush_lang::pipe::streams;
-use crush_lang::serialization::{ResponseContext, read_native_response, serialize_writer, write_native_response};
+use crush_lang::serialization::{
+    ResponseContext, read_native_response, serialize_native_response_value, write_native_response,
+};
 use crush_lang::state::global_state::{GlobalState, RunMode};
 use crush_lang::state::scope::Scope;
 use crush_lang::value::{Value, ValueType};
@@ -38,11 +40,11 @@ use crush_lang::value::{Value, ValueType};
 ///
 /// `write_native_response` only ever takes a borrowed `&mut dyn Write` (see its own
 /// doc comment: the success value itself, which may be a real stream, has to be
-/// written separately, afterward, via `serialize_writer`, which needs an *owned*
+/// written separately, afterward, via `serialize_native_response_value`, which needs an *owned*
 /// `impl Write + Send + 'static` destination so it can hand a real stream off to a
 /// background thread). Both writes need to land in the same byte stream, so this
 /// type exists to be cheaply cloned -- one clone lent to `write_native_response`,
-/// another, owned, handed to `serialize_writer` -- while both clones still share
+/// another, owned, handed to `serialize_native_response_value` -- while both clones still share
 /// the same underlying bytes. This mirrors `SharedBuf`, the `#[cfg(test)]`-only
 /// helper `crush-lang/src/serialization/mod.rs`'s own internal tests use for exactly the
 /// same reason; that one is private to the crate (`src/serialization/mod.rs`
@@ -136,7 +138,7 @@ fn table_input_stream_round_trips_through_native_response_wire_protocol() {
     // documents.
     let mut shared = SharedBuf::new();
     write_native_response(Ok(value.clone()), &mut shared).unwrap();
-    serialize_writer(value, shared.clone()).unwrap().join().unwrap();
+    serialize_native_response_value(value, shared.clone()).unwrap().join().unwrap();
 
     // Read it back using only the receiving-side counterpart.
     let (printer, _print_handle) = crush_lang::printer::noop();
