@@ -5,7 +5,10 @@ use crate::lang::command::OutputType::Unknown;
 use crate::lang::command::{Command, CrushCommand};
 use crate::lang::data::r#struct::Struct;
 use crate::lang::errors::{CrushResult, command_error};
-use crate::lang::serialization::{deserialize_reader, serialize_writer, write_pup_command};
+use crate::lang::serialization::{
+    ExitStatusCheck, ResponseContext, apply_exit_status_backstop, check_exit_status,
+    read_pup_response, serialize_writer, write_pup_command,
+};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
@@ -160,13 +163,69 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
             },
         )?;
 
+        // The child's exit status, for the exit-status backstop (see
+        // `apply_exit_status_backstop` for the policy, shared with native commands):
+        // sent by the "sudo:stderr" thread below once `child.wait()` returns, and
+        // received by exactly one of two places -- the "sudo:stdout" thread itself for
+        // an atomic value or a failed read, or a streamed value's own completion step
+        // (`stream_exit_check`) once that stream has been drained to its end. Either
+        // way it's only waited on after the child's stdout has been fully read, so the
+        // child can't be blocked on us any more. If the wait fails (or the "sudo:
+        // stderr" thread otherwise never sends), the sender is dropped and the check
+        // sees a disconnect: no status to judge, no override -- same as native.
+        let (exit_sender, exit_receiver) = crossbeam::channel::bounded::<process::ExitStatus>(1);
+        let exit_check = move |receiver: &crossbeam::channel::Receiver<process::ExitStatus>| {
+            match receiver.recv() {
+                Ok(status) => check_exit_status("do", status),
+                Err(_) => Ok(()),
+            }
+        };
+        let stream_receiver = exit_receiver.clone();
+        let stream_exit_check: ExitStatusCheck = Box::new(move || exit_check(&stream_receiver));
+
+        // Warnings the closure reported remotely (`log` frames) are attributed to this
+        // call site, and the shared flag records whether a structured `Error` frame
+        // arrived anywhere in the response.
+        let response_context = ResponseContext::new(
+            context.global_state.clone(),
+            Some("do".to_string()),
+            Some(context.source.clone()),
+        );
+
         let stdout = child.stdout.take().ok_or("Expected output stream")?;
         let env = context.scope.clone();
         let my_context = context.clone();
         context.global_state.threads().spawn(
             "sudo:stdout",
             &context.next_command_handle(),
-            move || my_context.output.send(deserialize_reader(stdout, &env)?),
+            move || {
+                // The structured-error flag's writer for the top-level outcome and an
+                // atomic value is this very thread (inside `read_pup_response`), so
+                // reading it below is race-free; a streamed value's own reader thread
+                // writes it for the stream, read only by the stream's completion step.
+                match read_pup_response(stdout, &env, &response_context, Some(stream_exit_check)) {
+                    Ok(value) => {
+                        let is_stream =
+                            matches!(value, Value::TableInputStream(_) | Value::BinaryInputStream(_));
+                        // Forwarded immediately, before the child need have exited --
+                        // see the `child.wait()` comment below for why that matters.
+                        my_context.output.send(value)?;
+                        if is_stream {
+                            // The stream's own completion step runs the backstop.
+                            Ok(())
+                        } else {
+                            // Overrides the value already sent downstream, exactly
+                            // like a native command's atomic response.
+                            apply_exit_status_backstop(Ok(()), &response_context, || {
+                                exit_check(&exit_receiver)
+                            })
+                        }
+                    }
+                    Err(err) => apply_exit_status_backstop(Err(err), &response_context, || {
+                        exit_check(&exit_receiver)
+                    }),
+                }
+            },
         )?;
 
         let mut stderr = child.stderr.take().ok_or("Expected error stream")?;
@@ -194,7 +253,11 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                 // heartbeat-mode schedule, never exits on its own -- never let `do`
                 // return at all, even though its own stream was already fully
                 // readable.
-                child.wait()?;
+                // Handed to whichever side runs the exit-status backstop (see
+                // `exit_sender` above); fails harmlessly if nothing is left to check,
+                // e.g. a streamed value dropped undrained.
+                let status = child.wait()?;
+                let _ = exit_sender.send(status);
                 Ok(())
             },
         )?;

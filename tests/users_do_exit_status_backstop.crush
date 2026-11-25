@@ -1,0 +1,44 @@
+# `$users.me.do`'s exit-status backstop -- the same policy `NativeCommand` uses (see
+# `serialization::apply_exit_status_backstop`): absent a structured error, a nonzero or
+# signal-killed child is an `ExecutionError`, whatever (if anything) it sent first.
+
+# Overrides an already-delivered, apparently successful value: `exit 3` lets the
+# closure itself finish normally (pup writes an `ok` outcome and a value), then the
+# child process exits with status 3.
+$type := ""
+$msg := ""
+try {
+    $users.me.do { exit 3 }
+} catch {
+    |$e| $type = $e.type; $msg = $e.message
+}
+assert ($type == "ExecutionError") $("exit 3: expected an ExecutionError, got: {}".format $type)
+assert ($msg == "Unexpected exit status for command `do`") $("exit 3: unexpected message: {}".format $msg)
+
+# A child killed outright, before writing any response at all, is reported the same
+# way -- not as a bare "exited without writing a response" read error.
+$type = ""
+try {
+    $users.me.do { $host.signal $($crush.pid) signal=SIGKILL }
+} catch {
+    |$e| $type = $e.type; $msg = $e.message
+}
+assert ($type == "ExecutionError") $("SIGKILL: expected an ExecutionError, got: {}".format $type)
+assert ($msg == "Unexpected exit status for command `do`") $("SIGKILL: unexpected message: {}".format $msg)
+
+# A streamed value whose producer fails after the stream has started: pup reports
+# that as a structured mid-stream `Error` frame, which wins over the child's nonzero
+# exit status just like a top-level one does -- surfacing once the stream itself is
+# drained that far.
+$type = ""
+try {
+    $users.me.do { seq 3 | select x={(1 / ($value - 2))} } | $list.collect x
+} catch {
+    |$e| $type = $e.type; $msg = $e.message
+}
+assert ($type == "InvalidArgument") $("stream: expected the producer's own error type, got: {}".format $type)
+assert ($msg == "Division by zero") $("stream: unexpected message: {}".format $msg)
+
+# A clean, successful child is unaffected.
+$ok := $($users.me.do { (2 + 3) })
+assert ($ok == 5) "a successful do should still return its value"

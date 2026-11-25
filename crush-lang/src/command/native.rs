@@ -42,14 +42,15 @@ use crate::lang::command::{
 };
 use crate::lang::data::r#struct::Struct;
 use crate::lang::errors::{
-    CrushError, CrushErrorType, CrushResult, error, serialization_error, terminate,
+    CrushError, CrushResult, error, serialization_error, terminate,
 };
 use crate::lang::help::Help;
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::serialization::SerializationState;
 use crate::lang::serialization::model::Element;
 use crate::lang::serialization::{
-    ExitStatusCheck, ResponseContext, read_native_response, serialize_writer, write_native_request,
+    ExitStatusCheck, ResponseContext, apply_exit_status_backstop, check_exit_status,
+    read_native_response, serialize_writer, write_native_request,
 };
 use crate::lang::state::contexts::{CommandContext, EvalContext};
 use crate::lang::state::global_state::GlobalState;
@@ -202,18 +203,6 @@ fn wait_for_native_child(
     control: &Receiver<StreamControlMessage>,
 ) -> CrushResult<ExitStatus> {
     wait_with_control(pid, exit, control)
-}
-
-/// The exit-status backstop itself: a nonzero or signal-killed exit means something
-/// went wrong, whatever (if anything) the command managed to send first. Callers
-/// only consult this when no structured `Error` frame was received for the
-/// response -- a structured error is always the better explanation, and wins.
-fn check_exit_status(name: &AnyStr, status: ExitStatus) -> CrushResult<()> {
-    if status.success() {
-        Ok(())
-    } else {
-        Err(CrushErrorType::ExecutionError(format!("Unexpected exit status for command `{}`", name)).into())
-    }
 }
 
 /// A `CrushCommand` backed by an external executable, found as a `.exec`/`.signature`
@@ -475,18 +464,19 @@ impl CrushCommand for NativeCommand {
         let value = match wait_with_control(pid, &response_receiver, &control_receiver)? {
             Ok(value) => value,
             // A structured error is the command's own explanation, and wins outright
-            // -- the exit status is irrelevant. The flag is final here: its only
-            // writer for this (top-level) part of the response is the reader thread
-            // above, which set it before sending the result just received.
-            Err(err) if response_context.saw_structured_error() => return Err(err),
-            // Anything else (no response at all, a truncated or corrupt one) is only
-            // a symptom: if the child also exited abnormally, that's the real story.
-            // Reading the response has already finished (and dropped the child's
-            // stdout), so the child can't be blocked on us any more.
+            // -- the exit status is irrelevant (`apply_exit_status_backstop` never
+            // waits for it). The flag is final here: its only writer for this
+            // (top-level) part of the response is the reader thread above, which set
+            // it before sending the result just received. Anything else (no response
+            // at all, a truncated or corrupt one) is only a symptom: if the child also
+            // exited abnormally, that's the real story. Reading the response has
+            // already finished (and dropped the child's stdout), so the child can't
+            // be blocked on us any more.
             Err(err) => {
-                let status = wait_for_native_child(pid, &exit_receiver, &control_receiver)?;
-                check_exit_status(&self.name, status)?;
-                return Err(err);
+                return apply_exit_status_backstop(Err(err), &response_context, || {
+                    let status = wait_for_native_child(pid, &exit_receiver, &control_receiver)?;
+                    check_exit_status(&self.name, status)
+                });
             }
         };
         let is_stream = matches!(value, Value::TableInputStream(_) | Value::BinaryInputStream(_));
@@ -509,7 +499,9 @@ impl CrushCommand for NativeCommand {
             // would have returned above -- so the check runs right here. Its error
             // overrides the value already sent downstream: a nonzero exit means
             // something went wrong even if a value was delivered first.
-            check_exit_status(&self.name, status)?;
+            apply_exit_status_backstop(Ok(()), &response_context, || {
+                check_exit_status(&self.name, status)
+            })?;
         }
 
         match write_handle

@@ -1,0 +1,22 @@
+# A closure run via `$users.me.do` that fails at the top level -- before producing
+# any value at all -- is reported back as its own, real error: `crush --pup` writes a
+# top-level `NativeCommandResponse{error}` frame (see `execute::pup`), and `do` reads
+# it before anything else, reconstructing the original error type and message. The
+# structured error also wins over the child's nonzero exit status: this must *not*
+# come back as a generic "Unexpected exit status" `ExecutionError`.
+#
+# Before the top-level outcome frame existed, this hung forever: the child's own
+# serializer thread waited on a value the failed closure never sent.
+$type := ""
+$msg := ""
+try {
+    $users.me.do { $crush.warn.new "before the failure"; throw "NotFound" "no such thing" }
+} catch {
+    |$e| $type = $e.type; $msg = $e.message
+}
+assert ($type == "NotFound") $("expected the thrown error's own type, got: {}".format $type)
+assert ($msg == "no such thing") $("expected the thrown error's own message, got: {}".format $msg)
+
+# Warnings the closure reported before failing still arrive, ahead of the error.
+$messages := $($crush.warn.list | select message | $list.collect message)
+assert ($messages == ["before the failure"]) $("unexpected warnings: {}".format $messages)

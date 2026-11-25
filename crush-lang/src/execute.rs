@@ -3,7 +3,7 @@ use crate::lang::ast::lexer::LanguageMode;
 use crate::lang::ast::source::SourceType::Input;
 use crate::lang::ast::source::{Source, SourceType};
 use crate::lang::command_invocation::CommandInvocation;
-use crate::lang::errors::{CrushResult, command_error};
+use crate::lang::errors::{CrushResult, command_error, error};
 use crate::lang::job::Job;
 use crate::lang::pipe::{ValueSender, empty_channel, immediate_pipeline_value, pipe};
 use crate::lang::data::table::{ColumnType, Row};
@@ -11,7 +11,8 @@ use crate::lang::serialization::{
     deserialize_reader, deserialize_reader_sync, model, read_native_request,
     read_native_request_restricted, serialize_native_response_value, serialize_writer,
     write_length_delimited,
-    write_native_response, write_table_row_frame, write_table_stream_header,
+    write_native_response, write_response_error, write_response_log, write_table_row_frame,
+    write_table_stream_header,
 };
 use crate::lang::state::contexts::JobContext;
 use crate::lang::state::global_state::GlobalState;
@@ -22,6 +23,7 @@ use crate::lang::value::{Value, ValueDefinition, ValueType};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::{fs, thread};
 
@@ -44,10 +46,106 @@ pub fn file(
     )
 }
 
+/// `std::io::stdout()` as a `Clone`able owned writer, so `pup` can hand one copy to
+/// its serializer thread and keep another for writing an error outcome itself.
+#[derive(Clone)]
+struct StdoutWriter;
+
+impl Write for StdoutWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        std::io::stdout().write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::stdout().flush()
+    }
+}
+
+/// `crush --pup`: reads a closure (and optionally its forwarded pipeline input) off
+/// `source`, runs it, and writes its outcome to stdout -- see `pup_to`.
 pub fn pup(
     env: Scope,
-    mut source: impl Read + Send + 'static,
+    source: impl Read + Send + 'static,
     global_state: &GlobalState,
+) -> CrushResult<()> {
+    pup_to(env, source, StdoutWriter, global_state)
+}
+
+/// Writes every warning reported since `already_sent` of them were (see `pup_to`) as
+/// top-level `log` frames, returning the new count. Counted against
+/// `GlobalState::warnings()`'s bounded log, so a closure reporting more warnings than
+/// that log keeps (`$crush.warn.limit`) loses its oldest ones here too.
+fn flush_pup_warnings(
+    global_state: &GlobalState,
+    already_sent: usize,
+    destination: &mut dyn Write,
+) -> CrushResult<usize> {
+    let warnings = global_state.warnings();
+    for warning in warnings.iter().skip(already_sent) {
+        write_response_log(destination, warning)?;
+    }
+    Ok(warnings.len().max(already_sent))
+}
+
+/// `pup`'s real body, writing to an arbitrary `destination` (so tests can capture it).
+///
+/// The wire output is the same top-level frame sequence a native command's response
+/// starts with (`NativeCommandResponse`, read back by
+/// `serialization::read_pup_response`): zero or more `log` frames -- every warning the
+/// closure reported before its outcome was known -- then exactly one terminal frame.
+/// On success that's `ok`, followed by the closure's value via plain
+/// `serialize_writer`; on *any* failure before a value was produced (an undecodable
+/// request, a non-command value, the closure itself failing) it's `error`, carrying
+/// the failure's own type and message -- and this still returns that `Err`, so the
+/// process's own exit status reflects it too.
+///
+/// Exactly one of two threads writes the outcome, never both: the serializer thread,
+/// once (and only if) the closure's value arrives, or -- only after that thread has
+/// been joined and reported that it never wrote one -- this function itself. A failure
+/// discovered only *after* the `ok` outcome has been written (e.g. a streamed value's
+/// producer failing once the stream is already on the wire) can't be reported as a
+/// second terminal frame; it's still returned as `Err`, so the reading side's
+/// exit-status backstop reports it instead.
+///
+/// Warnings reported after the outcome has been written (e.g. while a streamed value
+/// is still being produced) aren't forwarded: `serialize_writer`'s stream writers have
+/// no source of `Log` frames to interleave yet.
+pub fn pup_to<W: Write + Clone + Send + 'static>(
+    env: Scope,
+    source: impl Read + Send + 'static,
+    destination: W,
+    global_state: &GlobalState,
+) -> CrushResult<()> {
+    // Warnings already in the log before the closure even started (e.g. reported
+    // while declaring builtins at startup) aren't the closure's own.
+    let warnings_before = global_state.warnings().len();
+    let outcome_written = Arc::new(AtomicBool::new(false));
+    let result = pup_inner(
+        env,
+        source,
+        destination.clone(),
+        global_state,
+        warnings_before,
+        outcome_written.clone(),
+    );
+    if let Err(err) = &result {
+        if !outcome_written.load(Ordering::SeqCst) {
+            let mut destination = destination;
+            flush_pup_warnings(global_state, warnings_before, &mut destination)?;
+            write_response_error(&mut destination, err)?;
+            destination.flush()?;
+        }
+    }
+    result
+}
+
+fn pup_inner<W: Write + Clone + Send + 'static>(
+    env: Scope,
+    mut source: impl Read + Send + 'static,
+    destination: W,
+    global_state: &GlobalState,
+    warnings_before: usize,
+    outcome_written: Arc<AtomicBool>,
 ) -> CrushResult<()> {
     // The marker byte `serialization::write_pup_command` writes ahead of
     // everything else, saying whether a forwarded pipeline-input value
@@ -70,11 +168,25 @@ pub fn pup(
         Value::Command(cmd) => {
             let (snd, recv) = pipe();
 
-            let serializer_handle: JoinHandle<CrushResult<()>> = thread::Builder::new()
+            // Spawned before the job runs, not after: a streamed value's producer
+            // needs this draining it concurrently, or it blocks on its own bounded
+            // channel and the job never finishes. Returns whether it wrote the `ok`
+            // outcome (i.e. whether the closure's value ever arrived at all).
+            let serializer_state = global_state.clone();
+            let serializer_handle: JoinHandle<CrushResult<bool>> = thread::Builder::new()
                 .name("serializer".to_string())
                 .spawn(move || {
-                    let val = recv.recv()?;
-                    serialize_writer(val, std::io::stdout())?.join()
+                    let Ok(val) = recv.recv() else {
+                        return Ok(false);
+                    };
+                    let mut destination = destination;
+                    flush_pup_warnings(&serializer_state, warnings_before, &mut destination)?;
+                    outcome_written.store(true, Ordering::SeqCst);
+                    write_native_response(Ok(Value::Empty), &mut destination)?;
+                    let mut flush_handle = destination.clone();
+                    serialize_writer(val, destination)?.join()?;
+                    flush_handle.flush()?;
+                    Ok(true)
                 })?;
 
             let job = Job::new(
@@ -91,15 +203,36 @@ pub fn pup(
                 false,
             );
 
-            job.eval(JobContext::new(
+            let job_context = JobContext::new(
                 input,
                 snd.clone(),
                 env.clone(),
                 global_state.clone(),
                 Background,
-            ))?;
+            );
+            let job_id = job_context.handle.id();
+            // `Job::eval` alone doesn't report the closure's own failure: its last
+            // stage runs on a thread of its own, and with `snd` being a pipeline sender
+            // (see `Job::eval`'s own join rule) that thread is left for whoever owns
+            // the job to join -- here, `join_job` below, which is what surfaces e.g. a
+            // `throw` as this function's own `Err`.
+            let job_result = job
+                .eval(job_context)
+                .and_then(|_| global_state.threads().join_job(job_id));
+            // Every sender of the closure's value is gone once the job has been
+            // joined, except this one: dropped now so a closure that failed without
+            // ever sending a value lets the serializer's `recv` see a disconnect,
+            // rather than wait forever (the hang this used to be).
+            drop(snd);
+            let value_sent = match serializer_handle.join() {
+                Ok(res) => res?,
+                Err(_) => return error("pup: serializer thread panicked"),
+            };
             global_state.threads().join(global_state.printer());
-            let _ = serializer_handle.join();
+            job_result?;
+            if !value_sent {
+                return command_error("The closure finished without producing a value");
+            }
             Ok(())
         }
 
@@ -355,3 +488,86 @@ fn source(
     Ok(())
 }
 
+
+#[cfg(test)]
+mod pup_tests {
+    use super::*;
+    use crate::lang::serialization::{ResponseContext, SharedBuf, read_pup_response, serialize_writer_sync};
+    use crate::lang::state::global_state::RunMode;
+    use crate::lang::state::warning::Warning;
+    use std::io::Cursor;
+
+    fn global_state() -> GlobalState {
+        let (printer, _handle) = crate::lang::printer::noop();
+        GlobalState::new(printer, RunMode::NonInteractive).unwrap()
+    }
+
+    /// A pup request whose "command" is `value`, with no forwarded input.
+    fn request(value: Value) -> Cursor<Vec<u8>> {
+        let mut bytes = vec![0u8];
+        serialize_writer_sync(value, &mut bytes).unwrap();
+        Cursor::new(bytes)
+    }
+
+    fn first_frame(bytes: &[u8]) -> model::NativeCommandResponse {
+        let mut source = Cursor::new(bytes.to_vec());
+        crate::lang::serialization::read_length_delimited::<model::NativeCommandResponse>(&mut source, None)
+            .unwrap()
+            .expect("pup should have written a top-level frame")
+    }
+
+    #[test]
+    fn pup_writes_a_top_level_error_frame_on_failure_before_producing_any_value() {
+        let state = global_state();
+        let out = SharedBuf::new();
+        let result = pup_to(Scope::create_root(), request(Value::from(7i128)), out.clone(), &state);
+        assert!(result.is_err(), "pup should still return the failure itself");
+        match first_frame(&out.take()).outcome {
+            Some(model::native_command_response::Outcome::Error(e)) => {
+                assert_eq!(e.code, "InvalidArgument");
+                assert_eq!(e.message, "Expected a command, but found value of type `integer`");
+            }
+            other => panic!("expected an error outcome, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn pup_writes_a_top_level_error_frame_for_an_undecodable_request() {
+        let state = global_state();
+        let out = SharedBuf::new();
+        assert!(pup_to(Scope::create_root(), Cursor::new(Vec::new()), out.clone(), &state).is_err());
+        assert!(matches!(
+            first_frame(&out.take()).outcome,
+            Some(model::native_command_response::Outcome::Error(_))
+        ));
+    }
+
+    #[test]
+    fn pup_flushes_queued_warnings_as_log_frames_before_its_error_outcome() {
+        let state = global_state();
+        // Already in the log before pup starts -- not the closure's own, not forwarded.
+        state.report_warning(Warning::new("startup noise", None, None));
+        let out = SharedBuf::new();
+        let reader = global_state();
+        // Reported while pup is running (here: as it reads its request), i.e. after
+        // its starting snapshot of the warning log -- the same as one the closure
+        // itself reports before its outcome is known.
+        struct WarnOnRead(GlobalState, Cursor<Vec<u8>>, bool);
+        impl Read for WarnOnRead {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.2 {
+                    self.2 = true;
+                    self.0.report_warning(Warning::new("from the run", None, None));
+                }
+                self.1.read(buf)
+            }
+        }
+        let source = WarnOnRead(state.clone(), request(Value::from(7i128)), false);
+        assert!(pup_to(Scope::create_root(), source, out.clone(), &state).is_err());
+        let context = ResponseContext::new(reader.clone(), None, None);
+        assert!(read_pup_response(Cursor::new(out.take()), &Scope::create_root(), &context, None).is_err());
+        assert!(context.saw_structured_error());
+        let messages: Vec<String> = reader.warnings().iter().map(|w| w.message().to_string()).collect();
+        assert_eq!(messages, vec!["from the run".to_string()]);
+    }
+}

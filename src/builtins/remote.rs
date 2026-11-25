@@ -7,7 +7,10 @@ use crate::builtins::external_error::ToCrushError;
 use crate::lang::errors::{CrushError, CrushResult, CrushResultExtra, error, terminate};
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::state::global_state::GlobalState;
-use crate::lang::serialization::{deserialize_reader, write_pup_command};
+use crate::lang::serialization::{
+    ResponseContext, apply_exit_status_backstop, read_pup_response, unexpected_exit_status,
+    write_pup_command,
+};
 use crate::lang::signature::files::Files;
 use crate::lang::signature::patterns::Patterns;
 use crate::lang::state::contexts::CommandContext;
@@ -187,6 +190,8 @@ mod tests {
 fn run_remote(
     cmd: &Vec<u8>,
     env: &Scope,
+    response_context: &ResponseContext,
+    name: &str,
     host: String,
     default_username: &Option<String>,
     password: &Option<String>,
@@ -317,16 +322,37 @@ fn run_remote(
     }
     sess.set_timeout(0);
 
-    // `deserialize_reader`, not the plain `deserialize` this used to be: the remote
-    // `crush --pup` process's own output now always starts with a `StreamHeader`
-    // frame (see `serialization::serialize_writer`'s own doc comment) -- `out_buf`
-    // is already fully buffered by the polling loop above, so this doesn't make the
-    // read itself any more incremental yet, just correct against the new framing.
-    // `Cursor` over an owned `Vec<u8>` satisfies `deserialize_reader`'s `Read + Send +
-    // 'static` bound.
-    let res = deserialize_reader(std::io::Cursor::new(out_buf), env)?;
+    // The remote `crush --pup` has closed its end by now (that's what ended the loop
+    // above), so waiting for the channel to close can't block on anything this side
+    // still owes it -- and only once it has is the remote exit status known.
     channel.wait_close().to_crush("SSH2Error")?;
-    Ok(res)
+    let exit_ok = channel.exit_status().to_crush("SSH2Error")? == 0
+        && channel.exit_signal().to_crush("SSH2Error")?.exit_signal.is_none();
+    let exit_check = move || if exit_ok { Ok(()) } else { unexpected_exit_status(name) };
+    let stream_name = name.to_string();
+    let stream_exit_check = Box::new(move || {
+        if exit_ok { Ok(()) } else { unexpected_exit_status(&stream_name) }
+    });
+
+    // The remote process's top-level outcome frame first (a structured error, or any
+    // warnings it reported, surface here), then -- only on `ok` -- its value; see
+    // `read_pup_response`. `out_buf` is already fully buffered by the polling loop
+    // above, so this doesn't make the read itself incremental, just correct against
+    // the framing. `Cursor` over an owned `Vec<u8>` satisfies its `Read + Send +
+    // 'static` bound. Then the exit-status backstop, with the same policy as a native
+    // command or `do` (see `apply_exit_status_backstop`): a structured error always
+    // wins; otherwise a nonzero remote exit overrides even a successfully read value.
+    // A streamed value runs the same check itself, once drained to its end -- the
+    // structured-error flag for its mid-stream frames isn't final until then.
+    match read_pup_response(
+        std::io::Cursor::new(out_buf),
+        env,
+        response_context,
+        Some(stream_exit_check),
+    ) {
+        Ok(value @ (Value::TableInputStream(_) | Value::BinaryInputStream(_))) => Ok(value),
+        result => apply_exit_status_backstop(result, response_context, exit_check),
+    }
 }
 
 /// Report a single host's `run_remote` failure into the warning log rather than
@@ -429,9 +455,16 @@ fn exec(mut context: CommandContext) -> CrushResult<()> {
 
     let mut in_buf = Vec::new();
     write_pup_command(Value::Command(cfg.command), false, &mut in_buf)?;
+    let response_context = ResponseContext::new(
+        context.global_state.clone(),
+        Some("exec".to_string()),
+        Some(context.source.clone()),
+    );
     context.output.send(run_remote(
         &in_buf,
         &context.scope,
+        &response_context,
+        "exec",
         cfg.host,
         &cfg.username,
         &cfg.password,
@@ -525,6 +558,7 @@ fn pexec(mut context: CommandContext) -> CrushResult<()> {
         let my_ignore_host_file = cfg.ignore_host_file;
         let my_allow_not_found = cfg.allow_not_found;
         let my_global_state = context.global_state.clone();
+        let my_source = context.source.clone();
         let my_command_handle = context.next_command_handle();
         let thread_command_handle = my_command_handle.clone();
 
@@ -539,9 +573,18 @@ fn pexec(mut context: CommandContext) -> CrushResult<()> {
                     // the shared pool -- any host still queued that no other worker
                     // happens to claim first would then never be attempted at all, not
                     // just never reported. Report it as a warning and keep going instead.
+                    // A fresh context per host: the structured-error flag belongs to
+                    // one response, never shared across hosts.
+                    let response_context = ResponseContext::new(
+                        my_global_state.clone(),
+                        Some("pexec".to_string()),
+                        Some(my_source.clone()),
+                    );
                     match run_remote(
                         &my_buf,
                         &my_env,
+                        &response_context,
+                        "pexec",
                         host.clone(),
                         &my_username,
                         &my_password,

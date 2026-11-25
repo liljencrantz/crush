@@ -6,7 +6,9 @@ use crate::lang::data::list::List;
 use crate::lang::data::r#struct::Struct;
 use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::ast::source::Source;
-use crate::lang::errors::{CrushError, CrushResult, crush_error_type_from_code, data_error, error};
+use crate::lang::errors::{
+    CrushError, CrushErrorType, CrushResult, crush_error_type_from_code, data_error, error,
+};
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::warning::{LogLevel, Warning};
 use crate::lang::pipe::streams;
@@ -118,7 +120,7 @@ pub(crate) fn write_length_delimited(dest: &mut dyn Write, msg: &impl Message) -
 /// for exactly the attack it exists to stop. Every other, non-restricted
 /// caller passes `None` here and keeps its prior unbounded behavior
 /// unchanged.
-fn read_length_delimited<M: Message + Default>(
+pub(crate) fn read_length_delimited<M: Message + Default>(
     src: &mut dyn Read,
     max_len: Option<usize>,
 ) -> CrushResult<Option<M>> {
@@ -964,13 +966,18 @@ pub fn write_native_response(result: CrushResult<Value>, destination: &mut dyn W
             };
             write_length_delimited(destination, &response)
         }
-        Err(e) => {
-            let response = model::NativeCommandResponse {
-                outcome: Some(model::native_command_response::Outcome::Error(wire_error(&e))),
-            };
-            write_length_delimited(destination, &response)
-        }
+        Err(e) => write_response_error(destination, &e),
     }
+}
+
+/// Writes the terminal `NativeCommandResponse{error}` frame for `e`, by reference --
+/// `write_native_response`'s `Err` case, for a caller (`execute::pup_to`) that still
+/// needs to return `e` itself afterward (`CrushError` isn't `Clone`).
+pub fn write_response_error(destination: &mut dyn Write, e: &CrushError) -> CrushResult<()> {
+    let response = model::NativeCommandResponse {
+        outcome: Some(model::native_command_response::Outcome::Error(wire_error(e))),
+    };
+    write_length_delimited(destination, &response)
 }
 
 /// What a native-command (or, later, pup) response reader needs beyond the bytes
@@ -1104,9 +1111,40 @@ pub fn read_native_response(
     exit_check: Option<ExitStatusCheck>,
 ) -> CrushResult<Value> {
     read_response_outcome(&mut source, context)?;
-    let mut source: Box<dyn Read + Send> = Box::new(source);
+    read_response_value(Box::new(source), env, context, exit_check, read_atomic_response_value)
+}
+
+/// The `crush --pup` counterpart to `read_native_response`, for `users.rs`'s `do` and
+/// `remote.rs`'s `exec`/`pexec`: reads `execute::pup`'s top-level outcome frame
+/// sequence (via `read_response_outcome`, identical to a native command's) and then,
+/// only on `ok`, the closure's result value -- written by pup with plain
+/// `serialize_writer`, so an atomic value is `StreamHeader{value}` + a bare
+/// `SerializedValue`, not `serialize_native_response_value`'s one-row shape. A streamed
+/// value gets the same `Log`/`Error`/`exit_check` handling as a native command's.
+pub fn read_pup_response(
+    mut source: impl Read + Send + 'static,
+    env: &Scope,
+    context: &ResponseContext,
+    exit_check: Option<ExitStatusCheck>,
+) -> CrushResult<Value> {
+    read_response_outcome(&mut source, context)?;
+    read_response_value(Box::new(source), env, context, exit_check, |source, env, _| {
+        deserialize_value_frame(source, env, None)
+    })
+}
+
+/// The value half shared by `read_native_response`/`read_pup_response`, read after an
+/// `ok` outcome: a streamed value is identical for both; `read_atomic` reads the one
+/// part their wire shapes differ in.
+fn read_response_value(
+    mut source: Box<dyn Read + Send>,
+    env: &Scope,
+    context: &ResponseContext,
+    exit_check: Option<ExitStatusCheck>,
+    read_atomic: impl FnOnce(&mut dyn Read, &Scope, &ResponseContext) -> CrushResult<Value>,
+) -> CrushResult<Value> {
     let Some(header) = read_length_delimited::<model::StreamHeader>(source.as_mut(), None)? else {
-        return data_error("Native command response had an ok outcome but no value");
+        return data_error("Response had an ok outcome but no value");
     };
     let hooks = Some(StreamHooks {
         context: context.clone(),
@@ -1117,10 +1155,30 @@ pub fn read_native_response(
             read_table_stream(table_header, source, env, None, hooks)
         }
         Some(model::stream_header::Kind::Binary(_)) => read_binary_stream(source, None, hooks),
-        Some(model::stream_header::Kind::Value(_)) | None => {
-            read_atomic_response_value(source.as_mut(), env, context)
-        }
+        Some(model::stream_header::Kind::Value(_)) | None => read_atomic(source.as_mut(), env, context),
     }
+}
+
+/// Writes one top-level `NativeCommandResponse{log}` frame for `warning` -- the
+/// sending-side counterpart to `read_response_outcome`'s `Log` handling, used by
+/// `execute::pup` to forward the warnings its closure reported ahead of its outcome.
+/// Only the message and level cross the wire: the receiving side attributes it to its
+/// own call site, the same as any native command's `Log` frame.
+pub fn write_response_log(destination: &mut dyn Write, warning: &Warning) -> CrushResult<()> {
+    let level = match warning.log_level() {
+        LogLevel::Debug => model::LogLevel::Debug,
+        LogLevel::Info => model::LogLevel::Info,
+        LogLevel::Warning => model::LogLevel::Warning,
+    };
+    write_length_delimited(
+        destination,
+        &model::NativeCommandResponse {
+            outcome: Some(model::native_command_response::Outcome::Log(model::Log {
+                message: warning.message().to_string(),
+                level: level as i32,
+            })),
+        },
+    )
 }
 
 /// An atomic response value, as `serialize_native_response_value` (and
@@ -1166,13 +1224,58 @@ fn finish_stream(result: CrushResult<()>, hooks: Option<StreamHooks>) -> CrushRe
     let Some(hooks) = hooks else {
         return result;
     };
-    if hooks.context.saw_structured_error() {
+    match hooks.exit_check {
+        Some(check) => apply_exit_status_backstop(result, &hooks.context, check),
+        None => result,
+    }
+}
+
+/// The exit-status backstop's override policy, shared by every reader of a response
+/// from a child process (`NativeCommand::eval`, `users.rs`'s `do`, `remote.rs`'s
+/// `run_remote`, and a streamed response's own completion step, `finish_stream`):
+/// once `result` is fully resolved, a structured `Error` frame received anywhere in
+/// the response (`context.saw_structured_error()`) always wins -- `result` is returned
+/// as is and `exit_check` never runs. Otherwise `exit_check` (typically
+/// `check_exit_status` on the child's real exit status) gets the last word: its `Err`
+/// replaces `result` -- even an `Ok`, since a nonzero exit means something went wrong
+/// even if a value was delivered first -- and only if it passes is `result` returned
+/// unchanged.
+///
+/// Only race-free once whichever thread(s) read the response are done (see
+/// `ResponseContext::saw_structured_error`); `exit_check` may block (e.g. on a channel
+/// that only learns the exit status once the child has been reaped), so callers must
+/// only call this once the child's stdout has been fully read, never while something
+/// the child is blocked on still depends on them.
+pub fn apply_exit_status_backstop<T>(
+    result: CrushResult<T>,
+    context: &ResponseContext,
+    exit_check: impl FnOnce() -> CrushResult<()>,
+) -> CrushResult<T> {
+    if context.saw_structured_error() {
         return result;
     }
-    if let Some(check) = hooks.exit_check {
-        check()?;
-    }
+    exit_check()?;
     result
+}
+
+/// The error the exit-status backstop reports for command `name`: a nonzero or
+/// signal-killed exit that the command never explained itself with a structured
+/// `Error` frame.
+pub fn unexpected_exit_status<T>(name: &str) -> CrushResult<T> {
+    Err(CrushErrorType::ExecutionError(format!("Unexpected exit status for command `{}`", name)).into())
+}
+
+/// The exit-status backstop itself, for a locally spawned child: a nonzero or
+/// signal-killed `status` means something went wrong, whatever (if anything) the
+/// command managed to send first. Callers only consult this via
+/// `apply_exit_status_backstop`, i.e. only when no structured `Error` frame was
+/// received for the response -- a structured error is always the better explanation.
+pub fn check_exit_status(name: &str, status: std::process::ExitStatus) -> CrushResult<()> {
+    if status.success() {
+        Ok(())
+    } else {
+        unexpected_exit_status(name)
+    }
 }
 
 fn read_table_stream(
@@ -1388,16 +1491,16 @@ impl Serializable<ArcStr> for ArcStr {
 /// the stdin pipe.
 #[cfg(test)]
 #[derive(Clone)]
-struct SharedBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+pub(crate) struct SharedBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
 #[cfg(test)]
 impl SharedBuf {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         SharedBuf(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())))
     }
 
     /// Snapshots the bytes written so far, for handing to a `Read` side.
-    fn take(&self) -> Vec<u8> {
+    pub(crate) fn take(&self) -> Vec<u8> {
         self.0.lock().unwrap().clone()
     }
 }

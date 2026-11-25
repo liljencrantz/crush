@@ -195,11 +195,23 @@ impl Handler for ClientHandler {
             // Removed here (not just waited on) so a `channel_close` that arrives after
             // this point -- the child having exited on its own moments before the
             // client happened to hang up -- finds nothing left to kill.
+            // The child's real exit status, not a hardcoded 0: `remote.rs`'s `run_remote`
+            // uses it as its exit-status backstop, exactly like a real sshd would let it.
+            // A signal-killed child has no code; reported as 128+signal, the usual shell
+            // convention, since this fixture never sends a separate exit-signal message.
+            let mut exit_code = 0u32;
             if let Some(mut child) = children.lock().await.remove(&channel) {
-                let _ = child.wait().await;
+                if let Ok(status) = child.wait().await {
+                    use std::os::unix::process::ExitStatusExt;
+                    exit_code = match (status.code(), status.signal()) {
+                        (Some(code), _) => code as u32,
+                        (None, Some(signal)) => 128 + signal as u32,
+                        (None, None) => 1,
+                    };
+                }
             }
             let _ = handle.eof(channel).await;
-            let _ = handle.exit_status_request(channel, 0).await;
+            let _ = handle.exit_status_request(channel, exit_code).await;
             let _ = handle.close(channel).await;
         });
 

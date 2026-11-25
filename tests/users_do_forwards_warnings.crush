@@ -1,0 +1,10 @@
+# A warning reported inside a closure run via `$users.me.do` surfaces in the calling
+# process's own `$crush.warn.list`, attributed to `do`: `crush --pup` sends every
+# warning its closure reported before producing its value as a top-level
+# `NativeCommandResponse{log}` frame ahead of its `ok` outcome (see `execute::pup`).
+$result := $($users.me.do { $crush.warn.new "reported inside pup"; 7 })
+assert ($result == 7) "the closure's own value should be unaffected by the warning"
+$messages := $($crush.warn.list | select message | $list.collect message)
+assert ($messages == ["reported inside pup"]) $("unexpected warnings: {}".format $messages)
+$commands := $($crush.warn.list | select command | $list.collect command)
+assert ($commands == [do]) $("unexpected warning commands: {}".format $commands)

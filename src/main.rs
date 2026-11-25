@@ -159,7 +159,16 @@ fn run() -> CrushResult<i32> {
         Mode::Interactive => interactive::run(local_scope.clone(), &pretty_printer, &global_state)?,
 
         Mode::Pup => {
-            execute::pup(local_scope.clone(), std::io::stdin(), &global_state)?;
+            // Any failure has already been reported to the calling crush process as
+            // pup's own top-level `error` frame (see `execute::pup_to`) -- printing it
+            // here too would only reach the caller a second time, as an unstructured
+            // line of stderr. Still exits nonzero, unless the closure already chose
+            // its own status (`exit`).
+            if execute::pup(local_scope.clone(), std::io::stdin(), &global_state).is_err()
+                && global_state.exit_status().is_none()
+            {
+                global_state.set_exit_status(1);
+            }
         }
 
         Mode::File(f) => {

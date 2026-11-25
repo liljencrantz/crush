@@ -1,0 +1,41 @@
+# `$remote.exec`'s counterpart to tests/users_do_reports_structured_error.crush (and
+# to users_do_forwards_warnings.crush/users_do_exit_status_backstop.crush): the remote
+# `crush --pup` process's own top-level outcome frame is read before its value --
+# a structured error comes back as itself (winning over the remote process's own
+# nonzero exit), a warning reported remotely surfaces locally, attributed to `exec`,
+# and absent a structured error, a nonzero remote exit is an `ExecutionError`, even
+# overriding a value already delivered. See tests/ssh_exec.crush for the fixture setup.
+$host_file := $(convert $file $("/tmp/.ssh_known_hosts_structured_{}".format $($random.integer 1000000000)))
+$bin.from "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPABgyOJckbS7f/mCs1K+zm7WApZ5fxPvES1xyrKWqef\n" | $bin.to $host_file
+
+$addr := $("127.0.0.1:{}".format $($crush.env["SSHD_PORT"]))
+$user := "crushtest"
+$pass := "crushtest-password"
+
+$type := ""
+$msg := ""
+try {
+    $remote.exec { throw "NotFound" "no such thing" } $addr username=$user password=$pass host_file=$host_file
+} catch {
+    |$e| $type = $e.type; $msg = $e.message
+}
+assert ($type == "NotFound") $("throw: expected the thrown error's own type, got: {}".format $type)
+assert ($msg == "no such thing") $("throw: expected the thrown error's own message, got: {}".format $msg)
+
+$result := $($remote.exec { $crush.warn.new "reported remotely"; 7 } $addr username=$user password=$pass host_file=$host_file)
+assert ($result == 7) "warning: the closure's own value should be unaffected"
+$messages := $($crush.warn.list | select message | $list.collect message)
+assert ($messages == ["reported remotely"]) $("warning: unexpected warnings: {}".format $messages)
+$commands := $($crush.warn.list | select command | $list.collect command)
+assert ($commands == [exec]) $("warning: unexpected warning commands: {}".format $commands)
+
+$type = ""
+try {
+    $remote.exec { exit 3 } $addr username=$user password=$pass host_file=$host_file
+} catch {
+    |$e| $type = $e.type; $msg = $e.message
+}
+assert ($type == "ExecutionError") $("exit 3: expected an ExecutionError, got: {}".format $type)
+assert ($msg == "Unexpected exit status for command `exec`") $("exit 3: unexpected message: {}".format $msg)
+
+rm $host_file
