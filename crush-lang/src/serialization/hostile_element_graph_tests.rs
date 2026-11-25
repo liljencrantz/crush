@@ -844,3 +844,52 @@ fn shared_parents_within_the_cap_round_trip() {
     assert!(matches!(x1.get("c"), Some(Value::Struct(_))));
     assert!(matches!(root.get("n"), Some(Value::Struct(_))));
 }
+
+/// An instance of the last of `classes` classes, each inheriting from the one
+/// before, and each holding (as its own field `n<i>`) a chain of `len` nested
+/// structs -- plain multi-level class inheritance, no sharing at all.
+///
+/// The reader resolves the instance's whole ancestor chain first, queuing every
+/// ancestor's members, then fills them in order. That fill used to be
+/// re-entrant: the first nested struct inside the first ancestor's chain found
+/// `linking` empty and drained the *rest of the shared queue* -- so the second
+/// ancestor's chain was filled at the bottom of the first's, the third's at the
+/// bottom of the second's, and so on: ~`classes * len` deep on read, while the
+/// writer stays at ~`len`. No fixed read/write cap ratio can cover a ratio that
+/// grows with the number of ancestors.
+fn instance_of_class_chain(classes: usize, len: usize) -> Value {
+    let mut parent: Option<Struct> = None;
+    for i in 1..=classes {
+        parent = Some(Struct::new(vec![(format!("n{}", i), chain(len, None))], parent));
+    }
+    Value::Struct(Struct::new(Vec::<(&str, Value)>::new(), parent))
+}
+
+#[test]
+fn instance_of_a_deep_class_chain_written_at_the_cap_reads_back() {
+    let classes = 5;
+    let len = MAX_SERIALIZATION_DEPTH - 2 * classes - 8;
+    let mut buf = Vec::new();
+    serialize_writer_sync(instance_of_class_chain(classes, len), &mut buf)
+        .expect("each chain is just under the write cap, so writing must succeed");
+    let back = match deserialize_reader_sync(&mut Cursor::new(buf), &Scope::create_root()) {
+        Ok(Value::Struct(s)) => s,
+        Ok(v) => panic!("expected a struct, got {}", v.value_type()),
+        Err(e) => panic!("pup wrote a value it can't read back: {}", e.message()),
+    };
+    // Every inherited chain is there, at full length.
+    for i in 1..=classes {
+        let mut node = back.get(&format!("n{}", i)).expect("inherited field lost");
+        let mut seen = 1;
+        while let Value::Struct(s) = node {
+            match s.get("next") {
+                Some(next) => {
+                    node = next;
+                    seen += 1;
+                }
+                None => break,
+            }
+        }
+        assert_eq!(seen, len, "chain n{} has the wrong length", i);
+    }
+}

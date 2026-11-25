@@ -66,6 +66,8 @@ impl Serializable<Scope> for Scope {
         if let Some(s) = state.scopes.get(&id) {
             return Ok(s.clone());
         }
+        // Taken before this node's link window opens: see `fill_or_defer`.
+        let mark = state.deferred_mark();
         // Not itself depth-guarded, for the same reason as `Struct::deserialize`:
         // only the links (parent, calling, uses), which recurse without going
         // through a `Value`, are.
@@ -122,7 +124,7 @@ impl Serializable<Scope> for Scope {
                     res.r#use(&used);
                 }
                 state.linking.remove(&id);
-                state.fill_or_defer(DeferredFill::Scope(id, res.clone()), elements)?;
+                state.fill_or_defer(mark, DeferredFill::Scope(id, res.clone()), elements)?;
                 Ok(res)
             }
             element::Element::InternalScope(s) => {
@@ -168,6 +170,15 @@ impl Serializable<Scope> for Scope {
                                 Some(NameValue(n.to_string().serialize(elements, state)? as u64))
                             }
                         };
+                        // Name, source, links (parent, calling, uses), then return value and
+                        // members: the order `Scope::deserialize` reads them in (see
+                        // `MAX_SERIALIZATION_DEPTH`).
+                        sscope.source = match &scope_data.scope_type {
+                            ScopeType::Command { source, .. } => Some(scope::Source::SourceValue(
+                                source.serialize(elements, state)? as u64,
+                            )),
+                            _ => Some(scope::Source::HasSource(false)),
+                        };
                         sscope.parent = match scope_data.parent_scope {
                             None => Some(model::scope::Parent::HasParent(false)),
                             Some(p) => Some(ParentValue(state.nested(|state| p.serialize(elements, state))? as u64)),
@@ -179,12 +190,6 @@ impl Serializable<Scope> for Scope {
                         sscope.is_readonly = scope_data.is_readonly;
                         sscope.is_stopped = scope_data.is_stopped;
 
-                        sscope.source = match &scope_data.scope_type {
-                            ScopeType::Command { source, .. } => Some(scope::Source::SourceValue(
-                                source.serialize(elements, state)? as u64,
-                            )),
-                            _ => Some(scope::Source::HasSource(false)),
-                        };
                         sscope.scope_type = scope_data.scope_type.into();
 
                         for u in scope_data.uses.iter() {

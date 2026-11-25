@@ -41,6 +41,8 @@ impl Serializable<Struct> for Struct {
         if let Some(s) = state.structs.get(&id) {
             return Ok(s.clone());
         }
+        // Taken before this node's link window opens: see `fill_or_defer`.
+        let mark = state.deferred_mark();
         // Not itself depth-guarded: reached through `Value::deserialize` (which is),
         // a struct's members are one level deeper than it, not two. Only its own
         // parent link, which recurses without going through a `Value`, is guarded.
@@ -64,7 +66,7 @@ impl Serializable<Struct> for Struct {
                 };
 
                 res.set_parent(parent);
-                state.fill_or_defer(DeferredFill::Struct(id, res.clone()), elements)?;
+                state.fill_or_defer(mark, DeferredFill::Struct(id, res.clone()), elements)?;
                 Ok(res)
             }
             _ => error("Expected struct"),

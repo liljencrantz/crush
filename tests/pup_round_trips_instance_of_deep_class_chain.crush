@@ -1,0 +1,22 @@
+# An instance of a five-level class hierarchy, each class holding a 900-deep chain
+# of structs, round-tripped through pup. The writer handles each chain at ~900
+# levels; the reader used to fill the second class's chain *inside* the first's,
+# the third's inside the second's, and so on (a re-entrant drain of its deferred
+# member queue), reaching ~4500 levels and rejecting a value pup had just written.
+$len := 900
+$mkchain := {|$bottom| $node := $($struct.of next=$bottom); for i=$(seq $len) { $node = $($struct.of next=$node) }; val $node }
+$P1 := $(class); $P1.n1 = $($mkchain "end1")
+$P2 := $(class $P1); $P2.n2 = $($mkchain "end2")
+$P3 := $(class $P2); $P3.n3 = $($mkchain "end3")
+$P4 := $(class $P3); $P4.n4 = $($mkchain "end4")
+$P5 := $(class $P4); $P5.n5 = $($mkchain "end5")
+$S := $($P5.new)
+val $S | $pup.to ./.test_pup_instance_of_deep_class_chain
+$back := $($pup.from ./.test_pup_instance_of_deep_class_chain)
+# Walks a chain to its innermost struct, checking it has its full length.
+$innermost := {|$chain| $n := 1; $w := $chain; while {($(typeof $w.next) == $struct)} { $w = $w.next; $n = ($n + 1) }; assert ($n == ($len + 1)) "chain lost levels"; val $w }
+assert ($($innermost $back.n1).next == "end1")
+assert ($($innermost $back.n2).next == "end2")
+assert ($($innermost $back.n3).next == "end3")
+assert ($($innermost $back.n4).next == "end4")
+assert ($($innermost $back.n5).next == "end5")

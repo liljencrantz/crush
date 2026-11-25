@@ -17,7 +17,7 @@ use crate::lang::value::{Value, ValueType};
 use model::Element;
 use model::SerializedValue;
 use prost::Message;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -110,12 +110,13 @@ pub struct DeserializationState {
     pub(crate) link_depth: HashMap<usize, (usize, usize)>,
     /// Structs/scopes whose members are still to be filled in -- see
     /// `fill_or_defer`.
-    deferred: VecDeque<DeferredFill>,
+    deferred: Vec<DeferredFill>,
 }
 
 /// A struct or scope (with its element id) whose links are final but whose
 /// members haven't been deserialized yet -- see
 /// `DeserializationState::fill_or_defer`.
+#[derive(Clone)]
 pub(crate) enum DeferredFill {
     Struct(usize, Struct),
     Scope(usize, Scope),
@@ -125,18 +126,32 @@ pub(crate) enum DeferredFill {
 /// as `MAX_DESERIALIZATION_DEPTH` (one level per nested value or type, struct
 /// parent, scope link, bound command or closure-syntax level).
 ///
-/// What makes "anything pup writes it can read back" hold is traversal order,
-/// not this number: the writer visits every struct's/scope's links before its
-/// members, exactly the order the reader resolves them in (links first, members
-/// deferred and filled parent-first -- see `DeserializationState::fill_or_defer`).
-/// Every element is therefore first reached along the same path on both sides,
-/// and the reader -- which fills deferred members at the depth of the node that
-/// queued them, not deeper -- never reaches it deeper than the writer did. (When
-/// the writer did members first, a value written at ~500 levels could be read
-/// only at ~2500 -- see `whatever_pup_writes_through_shared_parents_it_can_read_back`.)
-/// The reading cap is still set to twice this, as margin. Serialization runs on a
-/// `PUP_STACK_SIZE` thread (`on_pup_stack`), so this is a limit on what pup
-/// supports, not on stack.
+/// What makes "anything pup writes it can read back" hold is that both sides
+/// walk the element graph in the same depth-first order, so every element is
+/// first reached along the same path, and that the reader never sits deeper on
+/// that path than the writer:
+///
+/// - Every composite element's children are visited in the same order on both
+///   sides. In particular, a struct/scope is written links first (parent; scope
+///   parent, calling, uses), then members, and a closure env, jobs, signature,
+///   source -- exactly the order the reader resolves them in.
+/// - The reader's one departure from plain recursion is `fill_or_defer`: a node's
+///   links are resolved as skeletons, and the members of those link targets are
+///   filled only afterwards, in the order they were queued (innermost ancestor
+///   first, the node itself last) -- the same order the writer serializes them in,
+///   since it recurses into the parent before writing members. The reader fills
+///   them at the depth of the node whose link window queued them; the writer
+///   reaches them one level deeper per link it followed. And each drain fills
+///   only the entries queued since its own node's entry (see `fill_or_defer`), so
+///   one ancestor's members are never filled nested inside another's: their
+///   depths don't add up on read any more than on write.
+///
+/// So any element's read depth is at most its write depth. (Before both halves of
+/// this held, a value written at ~500 levels could be read only at ~2500 --
+/// `whatever_pup_writes_through_shared_parents_it_can_read_back`,
+/// `instance_of_a_deep_class_chain_written_at_the_cap_reads_back`.) The reading cap
+/// is still twice this, as margin. Serialization runs on a `PUP_STACK_SIZE` thread
+/// (`on_pup_stack`), so this is a limit on what pup supports, not on stack.
 pub(crate) const MAX_SERIALIZATION_DEPTH: usize = 1000;
 
 /// How deep the pup deserializer may recurse through element references. Every
@@ -303,26 +318,55 @@ impl DeserializationState {
         Ok(())
     }
 
-    /// Called by `Struct`/`Scope::deserialize` once a node's own links are set:
-    /// fills in its members now if no node is resolving its links, and otherwise
-    /// queues it, to be filled in as soon as none is (by whichever call brings
-    /// `linking` back to empty). Members -- arbitrary values, which may well
-    /// refer back to a node whose links aren't final yet -- are thereby never
-    /// deserialized inside a link window; see `check_link` for why that matters.
-    /// Queued nodes are filled in the order they were queued: a node's link
-    /// targets finish linking before it does, so are filled before it is, the
-    /// same order a fully recursive deserialization would fill them in.
-    pub(crate) fn fill_or_defer(&mut self, fill: DeferredFill, elements: &[Element]) -> CrushResult<()> {
-        self.deferred.push_back(fill);
+    /// Where the deferred-member queue currently ends. `Struct`/`Scope::deserialize`
+    /// take this mark on entry, before their own link window opens, and hand it to
+    /// `fill_or_defer` once their links are set -- see there.
+    pub(crate) fn deferred_mark(&self) -> usize {
+        self.deferred.len()
+    }
+
+    /// Called by `Struct`/`Scope::deserialize` once a node's own links are set,
+    /// with the `deferred_mark` it took on entry. If some node is still resolving
+    /// its links, queues this node's members for later; otherwise fills in every
+    /// member queued since `mark` -- this node's own, and those of the link
+    /// targets (ancestors) queued during its link window -- in queue order, then
+    /// truncates the queue back to `mark`.
+    ///
+    /// Members -- arbitrary values, which may well refer back to a node whose
+    /// links aren't final yet -- are thereby never deserialized inside a link
+    /// window; see `check_link` for why that matters.
+    ///
+    /// Only entries since `mark` are this call's to fill. Entries before it belong
+    /// to an enclosing call still part-way through filling its own -- most
+    /// importantly an outer drain that has just started on one ancestor's members,
+    /// with the rest of its ancestors still queued behind it. Draining *those* from
+    /// in here (the whole queue, as this once did) would fill the next ancestor's
+    /// members at the bottom of this one's, the one after that at the bottom of
+    /// that, and so on: read depth growing with the number of ancestors, far past
+    /// what the writer -- which serializes each ancestor's members in turn, not
+    /// nested inside each other -- ever reached. Every nested drain truncates the
+    /// queue back to its own mark before returning, so the outer loop's
+    /// `self.deferred.len()` is back to its own segment's end after each fill.
+    pub(crate) fn fill_or_defer(
+        &mut self,
+        mark: usize,
+        fill: DeferredFill,
+        elements: &[Element],
+    ) -> CrushResult<()> {
+        self.deferred.push(fill);
         if !self.linking.is_empty() {
             return Ok(());
         }
-        while let Some(fill) = self.deferred.pop_front() {
+        let mut next = mark;
+        while next < self.deferred.len() {
+            let fill = self.deferred[next].clone();
+            next += 1;
             match fill {
                 DeferredFill::Struct(id, s) => struct_serializer::fill_struct_members(id, &s, elements, self)?,
                 DeferredFill::Scope(id, s) => scope_serializer::fill_scope_members(id, &s, elements, self)?,
             }
         }
+        self.deferred.truncate(mark);
         Ok(())
     }
 }
@@ -368,7 +412,7 @@ fn new_deserialization_state(env: &Scope, element_count: usize) -> Deserializati
         depth: 0,
         linking: HashSet::new(),
         link_depth: HashMap::new(),
-        deferred: VecDeque::new(),
+        deferred: Vec::new(),
     }
 }
 

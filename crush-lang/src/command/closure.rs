@@ -1282,6 +1282,16 @@ impl<'a> ClosureSerializer<'a> {
     fn closure(&mut self, closure: &Closure) -> CrushResult<usize> {
         let mut serialized: model::Closure = model::Closure::default();
 
+        // Fields are written in exactly the order `ClosureDeserializer::closure`
+        // reads them -- env, jobs, signature, source -- so every element shared
+        // between them is first reached along the same path on both sides, never
+        // deeper on read than on write (see `MAX_SERIALIZATION_DEPTH`).
+        serialized.env = closure.parent_scope.serialize(self.elements, self.state)? as u64;
+
+        for j in closure.jobs.iter() {
+            serialized.job_definitions.push(self.job(j)?)
+        }
+
         match &closure.closure_type {
             ClosureType::Block => {
                 serialized.closure_type = Some(model::closure::ClosureType::Block(true));
@@ -1316,15 +1326,7 @@ impl<'a> ClosureSerializer<'a> {
             }
         }
 
-        let source = closure.source.serialize(self.elements, self.state)? as u64;
-
-        serialized.source = source;
-
-        for j in closure.jobs.iter() {
-            serialized.job_definitions.push(self.job(j)?)
-        }
-
-        serialized.env = closure.parent_scope.serialize(self.elements, self.state)? as u64;
+        serialized.source = closure.source.serialize(self.elements, self.state)? as u64;
 
         let idx = self.elements.len();
         self.elements.push(model::Element {
@@ -1424,25 +1426,25 @@ impl<'a> ClosureSerializer<'a> {
                 ParameterDefinition::Named { name, value_type, description } => {
                     model::parameter_definition::Parameter::Named(model::VarArgDefinition {
                         name: name.serialize(self.elements, self.state)? as u64,
+                        r#type: Some(self.value_definition(value_type)?),
                         doc: match description {
                             None => Some(model::var_arg_definition::Doc::HasDoc(false)),
                             Some(d) => Some(model::var_arg_definition::Doc::DocValue(
                                 d.serialize(self.elements, self.state)? as u64,
                             )),
                         },
-                        r#type: Some(self.value_definition(value_type)?),
                     })
                 }
                 ParameterDefinition::Unnamed { name, value_type, description } => {
                     model::parameter_definition::Parameter::Unnamed(model::VarArgDefinition {
                         name: name.serialize(self.elements, self.state)? as u64,
+                        r#type: Some(self.value_definition(value_type)?),
                         doc: match description {
                             None => Some(model::var_arg_definition::Doc::HasDoc(false)),
                             Some(d) => Some(model::var_arg_definition::Doc::DocValue(
                                 d.serialize(self.elements, self.state)? as u64,
                             )),
                         },
-                        r#type: Some(self.value_definition(value_type)?),
                     })
                 }
                 ParameterDefinition::Meta(key, value) => {
@@ -1467,13 +1469,14 @@ impl<'a> ClosureSerializer<'a> {
 
     fn command(&mut self, cmd: &CommandInvocation) -> CrushResult<model::CommandInvocation> {
         let mut s: model::CommandInvocation = model::CommandInvocation::default();
+        // Same order as `ClosureDeserializer::command` reads them in.
         s.command = Some(self.value_definition(cmd.command())?);
+        s.source = cmd.source().serialize(self.elements, self.state)? as u64;
         s.arguments = cmd
             .arguments()
             .iter()
             .map(|a| self.argument(a))
             .collect::<CrushResult<Vec<_>>>()?;
-        s.source = cmd.source().serialize(self.elements, self.state)? as u64;
         Ok(s)
     }
 
@@ -1538,11 +1541,9 @@ impl<'a> ClosureSerializer<'a> {
                     jobs,
                     source,
                 } => model::value_definition::ValueDefinition::ClosureDefinition(
+                    // Same field order as `ClosureDeserializer` reads them in (struct
+                    // literal fields are evaluated in the order written).
                     model::ClosureDefinition {
-                        job_definitions: jobs
-                            .iter()
-                            .map(|j| self.job(j))
-                            .collect::<CrushResult<Vec<_>>>()?,
                         name: Some(match name {
                             None => model::closure_definition::Name::HasName(false),
                             Some(name) => model::closure_definition::Name::NameValue(
@@ -1550,6 +1551,10 @@ impl<'a> ClosureSerializer<'a> {
                             ),
                         }),
                         signature: self.signature_definition(signature)?,
+                        job_definitions: jobs
+                            .iter()
+                            .map(|j| self.job(j))
+                            .collect::<CrushResult<Vec<_>>>()?,
                         source: source.serialize(self.elements, self.state)? as u64,
                     },
                 ),
