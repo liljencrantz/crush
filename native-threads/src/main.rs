@@ -6,8 +6,10 @@
 //!
 //! Follows the exact same structure as `native-procs` (see its own module
 //! doc comment and `crush-lang/src/native_hardening.rs`): `harden_resource_limits`
-//! then `drop_to_real_identity` then `harden_process_environment`, all as the
-//! literal first things `main` does, before anything else -- then
+//! then `drop_to_real_identity_temporarily` then `harden_process_environment`, all as the
+//! literal first things `main` does, before anything else (with
+//! `drop_to_real_identity_permanently` called in `build_result` right after
+//! the one `TemporaryRoot`-bracketed listing) -- then
 //! `crush-restricted-lang`'s own minimal, `RestrictedValue`-based
 //! `read_restricted_request_minimal`/`write_restricted_response_minimal`/
 //! `serialize_writer_minimal` for the wire protocol (see that crate's own
@@ -41,7 +43,9 @@
 //! this binary has no use for.
 
 use crush_restricted_lang::errors::{RestrictedError, RestrictedResult, error};
-use crush_restricted_lang::hardening::{drop_to_real_identity, harden_process_environment, harden_resource_limits};
+use crush_restricted_lang::hardening::{
+    drop_to_real_identity_permanently, drop_to_real_identity_temporarily, harden_process_environment, harden_resource_limits,
+};
 use crush_restricted_lang::value::RestrictedTableInput;
 use crush_restricted_lang::{RestrictedOutcome, read_restricted_request_minimal, serialize_writer_minimal, write_restricted_response_minimal};
 
@@ -49,7 +53,7 @@ use crush_restricted_lang::{RestrictedOutcome, read_restricted_request_minimal, 
 mod macos {
     use chrono::Duration;
     use crush_restricted_lang::errors::RestrictedResult;
-    use crush_restricted_lang::hardening::TemporaryRoot;
+    use crush_restricted_lang::hardening::{TemporaryRoot, drop_to_real_identity_permanently};
     use crush_restricted_lang::value::{RestrictedColumnType, RestrictedTableInput, RestrictedValue, RestrictedValueType, restricted_table_stream};
     use libproc::proc_pid::{ListThreads, listpidinfo, pidinfo};
     use libproc::processes::{ProcFilter, pids_by_type};
@@ -164,6 +168,12 @@ mod macos {
             }
             records
         };
+        // `_root` (the one `TemporaryRoot` this process ever acquires) has
+        // been dropped by now. Close off root for good -- saved uid included
+        // -- before any row is built, sent, or has a field (e.g. a username)
+        // resolved from the collected data. Fatal on failure: see
+        // `drop_to_real_identity_permanently`'s own doc comment.
+        drop_to_real_identity_permanently()?;
 
         let (output, input) = restricted_table_stream(threads_column_types());
 
@@ -198,7 +208,7 @@ mod macos {
 mod linux {
     use chrono::Duration;
     use crush_restricted_lang::errors::RestrictedResult;
-    use crush_restricted_lang::hardening::TemporaryRoot;
+    use crush_restricted_lang::hardening::{TemporaryRoot, drop_to_real_identity_permanently};
     use crush_restricted_lang::user_map::username_for_uid;
     use crush_restricted_lang::value::{
         RestrictedColumnFormat, RestrictedColumnType, RestrictedTableInput, RestrictedValue, RestrictedValueType, restricted_table_stream,
@@ -380,6 +390,12 @@ mod linux {
                 .expect("native-threads-producer: failed to re-elevate for /proc enumeration");
             enumerate_threads()
         };
+        // `_root` (the one `TemporaryRoot` this process ever acquires) has
+        // been dropped by now. Close off root for good -- saved uid included
+        // -- before any row is built, sent, or has a field (e.g. a username)
+        // resolved from the collected data. Fatal on failure: see
+        // `drop_to_real_identity_permanently`'s own doc comment.
+        drop_to_real_identity_permanently()?;
 
         let (output, input) = restricted_table_stream(threads_column_types());
 
@@ -457,6 +473,13 @@ fn run_with_request<R: std::io::Read>(reader: R, destination: &mut dyn std::io::
             }
         }
         Err(e) => {
+            // The request was unreadable or the listing failed, so
+            // `build_result` may never have reached its own permanent drop.
+            // Do it here too (it's idempotent) so that writing the error
+            // response doesn't run with the saved uid still 0. Its own
+            // failure is ignored only because this process is about to exit
+            // with an error anyway.
+            let _ = drop_to_real_identity_permanently();
             // See native-procs::run's own identical doc comment: `message()` only
             // borrows `e`, so it's read here before `e` itself (preserving its
             // real variant) is moved into `write_restricted_response_minimal`.
@@ -494,14 +517,19 @@ fn main() {
         std::process::exit(1);
     }
 
-    if let Err(e) = drop_to_real_identity() {
+    if let Err(e) = drop_to_real_identity_temporarily() {
         let message = e.message();
         let _ = report_hardening_failure("privilege drop", e, &mut std::io::stdout());
         eprintln!("threads: FATAL: failed to drop privileges: {}", message);
         std::process::exit(1);
     }
 
-    harden_process_environment(&[]);
+    if let Err(e) = harden_process_environment(&[]) {
+        let message = e.message();
+        let _ = report_hardening_failure("process environment", e, &mut std::io::stdout());
+        eprintln!("threads: FATAL: failed to harden the process environment: {}", message);
+        std::process::exit(1);
+    }
 
     if let Err(e) = run() {
         eprintln!("threads: {}", e.message());

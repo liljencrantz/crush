@@ -20,9 +20,14 @@
 //! is the only operation that needs root; sending/receiving on an
 //! already-open raw socket, and configuring it (TTL, source address,
 //! don't-fragment), needs no privilege at all. So `main` creates the socket
-//! first, then calls `drop_to_real_identity` once, permanently -- the rest
-//! of this process, including DNS resolution of the caller's own `host`
-//! argument, runs fully unprivileged on that one already-open fd. This is a
+//! first, then calls `drop_to_real_identity_permanently` once -- which sets
+//! the real, effective *and saved* uid/gid to the caller's own and verifies
+//! that `seteuid(0)` can no longer succeed -- so the rest of this process,
+//! including DNS resolution of the caller's own `host` argument and parsing
+//! of every ICMP packet that arrives on the raw socket, runs fully and
+//! irreversibly unprivileged on that one already-open fd. (This binary never
+//! uses `TemporaryRoot`, so it skips `drop_to_real_identity_temporarily`
+//! entirely.) This is a
 //! *smaller* privileged window than either existing native command needs.
 //!
 //! No macOS/Linux module split: raw ICMP echo is the same syscall-level
@@ -75,7 +80,7 @@
 
 use chrono::Duration;
 use crush_restricted_lang::errors::{RestrictedError, RestrictedResult, data_error, error};
-use crush_restricted_lang::hardening::{drop_to_real_identity, harden_process_environment, harden_resource_limits};
+use crush_restricted_lang::hardening::{drop_to_real_identity_permanently, harden_process_environment, harden_resource_limits};
 use crush_restricted_lang::value::{RestrictedColumnType, RestrictedTableInput, RestrictedValue, RestrictedValueType, restricted_table_stream};
 use crush_restricted_lang::{RestrictedOutcome, read_restricted_request_minimal, serialize_writer_minimal, write_restricted_response_minimal};
 use nix::sys::socket::{AddressFamily, MsgFlags, SockFlag, SockProtocol, SockType, SockaddrIn, sockopt};
@@ -151,7 +156,7 @@ fn validate_args(args: &PingArgs) -> RestrictedResult<()> {
 /// way to resolve a hostname via the system's own resolver (`getaddrinfo`
 /// under the hood) without a DNS crate of this binary's own -- the `:0`
 /// port is never used, `ToSocketAddrs` just requires one. Only ever called
-/// after `drop_to_real_identity`: resolution needs no privilege, so it
+/// after `drop_to_real_identity_permanently`: resolution needs no privilege, so it
 /// never runs during the one privileged window this binary has.
 fn resolve_ipv4(host: &str) -> RestrictedResult<Ipv4Addr> {
     let addrs = format!("{host}:0")
@@ -325,7 +330,7 @@ fn set_ttl(fd: RawFd, ttl: i32) -> RestrictedResult<()> {
 /// echo request, sent and awaited one at a time (see this file's own top
 /// doc comment on why this doesn't pipeline several in flight the way real
 /// `ping` can). The raw socket itself was already created, with root, by
-/// `main` before `drop_to_real_identity` -- everything here, including DNS
+/// `main` before `drop_to_real_identity_permanently` -- everything here, including DNS
 /// resolution of `args.host`, runs fully unprivileged.
 fn build_result(
     sock: OwnedFd,
@@ -629,7 +634,9 @@ fn main() {
         }
     };
 
-    if let Err(e) = drop_to_real_identity() {
+    // Permanent, not temporary: this binary never re-elevates, so there is
+    // no reason to keep the saved uid at 0 for even one more instruction.
+    if let Err(e) = drop_to_real_identity_permanently() {
         let message = e.message();
         let _ = report_hardening_failure("privilege drop", e, &mut std::io::stdout());
         eprintln!("ping: FATAL: failed to drop privileges: {}", message);
@@ -641,7 +648,12 @@ fn main() {
     // this is the one native command that needs to pass anything here at
     // all (found directly: an earlier version of this call passed none,
     // and the socket came back `EBADF` the moment `run` tried to use it).
-    harden_process_environment(&[sock.as_raw_fd()]);
+    if let Err(e) = harden_process_environment(&[sock.as_raw_fd()]) {
+        let message = e.message();
+        let _ = report_hardening_failure("process environment", e, &mut std::io::stdout());
+        eprintln!("ping: FATAL: failed to harden the process environment: {}", message);
+        std::process::exit(1);
+    }
 
     if let Err(e) = run(sock) {
         eprintln!("ping: {}", e.message());

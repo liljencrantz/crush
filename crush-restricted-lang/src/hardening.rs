@@ -11,6 +11,12 @@
 //! at all, for anything, still compiles its entire source as part of
 //! those binaries' own build.
 //!
+//! Since then this copy has diverged on purpose: it has the two-step
+//! privilege drop (`drop_to_real_identity_temporarily` /
+//! `drop_to_real_identity_permanently`) and a `close_inherited_fds` that
+//! closes every inherited fd regardless of its number. `crush-lang`'s old
+//! copy is not used by any native command.
+//!
 //! This is the sibling of `crush-lang::serialization`'s
 //! `read_native_request_auto`/`read_native_request_restricted`: that pair defends a
 //! setuid-eligible native command against a malicious or merely careless *caller*
@@ -350,13 +356,6 @@ pub fn harden_resource_limits() -> RestrictedResult<()> {
     }
 }
 
-/// Upper bound on how many fds `close_inherited_fds` ever walks, independent
-/// of whatever `RLIMIT_NOFILE` soft limit is actually in force -- mirrors
-/// `native_exec.rs`'s own `MAX_FDS_TO_SCAN` (same reasoning: a hard cap
-/// rather than trusting an arbitrarily high inherited limit to still make a
-/// full scan cheap).
-const MAX_FDS_TO_SCAN: libc::rlim_t = 65536;
-
 /// Clears this process's own entire inherited environment, `chdir`s to `/`,
 /// and closes every file descriptor except stdin/stdout/stderr (0, 1, 2) --
 /// the counterpart, inside a native command's own process, to the
@@ -370,10 +369,8 @@ const MAX_FDS_TO_SCAN: libc::rlim_t = 65536;
 /// itself" -- this function, and `harden_resource_limits`, are that
 /// defense.
 ///
-/// Meant to be called as the very first line of a native command's own
-/// `main()` -- before `harden_resource_limits`, before anything else at
-/// all, including whatever setup a `run()`-style function the rest of
-/// `main()` delegates to would otherwise do first. The concern isn't just
+/// Meant to be called as early as possible in a native command's own
+/// `main()`, before any other thread is spawned. The concern isn't just
 /// this process's own code reading a dangerous environment variable
 /// directly: a dynamic library loaded via `dlopen` (whether by this
 /// binary's own code or by some std/dependency internal triggered by
@@ -382,59 +379,37 @@ const MAX_FDS_TO_SCAN: libc::rlim_t = 65536;
 /// path resolution (`$LD_LIBRARY_PATH` on Linux, `$DYLD_LIBRARY_PATH`/
 /// `$DYLD_FRAMEWORK_PATH` on macOS) -- unlike the *initial* exec-time
 /// dynamic linking into this process, which the OS's own loader already
-/// sanitizes specially for a setuid/setgid-elevated process. So every
-/// instruction that runs before this function does is one more chance for
-/// something to `dlopen` a library while the inherited, attacker-supplied
-/// environment is still in force; the only way to close that window
-/// instead of merely narrowing it is to make this the actual first thing
-/// that runs. This does mean the fd-closing scan below walks whatever
-/// (possibly large) `RLIMIT_NOFILE` this process inherited, rather than
-/// the smaller range `harden_resource_limits` would otherwise have
-/// already clamped it to -- `MAX_FDS_TO_SCAN` bounds that cost regardless,
-/// and a bounded loop of `close()` calls is cheap even at that size, so
-/// this is a cost worth paying for closing the `dlopen` window for real.
+/// sanitizes specially for a setuid/setgid-elevated process.
 ///
-/// No native command that exists today (`$host.procs`, the one real one)
-/// has any legitimate need for a single environment variable, a specific
-/// working directory, or any fd beyond its own stdin/stdout/stderr -- so
-/// clearing all of it, rather than trying to enumerate and allowlist
-/// whatever subset might plausibly be safe, is both the simplest and the
-/// most conservative thing to do. This closes off a dependency this binary
-/// links (now or in the future) accidentally consulting an
-/// attacker-controlled environment variable it was never meant to
-/// (`$PATH`-based lookups, locale/`$TZ`-driven formatting quirks, ...)
-/// without this binary's own code ever having to audit every transitive
-/// dependency for that possibility, and removes whatever an attacker
-/// invoking this binary directly left open or set as a pure hygiene
-/// measure, not because any specific exploit through them was found.
+/// No native command that exists today has any legitimate need for a
+/// single environment variable, a specific working directory, or any fd
+/// beyond its own stdin/stdout/stderr (plus, for `native-ping`, its own raw
+/// socket -- see `keep_fds` below) -- so clearing all of it, rather than
+/// trying to enumerate and allowlist whatever subset might plausibly be
+/// safe, is both the simplest and the most conservative thing to do.
 ///
-/// Every step here is best-effort, same as `harden_resource_limits`:
-/// `chdir`/fd-closing failures are not reported at all (there is nothing
-/// a caller could usefully do differently in response, and `chdir` to `/`
-/// in particular should never actually fail on a sane system), and even a
-/// failure removing a specific environment variable doesn't stop the rest
-/// from being cleared. This function never returns an error for that
-/// reason -- unlike `harden_resource_limits`, there is no meaningful
-/// "some of this failed" case worth surfacing to the caller here.
+/// Environment clearing and `chdir` are best-effort (there is nothing a
+/// caller could usefully do differently if `chdir("/")` failed, and it
+/// should never fail on a sane system). Closing inherited fds is **not**
+/// best-effort: an inherited fd surviving into a setuid process is a real
+/// security property violation, so a failure there (see
+/// `close_inherited_fds`) is returned as an `Err`, which every caller
+/// treats as fatal.
+///
 /// `keep_fds` is almost always empty (`native-procs`/`native-threads` both
 /// pass `&[]`): those two create no fd of their own before this runs, so
 /// there's nothing to preserve. `native-ping` is the one caller that
 /// passes its own raw ICMP socket's fd here -- that socket has to be
-/// created *before* `drop_to_real_identity` (it's the one operation in
-/// that whole binary that needs root at all), which means it already
-/// exists, open, by the time this function's own fd-closing sweep below
-/// would otherwise indiscriminately close it along with everything else
-/// `>= 3`. Found directly: an earlier version of this function took no
-/// such list at all, and `native-ping`'s own raw socket came back `EBADF`
-/// the moment anything tried to use it, having been silently closed out
-/// from under it by this exact sweep.
-pub fn harden_process_environment(keep_fds: &[libc::c_int]) {
+/// created *before* privilege is dropped (it's the one operation in that
+/// whole binary that needs root at all), which means it already exists,
+/// open, by the time this function's own fd-closing sweep would otherwise
+/// close it along with everything else `>= 3`.
+pub fn harden_process_environment(keep_fds: &[libc::c_int]) -> RestrictedResult<()> {
     // Safety: `std::env::remove_var` is unsafe only because it's unsound to
     // call concurrently with something else reading/writing the process
     // environment (another thread calling `std::env::var`/`vars`, or any C
     // library code reading `environ` directly) -- this function is meant to
-    // run as the very first thing a native command's own `main()` does,
-    // before any other thread has been spawned (the request-reading and
+    // run before any other thread has been spawned (the request-reading and
     // row-producing threads `native-procs` itself spawns, for example, both
     // start later), so there is nothing else in this process that could be
     // racing this loop.
@@ -446,92 +421,304 @@ pub fn harden_process_environment(keep_fds: &[libc::c_int]) {
 
     let _ = std::env::set_current_dir("/");
 
-    close_inherited_fds(keep_fds);
+    close_inherited_fds(keep_fds)
 }
 
-/// Closes every fd `>= 3` except those listed in `keep_fds`, up to (but not
-/// including) whatever `RLIMIT_NOFILE` soft limit is currently in force
-/// (capped by `MAX_FDS_TO_SCAN`) -- see `harden_process_environment`'s own
-/// doc comment for why. `close()` on an fd that was never open is simply
-/// ignored, same as `native_exec.rs`'s own `close_fds_except`.
-fn close_inherited_fds(keep_fds: &[libc::c_int]) {
-    let upper_bound = current_nofile_soft_limit().min(MAX_FDS_TO_SCAN);
-    for fd in 3..(upper_bound as i32) {
-        if keep_fds.contains(&fd) {
-            continue;
+/// Normalizes `keep_fds` into a sorted, deduplicated list of fds `>= 3`
+/// (stdio is always kept anyway, and a negative fd isn't a real fd), then
+/// splits "every fd number `>= 3`" into the finite ranges *between* kept
+/// fds (each an inclusive `(first, last)` pair) plus the first fd number of
+/// the final, open-ended range above the highest kept fd. Pure arithmetic,
+/// split out so it can be tested directly.
+///
+/// E.g. `keep_fds = [7, 5]` gives `([(3, 4), (6, 6)], 8)`: close 3-4, close
+/// 6, then close everything from 8 upward.
+#[cfg(any(
+    test,
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+fn ranges_to_close(keep_fds: &[libc::c_int]) -> (Vec<(libc::c_int, libc::c_int)>, libc::c_int) {
+    let mut keep: Vec<libc::c_int> = keep_fds.iter().copied().filter(|fd| *fd >= 3).collect();
+    keep.sort_unstable();
+    keep.dedup();
+    let mut ranges = Vec::new();
+    let mut next = 3;
+    for fd in keep {
+        if fd > next {
+            ranges.push((next, fd - 1));
         }
+        // Can't overflow in practice (the kernel caps fd numbers far below
+        // `c_int::MAX`), but saturate rather than risk a debug-build panic.
+        next = fd.saturating_add(1);
+    }
+    (ranges, next)
+}
+
+/// Closes **every** open fd `>= 3` except those listed in `keep_fds` --
+/// regardless of its number, of the current `RLIMIT_NOFILE` soft or hard
+/// limit, or of how high an fd number an attacker managed to plant before
+/// exec'ing this (setuid) process.
+///
+/// One function, one platform-specific implementation per supported OS
+/// family, since there's no single portable primitive for this:
+///
+/// - **Linux**: the `close_range(2)` syscall, which closes an entire fd
+///   range in one call, called once per gap between kept fds plus once,
+///   open-ended (`last = u32::MAX`), above the highest kept fd. Called via
+///   raw `syscall(SYS_close_range, ...)` rather than glibc's own
+///   `close_range()` wrapper so this binary doesn't require glibc >= 2.34 at
+///   runtime. If the kernel doesn't support it (pre-5.9 kernels give
+///   `ENOSYS`; a seccomp filter might give `EPERM`), falls back to listing
+///   `/proc/self/fd` and closing each fd found there.
+/// - **macOS**: no `close_range`/`closefrom` exists, so this lists the
+///   process's own *actually open* fds via `proc_pidinfo(PROC_PIDLISTFDS)`
+///   and closes each one, re-listing afterward to confirm nothing (other
+///   than stdio and `keep_fds`) remains -- never a blind loop over fd
+///   numbers bounded by some guessed upper limit (that is exactly the bug
+///   the previous implementation had: it stopped at `min(RLIMIT_NOFILE,
+///   65536)`).
+/// - **FreeBSD/OpenBSD/NetBSD/DragonFly**: `closefrom(3)` for the open-ended
+///   range, plain `close()` for the (small, bounded by the highest kept fd)
+///   gaps below it. No such target is built or tested by this project today;
+///   this exists so a port doesn't silently inherit a broken fallback.
+///
+/// Any other target fails to compile (see the `compile_error!` below)
+/// rather than silently getting an fd-closing implementation that might not
+/// close everything.
+///
+/// Must be called while this process is still single-threaded (true of
+/// every caller: it's part of `harden_process_environment`, which runs at
+/// the top of `main`), so no other thread can open, or be relying on, an fd
+/// while this runs.
+pub(crate) fn close_inherited_fds(keep_fds: &[libc::c_int]) -> RestrictedResult<()> {
+    #[cfg(target_os = "linux")]
+    {
+        linux_fds::close_inherited_fds(keep_fds)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_fds::close_inherited_fds(keep_fds)
+    }
+    #[cfg(any(
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        bsd_fds::close_inherited_fds(keep_fds)
+    }
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+)))]
+compile_error!(
+    "crush-restricted-lang's close_inherited_fds has no implementation for this target OS -- \
+     add one that provably closes every inherited fd before building a native command here"
+);
+
+#[cfg(target_os = "linux")]
+mod linux_fds {
+    use super::ranges_to_close;
+    use crate::errors::{RestrictedResult, io_error};
+    use nix::libc;
+
+    pub(super) fn close_inherited_fds(keep_fds: &[libc::c_int]) -> RestrictedResult<()> {
+        let (ranges, open_ended_start) = ranges_to_close(keep_fds);
+        let all = ranges
+            .iter()
+            .map(|(first, last)| (*first as libc::c_uint, *last as libc::c_uint))
+            .chain(std::iter::once((open_ended_start as libc::c_uint, libc::c_uint::MAX)));
+        for (first, last) in all {
+            // Safety: `close_range(first, last, 0)` takes plain integers and
+            // only ever closes fds; no memory is passed to the kernel.
+            let res = unsafe { libc::syscall(libc::SYS_close_range, first, last, 0 as libc::c_uint) };
+            if res != 0 {
+                // ENOSYS (kernel < 5.9), or EPERM from a seccomp filter:
+                // fall back to enumerating what's actually open.
+                return close_via_proc_self_fd(keep_fds);
+            }
+        }
+        Ok(())
+    }
+
+    /// Fallback for kernels without `close_range`: lists `/proc/self/fd`
+    /// (every fd actually open, whatever its number) and closes each one
+    /// `>= 3` not in `keep_fds`. If `/proc` isn't available at all, returns
+    /// an error rather than guessing -- there is no other reliable way to
+    /// enumerate open fds on Linux.
+    pub(super) fn close_via_proc_self_fd(keep_fds: &[libc::c_int]) -> RestrictedResult<()> {
+        let fds: Vec<libc::c_int> = match std::fs::read_dir("/proc/self/fd") {
+            Ok(dir) => dir
+                .filter_map(|e| e.ok())
+                .filter_map(|e| e.file_name().to_str().and_then(|s| s.parse().ok()))
+                .collect(),
+            Err(e) => {
+                return io_error(format!(
+                    "close_range is unavailable and /proc/self/fd could not be read ({}) -- \
+                     refusing to continue with possibly-inherited fds still open",
+                    e
+                ));
+            }
+        };
+        // The directory handle `read_dir` used is already closed here (the
+        // iterator was consumed and dropped above); its fd number may appear
+        // in `fds`, and closing it again is a harmless EBADF since nothing
+        // else can have reused the number in this single-threaded window.
+        for fd in fds {
+            if fd >= 3 && !keep_fds.contains(&fd) {
+                unsafe {
+                    libc::close(fd);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos_fds {
+    use crate::errors::{RestrictedResult, io_error};
+    use nix::libc;
+
+    /// Every fd currently open in this process, via
+    /// `proc_pidinfo(getpid(), PROC_PIDLISTFDS)`. The kernel reports how
+    /// many bytes it filled in; a buffer that came back completely full
+    /// might have been truncated, so that case retries with a bigger one.
+    fn list_open_fds() -> RestrictedResult<Vec<libc::c_int>> {
+        let pid = unsafe { libc::getpid() };
+        let entry_size = std::mem::size_of::<libc::proc_fdinfo>();
+        // With a null buffer, `proc_pidinfo` returns the size needed (plus
+        // some slack the kernel itself adds) for the current fd table.
+        let hint = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+        if hint < 0 {
+            return io_error(format!(
+                "proc_pidinfo(PROC_PIDLISTFDS) size query failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let mut capacity = (hint as usize / entry_size).max(64) + 64;
+        loop {
+            let mut buf: Vec<libc::proc_fdinfo> = Vec::with_capacity(capacity);
+            let buf_bytes = (capacity * entry_size) as libc::c_int;
+            // Safety: `buf` has room for `capacity` entries, `buf_bytes`
+            // bytes in total, which is exactly what's passed as the size.
+            let filled = unsafe {
+                libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, buf.as_mut_ptr().cast(), buf_bytes)
+            };
+            if filled < 0 {
+                return io_error(format!(
+                    "proc_pidinfo(PROC_PIDLISTFDS) failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let count = filled as usize / entry_size;
+            if count >= capacity {
+                // Possibly truncated: retry with more room.
+                capacity *= 2;
+                continue;
+            }
+            // Safety: the kernel fully initialized the first `count` entries.
+            unsafe { buf.set_len(count) };
+            return Ok(buf.iter().map(|info| info.proc_fd).collect());
+        }
+    }
+
+    pub(super) fn close_inherited_fds(keep_fds: &[libc::c_int]) -> RestrictedResult<()> {
+        let should_close = |fd: &libc::c_int| *fd >= 3 && !keep_fds.contains(fd);
+        for fd in list_open_fds()?.into_iter().filter(should_close) {
+            unsafe {
+                libc::close(fd);
+            }
+        }
+        // Verify against a fresh listing rather than trusting every
+        // `close()` worked.
+        let survivors: Vec<libc::c_int> = list_open_fds()?.into_iter().filter(should_close).collect();
+        if !survivors.is_empty() {
+            return io_error(format!(
+                "inherited fd(s) {:?} still open after closing -- refusing to continue",
+                survivors
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(any(
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+mod bsd_fds {
+    use super::ranges_to_close;
+    use crate::errors::RestrictedResult;
+    use nix::libc;
+
+    pub(super) fn close_inherited_fds(keep_fds: &[libc::c_int]) -> RestrictedResult<()> {
+        let (ranges, open_ended_start) = ranges_to_close(keep_fds);
+        // The finite gaps are bounded above by the highest kept fd, a real,
+        // already-open fd of this process's own -- so this loop is small.
+        for (first, last) in ranges {
+            for fd in first..=last {
+                unsafe {
+                    libc::close(fd);
+                }
+            }
+        }
+        // `closefrom` returns `void` on FreeBSD and `int` elsewhere; it
+        // cannot meaningfully fail for a valid, non-negative `lowfd`.
         unsafe {
-            libc::close(fd);
+            let _ = libc::closefrom(open_ended_start);
         }
+        Ok(())
     }
 }
 
-/// The current `RLIMIT_NOFILE` soft limit, or `MAX_FDS_TO_SCAN` if it can't
-/// be read at all (fails safe towards "scan a bounded range" rather than
-/// "scan nothing").
-fn current_nofile_soft_limit() -> libc::rlim_t {
-    let mut current = MaybeUninit::<libc::rlimit>::uninit();
-    // Safety: same contract as every other `getrlimit` call in this module.
-    let res = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, current.as_mut_ptr()) };
-    if res != 0 {
-        return MAX_FDS_TO_SCAN;
-    }
-    // Safety: `getrlimit` returned success above.
-    let current = unsafe { current.assume_init() };
-    if current.rlim_cur == libc::RLIM_INFINITY {
-        MAX_FDS_TO_SCAN
-    } else {
-        current.rlim_cur
-    }
-}
-
-/// Drops this process's own supplementary group list, effective gid, and
-/// effective uid down to its real gid/uid -- permanently, with no mechanism
-/// to restore the supplementary groups afterward (unlike `TemporaryRoot`
-/// below, which *can* re-elevate euid specifically, since that's the one
-/// piece an operation like `sys.refresh_all()` actually needs back,
-/// narrowly, later).
+/// **Temporary** privilege drop: reduces this process's *effective* uid/gid
+/// to its real (unprivileged) uid/gid and clears its supplementary groups,
+/// while **deliberately leaving the saved set-user-ID at 0**.
 ///
-/// Meant to be called as the literal first thing a setuid-eligible native
-/// command's own `main()` does -- before `harden_process_environment`,
-/// before anything else at all. The reasoning is the same as
-/// `harden_process_environment`'s own "as early as possible, not merely
-/// early" argument: every instruction that runs before this one does so
-/// carrying full root privilege (euid 0) for no reason beyond having
-/// inherited it from the setuid exec, which is pure, avoidable risk for any
-/// native command whose actual privileged work (if it has any at all) is
-/// narrow and well-identified -- see `TemporaryRoot`. A native command that
-/// was never installed setuid/setgid/capability-elevated in the first place
-/// is unaffected either way: dropping to the real identity when effective
-/// and real already match is a no-op.
+/// After this returns, the process is *not* permanently unprivileged: any
+/// code running in it can still regain root with a single `seteuid(0)`
+/// (POSIX: an unprivileged `seteuid` may set the effective uid to the saved
+/// set-user-ID). That is the whole point -- it's what lets exactly one later,
+/// narrowly-bracketed operation re-elevate via [`TemporaryRoot`] -- and it is
+/// also exactly why every caller of this function **must** call
+/// [`drop_to_real_identity_permanently`] as soon as that one operation is
+/// done. A native command with no later privileged operation (like
+/// `native-ping`) must not call this at all: it calls
+/// `drop_to_real_identity_permanently` directly.
 ///
-/// Every step checks its own return value and fails loudly (returns `Err`,
-/// never silently continues as if it had succeeded) on the first failure --
-/// this is privilege-dropping code specifically, where "looks like it
-/// worked but didn't" is categorically worse than refusing to run at all:
-/// a caller that silently kept running at full privilege after a failed
-/// drop would be worse off than this function not existing, since nothing
-/// downstream would have any reason to suspect it. The order matters:
-/// clearing supplementary groups (`setgroups`) requires privilege
-/// (`CAP_SETGID`/root) to call *at all*, regardless of direction, so it has
-/// to happen before dropping euid -- after that, there would be no way to
-/// call it again, successfully, for the rest of this process's life.
-pub fn drop_to_real_identity() -> RestrictedResult<()> {
-    // Nothing to drop, and nothing privileged enough to even attempt it
-    // with: `setgroups` requires root (or CAP_SETGID) to call *at all*,
-    // regardless of direction, so an ordinary, non-setuid invocation --
-    // the common case for a native command that was simply never
-    // installed with any elevation at all -- would otherwise fail this
-    // function outright on its very first step, for an operation that
-    // wouldn't have changed anything anyway. Checked via a live
-    // `geteuid()`, not an assumption: this is specifically "do I currently
-    // hold root privilege via euid", the one thing `setgroups`/`setegid`/
-    // `seteuid` below can actually act on -- a hypothetical future native
-    // command elevated only via a Linux file capability (`setcap
-    // cap_net_raw+ep`), not setuid, would also have `geteuid() != 0` here,
-    // correctly skipping this function entirely: dropping a capability
-    // needs a wholly different mechanism (`cap_set_proc`/`prctl`), out of
-    // scope for this one.
+/// Used by `native-procs`/`native-threads`: called at the top of `main`, so
+/// that parsing the untrusted request off stdin runs with euid != 0; then the
+/// one listing operation re-elevates via `TemporaryRoot`; then
+/// `drop_to_real_identity_permanently` runs before any row is built.
+///
+/// Implemented with `setgroups(0)`, `setegid`, `seteuid` -- *not*
+/// `setresuid`/`setresgid`, which would clear the saved ids too. The order
+/// matters: `setgroups` needs privilege to call at all, so it has to happen
+/// before euid is reduced.
+///
+/// A process that isn't running with euid 0 (the ordinary, non-setuid
+/// install) is left untouched: there's nothing to drop, and `setgroups`
+/// would fail for lack of privilege anyway.
+///
+/// Fails loudly (returns `Err`) on the first failing step, and reads back
+/// `geteuid`/`getegid` afterward rather than trusting the syscalls'
+/// return values -- a caller that kept running at full privilege after a
+/// silently failed drop would be worse off than one that refused to run.
+pub fn drop_to_real_identity_temporarily() -> RestrictedResult<()> {
     if unsafe { libc::geteuid() } != 0 {
         return Ok(());
     }
@@ -539,20 +726,7 @@ pub fn drop_to_real_identity() -> RestrictedResult<()> {
     let real_uid = unsafe { libc::getuid() };
     let real_gid = unsafe { libc::getgid() };
 
-    // Safety: `setgroups(0, NULL)` is documented to clear the calling
-    // process's own supplementary group list entirely when `ngroups` is 0 --
-    // the pointer is never read in that case, so a null one is fine. The
-    // `ngroups` parameter's own type differs across platforms (`c_int` on
-    // BSD/macOS, `size_t` on Linux) -- `0` is written as a bare literal, not
-    // hand-typed, so the compiler picks whichever type this platform's own
-    // `libc::setgroups` declaration actually wants, the same reasoning
-    // `try_lower!`'s own doc comment explains for `RLIMIT_*`.
-    if unsafe { libc::setgroups(0, std::ptr::null()) } != 0 {
-        return io_error(format!(
-            "failed to clear supplementary groups: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
+    clear_supplementary_groups()?;
 
     // Safety: `setegid`/`seteuid` take a plain `gid_t`/`uid_t` value, no
     // further preconditions.
@@ -571,6 +745,203 @@ pub fn drop_to_real_identity() -> RestrictedResult<()> {
         ));
     }
 
+    let (euid, egid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    if euid != real_uid || egid != real_gid {
+        return io_error(format!(
+            "temporary privilege drop did not take effect: euid {} egid {} (expected {} {})",
+            euid, egid, real_uid, real_gid
+        ));
+    }
+    Ok(())
+}
+
+/// **Permanent**, irreversible privilege drop: sets the real, effective
+/// **and saved** uid and gid all to the real (unprivileged) uid/gid, and
+/// clears the supplementary groups. After this returns `Ok`, no syscall can
+/// ever give this process root back for the rest of its life -- and on
+/// Linux, the kernel also clears the permitted capability set at this
+/// point, since no uid is 0 any more.
+///
+/// Call it:
+/// - in `native-ping`, once, right after creating its raw socket (its only
+///   privileged operation), before reading the request;
+/// - in `native-procs`/`native-threads`, right after the one `TemporaryRoot`
+///   bracketed listing operation finishes, before any row is built or sent
+///   (those binaries call [`drop_to_real_identity_temporarily`] at the top of
+///   `main` first).
+///
+/// Works whether the process currently has euid 0 (`native-ping`) or has
+/// already been temporarily dropped and still has saved uid 0
+/// (`native-procs`/`native-threads`): in the latter case it first
+/// re-elevates with `seteuid(0)`, because macOS's `setuid` only resets the
+/// saved uid when called with euid 0, and because `setgroups` needs privilege
+/// too. Then, in this order (groups and gid while still privileged, uid
+/// last):
+///
+/// 1. `setgroups(0, NULL)`
+/// 2. Linux: `setresgid(g, g, g)` / macOS: `setgid(g)` (sets real, effective
+///    and saved gid when called with euid 0)
+/// 3. Linux: `setresuid(u, u, u)` / macOS: `setuid(u)` (same, for uid)
+///
+/// Then **verifies** the result instead of trusting return values:
+/// - Linux: `getresuid() == (u, u, u)` and `getresgid() == (g, g, g)`;
+/// - macOS (no `getresuid`): `getuid()`/`geteuid() == u` and
+///   `getgid()`/`getegid() == g`;
+/// - every platform: when `u != 0`, a probe `seteuid(0)` must now fail with
+///   `EPERM` (and likewise `setegid(0)` when `g != 0`). That probe is the
+///   direct check of the property that matters (no way back to root), and
+///   on macOS it is the only way to confirm the saved uid was cleared. If a
+///   probe *succeeds*, the process has just regained root, so it aborts
+///   immediately rather than returning.
+///
+/// A process that was never elevated (an ordinary, non-setuid install) goes
+/// through the same steps: the `seteuid(0)` re-elevation fails with `EPERM`
+/// (not an error, there is nothing to drop), the set calls are no-ops, and
+/// the verification passes.
+///
+/// Scope: this handles the setuid-*root* case these binaries are installed
+/// with. It does not try to handle a binary that is setuid to some other,
+/// non-root user.
+pub fn drop_to_real_identity_permanently() -> RestrictedResult<()> {
+    let real_uid = unsafe { libc::getuid() };
+    let real_gid = unsafe { libc::getgid() };
+
+    // Regain euid 0 if the saved uid still allows it -- see the doc comment.
+    if unsafe { libc::geteuid() } != 0 && unsafe { libc::seteuid(0) } != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::EPERM) {
+            return io_error(format!("failed to re-elevate before the permanent drop: {}", err));
+        }
+        // EPERM: the saved uid isn't 0 -- nothing privileged to drop.
+    }
+
+    if unsafe { libc::geteuid() } == 0 {
+        clear_supplementary_groups()?;
+    }
+
+    set_all_gids(real_gid)?;
+    set_all_uids(real_uid)?;
+
+    verify_permanently_dropped(real_uid, real_gid)
+}
+
+/// `setgroups(0, NULL)`, which clears the supplementary group list. The
+/// `ngroups` parameter's type differs across platforms (`c_int` on BSD/macOS,
+/// `size_t` on Linux), so `0` is a bare literal the compiler types to match.
+fn clear_supplementary_groups() -> RestrictedResult<()> {
+    if unsafe { libc::setgroups(0, std::ptr::null()) } != 0 {
+        return io_error(format!(
+            "failed to clear supplementary groups: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "dragonfly"))]
+fn set_all_gids(gid: libc::gid_t) -> RestrictedResult<()> {
+    if unsafe { libc::setresgid(gid, gid, gid) } != 0 {
+        return io_error(format!(
+            "setresgid({0}, {0}, {0}) failed: {1}",
+            gid,
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "dragonfly"))]
+fn set_all_uids(uid: libc::uid_t) -> RestrictedResult<()> {
+    if unsafe { libc::setresuid(uid, uid, uid) } != 0 {
+        return io_error(format!(
+            "setresuid({0}, {0}, {0}) failed: {1}",
+            uid,
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+/// macOS (and NetBSD) have no `setresuid`/`setresgid`. Their `setgid`/`setuid`
+/// set the real, effective and saved id together when called by a privileged
+/// process, which `drop_to_real_identity_permanently` guarantees by
+/// re-elevating first; the verification step confirms it worked.
+#[cfg(any(target_os = "macos", target_os = "netbsd"))]
+fn set_all_gids(gid: libc::gid_t) -> RestrictedResult<()> {
+    if unsafe { libc::setgid(gid) } != 0 {
+        return io_error(format!("setgid({}) failed: {}", gid, std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "netbsd"))]
+fn set_all_uids(uid: libc::uid_t) -> RestrictedResult<()> {
+    if unsafe { libc::setuid(uid) } != 0 {
+        return io_error(format!("setuid({}) failed: {}", uid, std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// The read-back half of `drop_to_real_identity_permanently`: see its doc
+/// comment for exactly what's checked on which platform.
+fn verify_permanently_dropped(real_uid: libc::uid_t, real_gid: libc::gid_t) -> RestrictedResult<()> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "dragonfly"))]
+    {
+        let (mut r, mut e, mut s) = (0, 0, 0);
+        if unsafe { libc::getresuid(&mut r, &mut e, &mut s) } != 0 {
+            return io_error(format!("getresuid failed: {}", std::io::Error::last_os_error()));
+        }
+        if (r, e, s) != (real_uid, real_uid, real_uid) {
+            return io_error(format!(
+                "permanent privilege drop did not take effect: uid r={} e={} s={} (expected all {})",
+                r, e, s, real_uid
+            ));
+        }
+        let (mut r, mut e, mut s) = (0, 0, 0);
+        if unsafe { libc::getresgid(&mut r, &mut e, &mut s) } != 0 {
+            return io_error(format!("getresgid failed: {}", std::io::Error::last_os_error()));
+        }
+        if (r, e, s) != (real_gid, real_gid, real_gid) {
+            return io_error(format!(
+                "permanent privilege drop did not take effect: gid r={} e={} s={} (expected all {})",
+                r, e, s, real_gid
+            ));
+        }
+    }
+    #[cfg(any(target_os = "macos", target_os = "netbsd"))]
+    {
+        let (r, e) = unsafe { (libc::getuid(), libc::geteuid()) };
+        if (r, e) != (real_uid, real_uid) {
+            return io_error(format!(
+                "permanent privilege drop did not take effect: uid r={} e={} (expected both {})",
+                r, e, real_uid
+            ));
+        }
+        let (r, e) = unsafe { (libc::getgid(), libc::getegid()) };
+        if (r, e) != (real_gid, real_gid) {
+            return io_error(format!(
+                "permanent privilege drop did not take effect: gid r={} e={} (expected both {})",
+                r, e, real_gid
+            ));
+        }
+    }
+
+    // The direct check: is there any way back? If the real uid is root
+    // (root ran this directly) there's nothing to lose, so no probe.
+    if real_uid != 0 && unsafe { libc::seteuid(0) } == 0 {
+        eprintln!(
+            "FATAL: seteuid(0) succeeded after a permanent privilege drop -- the saved uid \
+             was not cleared; aborting rather than continue with a recoverable root identity"
+        );
+        std::process::abort();
+    }
+    if real_gid != 0 && unsafe { libc::setegid(0) } == 0 {
+        eprintln!(
+            "FATAL: setegid(0) succeeded after a permanent privilege drop -- the saved gid \
+             was not cleared; aborting rather than continue with a recoverable root group"
+        );
+        std::process::abort();
+    }
     Ok(())
 }
 
@@ -579,12 +950,18 @@ pub fn drop_to_real_identity() -> RestrictedResult<()> {
 /// real uid captured at `acquire` time when dropped -- including when
 /// dropped during a panic unwind, via `Drop`, so a panicking privileged
 /// operation can never leave this process stuck running elevated for the
-/// rest of its life. This is the counterpart to `drop_to_real_identity`
-/// above: that function drops privilege permanently, with nothing kept
-/// around to restore it; this one is for the narrow case where a specific,
-/// later operation (e.g. `sys.refresh_all()`'s own OS-level process
-/// enumeration, which needs root to see every user's process ownership,
-/// not just the real uid's own) genuinely needs euid 0 back, briefly.
+/// rest of its life.
+///
+/// This only works *between* [`drop_to_real_identity_temporarily`] and
+/// [`drop_to_real_identity_permanently`]: the temporary drop leaves the saved
+/// set-user-ID at 0, which is what makes the re-elevation here possible at
+/// all; the permanent drop clears it, after which `acquire` can no longer
+/// re-elevate (it then gets `EPERM` and returns a guard holding nothing).
+/// That window -- "euid reduced but root still recoverable" -- is exactly
+/// what each caller must keep as short as possible: `native-procs` and
+/// `native-threads` acquire this guard exactly once, for their one listing
+/// operation, and call `drop_to_real_identity_permanently` immediately after
+/// the guard is dropped, before any collected data is turned into rows.
 ///
 /// This relies on real POSIX `seteuid` semantics, not a Linux- or BSD-
 /// specific trick: a process that calls `seteuid` to drop its own
@@ -979,13 +1356,13 @@ mod tests {
     }
 
     #[test]
-    fn current_nofile_soft_limit_never_returns_zero() {
-        // Pure read-only (never calls `setrlimit`), so safe to call directly
-        // in this shared test process -- every real system has at least a
-        // few file descriptors available, so a genuine 0 would mean this
-        // function's own fallback-on-failure path is broken, not a real
-        // system state.
-        assert!(current_nofile_soft_limit() > 0);
+    fn ranges_to_close_splits_around_kept_fds() {
+        assert_eq!(ranges_to_close(&[]), (vec![], 3));
+        assert_eq!(ranges_to_close(&[7, 5]), (vec![(3, 4), (6, 6)], 8));
+        // Stdio/negative entries are ignored, duplicates collapse, and a kept
+        // fd right at 3 leaves no gap below it.
+        assert_eq!(ranges_to_close(&[3, 3, 0, -1, 2, 4]), (vec![], 5));
+        assert_eq!(ranges_to_close(&[501]), (vec![(3, 500)], 502));
     }
 
     /// `harden_process_environment` genuinely mutates this *process's* own
@@ -1080,7 +1457,12 @@ mod tests {
         };
         check!(extra_fd >= 3, "expected a real fd >= 3, got {}", extra_fd);
 
-        harden_process_environment(&[]);
+        let hardened = harden_process_environment(&[]);
+        check!(
+            hardened.is_ok(),
+            "harden_process_environment failed: {}",
+            hardened.as_ref().err().map(|e| e.message()).unwrap_or_default()
+        );
 
         check!(
             std::env::var_os(CANARY_ENV_VAR).is_none(),
@@ -1124,7 +1506,179 @@ mod tests {
         std::process::exit(0)
     }
 
-    /// `drop_to_real_identity`'s own happy path -- genuinely dropping
+    /// Sentinel for `close_inherited_fds_closes_every_fd_regardless_of_number_or_rlimit`'s
+    /// isolated child -- same reason as `CHILD_RAN_SENTINEL` above.
+    const FD_CLOSE_CHILD_RAN_SENTINEL: &str = "CRUSH_RESTRICTED_FD_CLOSE_TEST_CHILD_ACTUALLY_RAN";
+
+    /// Regression test for a real, live-verified security finding: the old
+    /// `close_inherited_fds` only walked `3..min(RLIMIT_NOFILE soft, 65536)`,
+    /// so any inherited fd numbered at or above a (possibly attacker-lowered,
+    /// or `harden_resource_limits`-lowered) `RLIMIT_NOFILE` -- or simply at or
+    /// above 65536 -- survived into the setuid process untouched.
+    ///
+    /// Runs in an isolated child process (same pattern, and same reason, as
+    /// `harden_resource_limits_actually_lowers_every_limit_it_claims_to`):
+    /// closing every fd and permanently lowering `RLIMIT_NOFILE` would wreck
+    /// the shared `cargo test` process.
+    #[test]
+    fn close_inherited_fds_closes_every_fd_regardless_of_number_or_rlimit() {
+        run_fd_close_test_in_child(
+            "close_inherited_fds_closes_every_fd_regardless_of_number_or_rlimit",
+            false,
+        );
+    }
+
+    /// Same check, but forcing Linux's `/proc/self/fd` fallback (used when
+    /// `close_range` is unavailable) instead of `close_range` itself.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_proc_self_fd_fallback_closes_every_fd_regardless_of_number_or_rlimit() {
+        run_fd_close_test_in_child(
+            "linux_proc_self_fd_fallback_closes_every_fd_regardless_of_number_or_rlimit",
+            true,
+        );
+    }
+
+    /// Set (non-empty) in the child to make it call the Linux
+    /// `/proc/self/fd` fallback directly instead of `close_inherited_fds`.
+    const FD_CLOSE_USE_PROC_FALLBACK_ENV_VAR: &str = "CRUSH_RESTRICTED_FD_CLOSE_TEST_USE_PROC_FALLBACK";
+
+    fn run_fd_close_test_in_child(test_fn_name: &str, use_proc_fallback: bool) {
+        const CHILD_ENV_VAR: &str = "CRUSH_RESTRICTED_FD_CLOSE_TEST_IS_CHILD";
+        let module_path_without_crate_name = module_path!()
+            .split_once("::")
+            .map(|(_crate_name, rest)| rest)
+            .unwrap_or(module_path!());
+        let test_name = format!("{}::{}", module_path_without_crate_name, test_fn_name);
+
+        if std::env::var_os(CHILD_ENV_VAR).is_some() {
+            run_as_isolated_fd_close_child();
+        }
+
+        let exe = std::env::current_exe().expect("current_exe");
+        let output = std::process::Command::new(exe)
+            .args(["--exact", &test_name, "--nocapture"])
+            .env(CHILD_ENV_VAR, "1")
+            .env(FD_CLOSE_USE_PROC_FALLBACK_ENV_VAR, if use_proc_fallback { "1" } else { "" })
+            .output()
+            .expect("failed to spawn isolated child process for fd-closing test");
+
+        assert!(
+            output.status.success(),
+            "isolated child process failed (status {:?}):\nstdout: {}\nstderr: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains(FD_CLOSE_CHILD_RAN_SENTINEL),
+            "isolated child exited 0 without printing its sentinel; stdout was: {}",
+            stdout
+        );
+    }
+
+    fn run_as_isolated_fd_close_child() -> ! {
+        macro_rules! check {
+            ($cond:expr, $($arg:tt)*) => {
+                if !($cond) {
+                    eprintln!($($arg)*);
+                    std::process::exit(1);
+                }
+            };
+        }
+
+        // Raise the soft limit as high as this platform allows (up to a bit
+        // past 65536), so the test can plant an fd above the old
+        // implementation's hard-coded 65536 scan cap where possible.
+        let (_, hard) = current_rlimit!(libc::RLIMIT_NOFILE);
+        let mut raised_soft: libc::rlim_t = 0;
+        for candidate in [70_000 as libc::rlim_t, 10_240, 4_096, 1_024] {
+            let candidate = if hard == libc::RLIM_INFINITY { candidate } else { candidate.min(hard) };
+            let lim = libc::rlimit { rlim_cur: candidate, rlim_max: hard };
+            if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lim) } == 0 {
+                raised_soft = candidate;
+                break;
+            }
+        }
+        check!(raised_soft >= 1_024, "could not raise RLIMIT_NOFILE soft limit to at least 1024");
+
+        let devnull = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY) };
+        check!(devnull >= 3, "open(/dev/null) failed or returned a stdio fd: {}", devnull);
+
+        // 500/502 must be closed; 501 is listed in `keep_fds` and must
+        // survive (exercising the "close the gaps around a kept fd" path
+        // native-ping relies on). 65_600 (when the platform let us raise the
+        // limit that far) is above the old implementation's 65536 cap.
+        let mut to_close: Vec<libc::c_int> = vec![devnull, 500, 502, 1_000];
+        if raised_soft > 65_600 {
+            to_close.push(65_600);
+        } else {
+            println!("note: RLIMIT_NOFILE could only be raised to {}, skipping the >65536 fd", raised_soft);
+        }
+        let kept: libc::c_int = 501;
+        for &fd in to_close.iter().chain(std::iter::once(&kept)) {
+            if fd == devnull {
+                continue;
+            }
+            let res = unsafe { libc::dup2(devnull, fd) };
+            check!(res == fd, "dup2(devnull, {}) failed: {}", fd, std::io::Error::last_os_error());
+        }
+
+        // Now lower RLIMIT_NOFILE far below every planted fd -- exactly what
+        // `harden_resource_limits` itself does (to `MAX_OPEN_FILES`) before
+        // `harden_process_environment` runs, and what an attacker invoking
+        // the setuid binary directly can do too.
+        let low = libc::rlimit { rlim_cur: MAX_OPEN_FILES, rlim_max: MAX_OPEN_FILES };
+        check!(
+            unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &low) } == 0,
+            "could not lower RLIMIT_NOFILE: {}",
+            std::io::Error::last_os_error()
+        );
+
+        let use_proc_fallback = std::env::var_os(FD_CLOSE_USE_PROC_FALLBACK_ENV_VAR).is_some_and(|v| !v.is_empty());
+        #[cfg(target_os = "linux")]
+        let closed = if use_proc_fallback {
+            linux_fds::close_via_proc_self_fd(&[kept])
+        } else {
+            close_inherited_fds(&[kept])
+        };
+        #[cfg(not(target_os = "linux"))]
+        let closed = {
+            check!(!use_proc_fallback, "the /proc/self/fd fallback only exists on Linux");
+            close_inherited_fds(&[kept])
+        };
+        check!(
+            closed.is_ok(),
+            "close_inherited_fds returned an error: {}",
+            closed.as_ref().err().map(|e| e.message()).unwrap_or_default()
+        );
+
+        for &fd in &to_close {
+            let res = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            let errno = std::io::Error::last_os_error().raw_os_error();
+            check!(
+                res == -1 && errno == Some(libc::EBADF),
+                "fd {} survived close_inherited_fds (fcntl returned {}, errno {:?})",
+                fd,
+                res,
+                errno
+            );
+        }
+        check!(
+            unsafe { libc::fcntl(kept, libc::F_GETFD) } != -1,
+            "fd {} was listed in keep_fds but was closed anyway",
+            kept
+        );
+        for fd in [0, 1, 2] {
+            check!(unsafe { libc::fcntl(fd, libc::F_GETFD) } != -1, "stdio fd {} was closed", fd);
+        }
+
+        println!("{}", FD_CLOSE_CHILD_RAN_SENTINEL);
+        std::process::exit(0)
+    }
+
+    /// `drop_to_real_identity_temporarily`'s own happy path -- genuinely dropping
     /// supplementary groups/egid/euid -- can only be exercised for real by
     /// a process that started out privileged (root), which, same as every
     /// other setuid-dependent check in this codebase (see e.g.
@@ -1137,7 +1691,7 @@ mod tests {
     /// process (exactly the state every `cargo test` run is already in,
     /// and exactly the common, non-setuid-install case for a real native
     /// command), this must be a harmless, successful no-op -- not an
-    /// error -- confirmed via `drop_to_real_identity`'s own early
+    /// error -- confirmed via `drop_to_real_identity_temporarily`'s own early
     /// `geteuid() != 0` check, which this exercises directly (this test
     /// process is never root, so that check's own `false` branch is what
     /// runs here). A real review initially had this return `Err` in
@@ -1151,8 +1705,171 @@ mod tests {
     /// succeeds even when unprivileged and so needs the isolated-child
     /// treatment.
     #[test]
-    fn drop_to_real_identity_is_a_harmless_no_op_when_called_unprivileged() {
-        assert!(drop_to_real_identity().is_ok());
+    fn drop_to_real_identity_temporarily_is_a_harmless_no_op_when_called_unprivileged() {
+        assert!(drop_to_real_identity_temporarily().is_ok());
+    }
+
+    /// The permanent drop, called from an ordinary unprivileged process
+    /// (real == effective == saved), must also succeed and change nothing:
+    /// its `seteuid(0)` re-elevation attempt gets `EPERM` (treated as "nothing
+    /// to drop"), the set calls set each id to the value it already has, and
+    /// the verification, including the `seteuid(0)`-must-fail probe, passes.
+    /// Safe to run in the shared test process because none of that changes
+    /// this process's identity.
+    #[test]
+    fn drop_to_real_identity_permanently_is_a_harmless_no_op_when_called_unprivileged() {
+        let before = unsafe { (libc::getuid(), libc::geteuid(), libc::getgid(), libc::getegid()) };
+        if before.1 == 0 {
+            // Running the test suite as root: this would really drop root
+            // for the shared test process. The isolated-child test below
+            // covers that case instead.
+            return;
+        }
+        let result = drop_to_real_identity_permanently();
+        assert!(result.is_ok(), "{}", result.err().map(|e| e.message()).unwrap_or_default());
+        let after = unsafe { (libc::getuid(), libc::geteuid(), libc::getgid(), libc::getegid()) };
+        assert_eq!(before, after);
+    }
+
+    #[cfg(target_os = "linux")]
+    const PRIV_DROP_CHILD_RAN_SENTINEL: &str = "CRUSH_RESTRICTED_PRIV_DROP_TEST_CHILD_ACTUALLY_RAN";
+
+    /// End-to-end check of the two-step drop against a real setuid-root
+    /// identity, Linux only. It can only run when the test binary itself runs
+    /// as root (e.g. inside the `crush-setuid-validation` container); as an
+    /// ordinary user the child prints a note and passes without checking
+    /// anything.
+    ///
+    /// As root, the isolated child first *recreates the exact identity a
+    /// setuid-root binary has when an unprivileged user runs it*:
+    /// `setresgid(n, n, n)` then `setresuid(n, 0, 0)` for `n = 65534`
+    /// (`nobody`), with a non-empty supplementary group list. Then it checks:
+    /// 1. after `drop_to_real_identity_temporarily`: uid `(n, n, 0)` -- saved
+    ///    still 0 -- and supplementary groups cleared;
+    /// 2. `TemporaryRoot::acquire` really re-elevates (euid 0), and dropping
+    ///    the guard returns euid to `n`;
+    /// 3. after `drop_to_real_identity_permanently`: uid and gid are
+    ///    `(n, n, n)`, `seteuid(0)`/`setuid(0)` fail with `EPERM`, and
+    ///    `TemporaryRoot::acquire` is now a no-op.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn two_step_privilege_drop_against_a_real_setuid_root_identity() {
+        const CHILD_ENV_VAR: &str = "CRUSH_RESTRICTED_PRIV_DROP_TEST_IS_CHILD";
+        let module_path_without_crate_name = module_path!()
+            .split_once("::")
+            .map(|(_crate_name, rest)| rest)
+            .unwrap_or(module_path!());
+        let test_name = format!(
+            "{}::two_step_privilege_drop_against_a_real_setuid_root_identity",
+            module_path_without_crate_name
+        );
+
+        if std::env::var_os(CHILD_ENV_VAR).is_some() {
+            run_as_isolated_priv_drop_child();
+        }
+
+        let exe = std::env::current_exe().expect("current_exe");
+        let output = std::process::Command::new(exe)
+            .args(["--exact", &test_name, "--nocapture"])
+            .env(CHILD_ENV_VAR, "1")
+            .output()
+            .expect("failed to spawn isolated child process for privilege-drop test");
+        assert!(
+            output.status.success(),
+            "isolated child process failed (status {:?}):\nstdout: {}\nstderr: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains(PRIV_DROP_CHILD_RAN_SENTINEL),
+            "isolated child exited 0 without printing its sentinel; stdout was: {}",
+            stdout
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn run_as_isolated_priv_drop_child() -> ! {
+        macro_rules! check {
+            ($cond:expr, $($arg:tt)*) => {
+                if !($cond) {
+                    eprintln!($($arg)*);
+                    std::process::exit(1);
+                }
+            };
+        }
+        fn resuid() -> (libc::uid_t, libc::uid_t, libc::uid_t) {
+            let (mut r, mut e, mut s) = (0, 0, 0);
+            unsafe { libc::getresuid(&mut r, &mut e, &mut s) };
+            (r, e, s)
+        }
+        fn resgid() -> (libc::gid_t, libc::gid_t, libc::gid_t) {
+            let (mut r, mut e, mut s) = (0, 0, 0);
+            unsafe { libc::getresgid(&mut r, &mut e, &mut s) };
+            (r, e, s)
+        }
+        fn ngroups() -> libc::c_int {
+            unsafe { libc::getgroups(0, std::ptr::null_mut()) }
+        }
+
+        if unsafe { libc::geteuid() } != 0 {
+            println!("note: not running as root, so the real setuid-root identity can't be recreated; skipped");
+            println!("{}", PRIV_DROP_CHILD_RAN_SENTINEL);
+            std::process::exit(0);
+        }
+
+        const N: libc::uid_t = 65534;
+        let groups: [libc::gid_t; 2] = [0, 4];
+        check!(unsafe { libc::setgroups(2, groups.as_ptr()) } == 0, "setup: setgroups failed");
+        check!(unsafe { libc::setresgid(N, N, N) } == 0, "setup: setresgid failed");
+        check!(unsafe { libc::setresuid(N, 0, 0) } == 0, "setup: setresuid failed");
+        check!(resuid() == (N, 0, 0), "setup: unexpected uids {:?}", resuid());
+        check!(ngroups() == 2, "setup: expected 2 supplementary groups, got {}", ngroups());
+        println!("setup (setuid-root as nobody): uid {:?} gid {:?} groups {}", resuid(), resgid(), ngroups());
+
+        let r = drop_to_real_identity_temporarily();
+        check!(r.is_ok(), "temporary drop failed: {}", r.err().map(|e| e.message()).unwrap_or_default());
+        println!("after temporary drop: uid {:?} gid {:?} groups {}", resuid(), resgid(), ngroups());
+        check!(resuid() == (N, N, 0), "after temporary drop: expected uid (n, n, 0), got {:?}", resuid());
+        check!(ngroups() == 0, "after temporary drop: supplementary groups not cleared ({})", ngroups());
+
+        {
+            let guard = TemporaryRoot::acquire();
+            check!(guard.is_ok(), "TemporaryRoot::acquire failed");
+            let guard = guard.unwrap();
+            check!(guard.real_uid == Some(N), "TemporaryRoot did not re-elevate");
+            check!(unsafe { libc::geteuid() } == 0, "TemporaryRoot held but euid != 0");
+            println!("inside TemporaryRoot: uid {:?}", resuid());
+        }
+        check!(resuid() == (N, N, 0), "after TemporaryRoot dropped: expected (n, n, 0), got {:?}", resuid());
+
+        let r = drop_to_real_identity_permanently();
+        check!(r.is_ok(), "permanent drop failed: {}", r.err().map(|e| e.message()).unwrap_or_default());
+        println!("after permanent drop: uid {:?} gid {:?} groups {}", resuid(), resgid(), ngroups());
+        check!(resuid() == (N, N, N), "after permanent drop: expected uid (n, n, n), got {:?}", resuid());
+        check!(resgid() == (N, N, N), "after permanent drop: expected gid (n, n, n), got {:?}", resgid());
+        check!(ngroups() == 0, "after permanent drop: supplementary groups not empty ({})", ngroups());
+
+        let seteuid_res = unsafe { libc::seteuid(0) };
+        let seteuid_errno = std::io::Error::last_os_error().raw_os_error();
+        check!(
+            seteuid_res == -1 && seteuid_errno == Some(libc::EPERM),
+            "seteuid(0) after permanent drop: returned {}, errno {:?}",
+            seteuid_res,
+            seteuid_errno
+        );
+        check!(unsafe { libc::setuid(0) } == -1, "setuid(0) succeeded after permanent drop");
+        check!(unsafe { libc::setresuid(0, 0, 0) } == -1, "setresuid(0,0,0) succeeded after permanent drop");
+        let guard = TemporaryRoot::acquire();
+        check!(
+            matches!(&guard, Ok(g) if g.real_uid.is_none()),
+            "TemporaryRoot::acquire re-elevated after the permanent drop"
+        );
+        println!("after permanent drop: seteuid(0)/setuid(0)/setresuid(0,0,0) all refused with EPERM");
+
+        println!("{}", PRIV_DROP_CHILD_RAN_SENTINEL);
+        std::process::exit(0)
     }
 
     /// Same reasoning as `drop_to_real_identity_is_a_harmless_no_op_when_
@@ -1167,6 +1884,13 @@ mod tests {
     /// panic on every ordinary, non-setuid invocation.
     #[test]
     fn temporary_root_acquire_is_a_harmless_no_op_when_called_unprivileged() {
+        if unsafe { libc::geteuid() } == 0 {
+            // Running the suite as root (e.g. in the setuid-validation
+            // container): `seteuid(0)` trivially succeeds, so this test's
+            // premise doesn't hold. `two_step_privilege_drop_against_a_real_
+            // setuid_root_identity` covers the privileged case.
+            return;
+        }
         let guard = TemporaryRoot::acquire();
         assert!(guard.is_ok());
         assert!(guard.unwrap().real_uid.is_none());

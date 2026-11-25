@@ -41,7 +41,9 @@
 //! use for.
 
 use crush_restricted_lang::errors::{RestrictedError, RestrictedResult, error};
-use crush_restricted_lang::hardening::{drop_to_real_identity, harden_process_environment, harden_resource_limits};
+use crush_restricted_lang::hardening::{
+    drop_to_real_identity_permanently, drop_to_real_identity_temporarily, harden_process_environment, harden_resource_limits,
+};
 use crush_restricted_lang::value::{RestrictedColumnFormat, RestrictedColumnType, RestrictedValueType};
 use crush_restricted_lang::{RestrictedOutcome, read_restricted_request_minimal, serialize_writer_minimal, write_restricted_response_minimal};
 
@@ -72,7 +74,7 @@ mod macos {
     use super::procs_column_types;
     use chrono::Duration;
     use crush_restricted_lang::errors::RestrictedResult;
-    use crush_restricted_lang::hardening::TemporaryRoot;
+    use crush_restricted_lang::hardening::{TemporaryRoot, drop_to_real_identity_permanently};
     use crush_restricted_lang::user_map::username_for_uid;
     use crush_restricted_lang::value::{RestrictedTableInput, RestrictedValue, restricted_table_stream};
     use libproc::proc_pid::{pidinfo, pidpath};
@@ -198,6 +200,12 @@ mod macos {
             }
             records
         };
+        // `_root` (the one `TemporaryRoot` this process ever acquires) has
+        // been dropped by now. Close off root for good -- saved uid included
+        // -- before any row is built, sent, or has a field (e.g. a username)
+        // resolved from the collected data. Fatal on failure: see
+        // `drop_to_real_identity_permanently`'s own doc comment.
+        drop_to_real_identity_permanently()?;
 
         let (output, input) = restricted_table_stream(procs_column_types());
 
@@ -236,7 +244,7 @@ mod linux {
     use super::procs_column_types;
     use chrono::Duration;
     use crush_restricted_lang::errors::RestrictedResult;
-    use crush_restricted_lang::hardening::TemporaryRoot;
+    use crush_restricted_lang::hardening::{TemporaryRoot, drop_to_real_identity_permanently};
     use crush_restricted_lang::user_map::username_for_uid;
     use crush_restricted_lang::value::{RestrictedTableInput, RestrictedValue, restricted_table_stream};
     use std::fs;
@@ -400,6 +408,12 @@ mod linux {
                 .expect("native-procs-producer: failed to re-elevate for /proc enumeration");
             enumerate_processes()
         };
+        // `_root` (the one `TemporaryRoot` this process ever acquires) has
+        // been dropped by now. Close off root for good -- saved uid included
+        // -- before any row is built, sent, or has a field (e.g. a username)
+        // resolved from the collected data. Fatal on failure: see
+        // `drop_to_real_identity_permanently`'s own doc comment.
+        drop_to_real_identity_permanently()?;
 
         let (output, input) = restricted_table_stream(procs_column_types());
 
@@ -520,6 +534,13 @@ fn run_with_request<R: std::io::Read>(reader: R, destination: &mut dyn std::io::
             }
         }
         Err(e) => {
+            // The request was unreadable or the listing failed, so
+            // `build_result` may never have reached its own permanent drop.
+            // Do it here too (it's idempotent) so that writing the error
+            // response doesn't run with the saved uid still 0. Its own
+            // failure is ignored only because this process is about to exit
+            // with an error anyway.
+            let _ = drop_to_real_identity_permanently();
             // `message()` only borrows `e` (no `Clone` impl on `RestrictedError`
             // itself), so it's read here -- for this function's own return value,
             // only ever reported to stderr by `main` below -- *before* `e` itself
@@ -563,7 +584,7 @@ fn report_hardening_failure(context: &str, error: RestrictedError, destination: 
 
 fn main() {
     // The literal first thing this process does, before even
-    // `drop_to_real_identity` below: clamps resource limits, RLIMIT_CORE
+    // `drop_to_real_identity_temporarily` below: clamps resource limits, RLIMIT_CORE
     // to exactly zero among them -- see `harden_resource_limits`'s own doc
     // comment in `crush-restricted-lang`. This has to run before anything else, not
     // merely early: a crash during privilege-dropping itself, while this
@@ -585,7 +606,10 @@ fn main() {
         std::process::exit(1);
     }
 
-    // Next: this is the single biggest privilege-reduction available to
+    // Next: reduce euid/egid to the real ids. This is only the *temporary*
+    // drop -- the saved uid stays 0 so `build_result`'s one `TemporaryRoot`
+    // can re-elevate for the listing, after which `build_result` calls
+    // `drop_to_real_identity_permanently`. This is the single biggest privilege-reduction available to
     // this process -- only the row-producing thread's own, narrow
     // enumeration call (see `build_result` below) genuinely needs root, to
     // see every user's process ownership rather than just the real uid's
@@ -594,10 +618,10 @@ fn main() {
     // attacker-facing thing it does: parsing an untrusted request off
     // stdin. A failure here is fatal, not logged-and-ignored like
     // `harden_resource_limits`'s own best-effort failures above -- see
-    // `drop_to_real_identity`'s own doc comment for why continuing to run
+    // `drop_to_real_identity_temporarily`'s own doc comment for why continuing to run
     // at full privilege after a failed drop would be worse than refusing
     // to run at all.
-    if let Err(e) = drop_to_real_identity() {
+    if let Err(e) = drop_to_real_identity_temporarily() {
         let message = e.message();
         let _ = report_hardening_failure("privilege drop", e, &mut std::io::stdout());
         eprintln!("procs: FATAL: failed to drop privileges: {}", message);
@@ -615,7 +639,12 @@ fn main() {
     // the row-producing thread briefly re-elevates back to root later (via
     // `TemporaryRoot`), and a library loaded *before* that point, while
     // unprivileged, would still be live in this same process once it does.
-    harden_process_environment(&[]);
+    if let Err(e) = harden_process_environment(&[]) {
+        let message = e.message();
+        let _ = report_hardening_failure("process environment", e, &mut std::io::stdout());
+        eprintln!("procs: FATAL: failed to harden the process environment: {}", message);
+        std::process::exit(1);
+    }
 
     if let Err(e) = run() {
         eprintln!("procs: {}", e.message());
