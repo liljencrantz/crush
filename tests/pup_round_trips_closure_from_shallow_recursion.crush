@@ -1,0 +1,16 @@
+# A closure created a few calls deep in an ordinary recursion round-trips through
+# pup. Each call scope's calling scope is the caller's `if` block, and that block has
+# the caller's call scope as *both* its parent and its calling scope, so the number of
+# paths through the scope graph doubles with every level. pup used to cap that path
+# count (`MAX_LINK_WALK`, 65536), which refused this closure from 7 levels deep on --
+# a cap on an honest shape that the runtime builds by itself, without pup. The cap is
+# gone; only cycles and over-long chains are refused.
+$rec := {|$n| if ($n == 0) { val {|| "deep"} } else { $rec ($n - 1) } }
+$g := $($rec 8)
+val $g | $pup.to ./.test_pup_round_trips_closure_from_shallow_recursion
+$back := $($pup.from ./.test_pup_round_trips_closure_from_shallow_recursion)
+assert ($($back) == "deep") "the closure should still work after the round trip"
+
+# Deeper still, and in another process.
+$g2 := $($rec 20)
+assert ($($users.me.do $g2) == "deep") "a closure from 20-deep recursion should run in another process"

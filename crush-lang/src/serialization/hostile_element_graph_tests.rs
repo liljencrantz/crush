@@ -593,10 +593,13 @@ fn absurdly_long_acyclic_scope_parent_chain_is_a_clean_error() {
 }
 
 /// Acyclic and well within the chain-length cap, but each scope both has the
-/// previous one as parent *and* uses it: `Scope::get` of a missing name walks both
-/// links at every level, 2^40 lookups in all -- an effectively infinite hang.
+/// previous one as parent *and* uses it, so there are 2^40 paths through it. pup
+/// deliberately accepts this: the runtime builds the same kind of multi-path
+/// scope DAG by itself (a closure from a shallow recursion), so a cap on paths
+/// only refused honest values. The cost of walking every path is
+/// `Scope::get`/`do_exit`'s to fix (see todo.md), so this doesn't walk it.
 #[test]
-fn exponentially_branching_scope_graph_is_a_clean_error() {
+fn exponentially_branching_scope_graph_is_accepted() {
     let n = 40u64;
     let mut elements = vec![
         el(E::List(model::List { element_type: 1, elements: (2..2 + n).collect() })),
@@ -611,14 +614,9 @@ fn exponentially_branching_scope_graph_is_a_clean_error() {
         });
     }
     match decode(0, elements) {
-        Err(_) => {}
-        Ok(Value::List(l)) => {
-            if let Ok(Value::Scope(s)) = l.get(l.len() - 1) {
-                let _ = s.get("missing");
-            }
-            panic!("an exponentially branching scope graph was accepted");
-        }
+        Ok(Value::List(l)) => assert_eq!(l.len(), n as usize),
         Ok(v) => panic!("unexpected {}", v.value_type()),
+        Err(e) => panic!("an acyclic, short scope DAG was refused: {}", e.message()),
     }
 }
 

@@ -176,20 +176,20 @@
   unrelated to it. See `tests/closure_with_struct_default_panics_bug.crush`/
   `.crush.status` for the repro (exits 101, a Rust panic, only while the bug
   reproduces; not a fix).
-* A closure created just 7 calls deep in an ordinary recursion
-  (`$rec := {|$n| if ($n == 0) { val {|| "deep"} } else { $rec ($n - 1) } }`) can't
-  be sent through pup. Each call's calling scope is the caller's `if` block, whose
-  parent and calling scope are both the caller's call scope, so the number of *paths*
-  through the scope graph multiplies per level, and pup's `check_link` caps paths
-  (`MAX_LINK_WALK` = 65536, `crush-lang/src/serialization/mod.rs`), not scopes. The
-  cap exists because runtime walks (`Scope::do_exit` through parent and calling,
-  `Scope::get` through parent and uses) follow every path; making those visit each
-  scope once would let the cap count distinct scopes. Before the writer ran the same
-  check, pup wrote such a value and then rejected it on read as "Corrupt"; now it
-  refuses on write. Found during the pup writer/reader symmetry fix
-  (`security-fix-deserializer-writer-symmetry-report.md`). See
-  `tests/pup_closure_from_shallow_recursion_link_walk_cap_bug.crush` (passes only
-  while the bug reproduces; not a fix).
+* `Scope::do_exit` (through `parent` *and* `calling`) and `Scope::get` (through
+  `parent` and `uses`) walk the scope graph one path at a time, with no memoization,
+  so a scope reachable along several paths is visited once per path -- exponential
+  in depth for a scope DAG. The runtime builds such DAGs by itself, no pup needed: a
+  closure created n calls deep in an ordinary recursion
+  (`$rec := {|$n| if ($n == 0) { val {|| "deep"} } else { $rec ($n - 1) } }`) has
+  each call's calling scope be the caller's `if` block, whose parent and calling
+  scope are both the caller's call scope; built directly with `Scope::create_child`,
+  `do_exit` on that shape took 114ms at 10 levels and didn't finish in 60s at 20.
+  The fix is to make those walks visit each scope once. (pup used to cap path counts
+  at its wire boundary, `MAX_LINK_WALK`, but that refused honest closures from 7
+  levels deep while leaving the runtime cost reachable without pup, so it was
+  removed -- see `tests/pup_round_trips_closure_from_shallow_recursion.crush`. A
+  crafted pup value can therefore now hand the runtime such a DAG directly too.)
 * pup loses sharing between structs, and its output is exponential in the value's
   size for a shared struct DAG (20 levels of `$($struct.of x=$n y=$n)` write 57 MB).
   `build_serialized_value` calls `Value::materialize` first, and `Struct::materialize`

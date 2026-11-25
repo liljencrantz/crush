@@ -57,7 +57,7 @@ pub struct SerializationState {
     /// is written at, which is the id the reader will know it by) -- see
     /// `MAX_SERIALIZATION_DEPTH`.
     linking: HashSet<usize>,
-    link_depth: HashMap<usize, (usize, usize)>,
+    link_depth: HashMap<usize, usize>,
     deferred: Vec<DeferredWrite>,
     /// Test-only instrumentation, see `Trace`.
     trace: Option<Trace>,
@@ -97,7 +97,6 @@ pub(crate) struct Trace {
 enum LinkViolation {
     Cycle,
     TooLong,
-    TooWide,
 }
 
 /// Records the link `from -> to` (element ids) in `link_depth` and checks it --
@@ -105,22 +104,18 @@ enum LinkViolation {
 /// both sides so they accept exactly the same link graphs.
 fn check_link(
     linking: &HashSet<usize>,
-    link_depth: &mut HashMap<usize, (usize, usize)>,
+    link_depth: &mut HashMap<usize, usize>,
     from: usize,
     to: usize,
 ) -> Result<(), LinkViolation> {
     if linking.contains(&to) {
         return Err(LinkViolation::Cycle);
     }
-    let (to_depth, to_walk) = link_depth.get(&to).copied().unwrap_or((0, 1));
-    let entry = link_depth.entry(from).or_insert((0, 1));
-    entry.0 = entry.0.max(to_depth + 1);
-    entry.1 = entry.1.saturating_add(to_walk);
-    if entry.0 > MAX_LINK_DEPTH {
+    let to_depth = link_depth.get(&to).copied().unwrap_or(0);
+    let entry = link_depth.entry(from).or_insert(0);
+    *entry = (*entry).max(to_depth + 1);
+    if *entry > MAX_LINK_DEPTH {
         return Err(LinkViolation::TooLong);
-    }
-    if entry.1 > MAX_LINK_WALK {
-        return Err(LinkViolation::TooWide);
     }
     Ok(())
 }
@@ -161,10 +156,6 @@ impl SerializationState {
             Err(LinkViolation::TooLong) => data_error(format!(
                 "Value has a struct parent or scope chain longer than {} links, too long to serialize with pup",
                 MAX_LINK_DEPTH
-            )),
-            Err(LinkViolation::TooWide) => data_error(format!(
-                "Value's scope graph takes more than {} steps to walk through its links, too many to serialize with pup",
-                MAX_LINK_WALK
             )),
         }
     }
@@ -265,9 +256,8 @@ pub struct DeserializationState {
     /// `calling` and `uses`) are being resolved right now -- see `check_link`.
     pub(crate) linking: HashSet<usize>,
     /// For each already-linked struct/scope: the longest link chain hanging off
-    /// it, and how many nodes an exhaustive walk of its links visits -- see
-    /// `check_link`.
-    pub(crate) link_depth: HashMap<usize, (usize, usize)>,
+    /// it -- see `check_link`.
+    pub(crate) link_depth: HashMap<usize, usize>,
     /// Structs/scopes whose members are still to be filled in -- see
     /// `fill_or_defer`.
     deferred: Vec<DeferredFill>,
@@ -374,11 +364,6 @@ pub(crate) fn on_pup_stack<T: Send>(f: impl FnOnce() -> CrushResult<T> + Send) -
     })
 }
 
-/// The most struct/scope nodes a single exhaustive walk of one node's links
-/// (counting a node once per path that reaches it) may visit -- see
-/// `DeserializationState::check_link`.
-pub(crate) const MAX_LINK_WALK: usize = 1 << 16;
-
 /// The type-node budget of a deserialization: this many per element on the wire,
 /// but never less than `MIN_TYPE_NODE_BUDGET` -- see
 /// `DeserializationState::charge_type_nodes`.
@@ -448,10 +433,13 @@ impl DeserializationState {
     ///
     /// A scope can have several links (`parent`, `calling`, every `uses` entry),
     /// so an acyclic scope graph can still be a DAG with exponentially many paths
-    /// through it (each scope `uses` *and* has as parent the one before it) -- and
-    /// `Scope::get` of a missing name walks every one of them. So alongside the
-    /// longest chain, `link_depth` tracks the total number of nodes such a walk
-    /// visits, and caps that too.
+    /// through it, which `Scope::get`/`Scope::do_exit` (no memoization of their
+    /// own) walk one path at a time. That is deliberately *not* capped here: the
+    /// runtime builds exactly such graphs by itself (a closure created a few calls
+    /// deep into an ordinary recursion -- each call's calling scope is the caller's
+    /// block, whose parent and calling scope are both the caller's call scope), so a
+    /// cap on paths refused honest values, while the same cost stayed reachable
+    /// without pup at all. That is a runtime-walk problem, to fix in those walks.
     ///
     /// For "targets a node still resolving its links" to mean "closes a cycle"
     /// -- rather than also rejecting honest back-references, like a closure
@@ -471,10 +459,6 @@ impl DeserializationState {
             Err(LinkViolation::TooLong) => data_error(format!(
                 "pup value has a struct parent or scope chain longer than {} links",
                 MAX_LINK_DEPTH
-            )),
-            Err(LinkViolation::TooWide) => data_error(format!(
-                "Corrupt pup value: scope graph takes more than {} steps to walk through its links",
-                MAX_LINK_WALK
             )),
         }
     }
