@@ -811,6 +811,10 @@ impl Value {
             (Value::Bool(val1), Value::Bool(val2)) => Some(val1.cmp(val2)),
             (Value::Binary(val1), Value::Binary(val2)) => Some(val1.cmp(val2)),
             (Value::Type(val1), Value::Type(val2)) => Some(val1.cmp(val2)),
+            // Consistent with PartialEq, where empty == empty. Without this, any table
+            // with an empty cell compared as unequal even to itself, since table
+            // equality goes through partial_cmp.
+            (Value::Empty, Value::Empty) => Some(Ordering::Equal),
             _ => None,
         }
     }
@@ -995,6 +999,13 @@ impl Help for Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_partial_cmp_is_consistent_with_eq() {
+        assert!(Value::Empty == Value::Empty);
+        assert_eq!(Value::Empty.partial_cmp(&Value::Empty), Some(Ordering::Equal));
+        assert_eq!(Value::Empty.partial_cmp(&Value::Integer(1)), None);
+    }
 
     #[test]
     fn value_variants_are_all_accounted_for_in_serialization_crush() {

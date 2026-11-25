@@ -1,0 +1,10 @@
+# Two identical tables with an `empty` cell compare equal. Table `==` goes through
+# Value's own `partial_cmp`, which used to have no `(empty, empty)` arm and so returned
+# "incomparable" -- making every table containing an empty cell unequal even to itself,
+# while a bare `empty == empty` (Value's PartialEq) was already true.
+$a := $($csv.from "1,\n2,3\n" x=$integer y=$(one_of $integer $empty) | materialize)
+$b := $($csv.from "1,\n2,3\n" x=$integer y=$(one_of $integer $empty) | materialize)
+assert ($a == $b) "identical tables with an empty cell should be equal"
+assert ($a == $a) "a table with an empty cell should equal itself"
+$c := $($csv.from "1,4\n2,3\n" x=$integer y=$(one_of $integer $empty) | materialize)
+assert ($a != $c) "an empty cell is still not equal to a real value"
