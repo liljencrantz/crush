@@ -176,7 +176,7 @@
   unrelated to it. See `tests/closure_with_struct_default_panics_bug.crush`/
   `.crush.status` for the repro (exits 101, a Rust panic, only while the bug
   reproduces; not a fix).
-* A closure created just 8 calls deep in an ordinary recursion
+* A closure created just 7 calls deep in an ordinary recursion
   (`$rec := {|$n| if ($n == 0) { val {|| "deep"} } else { $rec ($n - 1) } }`) can't
   be sent through pup. Each call's calling scope is the caller's `if` block, whose
   parent and calling scope are both the caller's call scope, so the number of *paths*

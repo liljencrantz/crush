@@ -163,7 +163,7 @@ impl SerializationState {
                 MAX_LINK_DEPTH
             )),
             Err(LinkViolation::TooWide) => data_error(format!(
-                "Value's scope graph reaches more than {} scopes through its links, too many to serialize with pup",
+                "Value's scope graph takes more than {} steps to walk through its links, too many to serialize with pup",
                 MAX_LINK_WALK
             )),
         }
@@ -473,7 +473,7 @@ impl DeserializationState {
                 MAX_LINK_DEPTH
             )),
             Err(LinkViolation::TooWide) => data_error(format!(
-                "Corrupt pup value: scope graph reaches more than {} scopes through its links",
+                "Corrupt pup value: scope graph takes more than {} steps to walk through its links",
                 MAX_LINK_WALK
             )),
         }
