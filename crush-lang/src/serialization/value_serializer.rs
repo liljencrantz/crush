@@ -151,6 +151,12 @@ impl Serializable<Value> for Value {
         elements: &mut Vec<Element>,
         state: &mut SerializationState,
     ) -> CrushResult<usize> {
+        state.nested(|state| self.serialize_unguarded(elements, state))
+    }
+}
+
+impl Value {
+    fn serialize_unguarded(&self, elements: &mut Vec<Element>, state: &mut SerializationState) -> CrushResult<usize> {
         if self.value_type().is_hashable() && state.values.contains_key(self) {
             return Ok(state.values[self]);
         }

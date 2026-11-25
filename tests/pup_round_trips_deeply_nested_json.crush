@@ -1,0 +1,14 @@
+# 120 levels of nested JSON objects, round-tripped through pup. Each nested struct
+# used to count twice against the deserializer's depth cap (once as a value, once
+# as a struct), so anything past 32 levels was rejected as "corrupt" -- even though
+# pup had just written it itself.
+$v := $($struct.of a=1)
+for i=$(seq 119) { $v = $($struct.of a=$v) }
+$parsed := $($v | $json.to | $json.from)
+val $parsed | $pup.to ./.test_pup_deeply_nested_json
+$back := $($pup.from ./.test_pup_deeply_nested_json)
+$w := $back
+$n := 0
+while {($(typeof $w.a) == $struct)} { $w = $w.a; $n = ($n + 1) }
+assert ($n == 119)
+assert ($w.a == 1)

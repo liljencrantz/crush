@@ -66,7 +66,10 @@ impl Serializable<Scope> for Scope {
         if let Some(s) = state.scopes.get(&id) {
             return Ok(s.clone());
         }
-        state.nested(|state| match element_at(id, elements)? {
+        // Not itself depth-guarded, for the same reason as `Struct::deserialize`:
+        // only the links (parent, calling, uses), which recurse without going
+        // through a `Value`, are.
+        match element_at(id, elements)? {
             element::Element::UserScope(s) => {
                 let name = match s.name {
                     None | Some(HasName(_)) => None,
@@ -104,17 +107,17 @@ impl Serializable<Scope> for Scope {
                 // `calling`) all recurse along these links unguarded.
                 state.linking.insert(id);
                 if let Some(ParentValue(pid)) = s.parent {
-                    let parent = Scope::deserialize(pid as usize, elements, state)?;
+                    let parent = state.nested(|state| Scope::deserialize(pid as usize, elements, state))?;
                     state.check_link(id, pid as usize)?;
                     res.set_parent(Some(parent));
                 }
                 if let Some(CallingValue(cid)) = s.calling {
-                    let calling = Scope::deserialize(cid as usize, elements, state)?;
+                    let calling = state.nested(|state| Scope::deserialize(cid as usize, elements, state))?;
                     state.check_link(id, cid as usize)?;
                     res.set_calling(Some(calling));
                 }
                 for uid in &s.uses {
-                    let used = Scope::deserialize(*uid as usize, elements, state)?;
+                    let used = state.nested(|state| Scope::deserialize(*uid as usize, elements, state))?;
                     state.check_link(id, *uid as usize)?;
                     res.r#use(&used);
                 }
@@ -132,7 +135,7 @@ impl Serializable<Scope> for Scope {
                 }
             }
             _ => error("Expected a scope"),
-        })
+        }
     }
 
     fn serialize(
@@ -167,11 +170,11 @@ impl Serializable<Scope> for Scope {
                         };
                         sscope.parent = match scope_data.parent_scope {
                             None => Some(model::scope::Parent::HasParent(false)),
-                            Some(p) => Some(ParentValue(p.serialize(elements, state)? as u64)),
+                            Some(p) => Some(ParentValue(state.nested(|state| p.serialize(elements, state))? as u64)),
                         };
                         sscope.calling = match scope_data.calling_scope {
                             None => Some(model::scope::Calling::HasCalling(false)),
-                            Some(c) => Some(CallingValue(c.serialize(elements, state)? as u64)),
+                            Some(c) => Some(CallingValue(state.nested(|state| c.serialize(elements, state))? as u64)),
                         };
                         sscope.is_readonly = scope_data.is_readonly;
                         sscope.is_stopped = scope_data.is_stopped;
@@ -185,7 +188,7 @@ impl Serializable<Scope> for Scope {
                         sscope.scope_type = scope_data.scope_type.into();
 
                         for u in scope_data.uses.iter() {
-                            sscope.uses.push(u.serialize(elements, state)? as u64);
+                            sscope.uses.push(state.nested(|state| u.serialize(elements, state))? as u64);
                         }
 
                         sscope.return_value = match scope_data.return_value {

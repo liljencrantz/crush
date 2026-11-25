@@ -135,3 +135,21 @@
   propagation plan, Tasks 13+14). See
   `tests/users_do_mid_stream_warnings_are_lost_bug.crush`/`.crush.status` for the
   repro (exits 7 only while the gap still reproduces; not a fix).
+* `Scope::stack_trace` (`crush-lang/src/state/scope.rs`) unwraps `calling_scope`
+  for `Block`/`Loop`/`Conditional` scopes, so it panics on such a scope with no
+  calling scope. The runtime never builds one, but pup deserialization can (a
+  crafted `UserScope` with `scope_type` block and no `calling`). No path is known
+  that makes a deserialized scope a command's `context.scope` (where `with_trace`
+  calls `stack_trace`) -- they only appear as closure envs, i.e. parents -- so it's
+  unreachable today; returning the trace so far on `None` would make it robust.
+  Found during the pup deserializer bounds sweep
+  (`security-fix-deserializer-bounds-sweep-report.md`).
+* A deserialized `Table` (pup `Arc<Table>::deserialize`) only has its rows' *width*
+  checked against its columns, not each cell's type. A `TableInputStream` checks
+  both on `recv` (`TableInputStream::validate`), but reading a `Table`
+  (`TableReader`) checks nothing, so a crafted pup value can carry a column whose
+  cells don't match its declared type. No builtin is known to panic on that (they
+  match on the cell value), but it isn't audited; validating with
+  `ct.cell_type.is(cell)` like `validate` does needs care, since `Value::materialize`
+  may leave a materialized table's column types saying `table_input_stream`. Found
+  during the same sweep.

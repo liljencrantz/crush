@@ -1505,7 +1505,16 @@ impl<'a> ClosureSerializer<'a> {
         })
     }
 
+    /// Depth-guarded like `ClosureDeserializer::value_definition`, its reading
+    /// counterpart.
     fn value_definition(&mut self, v: &ValueDefinition) -> CrushResult<model::ValueDefinition> {
+        self.state.enter()?;
+        let res = self.value_definition_unguarded(v);
+        self.state.leave();
+        res
+    }
+
+    fn value_definition_unguarded(&mut self, v: &ValueDefinition) -> CrushResult<model::ValueDefinition> {
         // An early-bound reference (see `ValueDefinition::Bound`'s own doc comment) is
         // sent as the original reference it replaced -- the far side resolves it
         // dynamically again, exactly as every closure crossing a process boundary did

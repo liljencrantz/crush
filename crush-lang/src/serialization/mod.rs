@@ -47,13 +47,55 @@ pub mod model {
 pub struct SerializationState {
     pub with_id: HashMap<u64, usize>,
     pub values: HashMap<Value, usize>,
+    /// How many `nested` calls are currently on the stack -- see `nested`.
+    depth: usize,
+}
+
+impl SerializationState {
+    /// Runs `f` one level deeper, failing cleanly once `MAX_SERIALIZATION_DEPTH`
+    /// levels are already on the stack -- the writing-side counterpart to
+    /// `DeserializationState::nested`, guarding the same edges, so that pup never
+    /// writes a value too deep for it to read back.
+    pub(crate) fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> CrushResult<T>) -> CrushResult<T> {
+        self.enter()?;
+        let res = f(self);
+        self.leave();
+        res
+    }
+
+    /// `nested`'s two halves, for `ClosureSerializer` -- see
+    /// `DeserializationState::enter`.
+    pub(crate) fn enter(&mut self) -> CrushResult<()> {
+        if self.depth >= MAX_SERIALIZATION_DEPTH {
+            return data_error(format!(
+                "Value is nested more than {} levels deep, too deep to serialize with pup",
+                MAX_SERIALIZATION_DEPTH
+            ));
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.depth -= 1;
+    }
 }
 
 pub struct DeserializationState {
     pub env: Scope,
     pub values: HashMap<usize, Value>,
     pub lists: HashMap<usize, Arc<List>>,
-    pub types: HashMap<usize, ValueType>,
+    /// Memoized `ValueType`s by element id, with their size in type nodes -- see
+    /// `value_type_serializer::deserialize_value_type_sized`.
+    pub types: HashMap<usize, (ValueType, usize)>,
+    /// Same, for `ColumnType`s.
+    pub(crate) column_types: HashMap<usize, (ColumnType, usize)>,
+    /// Memoized commands by element id.
+    pub(crate) commands: HashMap<usize, crate::lang::command::Command>,
+    /// Type nodes built so far, and the most this deserialization may build --
+    /// see `charge_type_nodes`.
+    type_nodes: usize,
+    type_node_budget: usize,
     pub dicts: HashMap<usize, Arc<Dict>>,
     pub structs: HashMap<usize, Struct>,
     pub scopes: HashMap<usize, Scope>,
@@ -79,29 +121,65 @@ pub(crate) enum DeferredFill {
     Scope(usize, Scope),
 }
 
-/// How deep the pup deserializer may recurse through element references, and how
-/// long a struct's/scope's chain of links may get. Every element index in a
-/// `SerializedValue` comes straight off the wire, so without a cap a
-/// self-referential element (a list type whose element type is itself, a bound
-/// command bound to itself) recurses until the stack overflows -- and so does a
-/// merely absurdly deep, acyclic one.
-///
-/// The number is set by stack size more than by what real values need: in an
-/// unoptimized build one guarded level can cost upwards of 12 KiB of stack (128
-/// levels of a `table` type cycling through its own column type overflowed a
-/// 1.5 MiB stack), and every thread that deserializes -- a job thread reading a
-/// `$users.me.do`/`$remote.exec` response, a `pup-stream-reader` thread reading
-/// streamed rows -- has only Rust's default 2 MiB, some of it already in use
-/// before deserialization even starts. 64 levels stay under 1 MiB for every
-/// cycle shape in `hostile_element_graph_tests`. Real values sit far below it:
-/// a struct of lists of nested closures (three levels of closure definitions,
-/// each capturing variables, calling a recursive helper) measured 24.
-pub(crate) const MAX_DESERIALIZATION_DEPTH: usize = 64;
+/// How deeply nested a value `$pup.to` & co. will serialize. Counted the same way
+/// as `MAX_DESERIALIZATION_DEPTH` (one level per nested value or type, struct
+/// parent, scope link, bound command or closure-syntax level), and half of it, so
+/// anything pup writes it can also read back: the reader may reach a shared
+/// element by a different path than the writer first did, and the margin absorbs
+/// that. Serialization also runs on a `PUP_STACK_SIZE` thread
+/// (`on_pup_stack`), so this is a limit on what pup supports, not on stack.
+pub(crate) const MAX_SERIALIZATION_DEPTH: usize = 1000;
+
+/// How deep the pup deserializer may recurse through element references. Every
+/// element index in a `SerializedValue` comes straight off the wire, so without a
+/// cap a self-referential element (a list type whose element type is itself, a
+/// bound command bound to itself) recurses until the stack overflows -- and so
+/// does a merely absurdly deep, acyclic one. Deserialization runs on a
+/// `PUP_STACK_SIZE` thread, which this many levels of the most stack-hungry shape
+/// fit in comfortably even in an unoptimized build -- see `PUP_STACK_SIZE`.
+pub(crate) const MAX_DESERIALIZATION_DEPTH: usize = 2 * MAX_SERIALIZATION_DEPTH;
+
+/// The stack every pup (de)serialization of a single value runs on
+/// (`on_pup_stack`), and every table-stream reader/writer thread. Both recurse
+/// once per nesting level, and an unoptimized build spends up to ~30 KiB of stack
+/// per level, so the 2 MiB a Rust thread gets by default would overflow long
+/// before `MAX_DESERIALIZATION_DEPTH`. Measured: every hostile shape in
+/// `hostile_element_graph_tests` hits the cap without overflowing on 64 MiB, and
+/// overflows on 32 MiB, so this leaves 4x headroom. The memory is only reserved,
+/// not committed: a shallow value touches no more of it than of a normal stack.
+pub(crate) const PUP_STACK_SIZE: usize = 256 << 20;
+
+/// The longest struct-parent / scope-link chain a deserialized value may contain.
+/// Separate from (and lower than) the recursion cap: these chains are walked
+/// recursively at *runtime* (`Struct::get`, `Scope::get`, `do_break`, ...) on
+/// whatever ordinary thread uses the value, not on a pup thread.
+pub(crate) const MAX_LINK_DEPTH: usize = 256;
+
+/// Runs `f` -- one value's (de)serialization -- on a fresh thread with a
+/// `PUP_STACK_SIZE` stack, see that constant. Blocks until it's done.
+pub(crate) fn on_pup_stack<T: Send>(f: impl FnOnce() -> CrushResult<T> + Send) -> CrushResult<T> {
+    thread::scope(|scope| {
+        let handle = thread::Builder::new()
+            .name("pup".to_string())
+            .stack_size(PUP_STACK_SIZE)
+            .spawn_scoped(scope, f)?;
+        match handle.join() {
+            Ok(res) => res,
+            Err(_) => error("pup: (de)serialization thread panicked"),
+        }
+    })
+}
 
 /// The most struct/scope nodes a single exhaustive walk of one node's links
 /// (counting a node once per path that reaches it) may visit -- see
 /// `DeserializationState::check_link`.
 pub(crate) const MAX_LINK_WALK: usize = 1 << 16;
+
+/// The type-node budget of a deserialization: this many per element on the wire,
+/// but never less than `MIN_TYPE_NODE_BUDGET` -- see
+/// `DeserializationState::charge_type_nodes`.
+const TYPE_NODES_PER_ELEMENT: usize = 16;
+const MIN_TYPE_NODE_BUDGET: usize = 1 << 16;
 
 impl DeserializationState {
     /// Runs `f` one level deeper, failing cleanly instead once
@@ -123,7 +201,7 @@ impl DeserializationState {
     pub(crate) fn enter(&mut self) -> CrushResult<()> {
         if self.depth >= MAX_DESERIALIZATION_DEPTH {
             return data_error(format!(
-                "Corrupt pup value: nested more than {} levels deep (or self-referential)",
+                "pup value is nested more than {} levels deep (or refers to itself)",
                 MAX_DESERIALIZATION_DEPTH
             ));
         }
@@ -175,16 +253,35 @@ impl DeserializationState {
         let entry = self.link_depth.entry(from).or_insert((0, 1));
         entry.0 = entry.0.max(to_depth + 1);
         entry.1 = entry.1.saturating_add(to_walk);
-        if entry.0 > MAX_DESERIALIZATION_DEPTH {
+        if entry.0 > MAX_LINK_DEPTH {
             return data_error(format!(
-                "Corrupt pup value: struct parent or scope chain longer than {} links",
-                MAX_DESERIALIZATION_DEPTH
+                "pup value has a struct parent or scope chain longer than {} links",
+                MAX_LINK_DEPTH
             ));
         }
         if entry.1 > MAX_LINK_WALK {
             return data_error(format!(
                 "Corrupt pup value: scope graph reaches more than {} scopes through its links",
                 MAX_LINK_WALK
+            ));
+        }
+        Ok(())
+    }
+
+    /// Charges `nodes` freshly built (or cloned out of the memo) type nodes
+    /// against this deserialization's budget. Type elements are memoized, so the
+    /// *work* is linear, but a `ValueType` is an owned tree: a few bytes of
+    /// shared-reference DAG still unshare into exponentially many nodes. The
+    /// budget is linear in the number of elements on the wire (honest values
+    /// write a separate type element for every type they contain, so never come
+    /// near it), which bounds the memory a payload can make this allocate to a
+    /// constant factor of its own size.
+    pub(crate) fn charge_type_nodes(&mut self, nodes: usize) -> CrushResult<()> {
+        self.type_nodes = self.type_nodes.saturating_add(nodes);
+        if self.type_nodes > self.type_node_budget {
+            return data_error(format!(
+                "Corrupt pup value: its types expand to more than {} type nodes",
+                self.type_node_budget
             ));
         }
         Ok(())
@@ -233,13 +330,20 @@ fn new_serialization_state() -> SerializationState {
     SerializationState {
         with_id: HashMap::new(),
         values: HashMap::new(),
+        depth: 0,
     }
 }
 
-fn new_deserialization_state(env: &Scope) -> DeserializationState {
+/// A fresh state for deserializing one `SerializedValue`/`TableStreamHeader`
+/// whose flat element array has `element_count` entries.
+fn new_deserialization_state(env: &Scope, element_count: usize) -> DeserializationState {
     DeserializationState {
         values: HashMap::new(),
         types: HashMap::new(),
+        column_types: HashMap::new(),
+        commands: HashMap::new(),
+        type_nodes: 0,
+        type_node_budget: MIN_TYPE_NODE_BUDGET.max(element_count.saturating_mul(TYPE_NODES_PER_ELEMENT)),
         lists: HashMap::new(),
         dicts: HashMap::new(),
         structs: HashMap::new(),
@@ -253,10 +357,12 @@ fn new_deserialization_state(env: &Scope) -> DeserializationState {
 }
 
 fn build_serialized_value(value: Value) -> CrushResult<SerializedValue> {
-    let mut res = SerializedValue::default();
-    let mut state = new_serialization_state();
-    res.root = value.materialize()?.serialize(&mut res.elements, &mut state)? as u64;
-    Ok(res)
+    on_pup_stack(move || {
+        let mut res = SerializedValue::default();
+        let mut state = new_serialization_state();
+        res.root = value.materialize()?.serialize(&mut res.elements, &mut state)? as u64;
+        Ok(res)
+    })
 }
 
 /// Writes `msg` to `dest` with a protobuf-style varint length prefix --
@@ -456,6 +562,8 @@ fn serialize_writer_boxed(
         Value::TableInputStream(stream) => {
             let handle = thread::Builder::new()
                 .name("pup-stream-writer".to_string())
+                // Serializes every row, so needs the same stack as `on_pup_stack`.
+                .stack_size(PUP_STACK_SIZE)
                 .spawn(move || write_table_stream(stream, destination))?;
             Ok(CompletionHandle::spawned(handle))
         }
@@ -702,8 +810,16 @@ fn deserialize_value_frame(
     let Some(sv) = read_length_delimited::<SerializedValue>(source, max_len)? else {
         return data_error("Truncated pup stream: missing its one value frame");
     };
-    let mut state = new_deserialization_state(env);
-    Value::deserialize(sv.root as usize, &sv.elements, &mut state)
+    deserialize_serialized_value(&sv, env)
+}
+
+/// Deserializes one whole `SerializedValue` -- on a `PUP_STACK_SIZE` thread, see
+/// `on_pup_stack`.
+fn deserialize_serialized_value(sv: &SerializedValue, env: &Scope) -> CrushResult<Value> {
+    on_pup_stack(|| {
+        let mut state = new_deserialization_state(env, sv.elements.len());
+        Value::deserialize(sv.root as usize, &sv.elements, &mut state)
+    })
 }
 
 /// Reads a single *ordinary* value (the `StreamHeader` frame must say `value`,
@@ -1398,8 +1514,7 @@ fn read_atomic_response_value(
         match frame.body {
             Some(model::table_stream_frame::Body::Log(log)) => context.log(log),
             Some(model::table_stream_frame::Body::Row(sv)) => {
-                let mut state = new_deserialization_state(env);
-                return Value::deserialize(sv.root as usize, &sv.elements, &mut state);
+                return deserialize_serialized_value(&sv, env);
             }
             Some(model::table_stream_frame::Body::Error(e)) => {
                 let err = error_from_wire(e);
@@ -1498,17 +1613,21 @@ fn read_table_stream(
     max_len: Option<usize>,
     hooks: Option<StreamHooks>,
 ) -> CrushResult<Value> {
-    let mut header_state = new_deserialization_state(env);
-    let column_types: Vec<ColumnType> = header
-        .column_types
-        .iter()
-        .map(|&idx| ColumnType::deserialize(idx as usize, &header.elements, &mut header_state))
-        .collect::<CrushResult<_>>()?;
+    let column_types: Vec<ColumnType> = on_pup_stack(|| {
+        let mut header_state = new_deserialization_state(env, header.elements.len());
+        header
+            .column_types
+            .iter()
+            .map(|&idx| ColumnType::deserialize(idx as usize, &header.elements, &mut header_state))
+            .collect::<CrushResult<_>>()
+    })?;
     let (output, input) = streams(column_types)?;
     let env = env.clone();
     let context = hooks.as_ref().map(|h| h.context.clone());
     let handle = thread::Builder::new()
         .name("pup-stream-reader".to_string())
+        // Deserializes every row, so needs the same stack as `on_pup_stack`.
+        .stack_size(PUP_STACK_SIZE)
         .spawn(move || -> CrushResult<()> {
             let mut structured = false;
             let result = drain_table_frames(source.as_mut(), output, &env, max_len, context.as_ref(), &mut structured);
@@ -1550,7 +1669,7 @@ fn drain_table_frames(
         };
         match frame.body {
             Some(model::table_stream_frame::Body::Row(sv)) => {
-                let mut state = new_deserialization_state(env);
+                let mut state = new_deserialization_state(env, sv.elements.len());
                 let row = Row::deserialize(sv.root as usize, &sv.elements, &mut state)?;
                 if output.send(row).is_err() {
                     // Downstream stopped reading early (e.g. `head`/`take`) --

@@ -347,9 +347,14 @@ impl dyn CrushCommand {
         elements: &[Element],
         state: &mut DeserializationState,
     ) -> CrushResult<Command> {
-        // Commands aren't cached during deserialization, so a bound command bound to
-        // itself would otherwise recurse here until the stack overflowed.
-        state.nested(|state| match element_at(id, elements)? {
+        // Memoized by element id like every other composite element, so a chain of
+        // bound commands referenced from many places is only rebuilt once.
+        if let Some(c) = state.commands.get(&id) {
+            return Ok(c.clone());
+        }
+        // Not itself depth-guarded (reached through `Value::deserialize`, which is);
+        // only a bound command's own `command` link, which recurses directly, is.
+        let command = match element_at(id, elements)? {
             element::Element::Command(strings_idx) => {
                 let strings: Vec<String> = Vec::deserialize(*strings_idx as usize, elements, state)?;
                 let path: Vec<AnyStr> = strings.into_iter().map(AnyStr::from).collect();
@@ -362,16 +367,16 @@ impl dyn CrushCommand {
             }
             element::Element::BoundCommand(bound_command) => {
                 let this = Value::deserialize(bound_command.this as usize, elements, state)?;
-                let command = <dyn CrushCommand>::deserialize(
-                    bound_command.command as usize,
-                    elements,
-                    state,
-                )?;
+                let command = state.nested(|state| {
+                    <dyn CrushCommand>::deserialize(bound_command.command as usize, elements, state)
+                })?;
                 Ok(command.bind(this))
             }
             element::Element::Closure(_) => Closure::deserialize(id, elements, state),
             _ => error("Expected a command"),
-        })
+        }?;
+        state.commands.insert(id, command.clone());
+        Ok(command)
     }
 }
 
@@ -809,7 +814,7 @@ impl CrushCommand for BoundCommand {
         state: &mut SerializationState,
     ) -> CrushResult<usize> {
         let this = self.this.serialize(elements, state)? as u64;
-        let command = self.command.serialize(elements, state)? as u64;
+        let command = state.nested(|state| self.command.serialize(elements, state))? as u64;
         let idx = elements.len();
         elements.push(Element {
             element: Some(element::Element::BoundCommand(model::BoundCommand {

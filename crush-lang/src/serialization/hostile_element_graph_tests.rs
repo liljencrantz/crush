@@ -348,18 +348,91 @@ fn absurdly_deep_acyclic_nesting_is_a_clean_error() {
     assert_clean_error(decode(n, elements), "deep lists");
 }
 
-/// Nesting just under the cap -- far deeper than any real value needs -- must
-/// still work: the depth guard has to leave room for honest data.
+/// Nesting just under the serializer's cap -- far deeper than any real value
+/// needs -- must still round-trip: the depth guard has to leave room for honest
+/// data, and whatever pup writes it must be able to read back.
 #[test]
-fn moderately_deep_nesting_still_round_trips() {
+fn nesting_just_under_the_cap_still_round_trips() {
     let mut value = Value::from(1i128);
-    for _ in 0..MAX_DESERIALIZATION_DEPTH - 8 {
+    for _ in 0..MAX_SERIALIZATION_DEPTH - 8 {
         value = Value::List(Arc::new(List::new(ValueType::Any, [value])));
     }
     let mut buf = Vec::new();
     serialize_writer_sync(value.clone(), &mut buf).unwrap();
     let back = deserialize_reader_sync(&mut Cursor::new(buf), &Scope::create_root()).unwrap();
     assert!(back == value);
+}
+
+/// Nested structs used to count twice per level (once for the `Value`, once for
+/// the `Struct` inside it), so 32 levels of JSON objects -- `$json.from` output
+/// piped through pup -- were rejected. One level each, they now round-trip right
+/// up to the cap.
+#[test]
+fn nested_structs_just_under_the_cap_still_round_trip() {
+    let mut value = Value::from(1i128);
+    for _ in 0..MAX_SERIALIZATION_DEPTH - 8 {
+        value = Value::Struct(Struct::new(vec![("a", value)], None));
+    }
+    let mut buf = Vec::new();
+    serialize_writer_sync(value.clone(), &mut buf).unwrap();
+    let mut back = deserialize_reader_sync(&mut Cursor::new(buf), &Scope::create_root()).unwrap();
+    let mut levels = 0;
+    while let Value::Struct(s) = back {
+        back = s.get("a").unwrap();
+        levels += 1;
+    }
+    assert_eq!(levels, MAX_SERIALIZATION_DEPTH - 8);
+}
+
+/// Past the cap, serialization itself refuses -- cleanly, rather than writing
+/// something the reading side would then reject (or overflowing its own stack).
+#[test]
+fn serializing_past_the_cap_is_a_clean_error() {
+    let mut value = Value::from(1i128);
+    for _ in 0..MAX_SERIALIZATION_DEPTH + 1 {
+        value = Value::Struct(Struct::new(vec![("a", value)], None));
+    }
+    let mut buf = Vec::new();
+    match serialize_writer_sync(value, &mut buf) {
+        Err(e) => assert!(!e.message().contains("Corrupt"), "{}", e.message()),
+        Ok(()) => panic!("an over-deep value was serialized"),
+    }
+}
+
+/// A parent chain right at the link cap is honest and must survive -- and the
+/// runtime's own recursive walk of it (`Struct::get` of a missing field, on this
+/// ordinary 2 MiB test thread, not a pup thread) must not overflow.
+#[test]
+fn struct_parent_chain_at_the_link_cap_round_trips_and_is_walkable() {
+    let mut s = Struct::new(vec![("root", Value::from(1i128))], None);
+    for _ in 0..MAX_LINK_DEPTH {
+        s = Struct::new(Vec::<(&str, Value)>::new(), Some(s));
+    }
+    let mut buf = Vec::new();
+    serialize_writer_sync(Value::Struct(s), &mut buf).unwrap();
+    let Ok(Value::Struct(back)) = deserialize_reader_sync(&mut Cursor::new(buf), &Scope::create_root()) else {
+        panic!("expected a struct");
+    };
+    assert!(back.get("root") == Some(Value::from(1i128)));
+    assert!(back.get("missing").is_none());
+}
+
+/// Same for a scope chain: crafted (scopes can't be built standalone here), each
+/// already cached when the next links to it, then walked by `Scope::get`.
+#[test]
+fn scope_chain_at_the_link_cap_is_accepted_and_walkable() {
+    let n = MAX_LINK_DEPTH as u64;
+    let mut elements = vec![
+        el(E::List(model::List { element_type: 1, elements: (2..2 + n).collect() })),
+        simple_type(model::r#type::SimpleTypeKind::Any),
+    ];
+    for i in 0..n {
+        let idx = 2 + i;
+        elements.push(block_scope(if i == 0 { None } else { Some(idx - 1) }, None, vec![]));
+    }
+    let Ok(Value::List(l)) = decode(0, elements) else { panic!("expected the chain to be accepted") };
+    let Ok(Value::Scope(s)) = l.get(l.len() - 1) else { panic!("expected a scope") };
+    assert!(s.get("missing").unwrap().is_none());
 }
 
 /// A struct whose parent is itself. Deserialization itself terminated (the struct
@@ -626,4 +699,74 @@ fn table_stream_rows_of_the_right_width_still_arrive() {
         elements: vec![el(E::Row(model::Row { cells: vec![1] })), el(E::SmallInteger(7))],
     };
     assert!(drain_stream(table_stream_bytes(one_integer_column_header(), vec![ok])).is_none());
+}
+
+// --- exponential type DAGs ----------------------------------------------------
+
+/// `n` type elements, each referring to the one before it *twice* (`shape` builds
+/// one level from the previous level's index), rooted at the last one. Each level
+/// is a few bytes on the wire, but deserializing it into an owned `ValueType` tree
+/// unshares every reference: 2^n nodes -- gigabytes of memory by n = 24, an OOM
+/// kill by n = 30.
+fn type_dag(n: u64, shape: impl Fn(u64, u64) -> Vec<Element>) -> (u64, Vec<Element>) {
+    let mut elements = vec![simple_type(model::r#type::SimpleTypeKind::Any), string("c")];
+    let mut prev = 0u64;
+    for _ in 0..n {
+        let base = elements.len() as u64;
+        // `shape(prev, base)` returns the level's elements (to be placed starting at
+        // index `base`) with the level's own root last.
+        let level = shape(prev, base);
+        prev = base + level.len() as u64 - 1;
+        elements.extend(level);
+    }
+    (prev, elements)
+}
+
+fn ty(t: model::r#type::Type) -> Element {
+    el(E::Type(model::Type { r#type: Some(t) }))
+}
+
+fn assert_type_dag_rejected_quickly(name: &str, shape: impl Fn(u64, u64) -> Vec<Element>) {
+    let n = std::env::var("TYPE_DAG_N").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+    let (root, elements) = type_dag(n, shape);
+    let start = std::time::Instant::now();
+    assert_clean_error(decode(root, elements), name);
+    assert!(start.elapsed().as_secs() < 5, "{}: took {:?}", name, start.elapsed());
+}
+
+#[test]
+fn exponential_dict_type_dag_is_a_clean_error() {
+    assert_type_dag_rejected_quickly("dict_type dag", |prev, _| {
+        vec![ty(model::r#type::Type::DictType(model::DictType { key_type: prev, value_type: prev }))]
+    });
+}
+
+#[test]
+fn exponential_one_of_type_dag_is_a_clean_error() {
+    assert_type_dag_rejected_quickly("one_of dag", |prev, _| {
+        vec![ty(model::r#type::Type::OneOf(model::OneOf { types: vec![prev, prev] }))]
+    });
+}
+
+/// Through `ColumnType`: a table type with two columns, both the same column-type
+/// element, whose cell type is the previous level.
+#[test]
+fn exponential_table_column_type_dag_is_a_clean_error() {
+    assert_type_dag_rejected_quickly("table column dag", |prev, base| {
+        let column = base;
+        vec![
+            el(E::ColumnType(model::ColumnType { name: 1, r#type: prev, format: 0 })),
+            ty(model::r#type::Type::TableType(model::TableType { column_types: vec![column, column] })),
+        ]
+    });
+}
+
+/// A small shared-element DAG (2^8 nodes once unshared) stays well within the
+/// budget.
+#[test]
+fn shared_type_elements_within_budget_still_deserialize() {
+    let (root, elements) = type_dag(8, |prev, _| {
+        vec![ty(model::r#type::Type::OneOf(model::OneOf { types: vec![prev, prev] }))]
+    });
+    assert!(decode(root, elements).is_ok());
 }

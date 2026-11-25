@@ -41,7 +41,10 @@ impl Serializable<Struct> for Struct {
         if let Some(s) = state.structs.get(&id) {
             return Ok(s.clone());
         }
-        state.nested(|state| match element_at(id, elements)? {
+        // Not itself depth-guarded: reached through `Value::deserialize` (which is),
+        // a struct's members are one level deeper than it, not two. Only its own
+        // parent link, which recurses without going through a `Value`, is guarded.
+        match element_at(id, elements)? {
             element::Element::Struct(s) => {
                 let res = Struct::empty(None);
                 state.structs.insert(id, res.clone());
@@ -50,7 +53,8 @@ impl Serializable<Struct> for Struct {
                     Some(model::r#struct::Parent::ParentValue(parent_id)) => {
                         let parent_id = parent_id as usize;
                         state.linking.insert(id);
-                        let parent = Struct::deserialize(parent_id, elements, state)?;
+                        let parent =
+                            state.nested(|state| Struct::deserialize(parent_id, elements, state))?;
                         // See `DeserializationState::check_link`: `Struct::get`
                         // and friends recurse up the parent chain unguarded.
                         state.check_link(id, parent_id)?;
@@ -64,7 +68,7 @@ impl Serializable<Struct> for Struct {
                 Ok(res)
             }
             _ => error("Expected struct"),
-        })
+        }
     }
 
     fn serialize(
@@ -94,7 +98,7 @@ impl Serializable<Struct> for Struct {
 
                 let parent = match self.parent() {
                     Some(p) => Some(model::r#struct::Parent::ParentValue(
-                        p.serialize(elements, state)? as u64,
+                        state.nested(|state| p.serialize(elements, state))? as u64,
                     )),
                     None => None,
                 };

@@ -4,7 +4,7 @@ use crate::lang::errors::{CrushResult, error};
 use crate::lang::serialization::model;
 use crate::lang::serialization::model::{Element, element};
 use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at};
-use crate::lang::value::{Value, ValueType};
+use crate::lang::value::Value;
 
 // Plain functions, not `TryFrom`/`Into` impls -- `ColumnFormat` now lives in the standalone
 // `types` crate (see that crate's docs), and implementing a foreign trait for a foreign
@@ -28,24 +28,54 @@ fn column_format_to_i32(format: ColumnFormat) -> i32 {
     }
 }
 
+/// `ColumnType::deserialize`, also returning its size in type nodes -- memoized
+/// and charged against the type-node budget for the same reason as
+/// `value_type_serializer::deserialize_value_type_sized`, which a column's cell
+/// type (and a table type's columns) recurse through.
+pub(super) fn deserialize_column_type_sized(
+    id: usize,
+    elements: &[Element],
+    state: &mut DeserializationState,
+) -> CrushResult<(ColumnType, usize)> {
+    if let Some((c, size)) = state.column_types.get(&id).cloned() {
+        state.charge_type_nodes(size)?;
+        return Ok((c, size));
+    }
+    state.charge_type_nodes(1)?;
+    if let element::Element::ColumnType(t) = element_at(id, elements)? {
+        let name = String::deserialize(t.name as usize, elements, state)?;
+        let format = column_format_from_i32(t.format)?;
+        let (cell_type, cell_size) =
+            super::value_type_serializer::deserialize_value_type_sized(t.r#type as usize, elements, state)?;
+        // The wire format has no help field yet, so a deserialized ColumnType's help
+        // text is always empty -- there's nothing to recover it from.
+        let column = ColumnType::new_with_format_from_string(name, format, cell_type, String::new());
+        let size = cell_size.saturating_add(1);
+        state.column_types.insert(id, (column.clone(), size));
+        Ok((column, size))
+    } else {
+        error("Expected a table")
+    }
+}
+
+pub(super) fn deserialize_column_type_sized_into(
+    size: &mut usize,
+    id: usize,
+    elements: &[Element],
+    state: &mut DeserializationState,
+) -> CrushResult<ColumnType> {
+    let (c, s) = deserialize_column_type_sized(id, elements, state)?;
+    *size = size.saturating_add(s);
+    Ok(c)
+}
+
 impl Serializable<ColumnType> for ColumnType {
     fn deserialize(
         id: usize,
         elements: &[Element],
         state: &mut DeserializationState,
     ) -> CrushResult<ColumnType> {
-        if let element::Element::ColumnType(t) = element_at(id, elements)? {
-            // The wire format has no help field yet, so a deserialized ColumnType's help
-            // text is always empty -- there's nothing to recover it from.
-            Ok(ColumnType::new_with_format_from_string(
-                String::deserialize(t.name as usize, elements, state)?,
-                column_format_from_i32(t.format)?,
-                ValueType::deserialize(t.r#type as usize, elements, state)?,
-                String::new(),
-            ))
-        } else {
-            error("Expected a table")
-        }
+        Ok(deserialize_column_type_sized(id, elements, state)?.0)
     }
 
     fn serialize(
