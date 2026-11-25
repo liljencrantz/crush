@@ -786,42 +786,175 @@ impl Value {
         }
     }
 
+    /// Compares two values. Same-type pairs compare by content, when that
+    /// type is orderable at all (an unorderable same-type pair, e.g. two
+    /// `Dict`s whose own `PartialOrd` impl says "incomparable", or two
+    /// `Struct`s/`Scope`s/closures/streams, which have no ordering at all,
+    /// returns `None`). A `Float`/`Integer` pair is the one cross-type
+    /// exception: numeric columns routinely mix exact integers and floats,
+    /// and comparing them *numerically* is far more useful than ordering by
+    /// type name regardless of value, so that pairing is still handled
+    /// as a genuine numeric comparison, not type-name ordering.
+    ///
+    /// Every *other* cross-type pair orders by type name instead of
+    /// erroring: this is what makes a `one_of(X, Y)` column actually
+    /// sortable when it holds a genuine mix of `X` and `Y` values (e.g. a
+    /// nullable `one_of(integer, empty)` CSV column) -- `bool` sorts before
+    /// `integer` sorts before `string`, purely by the type's own name,
+    /// regardless of either value's content. This is why `ValueType::OneOf`
+    /// is comparable exactly when every member type is (see
+    /// `ValueType::is_comparable`/`is_hashable`'s own `OneOf` arm): ordering
+    /// across the member types is always possible by name, so the only way
+    /// a `OneOf` can fail to be orderable is if one of its OWN member types
+    /// is never orderable even against its own kind.
+    ///
+    /// Structured as one exhaustive match on `self` alone -- with no
+    /// trailing wildcard arm -- specifically so adding a new `Value`
+    /// variant fails to *compile* here until this function is updated to
+    /// say how it sorts, the same guarantee
+    /// `value_variants_are_all_accounted_for_in_serialization_crush` already
+    /// uses for serialization. Each arm then inspects `other` with a plain
+    /// `if let` (not matching on the `(self, other)` pair as a whole),
+    /// which needs no `_ => None` catch-all of its own: the two outcomes --
+    /// "it's the same type" and "it's some other type" -- are already
+    /// exhaustive on their own.
     pub fn param_partial_cmp(&self, other: &Value, mode: ComparisonMode) -> Option<Ordering> {
-        match (self, other) {
-            (Value::String(val1), Value::String(val2)) => match mode {
-                ComparisonMode::Regular => Some(val1.cmp(val2)),
-                ComparisonMode::CaseInsensitive => {
-                    Some(val1.to_lowercase().cmp(&val2.to_lowercase()))
+        match self {
+            Value::String(val1) => {
+                if let Value::String(val2) = other {
+                    match mode {
+                        ComparisonMode::Regular => Some(val1.cmp(val2)),
+                        ComparisonMode::CaseInsensitive => {
+                            Some(val1.to_lowercase().cmp(&val2.to_lowercase()))
+                        }
+                    }
+                } else {
+                    cmp_by_type_name(self, other)
                 }
+            }
+            Value::Integer(val1) => match other {
+                Value::Integer(val2) => Some(val1.cmp(val2)),
+                Value::Float(val2) => (*val1 as f64).partial_cmp(val2),
+                _ => cmp_by_type_name(self, other),
             },
-            (Value::Integer(val1), Value::Integer(val2)) => Some(val1.cmp(val2)),
-            (Value::Float(val1), Value::Integer(val2)) => val1.partial_cmp(&(*val2 as f64)),
-            (Value::Integer(val1), Value::Float(val2)) => (*val1 as f64).partial_cmp(val2),
-            (Value::Float(val1), Value::Float(val2)) => val1.partial_cmp(val2),
-            (Value::Time(val1), Value::Time(val2)) => Some(val1.cmp(val2)),
-            (Value::Duration(val1), Value::Duration(val2)) => Some(val1.cmp(val2)),
-            (Value::Glob(val1), Value::Glob(val2)) => Some(val1.cmp(val2)),
-            (Value::Regex(val1), Value::Regex(val2)) => Some(val1.0.cmp(&val2.0)),
-            (Value::File(val1), Value::File(val2)) => match mode {
-                ComparisonMode::Regular => Some(val1.cmp(val2)),
-                ComparisonMode::CaseInsensitive => Some(
-                    val1.to_string_lossy()
-                        .to_lowercase()
-                        .cmp(&val2.to_string_lossy().to_lowercase()),
-                ),
+            Value::Float(val1) => match other {
+                Value::Float(val2) => val1.partial_cmp(val2),
+                Value::Integer(val2) => val1.partial_cmp(&(*val2 as f64)),
+                _ => cmp_by_type_name(self, other),
             },
-            (Value::Table(val1), Value::Table(val2)) => val1.partial_cmp(val2),
-            (Value::Dict(val1), Value::Dict(val2)) => val1.partial_cmp(val2),
-            (Value::Bool(val1), Value::Bool(val2)) => Some(val1.cmp(val2)),
-            (Value::Binary(val1), Value::Binary(val2)) => Some(val1.cmp(val2)),
-            (Value::Type(val1), Value::Type(val2)) => Some(val1.cmp(val2)),
+            Value::Time(val1) => {
+                if let Value::Time(val2) = other {
+                    Some(val1.cmp(val2))
+                } else {
+                    cmp_by_type_name(self, other)
+                }
+            }
+            Value::Duration(val1) => {
+                if let Value::Duration(val2) = other {
+                    Some(val1.cmp(val2))
+                } else {
+                    cmp_by_type_name(self, other)
+                }
+            }
+            Value::Glob(val1) => {
+                if let Value::Glob(val2) = other {
+                    Some(val1.cmp(val2))
+                } else {
+                    cmp_by_type_name(self, other)
+                }
+            }
+            Value::Regex(val1) => {
+                if let Value::Regex(val2) = other {
+                    Some(val1.0.cmp(&val2.0))
+                } else {
+                    cmp_by_type_name(self, other)
+                }
+            }
+            Value::File(val1) => {
+                if let Value::File(val2) = other {
+                    match mode {
+                        ComparisonMode::Regular => Some(val1.cmp(val2)),
+                        ComparisonMode::CaseInsensitive => Some(
+                            val1.to_string_lossy()
+                                .to_lowercase()
+                                .cmp(&val2.to_string_lossy().to_lowercase()),
+                        ),
+                    }
+                } else {
+                    cmp_by_type_name(self, other)
+                }
+            }
+            Value::Table(val1) => {
+                if let Value::Table(val2) = other {
+                    val1.partial_cmp(val2)
+                } else {
+                    cmp_by_type_name(self, other)
+                }
+            }
+            Value::Dict(val1) => {
+                if let Value::Dict(val2) = other {
+                    val1.partial_cmp(val2)
+                } else {
+                    cmp_by_type_name(self, other)
+                }
+            }
+            Value::Bool(val1) => {
+                if let Value::Bool(val2) = other {
+                    Some(val1.cmp(val2))
+                } else {
+                    cmp_by_type_name(self, other)
+                }
+            }
+            Value::Binary(val1) => {
+                if let Value::Binary(val2) = other {
+                    Some(val1.cmp(val2))
+                } else {
+                    cmp_by_type_name(self, other)
+                }
+            }
+            Value::Type(val1) => {
+                if let Value::Type(val2) = other {
+                    Some(val1.cmp(val2))
+                } else {
+                    cmp_by_type_name(self, other)
+                }
+            }
             // Consistent with PartialEq, where empty == empty. Without this, any table
             // with an empty cell compared as unequal even to itself, since table
             // equality goes through partial_cmp.
-            (Value::Empty, Value::Empty) => Some(Ordering::Equal),
-            _ => None,
+            Value::Empty => {
+                if let Value::Empty = other {
+                    Some(Ordering::Equal)
+                } else {
+                    cmp_by_type_name(self, other)
+                }
+            }
+            // No ordering at all, even against another value of the exact same type.
+            Value::Command(_)
+            | Value::TableInputStream(_)
+            | Value::TableOutputStream(_)
+            | Value::Struct(_)
+            | Value::List(_)
+            | Value::Scope(_)
+            | Value::BinaryInputStream(_) => {
+                if std::mem::discriminant(self) == std::mem::discriminant(other) {
+                    None
+                } else {
+                    cmp_by_type_name(self, other)
+                }
+            }
         }
     }
+}
+
+/// Orders two values purely by their own type's name (`bool` < `integer` <
+/// `string`, ...), ignoring content entirely -- the fallback
+/// `param_partial_cmp` uses for any cross-type pair other than the
+/// `Integer`/`Float` numeric exception. Always succeeds: two distinct
+/// types never have the same name, so this is never `Ordering::Equal`
+/// for a genuinely cross-type pair.
+fn cmp_by_type_name(a: &Value, b: &Value) -> Option<Ordering> {
+    Some(a.value_type().to_string().cmp(&b.value_type().to_string()))
 }
 
 fn has_non_printable(s: &str) -> bool {
@@ -1008,7 +1141,58 @@ mod tests {
     fn empty_partial_cmp_is_consistent_with_eq() {
         assert!(Value::Empty == Value::Empty);
         assert_eq!(Value::Empty.partial_cmp(&Value::Empty), Some(Ordering::Equal));
-        assert_eq!(Value::Empty.partial_cmp(&Value::Integer(1)), None);
+        // Cross-type: ordered by type name ("empty" < "integer"), not None --
+        // see cross_type_values_order_by_type_name below.
+        assert_eq!(Value::Empty.partial_cmp(&Value::Integer(1)), Some(Ordering::Less));
+    }
+
+    #[test]
+    fn cross_type_values_order_by_type_name() {
+        // "bool" < "integer" < "string" alphabetically, regardless of content.
+        assert_eq!(Value::Bool(true).partial_cmp(&Value::Integer(0)), Some(Ordering::Less));
+        assert_eq!(
+            Value::Integer(999).partial_cmp(&Value::String("a".into())),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            Value::String("a".into()).partial_cmp(&Value::Bool(false)),
+            Some(Ordering::Greater)
+        );
+        // Symmetric: swapping the operands flips the ordering.
+        assert_eq!(
+            Value::Integer(0).partial_cmp(&Value::Bool(true)),
+            Some(Ordering::Greater)
+        );
+    }
+
+    #[test]
+    fn integer_and_float_still_compare_numerically_not_by_type_name() {
+        // The one deliberate exception to "cross-type orders by name": mixed
+        // numeric columns should sort by value, not have every float sort
+        // before/after every integer regardless of magnitude.
+        assert_eq!(Value::Integer(1).partial_cmp(&Value::Float(2.5)), Some(Ordering::Less));
+        assert_eq!(Value::Float(2.5).partial_cmp(&Value::Integer(1)), Some(Ordering::Greater));
+        assert_eq!(Value::Integer(5).partial_cmp(&Value::Float(5.0)), Some(Ordering::Equal));
+    }
+
+    #[test]
+    fn unorderable_types_are_still_none_against_their_own_kind() {
+        // Same-type pairs that have no ordering at all stay None -- only
+        // cross-type pairs get the type-name fallback.
+        assert_eq!(
+            Value::Scope(Scope::create_root()).partial_cmp(&Value::Scope(Scope::create_root())),
+            None
+        );
+    }
+
+    #[test]
+    fn unorderable_type_still_orders_by_name_against_a_different_type() {
+        // Even a same-kind-incomparable type (Scope) is still orderable
+        // against a genuinely different type, by name.
+        assert_eq!(
+            Value::Scope(Scope::create_root()).partial_cmp(&Value::Integer(1)),
+            Some(Ordering::Greater) // "integer" < "scope"
+        );
     }
 
     #[test]
