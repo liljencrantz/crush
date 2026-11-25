@@ -18,6 +18,7 @@ impl Serializable<Arc<Dict>> for Arc<Dict> {
             Entry::Occupied(o) => Ok(o.get().clone()),
             Entry::Vacant(_) => {
                 if let element::Element::Dict(d) = element_at(id, elements)? {
+                    state.trace_first_visit(id);
                     if d.elements.len() % 2 != 0 {
                         return data_error("Corrupt pup value: dict has a key without a value");
                     }
@@ -53,10 +54,13 @@ impl Serializable<Arc<Dict>> for Arc<Dict> {
                 let idx = elements.len();
                 elements.push(model::Element::default());
                 v.insert(idx);
+                state.trace_first_visit(idx);
 
+                // The types directly, not wrapped in `Value`s: the reader reads them as
+                // bare `ValueType`s, one nesting level each, not two.
                 let mut dd = model::Dict {
-                    key_type: Value::Type(self.key_type().into()).serialize(elements, state)? as u64,
-                    value_type: Value::Type(self.value_type().into()).serialize(elements, state)? as u64,
+                    key_type: self.key_type().serialize(elements, state)? as u64,
+                    value_type: self.value_type().serialize(elements, state)? as u64,
                     elements: Vec::with_capacity(self.len() * 2),
                 };
                 for (key, value) in self.elements() {

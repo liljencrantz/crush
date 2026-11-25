@@ -4,7 +4,7 @@ use crate::lang::errors::{CrushResult, data_error, error, serialization_error};
 use crate::lang::serialization::model;
 use crate::lang::serialization::model::scope::ReturnValue::ReturnValueValue;
 use crate::lang::serialization::model::{Element, element, scope};
-use crate::lang::serialization::{DeferredFill, DeserializationState, Serializable, SerializationState, element_at};
+use crate::lang::serialization::{DeferredFill, DeferredWrite, DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::state::scope::{Scope, ScopeType};
 use crate::lang::value::Value;
 use crate::util::identity_arc::Identity;
@@ -13,7 +13,6 @@ use model::scope::Calling::CallingValue;
 use model::scope::Description::{DescriptionValue, HasDescription};
 use model::scope::Name::{HasName, NameValue};
 use model::scope::Parent::ParentValue;
-use std::collections::hash_map::Entry;
 
 fn deserialize_scope_type(value: i32, source: Option<Source>) -> CrushResult<ScopeType> {
     match (value, source) {
@@ -73,6 +72,7 @@ impl Serializable<Scope> for Scope {
         // through a `Value`, are.
         match element_at(id, elements)? {
             element::Element::UserScope(s) => {
+                state.trace_first_visit(id);
                 let name = match s.name {
                     None | Some(HasName(_)) => None,
                     Some(NameValue(n)) => {
@@ -146,83 +146,115 @@ impl Serializable<Scope> for Scope {
         state: &mut SerializationState,
     ) -> CrushResult<usize> {
         let id = self.id();
-        match state.with_id.entry(id) {
-            Entry::Occupied(o) => Ok(*o.get()),
-            Entry::Vacant(v) => {
-                let idx = elements.len();
-                elements.push(model::Element::default());
-                v.insert(idx);
-
-                match self.full_path() {
-                    Ok(p) => {
-                        let strings_idx = p.serialize(elements, state)?;
-                        elements[idx] = Element {
-                            element: Some(element::Element::InternalScope(strings_idx as u64)),
-                        };
-                    }
-                    Err(_) => {
-                        let mut sscope: model::Scope = model::Scope::default();
-                        let scope_data = self.export()?;
-
-                        sscope.name = match scope_data.name {
-                            None => Some(HasName(false)),
-                            Some(n) => {
-                                Some(NameValue(n.to_string().serialize(elements, state)? as u64))
-                            }
-                        };
-                        // Name, source, links (parent, calling, uses), then return value and
-                        // members: the order `Scope::deserialize` reads them in (see
-                        // `MAX_SERIALIZATION_DEPTH`).
-                        sscope.source = match &scope_data.scope_type {
-                            ScopeType::Command { source, .. } => Some(scope::Source::SourceValue(
-                                source.serialize(elements, state)? as u64,
-                            )),
-                            _ => Some(scope::Source::HasSource(false)),
-                        };
-                        sscope.parent = match scope_data.parent_scope {
-                            None => Some(model::scope::Parent::HasParent(false)),
-                            Some(p) => Some(ParentValue(state.nested(|state| p.serialize(elements, state))? as u64)),
-                        };
-                        sscope.calling = match scope_data.calling_scope {
-                            None => Some(model::scope::Calling::HasCalling(false)),
-                            Some(c) => Some(CallingValue(state.nested(|state| c.serialize(elements, state))? as u64)),
-                        };
-                        sscope.is_readonly = scope_data.is_readonly;
-                        sscope.is_stopped = scope_data.is_stopped;
-
-                        sscope.scope_type = scope_data.scope_type.into();
-
-                        for u in scope_data.uses.iter() {
-                            sscope.uses.push(state.nested(|state| u.serialize(elements, state))? as u64);
-                        }
-
-                        sscope.return_value = match scope_data.return_value {
-                            None => None,
-                            Some(v) => Some(ReturnValueValue(v.serialize(elements, state)? as u64)),
-                        };
-
-                        for (k, v) in scope_data.mapping.iter() {
-                            let name_idx = k.to_string().serialize(elements, state)?;
-                            let value_idx = v.serialize(elements, state)?;
-
-                            let entry_idx = elements.len();
-                            elements.push(Element {
-                                element: Some(Member(model::Member {
-                                    name: name_idx as u64,
-                                    value: value_idx as u64,
-                                })),
-                            });
-
-                            sscope.members.push(entry_idx as u64);
-                        }
-
-                        elements[idx] = Element {
-                            element: Some(element::Element::UserScope(sscope)),
-                        };
-                    }
-                }
-                Ok(idx)
-            }
+        if let Some(idx) = state.with_id.get(&id) {
+            return Ok(*idx);
         }
+        // Taken before this node's link window opens, like `Scope::deserialize`'s.
+        let mark = state.deferred_mark();
+        let idx = elements.len();
+        elements.push(model::Element::default());
+        state.with_id.insert(id, idx);
+
+        if let Ok(p) = self.full_path() {
+            let strings_idx = p.serialize(elements, state)?;
+            elements[idx] = Element {
+                element: Some(element::Element::InternalScope(strings_idx as u64)),
+            };
+            return Ok(idx);
+        }
+
+        // Step for step what `Scope::deserialize` does when reading this element
+        // back (see `MAX_SERIALIZATION_DEPTH`): name and source, then every link
+        // (parent, calling, uses, in that order) -- just the links, each link
+        // target's own members are queued, not written, while this node is linking
+        // -- and only once all of them are written, the return value and members,
+        // through the same mark-bounded queue.
+        state.trace_first_visit(idx);
+        let scope_data = self.export()?;
+        let mut sscope: model::Scope = model::Scope::default();
+        sscope.name = match scope_data.name {
+            None => Some(HasName(false)),
+            Some(n) => Some(NameValue(n.to_string().serialize(elements, state)? as u64)),
+        };
+        sscope.source = match &scope_data.scope_type {
+            ScopeType::Command { source, .. } => {
+                Some(scope::Source::SourceValue(source.serialize(elements, state)? as u64))
+            }
+            _ => Some(scope::Source::HasSource(false)),
+        };
+        sscope.is_readonly = scope_data.is_readonly;
+        sscope.is_stopped = scope_data.is_stopped;
+        sscope.scope_type = scope_data.scope_type.into();
+
+        state.begin_linking(idx);
+        sscope.parent = match scope_data.parent_scope {
+            None => Some(model::scope::Parent::HasParent(false)),
+            Some(p) => {
+                let pid = state.nested(|state| p.serialize(elements, state))?;
+                state.check_link(idx, pid)?;
+                Some(ParentValue(pid as u64))
+            }
+        };
+        sscope.calling = match scope_data.calling_scope {
+            None => Some(model::scope::Calling::HasCalling(false)),
+            Some(c) => {
+                let cid = state.nested(|state| c.serialize(elements, state))?;
+                state.check_link(idx, cid)?;
+                Some(CallingValue(cid as u64))
+            }
+        };
+        for u in scope_data.uses.iter() {
+            let uid = state.nested(|state| u.serialize(elements, state))?;
+            state.check_link(idx, uid)?;
+            sscope.uses.push(uid as u64);
+        }
+        state.end_linking(idx);
+
+        elements[idx] = Element {
+            element: Some(element::Element::UserScope(sscope)),
+        };
+        let members = scope_data.mapping.into_iter().collect();
+        state.write_or_defer(
+            mark,
+            DeferredWrite::Scope { idx, return_value: scope_data.return_value, members },
+            elements,
+        )?;
+        Ok(idx)
     }
+}
+
+/// Writes the return value and members of the scope whose element is at `idx`
+/// -- the half of `Scope::serialize` that `SerializationState::write_or_defer`
+/// may postpone, mirroring `fill_scope_members`.
+pub(super) fn write_scope_members(
+    idx: usize,
+    return_value: Option<Value>,
+    members: Vec<(AnyStr, Value)>,
+    elements: &mut Vec<Element>,
+    state: &mut SerializationState,
+) -> CrushResult<()> {
+    let return_value = match return_value {
+        None => None,
+        Some(v) => Some(ReturnValueValue(v.serialize(elements, state)? as u64)),
+    };
+    let mut member_idxs = Vec::with_capacity(members.len());
+    for (k, v) in members {
+        let name_idx = k.to_string().serialize(elements, state)?;
+        let value_idx = v.serialize(elements, state)?;
+        member_idxs.push(elements.len() as u64);
+        elements.push(Element {
+            element: Some(Member(model::Member {
+                name: name_idx as u64,
+                value: value_idx as u64,
+            })),
+        });
+    }
+    match &mut elements[idx].element {
+        Some(element::Element::UserScope(s)) => {
+            s.return_value = return_value;
+            s.members = member_idxs;
+        }
+        _ => return error("Expected a scope"),
+    }
+    Ok(())
 }

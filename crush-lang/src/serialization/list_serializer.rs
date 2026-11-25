@@ -18,6 +18,7 @@ impl Serializable<Arc<List>> for Arc<List> {
             Entry::Occupied(o) => Ok(o.get().clone()),
             Entry::Vacant(_) => {
                 if let element::Element::List(l) = element_at(id, elements)? {
+                    state.trace_first_visit(id);
                     let element_type =
                         ValueType::deserialize(l.element_type as usize, elements, state)?;
                     let list = Arc::new(List::new(element_type, []));
@@ -50,8 +51,11 @@ impl Serializable<Arc<List>> for Arc<List> {
                 let idx = elements.len();
                 elements.push(model::Element::default());
                 v.insert(idx);
+                state.trace_first_visit(idx);
 
-                let type_idx = Value::Type(self.element_type().into()).serialize(elements, state)?;
+                // The type directly, not wrapped in a `Value`: the reader reads it as a
+                // bare `ValueType`, one nesting level, not two.
+                let type_idx = self.element_type().serialize(elements, state)?;
                 let mut ll = model::List::default();
                 ll.elements.reserve(self.len());
                 for el in self.iter() {

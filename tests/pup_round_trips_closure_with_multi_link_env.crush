@@ -1,0 +1,53 @@
+# A closure created inside a chain of calls has an env scope with two links: its
+# parent (where the closure was defined) and its calling scope (the caller, whose own
+# calling scope is the caller's caller, and so on). Here the parent holds, first, a
+# closure whose env is the innermost caller, then a long chain of structs leading into
+# a chain each caller holds, each leading into the next caller's.
+#
+# The writer used to write the parent scope completely -- members included -- before
+# even visiting the calling scope: it reached the callers through that first closure,
+# wrote each caller's chain at ~`len` levels, and the long chain then found them all
+# already written. The reader resolves every link first, then fills members: it reached
+# the callers' chains only at the bottom of the long chain, each at the bottom of the
+# one before, ~5 x `len` levels deep. So at `len` 500 `$pup.to` wrote a value that
+# `$pup.from` then rejected as "nested more than 2000 levels deep".
+#
+# The writer now walks the value exactly the way the reader does, so it sees the same
+# depth: whatever it writes reads back, and whatever is too deep to read it refuses to
+# write, cleanly.
+$build := {|$len|
+    $c := {|| "placeholder"}
+    $l := $($struct.of next="placeholder")
+    # A chain of `len + 1` nested structs whose innermost `next` is `bottom`.
+    $mkchain := {|$bottom| $node := $($struct.of next=$bottom); for i=$(seq $len) { $node = $($struct.of next=$node) }; val $node }
+    $mk := { val {|| val $l} }
+    $level1 := {|$below| $e := $($mkchain $below); $c = {|| "c"}; $l = $($mkchain $e); $mk }
+    $level2 := {|$below| $e := $($mkchain $below); $level1 $e }
+    $level3 := {|$below| $e := $($mkchain $below); $level2 $e }
+    $level4 := {|$below| $e := $($mkchain $below); $level3 $e }
+    $level4 "end"
+}
+
+# Small enough for pup: it round-trips, and every level of every chain survives.
+$len := 150
+$g := $($build $len)
+val $g | $pup.to ./.test_pup_closure_with_multi_link_env
+$back := $($pup.from ./.test_pup_closure_with_multi_link_env)
+$n := 1
+$w := $($back)
+while {($(typeof $w.next) == $struct)} { $w = $w.next; $n = ($n + 1) }
+assert ($n == (5 * ($len + 1))) "chains lost levels"
+assert ($w.next == "end")
+
+# Too deep for pup: refused when writing, never written and then rejected on reading.
+$deep := $($build 500)
+$written := $true
+try {
+    val $deep | $pup.to ./.test_pup_closure_with_multi_link_env_deep
+} catch {|$e|
+    $written = $false
+    assert ($e.message == "Value is nested more than 1000 levels deep, too deep to serialize with pup") $e.message
+}
+if $written {
+    $back_deep := $($pup.from ./.test_pup_closure_with_multi_link_env_deep)
+}

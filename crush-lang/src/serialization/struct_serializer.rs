@@ -2,10 +2,10 @@ use super::super::errors::{CrushResult, error};
 use super::super::value::Value;
 use super::model;
 use super::model::{Element, element};
-use super::{DeferredFill, DeserializationState, Serializable, SerializationState, element_at};
+use super::{DeferredFill, DeferredWrite, DeserializationState, Serializable, SerializationState, element_at};
+use crate::lang::any_str::AnyStr;
 use crate::lang::data::r#struct::Struct;
 use crate::util::identity_arc::Identity;
-use std::collections::hash_map::Entry;
 
 /// Fills in `res`'s own members from struct element `id` -- the half of
 /// `Struct::deserialize` that `DeserializationState::fill_or_defer` may postpone
@@ -48,6 +48,7 @@ impl Serializable<Struct> for Struct {
         // parent link, which recurses without going through a `Value`, is guarded.
         match element_at(id, elements)? {
             element::Element::Struct(s) => {
+                state.trace_first_visit(id);
                 let res = Struct::empty(None);
                 state.structs.insert(id, res.clone());
                 let parent = match s.parent {
@@ -79,51 +80,67 @@ impl Serializable<Struct> for Struct {
         state: &mut SerializationState,
     ) -> CrushResult<usize> {
         let id = self.id();
-        match state.with_id.entry(id) {
-            Entry::Occupied(o) => Ok(*o.get()),
-            Entry::Vacant(v) => {
-                let idx = elements.len();
-                elements.push(model::Element::default());
-                v.insert(idx);
-
-                // Parent before members -- the same order `Struct::deserialize` reads
-                // them in (it resolves the parent link first, then fills members, the
-                // parent's before this struct's own). Every element shared between
-                // them is then first reached along the same path on both sides, never
-                // deeper on read than on write, so whatever passes
-                // `MAX_SERIALIZATION_DEPTH` here can be read back. Members-first let a
-                // member reached shallowly here be reached through the parent's members
-                // first on read -- arbitrarily deeper.
-                let parent = match self.parent() {
-                    Some(p) => Some(model::r#struct::Parent::ParentValue(
-                        state.nested(|state| p.serialize(elements, state))? as u64,
-                    )),
-                    None => None,
-                };
-
-                let mut members = Vec::new();
-                for (name, value) in self.local_elements() {
-                    let el = model::Element {
-                        element: Some(element::Element::Member(model::Member {
-                            name: name.to_string().serialize(elements, state)? as u64,
-                            value: value.serialize(elements, state)? as u64,
-                        })),
-                    };
-                    members.push(elements.len() as u64);
-                    elements.push(el);
-                }
-
-                elements[idx] = model::Element {
-                    element: Some(element::Element::Struct(model::Struct {
-                        parent,
-                        members,
-                    })),
-                };
-
-                Ok(idx)
-            }
+        if let Some(idx) = state.with_id.get(&id) {
+            return Ok(*idx);
         }
+        // Step for step what `Struct::deserialize` does when reading this element
+        // back (see `MAX_SERIALIZATION_DEPTH`): take the mark, cache the node, write
+        // the parent link -- just the link, any of the parent's own members are
+        // queued, not written, while this node is linking -- and only then write
+        // the members, through the same mark-bounded queue.
+        let mark = state.deferred_mark();
+        let idx = elements.len();
+        elements.push(model::Element::default());
+        state.with_id.insert(id, idx);
+        state.trace_first_visit(idx);
+        let members = self.local_elements();
+
+        let parent = match self.parent() {
+            Some(p) => {
+                state.begin_linking(idx);
+                let parent_idx = state.nested(|state| p.serialize(elements, state))?;
+                state.check_link(idx, parent_idx)?;
+                state.end_linking(idx);
+                Some(model::r#struct::Parent::ParentValue(parent_idx as u64))
+            }
+            None => None,
+        };
+        elements[idx] = model::Element {
+            element: Some(element::Element::Struct(model::Struct {
+                parent,
+                members: Vec::new(),
+            })),
+        };
+        state.write_or_defer(mark, DeferredWrite::Struct { idx, members }, elements)?;
+        Ok(idx)
     }
+}
+
+/// Writes the members of the struct whose element is at `idx` -- the half of
+/// `Struct::serialize` that `SerializationState::write_or_defer` may postpone,
+/// mirroring `fill_struct_members`.
+pub(super) fn write_struct_members(
+    idx: usize,
+    members: Vec<(AnyStr, Value)>,
+    elements: &mut Vec<Element>,
+    state: &mut SerializationState,
+) -> CrushResult<()> {
+    let mut member_idxs = Vec::with_capacity(members.len());
+    for (name, value) in members {
+        let el = model::Element {
+            element: Some(element::Element::Member(model::Member {
+                name: name.to_string().serialize(elements, state)? as u64,
+                value: value.serialize(elements, state)? as u64,
+            })),
+        };
+        member_idxs.push(elements.len() as u64);
+        elements.push(el);
+    }
+    match &mut elements[idx].element {
+        Some(element::Element::Struct(s)) => s.members = member_idxs,
+        _ => return error("Expected struct"),
+    }
+    Ok(())
 }
 
 #[cfg(test)]

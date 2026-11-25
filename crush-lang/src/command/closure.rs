@@ -1522,8 +1522,10 @@ impl<'a> ClosureSerializer<'a> {
         // sent as the original reference it replaced -- the far side resolves it
         // dynamically again, exactly as every closure crossing a process boundary did
         // before early binding existed.
+        // Unguarded: the reader sees only the reference, one `value_definition`
+        // level, not two (see `MAX_SERIALIZATION_DEPTH`).
         if let ValueDefinition::Bound { reference, .. } = v {
-            return self.value_definition(reference);
+            return self.value_definition_unguarded(reference);
         }
         Ok(model::ValueDefinition {
             value_definition: Some(match v {

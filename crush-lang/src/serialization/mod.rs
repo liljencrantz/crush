@@ -40,6 +40,9 @@ mod proto_roundtrip_tests;
 #[cfg(test)]
 mod hostile_element_graph_tests;
 
+#[cfg(test)]
+mod writer_reader_symmetry_tests;
+
 pub mod model {
     include!(concat!(env!("OUT_DIR"), "/model.rs"));
 }
@@ -49,9 +52,163 @@ pub struct SerializationState {
     pub values: HashMap<Value, usize>,
     /// How many `nested` calls are currently on the stack -- see `nested`.
     depth: usize,
+    /// The writing-side mirrors of `DeserializationState`'s `linking`,
+    /// `link_depth` and `deferred` (keyed by the element index each struct/scope
+    /// is written at, which is the id the reader will know it by) -- see
+    /// `MAX_SERIALIZATION_DEPTH`.
+    linking: HashSet<usize>,
+    link_depth: HashMap<usize, (usize, usize)>,
+    deferred: Vec<DeferredWrite>,
+    /// Test-only instrumentation, see `Trace`.
+    trace: Option<Trace>,
+}
+
+/// A struct or scope (with the element index it is written at) whose links are
+/// written but whose members aren't yet -- the writing-side counterpart of
+/// `DeferredFill`, see `SerializationState::write_or_defer`. Carries the
+/// members as they were snapshotted when the node was first reached.
+pub(crate) enum DeferredWrite {
+    Struct {
+        idx: usize,
+        members: Vec<(AnyStr, Value)>,
+    },
+    Scope {
+        idx: usize,
+        return_value: Option<Value>,
+        members: Vec<(AnyStr, Value)>,
+    },
+}
+
+/// Records, in order, every struct/scope/list/dict element first reached (its
+/// element index, and the nesting depth it was reached at), and the deepest
+/// nesting reached at all. Collected identically by the writer and the reader
+/// when enabled (only by tests): for "whatever pup writes it can read back" to
+/// hold *structurally*, the two traces of any value must be identical -- see
+/// `MAX_SERIALIZATION_DEPTH`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Trace {
+    pub(crate) first_visits: Vec<(usize, usize)>,
+    pub(crate) max_depth: usize,
+}
+
+/// Why one link of the struct-parent / scope-link graph is rejected -- see
+/// `check_link`, which both the writer and the reader run, on the same links in
+/// the same order.
+enum LinkViolation {
+    Cycle,
+    TooLong,
+    TooWide,
+}
+
+/// Records the link `from -> to` (element ids) in `link_depth` and checks it --
+/// see `DeserializationState::check_link` for what is checked and why. Shared by
+/// both sides so they accept exactly the same link graphs.
+fn check_link(
+    linking: &HashSet<usize>,
+    link_depth: &mut HashMap<usize, (usize, usize)>,
+    from: usize,
+    to: usize,
+) -> Result<(), LinkViolation> {
+    if linking.contains(&to) {
+        return Err(LinkViolation::Cycle);
+    }
+    let (to_depth, to_walk) = link_depth.get(&to).copied().unwrap_or((0, 1));
+    let entry = link_depth.entry(from).or_insert((0, 1));
+    entry.0 = entry.0.max(to_depth + 1);
+    entry.1 = entry.1.saturating_add(to_walk);
+    if entry.0 > MAX_LINK_DEPTH {
+        return Err(LinkViolation::TooLong);
+    }
+    if entry.1 > MAX_LINK_WALK {
+        return Err(LinkViolation::TooWide);
+    }
+    Ok(())
 }
 
 impl SerializationState {
+    /// Records that the struct/scope/list/dict written at `idx` was just reached
+    /// for the first time -- see `Trace`.
+    pub(crate) fn trace_first_visit(&mut self, idx: usize) {
+        if let Some(t) = &mut self.trace {
+            t.first_visits.push((idx, self.depth));
+        }
+    }
+
+    pub(crate) fn deferred_mark(&self) -> usize {
+        self.deferred.len()
+    }
+
+    /// Marks the struct/scope written at `idx` as resolving its links -- see
+    /// `DeserializationState::linking`. Paired with `end_linking`.
+    pub(crate) fn begin_linking(&mut self, idx: usize) {
+        self.linking.insert(idx);
+    }
+
+    pub(crate) fn end_linking(&mut self, idx: usize) {
+        self.linking.remove(&idx);
+    }
+
+    /// The writing-side `DeserializationState::check_link`: the same check, on the
+    /// same links, in the same order -- so pup refuses to write any link graph
+    /// the reader would refuse to read (rather than only discovering that on the
+    /// far side).
+    pub(crate) fn check_link(&mut self, from: usize, to: usize) -> CrushResult<()> {
+        match check_link(&self.linking, &mut self.link_depth, from, to) {
+            Ok(()) => Ok(()),
+            Err(LinkViolation::Cycle) => {
+                data_error("Value has a cyclic struct parent or scope link, which pup can't serialize")
+            }
+            Err(LinkViolation::TooLong) => data_error(format!(
+                "Value has a struct parent or scope chain longer than {} links, too long to serialize with pup",
+                MAX_LINK_DEPTH
+            )),
+            Err(LinkViolation::TooWide) => data_error(format!(
+                "Value's scope graph reaches more than {} scopes through its links, too many to serialize with pup",
+                MAX_LINK_WALK
+            )),
+        }
+    }
+
+    /// The writing-side `DeserializationState::fill_or_defer`, called by
+    /// `Struct`/`Scope::serialize` once a node's links are written, with the
+    /// `deferred_mark` it took on entry: if some node is still writing its links,
+    /// queues this node's members; otherwise writes every member queued since
+    /// `mark`, in queue order, then truncates the queue back to `mark`. Exactly
+    /// what the reader does when reading them, for exactly the same reasons --
+    /// see `MAX_SERIALIZATION_DEPTH`.
+    pub(crate) fn write_or_defer(
+        &mut self,
+        mark: usize,
+        write: DeferredWrite,
+        elements: &mut Vec<Element>,
+    ) -> CrushResult<()> {
+        self.deferred.push(write);
+        if !self.linking.is_empty() {
+            return Ok(());
+        }
+        let mut next = mark;
+        while next < self.deferred.len() {
+            // Every nested drain truncates back to its own mark before returning,
+            // so this entry is still ours; take its members out of it rather than
+            // cloning them.
+            let write = std::mem::replace(
+                &mut self.deferred[next],
+                DeferredWrite::Struct { idx: usize::MAX, members: Vec::new() },
+            );
+            next += 1;
+            match write {
+                DeferredWrite::Struct { idx, members } => {
+                    struct_serializer::write_struct_members(idx, members, elements, self)?
+                }
+                DeferredWrite::Scope { idx, return_value, members } => {
+                    scope_serializer::write_scope_members(idx, return_value, members, elements, self)?
+                }
+            }
+        }
+        self.deferred.truncate(mark);
+        Ok(())
+    }
+
     /// Runs `f` one level deeper, failing cleanly once `MAX_SERIALIZATION_DEPTH`
     /// levels are already on the stack -- the writing-side counterpart to
     /// `DeserializationState::nested`, guarding the same edges, so that pup never
@@ -73,6 +230,9 @@ impl SerializationState {
             ));
         }
         self.depth += 1;
+        if let Some(t) = &mut self.trace {
+            t.max_depth = t.max_depth.max(self.depth);
+        }
         Ok(())
     }
 
@@ -111,6 +271,8 @@ pub struct DeserializationState {
     /// Structs/scopes whose members are still to be filled in -- see
     /// `fill_or_defer`.
     deferred: Vec<DeferredFill>,
+    /// Test-only instrumentation, see `Trace`.
+    trace: Option<Trace>,
 }
 
 /// A struct or scope (with its element id) whose links are final but whose
@@ -126,32 +288,43 @@ pub(crate) enum DeferredFill {
 /// as `MAX_DESERIALIZATION_DEPTH` (one level per nested value or type, struct
 /// parent, scope link, bound command or closure-syntax level).
 ///
-/// What makes "anything pup writes it can read back" hold is that both sides
-/// walk the element graph in the same depth-first order, so every element is
-/// first reached along the same path, and that the reader never sits deeper on
-/// that path than the writer:
+/// "Anything pup writes it can read back" holds because the writer runs *the
+/// reader's own traversal algorithm*, not merely one that happens to agree with
+/// it on the shapes tried so far. The reader is not plain recursion: a
+/// struct/scope's links are resolved first, as member-less skeletons (recursing
+/// through links only), and members are filled afterwards through a mark-bounded
+/// queue (`DeserializationState::fill_or_defer`). A writer that simply recursed
+/// into everything as it went disagreed with that on any value where a link
+/// target's members share elements with something reached later -- one shape at a
+/// time (struct parents, then the re-entrant drain, then scopes with several
+/// links), each fixed by aligning one more ordering. Instead, the writer now does
+/// exactly what the reader will:
 ///
-/// - Every composite element's children are visited in the same order on both
-///   sides. In particular, a struct/scope is written links first (parent; scope
-///   parent, calling, uses), then members, and a closure env, jobs, signature,
-///   source -- exactly the order the reader resolves them in.
-/// - The reader's one departure from plain recursion is `fill_or_defer`: a node's
-///   links are resolved as skeletons, and the members of those link targets are
-///   filled only afterwards, in the order they were queued (innermost ancestor
-///   first, the node itself last) -- the same order the writer serializes them in,
-///   since it recurses into the parent before writing members. The reader fills
-///   them at the depth of the node whose link window queued them; the writer
-///   reaches them one level deeper per link it followed. And each drain fills
-///   only the entries queued since its own node's entry (see `fill_or_defer`), so
-///   one ancestor's members are never filled nested inside another's: their
-///   depths don't add up on read any more than on write.
+/// - The same memoization: a struct/scope/list/dict is cached before anything it
+///   refers to is visited, on both sides (`with_id` / `structs`, `scopes`, ...),
+///   and every element the writer refers to twice is one the reader memoizes (or
+///   a leaf: strings, sources). Elements the reader memoizes but the writer
+///   doesn't (commands, types) are written afresh each time, so never shared.
+/// - The same child order everywhere, and nesting guards on the same edges (the
+///   writer's `Value` guard also counts cache hits, which only makes it deeper).
+/// - The same two phases for links: `Struct`/`Scope::serialize` take a mark,
+///   write the links (parent; scope parent, calling, uses) with the node marked
+///   as linking (`begin_linking`), and queue members while any node is linking
+///   (`write_or_defer`); once no node is, they write every member queued since
+///   their own mark, in queue order. Both sides' queues therefore hold the same
+///   nodes in the same order at every step, so each drain writes exactly what the
+///   reader's corresponding drain will read, at the same depth.
+/// - The same link checks (`check_link`), on the same links in the same order,
+///   so the writer refuses any link graph the reader would.
 ///
-/// So any element's read depth is at most its write depth. (Before both halves of
-/// this held, a value written at ~500 levels could be read only at ~2500 --
-/// `whatever_pup_writes_through_shared_parents_it_can_read_back`,
-/// `instance_of_a_deep_class_chain_written_at_the_cap_reads_back`.) The reading cap
-/// is still twice this, as margin. Serialization runs on a `PUP_STACK_SIZE` thread
-/// (`on_pup_stack`), so this is a limit on what pup supports, not on stack.
+/// By induction over the traversal, each element is then first reached at the
+/// same point, at the same depth (or, for the writer, deeper), on both sides: the
+/// reader never nests deeper than the writer did, whatever the shape.
+/// `writer_reader_symmetry_tests` checks exactly that with a `Trace` of both
+/// sides (identical first-visit order and depth), on random value graphs as well
+/// as the shapes that used to break. The reading cap is still twice this, as
+/// margin. Serialization runs on a `PUP_STACK_SIZE` thread (`on_pup_stack`), so
+/// this is a limit on what pup supports, not on stack.
 pub(crate) const MAX_SERIALIZATION_DEPTH: usize = 1000;
 
 /// How deep the pup deserializer may recurse through element references. Every
@@ -237,11 +410,22 @@ impl DeserializationState {
             ));
         }
         self.depth += 1;
+        if let Some(t) = &mut self.trace {
+            t.max_depth = t.max_depth.max(self.depth);
+        }
         Ok(())
     }
 
     pub(crate) fn leave(&mut self) {
         self.depth -= 1;
+    }
+
+    /// Records that the struct/scope/list/dict element `id` was just reached for
+    /// the first time -- see `Trace`.
+    pub(crate) fn trace_first_visit(&mut self, id: usize) {
+        if let Some(t) = &mut self.trace {
+            t.first_visits.push((id, self.depth));
+        }
     }
 
     /// Checks one link (`from` -> `to`, element ids) of the struct-parent or
@@ -276,27 +460,23 @@ impl DeserializationState {
     /// linking. That is what `fill_or_defer` guarantees, by postponing every
     /// member (the only other place a struct/scope can be referenced from) until
     /// no node is linking.
+    ///
+    /// The writer runs the very same check (`SerializationState::check_link`) on
+    /// the same links in the same order, so it refuses to write anything this
+    /// would reject.
     pub(crate) fn check_link(&mut self, from: usize, to: usize) -> CrushResult<()> {
-        if self.linking.contains(&to) {
-            return data_error("Corrupt pup value: cyclic struct parent or scope link");
-        }
-        let (to_depth, to_walk) = self.link_depth.get(&to).copied().unwrap_or((0, 1));
-        let entry = self.link_depth.entry(from).or_insert((0, 1));
-        entry.0 = entry.0.max(to_depth + 1);
-        entry.1 = entry.1.saturating_add(to_walk);
-        if entry.0 > MAX_LINK_DEPTH {
-            return data_error(format!(
+        match check_link(&self.linking, &mut self.link_depth, from, to) {
+            Ok(()) => Ok(()),
+            Err(LinkViolation::Cycle) => data_error("Corrupt pup value: cyclic struct parent or scope link"),
+            Err(LinkViolation::TooLong) => data_error(format!(
                 "pup value has a struct parent or scope chain longer than {} links",
                 MAX_LINK_DEPTH
-            ));
-        }
-        if entry.1 > MAX_LINK_WALK {
-            return data_error(format!(
+            )),
+            Err(LinkViolation::TooWide) => data_error(format!(
                 "Corrupt pup value: scope graph reaches more than {} scopes through its links",
                 MAX_LINK_WALK
-            ));
+            )),
         }
-        Ok(())
     }
 
     /// Charges `nodes` freshly built (or cloned out of the memo) type nodes
@@ -391,6 +571,10 @@ fn new_serialization_state() -> SerializationState {
         with_id: HashMap::new(),
         values: HashMap::new(),
         depth: 0,
+        linking: HashSet::new(),
+        link_depth: HashMap::new(),
+        deferred: Vec::new(),
+        trace: None,
     }
 }
 
@@ -413,6 +597,7 @@ fn new_deserialization_state(env: &Scope, element_count: usize) -> Deserializati
         linking: HashSet::new(),
         link_depth: HashMap::new(),
         deferred: Vec::new(),
+        trace: None,
     }
 }
 
@@ -422,6 +607,25 @@ fn build_serialized_value(value: Value) -> CrushResult<SerializedValue> {
         let mut state = new_serialization_state();
         res.root = value.materialize()?.serialize(&mut res.elements, &mut state)? as u64;
         Ok(res)
+    })
+}
+
+/// Test-only: serializes `value` exactly as `build_serialized_value` does, then
+/// deserializes the result exactly as `deserialize_serialized_value` does, each
+/// with a `Trace` enabled, and returns both traces (the reading one, or the
+/// reading error). See `Trace`.
+#[cfg(test)]
+pub(crate) fn trace_round_trip(value: Value, env: &Scope) -> CrushResult<(Trace, CrushResult<Trace>)> {
+    let env = env.clone();
+    on_pup_stack(move || {
+        let mut sv = SerializedValue::default();
+        let mut w = new_serialization_state();
+        w.trace = Some(Trace::default());
+        sv.root = value.materialize()?.serialize(&mut sv.elements, &mut w)? as u64;
+        let mut r = new_deserialization_state(&env, sv.elements.len());
+        r.trace = Some(Trace::default());
+        let read = Value::deserialize(sv.root as usize, &sv.elements, &mut r).map(|_| r.trace.take().unwrap());
+        Ok((w.trace.take().unwrap(), read))
     })
 }
 
