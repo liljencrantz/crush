@@ -512,20 +512,37 @@ fn set_dont_fragment(fd: RawFd) -> RestrictedResult<()> {
     Ok(())
 }
 
-fn run(sock: OwnedFd) -> RestrictedResult<()> {
+/// `run()`'s own real body -- pulled out as a function generic over `reader`/
+/// `destination` purely so it's unit-testable without touching this
+/// process's own real stdin/stdout; see native-procs::run_with_request's
+/// own identical doc comment. `sock` is still taken by value, same as
+/// before: it's only ever actually used inside `build_result`, reached
+/// only once request-reading, argument parsing, and validation have all
+/// already succeeded.
+fn run_with_request<R: std::io::Read>(reader: R, sock: OwnedFd, destination: &mut dyn std::io::Write) -> RestrictedResult<()> {
     // See native-procs::run's own doc comment for why the request is
     // always read regardless -- identical here, except `$io.ping` *does*
     // use its own bound arguments (unlike `$host.procs`/`$host.threads`,
     // which take none).
-    let (arguments, _input) = read_restricted_request_minimal(std::io::stdin())?;
-    let args = PingArgs::parse(&arguments)?;
-    validate_args(&args)?;
-
-    let result = build_result(sock, args);
+    //
+    // Request-reading, argument parsing, and validation are all folded into
+    // this one `and_then` chain -- rather than each bailing out early via
+    // its own separate `?` -- so a bad argument (by far the most common
+    // real-world failure for this command, e.g. `$io.ping x size=100000`)
+    // goes through the exact same structured-error-response path below as a
+    // failure in `build_result` itself, instead of surfacing only as the
+    // generic exit-status backstop with no wire response at all. See the
+    // `Err(e)` arm's own doc comment for the matching variant-preservation
+    // fix.
+    let result = read_restricted_request_minimal(reader).and_then(|(arguments, _input)| {
+        let args = PingArgs::parse(&arguments)?;
+        validate_args(&args)?;
+        build_result(sock, args)
+    });
 
     match result {
         Ok((input, producer_handle)) => {
-            write_restricted_response_minimal(&[], Ok(()), &mut std::io::stdout())?;
+            write_restricted_response_minimal(&[], Ok(()), destination)?;
             let write_result = match serialize_writer_minimal(RestrictedOutcome::Table(input), std::io::stdout())?.join() {
                 Ok(()) => Ok(()),
                 // See native-procs::run's own doc comment: the downstream
@@ -544,11 +561,18 @@ fn run(sock: OwnedFd) -> RestrictedResult<()> {
             }
         }
         Err(e) => {
+            // See native-procs::run's own identical doc comment: `message()` only
+            // borrows `e`, so it's read here before `e` itself (preserving its
+            // real variant) is moved into `write_restricted_response_minimal`.
             let message = e.message();
-            write_restricted_response_minimal(&[], Err(message.clone().into()), &mut std::io::stdout())?;
+            write_restricted_response_minimal(&[], Err(e), destination)?;
             error(message)
         }
     }
+}
+
+fn run(sock: OwnedFd) -> RestrictedResult<()> {
+    run_with_request(std::io::stdin(), sock, &mut std::io::stdout())
 }
 
 /// See `native-procs`'s own identical function for the full doc comment --
@@ -630,5 +654,180 @@ mod hardening_failure_tests {
             }
             other => panic!("expected an Error outcome, got {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod run_with_request_tests {
+    use super::*;
+    use crush_restricted_lang::model;
+    use prost::Message;
+
+    /// A fd that is valid (so `OwnedFd` construction itself can't fail) but
+    /// is deliberately *not* a socket -- every test below that reaches this
+    /// far always fails before `build_result` would actually need a real
+    /// raw ICMP socket, so a plain, harmless fd is enough; one test
+    /// (`io_error_from_build_result_reports_as_io_error_on_the_wire` below)
+    /// deliberately exploits exactly this non-socket-ness to produce a real
+    /// `std::io::Error` without needing root at all.
+    fn dummy_sock() -> OwnedFd {
+        std::fs::File::open("/dev/null").expect("/dev/null should always be openable").into()
+    }
+
+    /// Builds a minimal, valid native-wire (restricted) request carrying
+    /// `entries` as its flat named-arguments struct and no input value --
+    /// the same shape `read_restricted_request_minimal` expects (see that
+    /// function's own doc comment in `crush-restricted-lang/src/lib.rs`),
+    /// hand-assembled here (rather than reusing a serializer, since this
+    /// crate's own argument *encoder* is intentionally read-side only -- a
+    /// native command never has to write a request, only read one) via the
+    /// exact same `Element`/`Struct`/`Member` shape `deserialize_named_arguments`
+    /// reads back out.
+    fn encode_request(entries: Vec<(&str, model::element::Element)>) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend(model::RestrictedCommandRequest { has_input: false }.encode_length_delimited_to_vec());
+        buf.extend(
+            model::StreamHeader { kind: Some(model::stream_header::Kind::Value(true)) }
+                .encode_length_delimited_to_vec(),
+        );
+
+        let mut elements = Vec::new();
+        let mut member_indices = Vec::new();
+        for (name, value) in entries {
+            let name_idx = elements.len() as u64;
+            elements.push(model::Element { element: Some(model::element::Element::String(name.to_string())) });
+            let value_idx = elements.len() as u64;
+            elements.push(model::Element { element: Some(value) });
+            let member_idx = elements.len() as u64;
+            elements.push(model::Element {
+                element: Some(model::element::Element::Member(model::Member { name: name_idx, value: value_idx })),
+            });
+            member_indices.push(member_idx);
+        }
+        let struct_idx = elements.len() as u64;
+        elements.push(model::Element {
+            element: Some(model::element::Element::Struct(model::Struct { parent: None, members: member_indices })),
+        });
+
+        buf.extend(model::SerializedValue { root: struct_idx, elements }.encode_length_delimited_to_vec());
+        buf
+    }
+
+    /// A complete, valid set of `PingArgs`' own wire arguments -- every
+    /// field explicit, none omitted. Unlike crush itself (which applies a
+    /// command's declared `#[default(...)]`s, from the `.signature` JSON,
+    /// *before* ever sending the wire request -- see `restricted_signature`'s
+    /// own doc comment), `PingArgs::parse` itself has no defaulting logic at
+    /// all: a field missing from `_args` is `missing_or_wrong_type`, a real
+    /// parse failure, regardless of whether that field happens to have a
+    /// declared default. So a hand-built test request has to supply every
+    /// field itself; `overrides` replaces (or adds) just the ones a given
+    /// test actually cares about.
+    fn default_ping_args(overrides: Vec<(&'static str, model::element::Element)>) -> Vec<(&'static str, model::element::Element)> {
+        let mut args: Vec<(&'static str, model::element::Element)> = vec![
+            ("host", model::element::Element::String("127.0.0.1".to_string())),
+            ("count", model::element::Element::SmallInteger(1)),
+            ("interval", model::element::Element::Duration(model::Duration { secs: 1, nanos: 0 })),
+            ("timeout", model::element::Element::Duration(model::Duration { secs: 1, nanos: 0 })),
+            ("deadline", model::element::Element::Duration(model::Duration { secs: 0, nanos: 0 })),
+            ("ttl", model::element::Element::SmallInteger(0)),
+            ("size", model::element::Element::SmallInteger(56)),
+            ("dont_fragment", model::element::Element::Bool(false)),
+            ("source", model::element::Element::String(String::new())),
+        ];
+        for (name, value) in overrides {
+            match args.iter_mut().find(|(n, _)| *n == name) {
+                Some(entry) => entry.1 = value,
+                None => args.push((name, value)),
+            }
+        }
+        args
+    }
+
+    fn decode_error(buf: &[u8]) -> model::Error {
+        let response = model::RestrictedCommandResponse::decode_length_delimited(buf).unwrap();
+        match response.outcome {
+            Some(model::restricted_command_response::Outcome::Error(e)) => e,
+            other => panic!("expected an Error outcome, got {other:?}"),
+        }
+    }
+
+    /// A `Read` that always fails with a real `std::io::Error` (not an
+    /// ordinary end-of-stream) on every read -- see native-procs's own
+    /// identical type for the full doc comment.
+    struct FailingReader;
+
+    impl std::io::Read for FailingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "boom"))
+        }
+    }
+
+    /// Finding 1 regression test: a pre-output failure reading the request
+    /// itself that's genuinely an `IoError` must be reported on the wire
+    /// with its real variant (`"IOError"`), not downgraded to
+    /// `"InvalidData"` -- see native-procs's own identical test for the
+    /// full doc comment.
+    #[test]
+    fn io_error_reading_the_request_reports_as_io_error_on_the_wire() {
+        let mut buf = Vec::new();
+        let _ = run_with_request(FailingReader, dummy_sock(), &mut buf);
+
+        let e = decode_error(&buf);
+        assert_eq!(e.code, "IOError");
+        assert!(e.message.contains("boom"), "message was: {}", e.message);
+    }
+
+    /// Finding 1 regression test, variant 2: a genuine `IoError` that
+    /// surfaces *later* -- from inside `build_result` itself, after
+    /// request-reading/parsing/validation have all already succeeded --
+    /// must round-trip with its real variant too. `set_ttl` calling
+    /// `setsockopt(..., IP_TTL, ...)` on `dummy_sock()`'s own fd (openable,
+    /// but deliberately not a socket at all) fails with a real OS error
+    /// (`ENOTSOCK`), exercising this without needing root or a real raw
+    /// socket.
+    #[test]
+    fn io_error_from_build_result_reports_as_io_error_on_the_wire() {
+        let request = encode_request(default_ping_args(vec![("ttl", model::element::Element::SmallInteger(64))]));
+
+        let mut buf = Vec::new();
+        let _ = run_with_request(std::io::Cursor::new(request), dummy_sock(), &mut buf);
+
+        let e = decode_error(&buf);
+        assert_eq!(e.code, "IOError");
+    }
+
+    /// Finding 2 regression test: an invalid argument (`size` out of range)
+    /// -- by far the most common real-world pre-output failure for this
+    /// command (e.g. `$io.ping x size=100000`) -- must still produce a
+    /// real, structured `Error` response frame on the wire. Before
+    /// request-reading/parsing/validation were folded into the same
+    /// `Result` `build_result()` produces, `PingArgs::parse`/`validate_args`
+    /// each bailed out of `run` via their own earlier, separate `?` *before*
+    /// the match that writes a response at all, so `buf` would have stayed
+    /// empty here.
+    #[test]
+    fn invalid_size_argument_still_produces_a_structured_error_response() {
+        let request = encode_request(default_ping_args(vec![("size", model::element::Element::SmallInteger(100_000))]));
+
+        let mut buf = Vec::new();
+        let _ = run_with_request(std::io::Cursor::new(request), dummy_sock(), &mut buf);
+
+        let e = decode_error(&buf);
+        assert_eq!(e.code, "InvalidData");
+        assert!(e.message.contains("size"), "message was: {}", e.message);
+    }
+
+    /// Finding 2 regression test, variant 2 -- a malformed/unreadable
+    /// request itself (not merely a bad argument), same as native-procs's/
+    /// native-threads's own identical test.
+    #[test]
+    fn malformed_request_still_produces_a_structured_error_response() {
+        let mut buf = Vec::new();
+        let _ = run_with_request(std::io::Cursor::new(Vec::new()), dummy_sock(), &mut buf);
+
+        let e = decode_error(&buf);
+        assert_eq!(e.code, "InvalidData");
+        assert!(e.message.contains("Empty native command request"), "message was: {}", e.message);
     }
 }

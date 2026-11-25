@@ -438,7 +438,12 @@ use macos::build_result;
 #[cfg(target_os = "linux")]
 use linux::build_result;
 
-fn run() -> RestrictedResult<()> {
+/// `run()`'s own real body -- pulled out as a function generic over `reader`/
+/// `destination` purely so it's unit-testable without touching this
+/// process's own real stdin/stdout; `run()` below is the only real caller,
+/// and always passes the genuine ones. See that function's own doc comment
+/// for why this split exists.
+fn run_with_request<R: std::io::Read>(reader: R, destination: &mut dyn std::io::Write) -> RestrictedResult<()> {
     // `$host.procs` takes no parameters and never forwards pipeline input, so
     // neither half of the request is actually used -- this exists so a malformed or
     // unreadable request is still surfaced as a real protocol error rather than
@@ -451,18 +456,26 @@ fn run() -> RestrictedResult<()> {
     // already enforces, just with no generic-deserializer code path reachable to
     // even consider falling back to). `procs` takes no arguments and no input, so
     // this has no effect on its normal behavior either way.
-    let (_arguments, _input) = read_restricted_request_minimal(std::io::stdin())?;
-
-    let result = build_result();
+    //
+    // Folded into the same `Result` `build_result()` itself produces (rather
+    // than an earlier, separate `?`) so a malformed/unreadable request goes
+    // through the exact same structured-error-response path below as any
+    // other failure, instead of bailing out before any response frame is
+    // ever written -- see the `Err(e)` arm's own doc comment.
+    let result = read_restricted_request_minimal(reader).and_then(|(_arguments, _input)| build_result());
 
     // `write_restricted_response_minimal` only ever writes the small response header;
     // on `Ok`, the real result value (here, a genuine table stream) has to be
     // written separately, afterward, via `serialize_writer_minimal`, which needs
     // an owned destination so it can hand the stream off to its own background
     // thread -- see that function's own doc comment in `crush-restricted-lang/src/lib.rs`.
+    // (That later, table-streaming write always targets this process's own real
+    // stdout, unlike the small header write just below, which goes to whichever
+    // `destination` the caller passed in -- the Ok path is never exercised by this
+    // function's own tests, only `run()`'s real, non-test caller.)
     match result {
         Ok((input, producer_handle)) => {
-            write_restricted_response_minimal(&[], Ok(()), &mut std::io::stdout())?;
+            write_restricted_response_minimal(&[], Ok(()), destination)?;
             let write_result = match serialize_writer_minimal(RestrictedOutcome::Table(input), std::io::stdout())?.join() {
                 Ok(()) => Ok(()),
                 // The downstream consumer (crush's own process, reading this
@@ -507,17 +520,22 @@ fn run() -> RestrictedResult<()> {
             }
         }
         Err(e) => {
-            // `RestrictedError` has no `Clone` impl, so the message is captured before
-            // `e` is consumed by `write_restricted_response_minimal` -- used to build a
-            // fresh error for this function's own return value, which is only ever
-            // reported to stderr by `main` below (the real, structured error
-            // already made it to crush's own process via the response frame just
-            // written).
+            // `message()` only borrows `e` (no `Clone` impl on `RestrictedError`
+            // itself), so it's read here -- for this function's own return value,
+            // only ever reported to stderr by `main` below -- *before* `e` itself
+            // is moved into `write_restricted_response_minimal`, preserving its
+            // real variant (`InvalidData`/`IoError`) on the wire rather than
+            // re-wrapping the message into a fresh, always-`InvalidData` error
+            // (which is what `String::into()` would produce).
             let message = e.message();
-            write_restricted_response_minimal(&[], Err(message.clone().into()), &mut std::io::stdout())?;
+            write_restricted_response_minimal(&[], Err(e), destination)?;
             error(message)
         }
     }
+}
+
+fn run() -> RestrictedResult<()> {
+    run_with_request(std::io::stdin(), &mut std::io::stdout())
 }
 
 /// Builds a structured `RestrictedCommandResponse{error: ...}` for a
@@ -626,6 +644,62 @@ mod tests {
             Some(model::restricted_command_response::Outcome::Error(e)) => {
                 assert_eq!(e.code, "IOError");
                 assert!(e.message.contains("denied"), "message was: {}", e.message);
+            }
+            other => panic!("expected an Error outcome, got {other:?}"),
+        }
+    }
+
+    /// A `Read` that always fails with a real `std::io::Error` (not an
+    /// ordinary end-of-stream) on every read -- drives
+    /// `read_restricted_request_minimal` into returning a genuine
+    /// `RestrictedError::IoError`, the same shape a real I/O failure on the
+    /// actual stdin pipe would produce, without needing any real pipe.
+    struct FailingReader;
+
+    impl std::io::Read for FailingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "boom"))
+        }
+    }
+
+    /// Finding 1 regression test: a pre-output failure that's genuinely an
+    /// `IoError` must be reported on the wire with its real variant
+    /// (`"IOError"`), not silently downgraded to `"InvalidData"` by being
+    /// re-wrapped through `String -> RestrictedError`'s `From` impl, which
+    /// always produces `InvalidData` regardless of the original error's own
+    /// kind (see `errors.rs`'s own `From<String>`).
+    #[test]
+    fn io_error_reading_the_request_reports_as_io_error_on_the_wire() {
+        let mut buf = Vec::new();
+        let _ = run_with_request(FailingReader, &mut buf);
+
+        let response = model::RestrictedCommandResponse::decode_length_delimited(buf.as_slice()).unwrap();
+        match response.outcome {
+            Some(model::restricted_command_response::Outcome::Error(e)) => {
+                assert_eq!(e.code, "IOError");
+                assert!(e.message.contains("boom"), "message was: {}", e.message);
+            }
+            other => panic!("expected an Error outcome, got {other:?}"),
+        }
+    }
+
+    /// Finding 2 regression test: a malformed/unreadable request -- by far
+    /// the most common real-world pre-output failure -- must still produce
+    /// a real, structured `Error` response frame on the wire. Before
+    /// request-reading was folded into the same `Result` `build_result()`
+    /// produces, this case bailed out of `run` via an earlier, separate `?`
+    /// *before* the match that writes a response at all, so `buf` would
+    /// have stayed empty here.
+    #[test]
+    fn malformed_request_still_produces_a_structured_error_response() {
+        let mut buf = Vec::new();
+        let _ = run_with_request(std::io::Cursor::new(Vec::new()), &mut buf);
+
+        let response = model::RestrictedCommandResponse::decode_length_delimited(buf.as_slice()).unwrap();
+        match response.outcome {
+            Some(model::restricted_command_response::Outcome::Error(e)) => {
+                assert_eq!(e.code, "InvalidData");
+                assert!(e.message.contains("Empty native command request"), "message was: {}", e.message);
             }
             other => panic!("expected an Error outcome, got {other:?}"),
         }

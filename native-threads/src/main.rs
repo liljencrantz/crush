@@ -417,21 +417,31 @@ use macos::build_result;
 #[cfg(target_os = "linux")]
 use linux::build_result;
 
-fn run() -> RestrictedResult<()> {
+/// `run()`'s own real body -- pulled out as a function generic over `reader`/
+/// `destination` purely so it's unit-testable without touching this
+/// process's own real stdin/stdout; see native-procs::run_with_request's
+/// own identical doc comment.
+fn run_with_request<R: std::io::Read>(reader: R, destination: &mut dyn std::io::Write) -> RestrictedResult<()> {
     // `$host.threads` takes no parameters and never forwards pipeline input,
     // so neither half of the request is actually used -- see
     // `native-procs::run`'s own identical comment for why this is still read
     // (and why `read_restricted_request_minimal` is the right entry point)
     // regardless.
-    let (_arguments, _input) = read_restricted_request_minimal(std::io::stdin())?;
-
-    let result: RestrictedResult<(RestrictedTableInput, std::thread::JoinHandle<()>)> = build_result();
+    //
+    // Folded into the same `Result` `build_result()` itself produces (rather
+    // than an earlier, separate `?`) so a malformed/unreadable request goes
+    // through the exact same structured-error-response path below as any
+    // other failure, instead of bailing out before any response frame is
+    // ever written -- see native-procs::run's own identical comment, and the
+    // `Err(e)` arm's own doc comment below.
+    let result: RestrictedResult<(RestrictedTableInput, std::thread::JoinHandle<()>)> =
+        read_restricted_request_minimal(reader).and_then(|(_arguments, _input)| build_result());
 
     // See native-procs::run's own doc comment for the full explanation of
     // this whole response/join sequence -- identical here.
     match result {
         Ok((input, producer_handle)) => {
-            write_restricted_response_minimal(&[], Ok(()), &mut std::io::stdout())?;
+            write_restricted_response_minimal(&[], Ok(()), destination)?;
             let write_result = match serialize_writer_minimal(RestrictedOutcome::Table(input), std::io::stdout())?.join() {
                 Ok(()) => Ok(()),
                 Err(err) if err.is_broken_pipe() => Ok(()),
@@ -447,11 +457,18 @@ fn run() -> RestrictedResult<()> {
             }
         }
         Err(e) => {
+            // See native-procs::run's own identical doc comment: `message()` only
+            // borrows `e`, so it's read here before `e` itself (preserving its
+            // real variant) is moved into `write_restricted_response_minimal`.
             let message = e.message();
-            write_restricted_response_minimal(&[], Err(message.clone().into()), &mut std::io::stdout())?;
+            write_restricted_response_minimal(&[], Err(e), destination)?;
             error(message)
         }
     }
+}
+
+fn run() -> RestrictedResult<()> {
+    run_with_request(std::io::stdin(), &mut std::io::stdout())
 }
 
 /// See `native-procs`'s own identical function for the full doc comment --
@@ -513,6 +530,49 @@ mod tests {
             Some(model::restricted_command_response::Outcome::Error(e)) => {
                 assert_eq!(e.code, "IOError");
                 assert!(e.message.contains("denied"), "message was: {}", e.message);
+            }
+            other => panic!("expected an Error outcome, got {other:?}"),
+        }
+    }
+
+    /// See native-procs's own identical type for the full doc comment.
+    struct FailingReader;
+
+    impl std::io::Read for FailingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "boom"))
+        }
+    }
+
+    /// Finding 1 regression test -- see native-procs's own identical test
+    /// for the full doc comment.
+    #[test]
+    fn io_error_reading_the_request_reports_as_io_error_on_the_wire() {
+        let mut buf = Vec::new();
+        let _ = run_with_request(FailingReader, &mut buf);
+
+        let response = model::RestrictedCommandResponse::decode_length_delimited(buf.as_slice()).unwrap();
+        match response.outcome {
+            Some(model::restricted_command_response::Outcome::Error(e)) => {
+                assert_eq!(e.code, "IOError");
+                assert!(e.message.contains("boom"), "message was: {}", e.message);
+            }
+            other => panic!("expected an Error outcome, got {other:?}"),
+        }
+    }
+
+    /// Finding 2 regression test -- see native-procs's own identical test
+    /// for the full doc comment.
+    #[test]
+    fn malformed_request_still_produces_a_structured_error_response() {
+        let mut buf = Vec::new();
+        let _ = run_with_request(std::io::Cursor::new(Vec::new()), &mut buf);
+
+        let response = model::RestrictedCommandResponse::decode_length_delimited(buf.as_slice()).unwrap();
+        match response.outcome {
+            Some(model::restricted_command_response::Outcome::Error(e)) => {
+                assert_eq!(e.code, "InvalidData");
+                assert!(e.message.contains("Empty native command request"), "message was: {}", e.message);
             }
             other => panic!("expected an Error outcome, got {other:?}"),
         }
