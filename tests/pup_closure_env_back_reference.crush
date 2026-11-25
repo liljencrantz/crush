@@ -1,0 +1,21 @@
+# A closure whose env scope `u` has a parent scope holding (via a list) another
+# closure, defined in a child scope of `u` -- so deserializing `u`'s parent comes
+# back around to `u` itself before `u` is done. That's an honest, acyclic scope
+# graph (the back-reference is a closure's env, not a parent/uses link), and must
+# keep round-tripping through pup -- the guard against cyclic scope links must not
+# mistake it for one.
+$outer := {
+  $holder := $($list.of {|| "seed"})
+  $make := {
+     $g := {|| "g ran"}
+     if $true {
+        $holder.push {|| "inner"}
+     }
+     val $g
+  }
+  $g := $($make)
+  val $g | $pup.to ./.test_pup_closure_env_back_reference
+  $restored := $($pup.from ./.test_pup_closure_env_back_reference)
+  assert ($($restored) == "g ran")
+}
+$outer

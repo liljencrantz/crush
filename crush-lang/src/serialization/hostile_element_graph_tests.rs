@@ -1,0 +1,629 @@
+//! Hostile-input tests for the full pup deserializer's *element graph*: a
+//! `SerializedValue` is a flat `elements` array whose entries refer to each
+//! other by index, and every one of those indices (and the presence of each
+//! element's own `oneof`) comes straight off the wire. Each test here feeds a
+//! crafted graph that used to panic (an out-of-range index, an empty element, an
+//! odd-length dict), overflow the stack (a self-referential or absurdly deep
+//! chain), or deserialize "successfully" into a cyclic object graph that the
+//! runtime later recurses through forever -- and checks it is now a clean error.
+
+use super::*;
+use crate::lang::serialization::model::element::Element as E;
+use std::io::Cursor;
+
+fn el(e: E) -> Element {
+    Element { element: Some(e) }
+}
+
+fn frames(root: u64, elements: Vec<Element>) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let header = model::StreamHeader { kind: Some(model::stream_header::Kind::Value(true)) };
+    write_length_delimited(&mut buf, &header).unwrap();
+    write_length_delimited(&mut buf, &SerializedValue { root, elements }).unwrap();
+    buf
+}
+
+fn decode(root: u64, elements: Vec<Element>) -> CrushResult<Value> {
+    deserialize_reader_sync(&mut Cursor::new(frames(root, elements)), &Scope::create_root())
+}
+
+fn assert_clean_error(res: CrushResult<Value>, what: &str) {
+    match res {
+        Err(e) => assert!(!e.message().is_empty(), "{}: empty error message", what),
+        Ok(v) => panic!("{}: expected a clean error, got a {}", what, v.value_type()),
+    }
+}
+
+fn simple_type(kind: model::r#type::SimpleTypeKind) -> Element {
+    el(E::Type(model::Type { r#type: Some(model::r#type::Type::SimpleType(kind as i32)) }))
+}
+
+fn string(s: &str) -> Element {
+    el(E::String(s.to_string()))
+}
+
+fn block_scope(parent: Option<u64>, calling: Option<u64>, uses: Vec<u64>) -> Element {
+    el(E::UserScope(model::Scope {
+        parent: Some(match parent {
+            Some(p) => model::scope::Parent::ParentValue(p),
+            None => model::scope::Parent::HasParent(false),
+        }),
+        calling: Some(match calling {
+            Some(c) => model::scope::Calling::CallingValue(c),
+            None => model::scope::Calling::HasCalling(false),
+        }),
+        uses,
+        members: vec![],
+        scope_type: 4,
+        source: Some(model::scope::Source::HasSource(false)),
+        is_stopped: false,
+        is_readonly: false,
+        return_value: None,
+        name: Some(model::scope::Name::HasName(false)),
+        description: Some(model::scope::Description::HasDescription(false)),
+    }))
+}
+
+fn struct_el(parent: Option<u64>, members: Vec<u64>) -> Element {
+    el(E::Struct(model::Struct {
+        parent: parent.map(model::r#struct::Parent::ParentValue),
+        members,
+    }))
+}
+
+// --- out-of-range indices and empty elements ---------------------------------
+
+#[test]
+fn root_index_past_the_end_is_a_clean_error() {
+    assert_clean_error(decode(0, vec![]), "empty elements");
+    assert_clean_error(decode(7, vec![string("x")]), "root past the end");
+    assert_clean_error(decode(u64::MAX, vec![string("x")]), "root u64::MAX");
+}
+
+#[test]
+fn an_element_with_no_content_is_a_clean_error() {
+    assert_clean_error(decode(0, vec![Element { element: None }]), "empty root element");
+}
+
+#[test]
+fn struct_member_index_past_the_end_is_a_clean_error() {
+    assert_clean_error(decode(0, vec![struct_el(None, vec![99])]), "member index");
+}
+
+#[test]
+fn struct_member_pointing_at_an_empty_element_is_a_clean_error() {
+    assert_clean_error(
+        decode(0, vec![struct_el(None, vec![1]), Element { element: None }]),
+        "empty member element",
+    );
+}
+
+#[test]
+fn struct_member_name_and_value_indices_past_the_end_are_clean_errors() {
+    let member = |name, value| el(E::Member(model::Member { name, value }));
+    assert_clean_error(decode(0, vec![struct_el(None, vec![1]), member(50, 2), string("v")]), "name");
+    assert_clean_error(decode(0, vec![struct_el(None, vec![1]), member(2, 50), string("n")]), "value");
+}
+
+#[test]
+fn struct_parent_index_past_the_end_is_a_clean_error() {
+    assert_clean_error(decode(0, vec![struct_el(Some(42), vec![])]), "parent index");
+}
+
+#[test]
+fn list_with_out_of_range_element_type_or_element_is_a_clean_error() {
+    use model::r#type::SimpleTypeKind;
+    let list = |element_type, elements| el(E::List(model::List { element_type, elements }));
+    assert_clean_error(decode(0, vec![list(9, vec![])]), "list element_type");
+    assert_clean_error(
+        decode(0, vec![list(1, vec![9]), simple_type(SimpleTypeKind::Any)]),
+        "list element",
+    );
+}
+
+#[test]
+fn dict_with_an_odd_number_of_key_value_indices_is_a_clean_error() {
+    use model::r#type::SimpleTypeKind;
+    assert_clean_error(
+        decode(
+            0,
+            vec![
+                el(E::Dict(model::Dict { key_type: 1, value_type: 1, elements: vec![2] })),
+                simple_type(SimpleTypeKind::Any),
+                string("lonely key"),
+            ],
+        ),
+        "odd dict",
+    );
+}
+
+#[test]
+fn dict_with_out_of_range_types_or_entries_is_a_clean_error() {
+    use model::r#type::SimpleTypeKind;
+    let dict = |key_type, value_type, elements| {
+        el(E::Dict(model::Dict { key_type, value_type, elements }))
+    };
+    assert_clean_error(decode(0, vec![dict(9, 9, vec![])]), "dict types");
+    assert_clean_error(
+        decode(0, vec![dict(1, 1, vec![9, 9]), simple_type(SimpleTypeKind::Any)]),
+        "dict entries",
+    );
+}
+
+#[test]
+fn type_element_with_out_of_range_nested_types_is_a_clean_error() {
+    let ty = |t| el(E::Type(model::Type { r#type: Some(t) }));
+    assert_clean_error(
+        decode(0, vec![ty(model::r#type::Type::ListType(model::ListType { element_type: 9 }))]),
+        "list type",
+    );
+    assert_clean_error(
+        decode(0, vec![ty(model::r#type::Type::DictType(model::DictType { key_type: 9, value_type: 9 }))]),
+        "dict type",
+    );
+    assert_clean_error(
+        decode(0, vec![ty(model::r#type::Type::OneOf(model::OneOf { types: vec![9] }))]),
+        "one_of type",
+    );
+    assert_clean_error(
+        decode(0, vec![ty(model::r#type::Type::TableType(model::TableType { column_types: vec![9] }))]),
+        "table type",
+    );
+}
+
+#[test]
+fn table_with_out_of_range_column_type_or_row_is_a_clean_error() {
+    let table = |column_types, rows| el(E::Table(model::Table { column_types, rows }));
+    assert_clean_error(decode(0, vec![table(vec![9], vec![])]), "table column");
+    assert_clean_error(decode(0, vec![table(vec![], vec![9])]), "table row");
+    assert_clean_error(
+        decode(0, vec![table(vec![], vec![1]), el(E::Row(model::Row { cells: vec![9] }))]),
+        "row cell",
+    );
+    assert_clean_error(
+        decode(
+            0,
+            vec![
+                table(vec![1], vec![]),
+                el(E::ColumnType(model::ColumnType { name: 9, r#type: 9, format: 0 })),
+            ],
+        ),
+        "column type fields",
+    );
+}
+
+/// A row whose width disagrees with its table's columns: downstream builtins
+/// (`select`, `sort`, `group`, ...) index `row.cells()[column]` directly, so this
+/// has to be rejected at the wire boundary or it panics later instead.
+#[test]
+fn table_row_whose_width_disagrees_with_its_columns_is_a_clean_error() {
+    use model::r#type::SimpleTypeKind;
+    assert_clean_error(
+        decode(
+            0,
+            vec![
+                el(E::Table(model::Table { column_types: vec![1], rows: vec![4] })),
+                el(E::ColumnType(model::ColumnType { name: 2, r#type: 3, format: 0 })),
+                string("n"),
+                simple_type(SimpleTypeKind::Integer),
+                el(E::Row(model::Row { cells: vec![] })),
+            ],
+        ),
+        "narrow row",
+    );
+}
+
+#[test]
+fn scope_and_command_indices_past_the_end_are_clean_errors() {
+    assert_clean_error(decode(0, vec![block_scope(Some(9), None, vec![])]), "scope parent");
+    assert_clean_error(decode(0, vec![block_scope(None, Some(9), vec![])]), "scope calling");
+    assert_clean_error(decode(0, vec![block_scope(None, None, vec![9])]), "scope uses");
+    assert_clean_error(decode(0, vec![el(E::InternalScope(9))]), "internal scope path");
+    assert_clean_error(decode(0, vec![el(E::Command(9))]), "command path");
+    assert_clean_error(
+        decode(0, vec![el(E::BoundCommand(model::BoundCommand { this: 9, command: 9 }))]),
+        "bound command",
+    );
+}
+
+#[test]
+fn closure_with_out_of_range_env_is_a_clean_error() {
+    assert_clean_error(
+        decode(
+            0,
+            vec![el(E::Closure(model::Closure {
+                job_definitions: vec![],
+                closure_type: Some(model::closure::ClosureType::Block(true)),
+                env: 9,
+                source: 9,
+            }))],
+        ),
+        "closure env",
+    );
+}
+
+// --- Source locations -----------------------------------------------------------
+
+fn source_frames(string_el: Element, start: u64, end: u64) -> Vec<Element> {
+    // A scope whose `Command` scope type carries a source -- the shortest path
+    // from a top-level value to a `Source::deserialize` call.
+    vec![
+        el(E::UserScope(model::Scope {
+            parent: Some(model::scope::Parent::HasParent(false)),
+            calling: Some(model::scope::Calling::HasCalling(false)),
+            uses: vec![],
+            members: vec![],
+            scope_type: 1,
+            source: Some(model::scope::Source::SourceValue(1)),
+            is_stopped: false,
+            is_readonly: false,
+            return_value: None,
+            name: Some(model::scope::Name::HasName(false)),
+            description: Some(model::scope::Description::HasDescription(false)),
+        })),
+        el(E::Source(model::Source {
+            string: 2,
+            location: 3,
+            replacement: Some(model::source::Replacement::HasReplacement(false)),
+            source_type: Some(model::source::SourceType::Input(true)),
+        })),
+        string_el,
+        el(E::Location(model::Location { start, end })),
+    ]
+}
+
+/// `Source` slices its own string by its location (`line_number`, `text`, error
+/// traces), so a location outside the string -- or splitting a UTF-8 character --
+/// must be rejected when the source is read, not panic when it is first shown.
+#[test]
+fn source_location_outside_its_string_is_a_clean_error() {
+    assert_clean_error(decode(0, source_frames(string("abc"), 0, 99)), "end past string");
+    assert_clean_error(decode(0, source_frames(string("abc"), 5, 6)), "start past string");
+    assert_clean_error(decode(0, source_frames(string("abc"), 2, 1)), "start after end");
+    assert_clean_error(decode(0, source_frames(string("åäö"), 1, 2)), "not a char boundary");
+}
+
+#[test]
+fn source_with_in_range_location_still_deserializes() {
+    assert!(decode(0, source_frames(string("åäö"), 2, 4)).is_ok());
+}
+
+// --- self-referential / cyclic / absurdly deep graphs ----------------------------
+
+/// A `list_type` whose element type is itself: `ValueType::deserialize` has no
+/// cache to short-circuit on, so this used to recurse until the stack overflowed.
+#[test]
+fn self_referential_list_type_is_a_clean_error() {
+    assert_clean_error(
+        decode(
+            0,
+            vec![el(E::Type(model::Type {
+                r#type: Some(model::r#type::Type::ListType(model::ListType { element_type: 0 })),
+            }))],
+        ),
+        "self-referential list type",
+    );
+}
+
+/// A table type whose column's own cell type is the table type again --
+/// `ValueType` -> `ColumnType` -> `ValueType` with no cache in between.
+#[test]
+fn table_type_cycling_through_its_column_type_is_a_clean_error() {
+    assert_clean_error(
+        decode(
+            0,
+            vec![
+                el(E::Type(model::Type {
+                    r#type: Some(model::r#type::Type::TableType(model::TableType { column_types: vec![1] })),
+                })),
+                el(E::ColumnType(model::ColumnType { name: 2, r#type: 0, format: 0 })),
+                string("c"),
+            ],
+        ),
+        "table type cycle",
+    );
+}
+
+/// A bound command whose own `command` index is itself -- `CrushCommand`s aren't
+/// cached during deserialization either.
+#[test]
+fn self_referential_bound_command_is_a_clean_error() {
+    assert_clean_error(
+        decode(0, vec![el(E::BoundCommand(model::BoundCommand { this: 0, command: 0 }))]),
+        "self-referential bound command",
+    );
+}
+
+/// Ten thousand nested, distinct lists -- no cycle at all, just deeper than any
+/// stack can recurse through.
+#[test]
+fn absurdly_deep_acyclic_nesting_is_a_clean_error() {
+    use model::r#type::SimpleTypeKind;
+    let n = 10_000u64;
+    let mut elements = vec![simple_type(SimpleTypeKind::Any)];
+    for i in 0..n {
+        let inner = if i == 0 { vec![] } else { vec![i] };
+        elements.push(el(E::List(model::List { element_type: 0, elements: inner })));
+    }
+    assert_clean_error(decode(n, elements), "deep lists");
+}
+
+/// Nesting just under the cap -- far deeper than any real value needs -- must
+/// still work: the depth guard has to leave room for honest data.
+#[test]
+fn moderately_deep_nesting_still_round_trips() {
+    let mut value = Value::from(1i128);
+    for _ in 0..MAX_DESERIALIZATION_DEPTH - 8 {
+        value = Value::List(Arc::new(List::new(ValueType::Any, [value])));
+    }
+    let mut buf = Vec::new();
+    serialize_writer_sync(value.clone(), &mut buf).unwrap();
+    let back = deserialize_reader_sync(&mut Cursor::new(buf), &Scope::create_root()).unwrap();
+    assert!(back == value);
+}
+
+/// A struct whose parent is itself. Deserialization itself terminated (the struct
+/// is cached before its parent is resolved), but produced a struct whose parent
+/// chain is a cycle -- and `Struct::get` of any missing field then recursed
+/// through it forever.
+#[test]
+fn struct_that_is_its_own_parent_is_a_clean_error() {
+    match decode(0, vec![struct_el(Some(0), vec![])]) {
+        Err(_) => {}
+        Ok(Value::Struct(s)) => {
+            s.get("missing");
+            panic!("a self-parented struct was accepted");
+        }
+        Ok(v) => panic!("unexpected {}", v.value_type()),
+    }
+}
+
+#[test]
+fn struct_parent_cycle_through_another_struct_is_a_clean_error() {
+    match decode(0, vec![struct_el(Some(1), vec![]), struct_el(Some(0), vec![])]) {
+        Err(_) => {}
+        Ok(Value::Struct(s)) => {
+            s.get("missing");
+            panic!("a two-struct parent cycle was accepted");
+        }
+        Ok(v) => panic!("unexpected {}", v.value_type()),
+    }
+}
+
+/// An acyclic parent chain far longer than `Struct::get`'s recursion can walk,
+/// built so that no single deserialization call nests deeply (each struct's parent
+/// is already cached by the time it is reached) -- the recursion-depth guard alone
+/// can't see it, so chain length is tracked separately.
+#[test]
+fn absurdly_long_acyclic_struct_parent_chain_is_a_clean_error() {
+    let n = 100_000u64;
+    // Element 0: a list of every struct, listed root-of-chain first so each one's
+    // parent is already deserialized (and cached) when it is reached.
+    let mut elements = vec![
+        el(E::List(model::List { element_type: 1, elements: (2..2 + n).collect() })),
+        simple_type(model::r#type::SimpleTypeKind::Any),
+    ];
+    for i in 0..n {
+        let idx = 2 + i;
+        elements.push(struct_el(if i == 0 { None } else { Some(idx - 1) }, vec![]));
+    }
+    match decode(0, elements) {
+        Err(_) => {}
+        Ok(Value::List(l)) => {
+            if let Ok(Value::Struct(s)) = l.get(l.len() - 1) {
+                s.get("missing");
+            }
+            panic!("an absurdly long parent chain was accepted");
+        }
+        Ok(v) => panic!("unexpected {}", v.value_type()),
+    }
+}
+
+/// A class instance stored as a field of its own class -- the struct's member
+/// refers back to a struct whose parent is the outer one. Honest, acyclic, and
+/// must keep working.
+#[test]
+fn struct_member_whose_parent_is_the_outer_struct_still_round_trips() {
+    let class = Struct::new(vec![("greeting", Value::from("hi"))], None);
+    let instance = Struct::new(vec![("name", Value::from("x"))], Some(class.clone()));
+    class.set("instance", Value::Struct(instance));
+    let mut buf = Vec::new();
+    serialize_writer_sync(Value::Struct(class), &mut buf).unwrap();
+    let back = match deserialize_reader_sync(&mut Cursor::new(buf), &Scope::create_root()) {
+        Ok(Value::Struct(s)) => s,
+        _ => panic!("expected a struct"),
+    };
+    let Some(Value::Struct(inst)) = back.get("instance") else { panic!("instance lost") };
+    assert!(inst.get("greeting") == Some(Value::from("hi")));
+    assert!(inst.get("missing").is_none());
+}
+
+/// The trickier honest shape: an instance `c` of a subclass `a` of `p`, stored as a
+/// field of `p` itself. Deserializing `a` resolves its parent `p`, whose field
+/// leads to `c`, whose parent is `a` -- reached again while `a`'s own parent link
+/// is still being resolved. Acyclic (`c -> a -> p`), so it must not be mistaken
+/// for a parent cycle.
+#[test]
+fn struct_reached_again_through_its_parents_field_still_round_trips() {
+    let p = Struct::new(vec![("greeting", Value::from("hi"))], None);
+    let a = Struct::new(vec![("kind", Value::from("a"))], Some(p.clone()));
+    let c = Struct::new(vec![("name", Value::from("c"))], Some(a.clone()));
+    p.set("c", Value::Struct(c));
+    let mut buf = Vec::new();
+    serialize_writer_sync(Value::Struct(a), &mut buf).unwrap();
+    let back = match deserialize_reader_sync(&mut Cursor::new(buf), &Scope::create_root()) {
+        Ok(Value::Struct(s)) => s,
+        Ok(v) => panic!("expected a struct, got {}", v.value_type()),
+        Err(e) => panic!("honest value rejected: {}", e.message()),
+    };
+    let Some(Value::Struct(c)) = back.get("c") else { panic!("c lost") };
+    assert!(c.get("kind") == Some(Value::from("a")));
+    assert!(c.get("greeting") == Some(Value::from("hi")));
+    assert!(c.get("missing").is_none());
+}
+
+fn assert_scope_rejected(elements: Vec<Element>, what: &str) {
+    match decode(0, elements) {
+        Err(_) => {}
+        Ok(Value::Scope(s)) => {
+            let _ = s.get("missing");
+            panic!("{}: a cyclic scope graph was accepted", what);
+        }
+        Ok(v) => panic!("{}: unexpected {}", what, v.value_type()),
+    }
+}
+
+#[test]
+fn scope_that_is_its_own_parent_is_a_clean_error() {
+    assert_scope_rejected(vec![block_scope(Some(0), None, vec![])], "own parent");
+}
+
+#[test]
+fn scope_that_uses_itself_is_a_clean_error() {
+    assert_scope_rejected(vec![block_scope(None, None, vec![0])], "uses itself");
+}
+
+#[test]
+fn scope_parent_cycle_through_another_scope_is_a_clean_error() {
+    assert_scope_rejected(
+        vec![block_scope(Some(1), None, vec![]), block_scope(None, None, vec![0])],
+        "parent -> uses cycle",
+    );
+}
+
+#[test]
+fn scope_that_is_its_own_calling_scope_is_a_clean_error() {
+    assert_scope_rejected(vec![block_scope(None, Some(0), vec![])], "own calling scope");
+}
+
+#[test]
+fn absurdly_long_acyclic_scope_parent_chain_is_a_clean_error() {
+    let n = 100_000u64;
+    let mut elements = vec![
+        el(E::List(model::List { element_type: 1, elements: (2..2 + n).collect() })),
+        simple_type(model::r#type::SimpleTypeKind::Any),
+    ];
+    for i in 0..n {
+        let idx = 2 + i;
+        elements.push(block_scope(if i == 0 { None } else { Some(idx - 1) }, None, vec![]));
+    }
+    match decode(0, elements) {
+        Err(_) => {}
+        Ok(Value::List(l)) => {
+            if let Ok(Value::Scope(s)) = l.get(l.len() - 1) {
+                let _ = s.get("missing");
+            }
+            panic!("an absurdly long scope chain was accepted");
+        }
+        Ok(v) => panic!("unexpected {}", v.value_type()),
+    }
+}
+
+/// Acyclic and well within the chain-length cap, but each scope both has the
+/// previous one as parent *and* uses it: `Scope::get` of a missing name walks both
+/// links at every level, 2^40 lookups in all -- an effectively infinite hang.
+#[test]
+fn exponentially_branching_scope_graph_is_a_clean_error() {
+    let n = 40u64;
+    let mut elements = vec![
+        el(E::List(model::List { element_type: 1, elements: (2..2 + n).collect() })),
+        simple_type(model::r#type::SimpleTypeKind::Any),
+    ];
+    for i in 0..n {
+        let idx = 2 + i;
+        elements.push(if i == 0 {
+            block_scope(None, None, vec![])
+        } else {
+            block_scope(Some(idx - 1), None, vec![idx - 1])
+        });
+    }
+    match decode(0, elements) {
+        Err(_) => {}
+        Ok(Value::List(l)) => {
+            if let Ok(Value::Scope(s)) = l.get(l.len() - 1) {
+                let _ = s.get("missing");
+            }
+            panic!("an exponentially branching scope graph was accepted");
+        }
+        Ok(v) => panic!("unexpected {}", v.value_type()),
+    }
+}
+
+// --- table streams ------------------------------------------------------------
+
+fn table_stream_bytes(header: model::TableStreamHeader, rows: Vec<SerializedValue>) -> Vec<u8> {
+    let mut buf = Vec::new();
+    write_length_delimited(
+        &mut buf,
+        &model::StreamHeader { kind: Some(model::stream_header::Kind::Table(header)) },
+    )
+    .unwrap();
+    for sv in rows {
+        write_length_delimited(
+            &mut buf,
+            &model::TableStreamFrame { body: Some(model::table_stream_frame::Body::Row(sv)) },
+        )
+        .unwrap();
+    }
+    buf
+}
+
+fn one_integer_column_header() -> model::TableStreamHeader {
+    model::TableStreamHeader {
+        column_types: vec![0],
+        elements: vec![
+            el(E::ColumnType(model::ColumnType { name: 1, r#type: 2, format: 0 })),
+            string("n"),
+            simple_type(model::r#type::SimpleTypeKind::Integer),
+        ],
+    }
+}
+
+#[test]
+fn table_stream_header_with_out_of_range_column_type_is_a_clean_error() {
+    let header = model::TableStreamHeader { column_types: vec![5], elements: vec![] };
+    let res = deserialize_reader(Cursor::new(table_stream_bytes(header, vec![])), &Scope::create_root());
+    assert!(res.is_err());
+}
+
+fn drain_stream(bytes: Vec<u8>) -> Option<CrushError> {
+    let Ok(Value::TableInputStream(stream)) = deserialize_reader(Cursor::new(bytes), &Scope::create_root())
+    else {
+        panic!("expected a table stream");
+    };
+    loop {
+        match stream.recv() {
+            Ok(_) => {}
+            Err(e) if e.is_disconnected() => return None,
+            Err(e) => {
+                // A panic on the reader thread also surfaces as an error here (via
+                // `handle.join()`), but it's still a panic -- not a clean rejection.
+                assert!(!e.message().contains("panicked"), "reader thread panicked: {}", e.message());
+                return Some(e);
+            }
+        }
+    }
+}
+
+#[test]
+fn table_stream_row_with_out_of_range_indices_is_a_clean_error() {
+    let bad_root = SerializedValue { root: 9, elements: vec![] };
+    assert!(drain_stream(table_stream_bytes(one_integer_column_header(), vec![bad_root])).is_some());
+    let bad_cell = SerializedValue { root: 0, elements: vec![el(E::Row(model::Row { cells: vec![9] }))] };
+    assert!(drain_stream(table_stream_bytes(one_integer_column_header(), vec![bad_cell])).is_some());
+}
+
+#[test]
+fn table_stream_row_whose_width_disagrees_with_the_header_is_a_clean_error() {
+    let narrow = SerializedValue { root: 0, elements: vec![el(E::Row(model::Row { cells: vec![] }))] };
+    assert!(drain_stream(table_stream_bytes(one_integer_column_header(), vec![narrow])).is_some());
+}
+
+#[test]
+fn table_stream_rows_of_the_right_width_still_arrive() {
+    let ok = SerializedValue {
+        root: 0,
+        elements: vec![el(E::Row(model::Row { cells: vec![1] })), el(E::SmallInteger(7))],
+    };
+    assert!(drain_stream(table_stream_bytes(one_integer_column_header(), vec![ok])).is_none());
+}

@@ -19,7 +19,7 @@ use crate::lang::serialization::model;
 use crate::lang::serialization::model::{
     Element, SignatureDefinition, Values, element, normal_parameter_definition,
 };
-use crate::lang::serialization::{DeserializationState, Serializable, SerializationState};
+use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::state::contexts::{CommandContext, EvalContext, JobContext};
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::handles::JobHandle;
@@ -1597,11 +1597,7 @@ impl<'a> ClosureDeserializer<'a> {
     }
 
     pub fn closure(&mut self, id: usize) -> CrushResult<Command> {
-        match self.elements[id]
-            .element
-            .as_ref()
-            .ok_or(format!("Error while deserializing closure at index {}", id))?
-        {
+        match element_at(id, self.elements)? {
             element::Element::Closure(s) => {
                 let env = Scope::deserialize(s.env as usize, self.elements, self.state)?;
                 let jobs: Arc<[Job]> = s
@@ -1849,7 +1845,17 @@ impl<'a> ClosureDeserializer<'a> {
         })
     }
 
+    /// Guarded by `DeserializationState::nested` like the element-level
+    /// deserializers: every recursion through a closure's own AST (job ->
+    /// command -> argument -> value definition -> job ...) passes through here.
     fn value_definition(&mut self, s: &model::ValueDefinition) -> CrushResult<ValueDefinition> {
+        self.state.enter()?;
+        let res = self.value_definition_unguarded(s);
+        self.state.leave();
+        res
+    }
+
+    fn value_definition_unguarded(&mut self, s: &model::ValueDefinition) -> CrushResult<ValueDefinition> {
         Ok(
             match s
                 .value_definition

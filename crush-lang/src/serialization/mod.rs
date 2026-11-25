@@ -17,7 +17,7 @@ use crate::lang::value::{Value, ValueType};
 use model::Element;
 use model::SerializedValue;
 use prost::Message;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,6 +37,9 @@ mod value_type_serializer;
 #[cfg(test)]
 mod proto_roundtrip_tests;
 
+#[cfg(test)]
+mod hostile_element_graph_tests;
+
 pub mod model {
     include!(concat!(env!("OUT_DIR"), "/model.rs"));
 }
@@ -54,6 +57,176 @@ pub struct DeserializationState {
     pub dicts: HashMap<usize, Arc<Dict>>,
     pub structs: HashMap<usize, Struct>,
     pub scopes: HashMap<usize, Scope>,
+    /// How many `nested` calls are currently on the stack -- see `nested`.
+    depth: usize,
+    /// Structs/scopes whose own links (a struct's `parent`; a scope's `parent`,
+    /// `calling` and `uses`) are being resolved right now -- see `check_link`.
+    pub(crate) linking: HashSet<usize>,
+    /// For each already-linked struct/scope: the longest link chain hanging off
+    /// it, and how many nodes an exhaustive walk of its links visits -- see
+    /// `check_link`.
+    pub(crate) link_depth: HashMap<usize, (usize, usize)>,
+    /// Structs/scopes whose members are still to be filled in -- see
+    /// `fill_or_defer`.
+    deferred: VecDeque<DeferredFill>,
+}
+
+/// A struct or scope (with its element id) whose links are final but whose
+/// members haven't been deserialized yet -- see
+/// `DeserializationState::fill_or_defer`.
+pub(crate) enum DeferredFill {
+    Struct(usize, Struct),
+    Scope(usize, Scope),
+}
+
+/// How deep the pup deserializer may recurse through element references, and how
+/// long a struct's/scope's chain of links may get. Every element index in a
+/// `SerializedValue` comes straight off the wire, so without a cap a
+/// self-referential element (a list type whose element type is itself, a bound
+/// command bound to itself) recurses until the stack overflows -- and so does a
+/// merely absurdly deep, acyclic one.
+///
+/// The number is set by stack size more than by what real values need: in an
+/// unoptimized build one guarded level can cost upwards of 12 KiB of stack (128
+/// levels of a `table` type cycling through its own column type overflowed a
+/// 1.5 MiB stack), and every thread that deserializes -- a job thread reading a
+/// `$users.me.do`/`$remote.exec` response, a `pup-stream-reader` thread reading
+/// streamed rows -- has only Rust's default 2 MiB, some of it already in use
+/// before deserialization even starts. 64 levels stay under 1 MiB for every
+/// cycle shape in `hostile_element_graph_tests`. Real values sit far below it:
+/// a struct of lists of nested closures (three levels of closure definitions,
+/// each capturing variables, calling a recursive helper) measured 24.
+pub(crate) const MAX_DESERIALIZATION_DEPTH: usize = 64;
+
+/// The most struct/scope nodes a single exhaustive walk of one node's links
+/// (counting a node once per path that reaches it) may visit -- see
+/// `DeserializationState::check_link`.
+pub(crate) const MAX_LINK_WALK: usize = 1 << 16;
+
+impl DeserializationState {
+    /// Runs `f` one level deeper, failing cleanly instead once
+    /// `MAX_DESERIALIZATION_DEPTH` levels are already on the stack. Every
+    /// deserializer that can recurse back into itself through another element --
+    /// directly or via another type's deserializer -- wraps its body in this, so
+    /// every cycle in the element graph passes through at least one of them.
+    pub(crate) fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> CrushResult<T>) -> CrushResult<T> {
+        self.enter()?;
+        let res = f(self);
+        self.leave();
+        res
+    }
+
+    /// `nested`'s two halves, for a caller whose recursion can't be expressed as
+    /// a closure over the state alone (`ClosureDeserializer`, which holds the
+    /// state behind its own `&mut`). Every successful `enter` must be paired with
+    /// exactly one `leave`.
+    pub(crate) fn enter(&mut self) -> CrushResult<()> {
+        if self.depth >= MAX_DESERIALIZATION_DEPTH {
+            return data_error(format!(
+                "Corrupt pup value: nested more than {} levels deep (or self-referential)",
+                MAX_DESERIALIZATION_DEPTH
+            ));
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.depth -= 1;
+    }
+
+    /// Checks one link (`from` -> `to`, element ids) of the struct-parent or
+    /// scope-parent/calling/uses graph, both of which the runtime walks
+    /// recursively (`Struct::get`, `Scope::get`, `do_break`, ...) on the
+    /// assumption that they are acyclic and shallow. At runtime those links only
+    /// ever point at scopes/structs that already existed (a new child's parent, a
+    /// caller); only deserialization can point them at arbitrary targets, so this
+    /// is where that assumption has to be enforced.
+    ///
+    /// Both deserializers cache a struct/scope *before* resolving its links (so
+    /// legitimate back-references elsewhere in the value resolve to it), which is
+    /// exactly what lets a crafted link point back at it. A link is only ever
+    /// rejected for targeting a node whose own links are still being resolved
+    /// (`linking`): every accepted link then points at a node whose links were
+    /// already final, so the graph stays acyclic by construction. `link_depth`
+    /// additionally caps chain length, which nested deserialization alone can't --
+    /// each element of a long chain may already be cached, and so cheap to reach,
+    /// by the time the next one links to it.
+    ///
+    /// A scope can have several links (`parent`, `calling`, every `uses` entry),
+    /// so an acyclic scope graph can still be a DAG with exponentially many paths
+    /// through it (each scope `uses` *and* has as parent the one before it) -- and
+    /// `Scope::get` of a missing name walks every one of them. So alongside the
+    /// longest chain, `link_depth` tracks the total number of nodes such a walk
+    /// visits, and caps that too.
+    ///
+    /// For "targets a node still resolving its links" to mean "closes a cycle"
+    /// -- rather than also rejecting honest back-references, like a closure
+    /// stored in an outer scope whose own env is a child of the scope being
+    /// linked -- nothing but *link targets* may be deserialized while any node is
+    /// linking. That is what `fill_or_defer` guarantees, by postponing every
+    /// member (the only other place a struct/scope can be referenced from) until
+    /// no node is linking.
+    pub(crate) fn check_link(&mut self, from: usize, to: usize) -> CrushResult<()> {
+        if self.linking.contains(&to) {
+            return data_error("Corrupt pup value: cyclic struct parent or scope link");
+        }
+        let (to_depth, to_walk) = self.link_depth.get(&to).copied().unwrap_or((0, 1));
+        let entry = self.link_depth.entry(from).or_insert((0, 1));
+        entry.0 = entry.0.max(to_depth + 1);
+        entry.1 = entry.1.saturating_add(to_walk);
+        if entry.0 > MAX_DESERIALIZATION_DEPTH {
+            return data_error(format!(
+                "Corrupt pup value: struct parent or scope chain longer than {} links",
+                MAX_DESERIALIZATION_DEPTH
+            ));
+        }
+        if entry.1 > MAX_LINK_WALK {
+            return data_error(format!(
+                "Corrupt pup value: scope graph reaches more than {} scopes through its links",
+                MAX_LINK_WALK
+            ));
+        }
+        Ok(())
+    }
+
+    /// Called by `Struct`/`Scope::deserialize` once a node's own links are set:
+    /// fills in its members now if no node is resolving its links, and otherwise
+    /// queues it, to be filled in as soon as none is (by whichever call brings
+    /// `linking` back to empty). Members -- arbitrary values, which may well
+    /// refer back to a node whose links aren't final yet -- are thereby never
+    /// deserialized inside a link window; see `check_link` for why that matters.
+    /// Queued nodes are filled in the order they were queued: a node's link
+    /// targets finish linking before it does, so are filled before it is, the
+    /// same order a fully recursive deserialization would fill them in.
+    pub(crate) fn fill_or_defer(&mut self, fill: DeferredFill, elements: &[Element]) -> CrushResult<()> {
+        self.deferred.push_back(fill);
+        if !self.linking.is_empty() {
+            return Ok(());
+        }
+        while let Some(fill) = self.deferred.pop_front() {
+            match fill {
+                DeferredFill::Struct(id, s) => struct_serializer::fill_struct_members(id, &s, elements, self)?,
+                DeferredFill::Scope(id, s) => scope_serializer::fill_scope_members(id, &s, elements, self)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Looks up element `id`, failing cleanly -- never panicking -- if it's past the
+/// end of `elements` or has no content at all. Every element index the
+/// deserializers follow comes straight off the wire.
+pub(crate) fn element_at(id: usize, elements: &[Element]) -> CrushResult<&model::element::Element> {
+    match elements.get(id) {
+        Some(Element { element: Some(e) }) => Ok(e),
+        Some(Element { element: None }) => data_error(format!("Corrupt pup value: element {} is empty", id)),
+        None => data_error(format!(
+            "Corrupt pup value: element index {} out of range ({} elements)",
+            id,
+            elements.len()
+        )),
+    }
 }
 
 fn new_serialization_state() -> SerializationState {
@@ -72,6 +245,10 @@ fn new_deserialization_state(env: &Scope) -> DeserializationState {
         structs: HashMap::new(),
         scopes: HashMap::new(),
         env: env.clone(),
+        depth: 0,
+        linking: HashSet::new(),
+        link_depth: HashMap::new(),
+        deferred: VecDeque::new(),
     }
 }
 

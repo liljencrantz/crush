@@ -24,7 +24,7 @@ use crate::lang::help::Help;
 use crate::lang::job::Job;
 use crate::lang::serialization::model;
 use crate::lang::serialization::model::{Element, element};
-use crate::lang::serialization::{DeserializationState, Serializable, SerializationState};
+use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::util::repr::{Repr, ReprExt};
@@ -347,7 +347,9 @@ impl dyn CrushCommand {
         elements: &[Element],
         state: &mut DeserializationState,
     ) -> CrushResult<Command> {
-        match elements[id].element.as_ref().unwrap() {
+        // Commands aren't cached during deserialization, so a bound command bound to
+        // itself would otherwise recurse here until the stack overflowed.
+        state.nested(|state| match element_at(id, elements)? {
             element::Element::Command(strings_idx) => {
                 let strings: Vec<String> = Vec::deserialize(*strings_idx as usize, elements, state)?;
                 let path: Vec<AnyStr> = strings.into_iter().map(AnyStr::from).collect();
@@ -369,7 +371,7 @@ impl dyn CrushCommand {
             }
             element::Element::Closure(_) => Closure::deserialize(id, elements, state),
             _ => error("Expected a command"),
-        }
+        })
     }
 }
 

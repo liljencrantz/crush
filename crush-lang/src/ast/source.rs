@@ -1,10 +1,10 @@
 use crate::lang::any_str::AnyStr;
 use crate::lang::ast::location::Location;
 use crate::lang::ast::tracked_string::TrackedString;
-use crate::lang::errors::{CrushResult, error};
+use crate::lang::errors::{CrushResult, data_error, error};
 use crate::lang::serialization::model::source::Replacement;
 use crate::lang::serialization::model::{Element, element, source};
-use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, model};
+use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at, model};
 use arcstr::ArcStr;
 use std::fmt::{Debug, Display, Formatter};
 use std::path::{Path, PathBuf};
@@ -220,11 +220,7 @@ impl Serializable<Source> for Source {
         elements: &[Element],
         state: &mut DeserializationState,
     ) -> CrushResult<Source> {
-        match elements[id]
-            .element
-            .as_ref()
-            .ok_or(format!("Invalid index {} while deserializing source", id))?
-        {
+        match element_at(id, elements)? {
             element::Element::Source(s) => {
                 let replacement = match s.replacement.as_ref() {
                     None => None,
@@ -242,9 +238,25 @@ impl Serializable<Source> for Source {
                         PathBuf::deserialize(*idx as usize, elements, state)?,
                     )),
                 };
+                let string = ArcStr::deserialize(s.string as usize, elements, state)?;
+                let location = Location::deserialize(s.location as usize, elements, state)?;
+                // `Source` slices `string` by `location` (`line_number`, `text`,
+                // error traces), so a location off the wire that falls outside it, or
+                // splits a UTF-8 character, must be rejected here rather than panic
+                // whenever this source is first shown.
+                if location.start > location.end
+                    || string.get(location.start..location.end).is_none()
+                {
+                    return data_error(format!(
+                        "Corrupt pup value: source location {}..{} is not within its {}-byte string",
+                        location.start,
+                        location.end,
+                        string.len()
+                    ));
+                }
                 Ok(Source {
-                    string: ArcStr::deserialize(s.string as usize, elements, state)?,
-                    location: Location::deserialize(s.location as usize, elements, state)?,
+                    string,
+                    location,
                     replacement,
                     source_type,
                 })

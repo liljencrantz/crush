@@ -3,7 +3,7 @@ use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::errors::{CrushResult, error};
 use crate::lang::serialization::model;
 use crate::lang::serialization::model::{Element, element};
-use crate::lang::serialization::{DeserializationState, Serializable, SerializationState};
+use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::value::{Value, ValueType};
 
 // Plain functions, not `TryFrom`/`Into` impls -- `ColumnFormat` now lives in the standalone
@@ -34,7 +34,7 @@ impl Serializable<ColumnType> for ColumnType {
         elements: &[Element],
         state: &mut DeserializationState,
     ) -> CrushResult<ColumnType> {
-        if let element::Element::ColumnType(t) = elements[id].element.as_ref().unwrap() {
+        if let element::Element::ColumnType(t) = element_at(id, elements)? {
             // The wire format has no help field yet, so a deserialized ColumnType's help
             // text is always empty -- there's nothing to recover it from.
             Ok(ColumnType::new_with_format_from_string(
@@ -70,7 +70,7 @@ impl Serializable<Row> for Row {
         elements: &[Element],
         state: &mut DeserializationState,
     ) -> CrushResult<Row> {
-        if let element::Element::Row(r) = elements[id].element.as_ref().unwrap() {
+        if let element::Element::Row(r) = element_at(id, elements)? {
             let mut cells = Vec::new();
             for c in &r.cells {
                 cells.push(Value::deserialize(*c as usize, elements, state)?);

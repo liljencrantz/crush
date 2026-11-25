@@ -5,7 +5,7 @@ use crate::lang::serialization::model::{Element, element};
 
 use crate::lang::ast::location::Location;
 use crate::lang::ast::tracked_string::TrackedString;
-use crate::lang::serialization::{DeserializationState, Serializable, SerializationState};
+use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at};
 
 impl Serializable<TrackedString> for TrackedString {
     fn deserialize(
@@ -13,12 +13,11 @@ impl Serializable<TrackedString> for TrackedString {
         elements: &[Element],
         state: &mut DeserializationState,
     ) -> CrushResult<TrackedString> {
-        match elements[id].element.as_ref() {
-            Some(element::Element::TrackedString(s)) => Ok(TrackedString {
+        match element_at(id, elements)? {
+            element::Element::TrackedString(s) => Ok(TrackedString {
                 string: AnyStr::deserialize(s.string as usize, elements, state)?,
                 location: Location::new(s.start as usize, s.end as usize),
             }),
-            None => error(format!("No value found for TrackedString {}", id)),
             _ => error("Expected string"),
         }
     }

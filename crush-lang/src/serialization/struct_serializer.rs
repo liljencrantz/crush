@@ -2,10 +2,35 @@ use super::super::errors::{CrushResult, error};
 use super::super::value::Value;
 use super::model;
 use super::model::{Element, element};
-use super::{DeserializationState, Serializable, SerializationState};
+use super::{DeferredFill, DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::data::r#struct::Struct;
 use crate::util::identity_arc::Identity;
 use std::collections::hash_map::Entry;
+
+/// Fills in `res`'s own members from struct element `id` -- the half of
+/// `Struct::deserialize` that `DeserializationState::fill_or_defer` may postpone
+/// until no struct/scope is mid-way through resolving its links.
+pub(super) fn fill_struct_members(
+    id: usize,
+    res: &Struct,
+    elements: &[Element],
+    state: &mut DeserializationState,
+) -> CrushResult<()> {
+    let element::Element::Struct(s) = element_at(id, elements)? else {
+        return error("Expected struct");
+    };
+    for member_idx in &s.members {
+        match element_at(*member_idx as usize, elements)? {
+            element::Element::Member(smember) => {
+                let name = String::deserialize(smember.name as usize, elements, state)?;
+                let value = Value::deserialize(smember.value as usize, elements, state)?;
+                res.set(&name, value);
+            }
+            _ => return error("Expected a member"),
+        }
+    }
+    Ok(())
+}
 
 impl Serializable<Struct> for Struct {
     fn deserialize(
@@ -13,38 +38,33 @@ impl Serializable<Struct> for Struct {
         elements: &[Element],
         state: &mut DeserializationState,
     ) -> CrushResult<Struct> {
-        match state.structs.entry(id) {
-            Entry::Occupied(o) => Ok(o.get().clone()),
-            Entry::Vacant(v) => match elements[id].element.as_ref().unwrap() {
-                element::Element::Struct(s) => {
-                    let res = Struct::empty(None);
-                    v.insert(res.clone());
-                    let parent = match s.parent {
-                        None | Some(model::r#struct::Parent::HasParent(_)) => None,
-                        Some(model::r#struct::Parent::ParentValue(parent_id)) => {
-                            Some(Struct::deserialize(parent_id as usize, elements, state)?)
-                        }
-                    };
-
-                    res.set_parent(parent);
-
-                    for member_idx in &s.members {
-                        match elements[*member_idx as usize].element.as_ref().unwrap() {
-                            element::Element::Member(smember) => {
-                                let name =
-                                    String::deserialize(smember.name as usize, elements, state)?;
-                                let value =
-                                    Value::deserialize(smember.value as usize, elements, state)?;
-                                res.set(&name, value);
-                            }
-                            _ => return error("Expected a member"),
-                        }
-                    }
-                    Ok(res)
-                }
-                _ => error("Expected struct"),
-            },
+        if let Some(s) = state.structs.get(&id) {
+            return Ok(s.clone());
         }
+        state.nested(|state| match element_at(id, elements)? {
+            element::Element::Struct(s) => {
+                let res = Struct::empty(None);
+                state.structs.insert(id, res.clone());
+                let parent = match s.parent {
+                    None | Some(model::r#struct::Parent::HasParent(_)) => None,
+                    Some(model::r#struct::Parent::ParentValue(parent_id)) => {
+                        let parent_id = parent_id as usize;
+                        state.linking.insert(id);
+                        let parent = Struct::deserialize(parent_id, elements, state)?;
+                        // See `DeserializationState::check_link`: `Struct::get`
+                        // and friends recurse up the parent chain unguarded.
+                        state.check_link(id, parent_id)?;
+                        state.linking.remove(&id);
+                        Some(parent)
+                    }
+                };
+
+                res.set_parent(parent);
+                state.fill_or_defer(DeferredFill::Struct(id, res.clone()), elements)?;
+                Ok(res)
+            }
+            _ => error("Expected struct"),
+        })
     }
 
     fn serialize(

@@ -1,6 +1,6 @@
 use crate::lang::errors::{CrushResult, error};
 use crate::lang::serialization::model::{Element, Strings, element};
-use crate::lang::serialization::{DeserializationState, Serializable, SerializationState};
+use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::value::Value;
 use std::collections::hash_map::Entry;
 
@@ -10,7 +10,7 @@ impl Serializable<Vec<String>> for Vec<String> {
         elements: &[Element],
         state: &mut DeserializationState,
     ) -> CrushResult<Vec<String>> {
-        match elements[id].element.as_ref().unwrap() {
+        match element_at(id, elements)? {
             element::Element::Strings(s) => {
                 let mut res = Vec::new();
                 for id in s.elements.iter() {
@@ -47,7 +47,7 @@ impl Serializable<String> for String {
         elements: &[Element],
         _state: &mut DeserializationState,
     ) -> CrushResult<String> {
-        match elements[id].element.as_ref().unwrap() {
+        match element_at(id, elements)? {
             element::Element::String(s) => Ok(s.clone()),
             _ => error("Expected string"),
         }

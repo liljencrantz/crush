@@ -4,7 +4,7 @@ use crate::lang::errors::{CrushResult, data_error, error, serialization_error};
 use crate::lang::serialization::model;
 use crate::lang::serialization::model::scope::ReturnValue::ReturnValueValue;
 use crate::lang::serialization::model::{Element, element, scope};
-use crate::lang::serialization::{DeserializationState, Serializable, SerializationState};
+use crate::lang::serialization::{DeferredFill, DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::state::scope::{Scope, ScopeType};
 use crate::lang::value::Value;
 use crate::util::identity_arc::Identity;
@@ -26,87 +26,113 @@ fn deserialize_scope_type(value: i32, source: Option<Source>) -> CrushResult<Sco
     }
 }
 
+/// Fills in `res`'s own return value and members from scope element `id` -- the
+/// half of `Scope::deserialize` that `DeserializationState::fill_or_defer` may
+/// postpone until no struct/scope is mid-way through resolving its links.
+pub(super) fn fill_scope_members(
+    id: usize,
+    res: &Scope,
+    elements: &[Element],
+    state: &mut DeserializationState,
+) -> CrushResult<()> {
+    let element::Element::UserScope(s) = element_at(id, elements)? else {
+        return error("Expected a scope");
+    };
+    if let Some(ReturnValueValue(rid)) = s.return_value {
+        res.set_return_value(Value::deserialize(rid as usize, elements, state)?);
+    }
+    for mid in s.members.iter() {
+        match element_at(*mid as usize, elements)? {
+            Member(m) => {
+                res.redeclare(
+                    String::deserialize(m.name as usize, elements, state)?,
+                    Value::deserialize(m.value as usize, elements, state)?,
+                )?;
+            }
+            _ => {
+                return error("Invalid scope member");
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Serializable<Scope> for Scope {
     fn deserialize(
         id: usize,
         elements: &[Element],
         state: &mut DeserializationState,
     ) -> CrushResult<Scope> {
-        match state.scopes.entry(id) {
-            Entry::Occupied(o) => Ok(o.get().clone()),
-            Entry::Vacant(_) => match elements[id].element.as_ref().unwrap() {
-                element::Element::UserScope(s) => {
-                    let name = match s.name {
-                        None | Some(HasName(_)) => None,
-                        Some(NameValue(n)) => {
-                            Some(String::deserialize(n as usize, elements, state)?)
-                        }
-                    };
-                    let description = match s.description {
-                        None | Some(HasDescription(_)) => None,
-                        Some(DescriptionValue(n)) => {
-                            Some(String::deserialize(n as usize, elements, state)?)
-                        }
-                    };
-                    let maybe_source = match s.source.as_ref() {
-                        None => return data_error("Missing source"),
-                        Some(scope::Source::HasSource(_)) => None,
-                        Some(scope::Source::SourceValue(id)) => {
-                            Some(Source::deserialize(*id as usize, elements, state)?)
-                        }
-                    };
-                    let res = Scope::create(
-                        name,
-                        description.map(AnyStr::from),
-                        // long_help isn't part of the pup wire format (see Parameter's
-                        // `complete`/`dirs_only` fields for the same pattern) -- a
-                        // deserialized scope never carries one.
-                        None,
-                        deserialize_scope_type(s.scope_type, maybe_source)?,
-                        s.is_stopped,
-                        s.is_readonly,
-                    );
-                    state.scopes.insert(id, res.clone());
-                    if let Some(ParentValue(pid)) = s.parent {
-                        res.set_parent(Some(Scope::deserialize(pid as usize, elements, state)?));
-                    }
-                    if let Some(CallingValue(cid)) = s.calling {
-                        res.set_calling(Some(Scope::deserialize(cid as usize, elements, state)?));
-                    }
-                    for uid in &s.uses {
-                        res.r#use(&Scope::deserialize(*uid as usize, elements, state)?);
-                    }
-                    if let Some(ReturnValueValue(rid)) = s.return_value {
-                        res.set_return_value(Value::deserialize(rid as usize, elements, state)?);
-                    }
-
-                    for mid in s.members.iter() {
-                        match &elements[*mid as usize].element {
-                            Some(Member(m)) => {
-                                res.redeclare(
-                                    String::deserialize(m.name as usize, elements, state)?,
-                                    Value::deserialize(m.value as usize, elements, state)?,
-                                )?;
-                            }
-                            _ => {
-                                return error("Invalid scope member");
-                            }
-                        }
-                    }
-                    Ok(res)
-                }
-                element::Element::InternalScope(s) => {
-                    let strings: Vec<String> = Vec::deserialize(*s as usize, elements, state)?;
-                    let path: Vec<AnyStr> = strings.into_iter().map(AnyStr::from).collect();
-                    match state.env.get_absolute_path(path) {
-                        Ok(Value::Scope(s)) => Ok(s),
-                        Ok(_) => error("Value is not a scope"),
-                        Err(_) => error("Invalid path for scope lookup"),
-                    }
-                }
-                _ => error("Expected a scope"),
-            },
+        if let Some(s) = state.scopes.get(&id) {
+            return Ok(s.clone());
         }
+        state.nested(|state| match element_at(id, elements)? {
+            element::Element::UserScope(s) => {
+                let name = match s.name {
+                    None | Some(HasName(_)) => None,
+                    Some(NameValue(n)) => {
+                        Some(String::deserialize(n as usize, elements, state)?)
+                    }
+                };
+                let description = match s.description {
+                    None | Some(HasDescription(_)) => None,
+                    Some(DescriptionValue(n)) => {
+                        Some(String::deserialize(n as usize, elements, state)?)
+                    }
+                };
+                let maybe_source = match s.source.as_ref() {
+                    None => return data_error("Missing source"),
+                    Some(scope::Source::HasSource(_)) => None,
+                    Some(scope::Source::SourceValue(id)) => {
+                        Some(Source::deserialize(*id as usize, elements, state)?)
+                    }
+                };
+                let res = Scope::create(
+                    name,
+                    description.map(AnyStr::from),
+                    // long_help isn't part of the pup wire format (see Parameter's
+                    // `complete`/`dirs_only` fields for the same pattern) -- a
+                    // deserialized scope never carries one.
+                    None,
+                    deserialize_scope_type(s.scope_type, maybe_source)?,
+                    s.is_stopped,
+                    s.is_readonly,
+                );
+                state.scopes.insert(id, res.clone());
+                // See `DeserializationState::check_link`: `Scope::get` (through
+                // `parent` and `uses`) and `do_break`/`do_return`/... (through
+                // `calling`) all recurse along these links unguarded.
+                state.linking.insert(id);
+                if let Some(ParentValue(pid)) = s.parent {
+                    let parent = Scope::deserialize(pid as usize, elements, state)?;
+                    state.check_link(id, pid as usize)?;
+                    res.set_parent(Some(parent));
+                }
+                if let Some(CallingValue(cid)) = s.calling {
+                    let calling = Scope::deserialize(cid as usize, elements, state)?;
+                    state.check_link(id, cid as usize)?;
+                    res.set_calling(Some(calling));
+                }
+                for uid in &s.uses {
+                    let used = Scope::deserialize(*uid as usize, elements, state)?;
+                    state.check_link(id, *uid as usize)?;
+                    res.r#use(&used);
+                }
+                state.linking.remove(&id);
+                state.fill_or_defer(DeferredFill::Scope(id, res.clone()), elements)?;
+                Ok(res)
+            }
+            element::Element::InternalScope(s) => {
+                let strings: Vec<String> = Vec::deserialize(*s as usize, elements, state)?;
+                let path: Vec<AnyStr> = strings.into_iter().map(AnyStr::from).collect();
+                match state.env.get_absolute_path(path) {
+                    Ok(Value::Scope(s)) => Ok(s),
+                    Ok(_) => error("Value is not a scope"),
+                    Err(_) => error("Invalid path for scope lookup"),
+                }
+            }
+            _ => error("Expected a scope"),
+        })
     }
 
     fn serialize(

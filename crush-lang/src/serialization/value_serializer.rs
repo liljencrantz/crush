@@ -6,14 +6,13 @@ use crate::lang::data::table::Table;
 use crate::lang::errors::{CrushResult, data_error, error};
 use crate::lang::serialization::model;
 use crate::lang::serialization::model::{Element, element};
-use crate::lang::serialization::{DeserializationState, Serializable, SerializationState};
+use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
 use crate::util::glob::Glob;
 use chrono::offset::TimeZone;
 use chrono::{Duration, Local};
 use regex::Regex;
-use std::collections::hash_map::Entry;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
@@ -75,76 +74,76 @@ impl Serializable<Value> for Value {
         elements: &[Element],
         state: &mut DeserializationState,
     ) -> CrushResult<Value> {
-        match state.values.entry(id) {
-            Entry::Occupied(e) => Ok(e.get().clone()),
-            Entry::Vacant(_) => {
-                let value = match elements[id].element.as_ref().unwrap() {
-                    element::Element::String(s) => Ok(Value::from(s.as_str())),
-                    element::Element::File(f) => {
-                        Ok(Value::from(PathBuf::from(OsStr::from_bytes(&f[..]))))
-                    }
-                    element::Element::Float(v) => Ok(Value::Float(*v)),
-                    element::Element::Binary(v) => Ok(Value::from(v)),
-                    element::Element::Glob(v) => Ok(Value::Glob(Glob::new(v).into())),
-                    element::Element::Regex(v) => {
-                        Ok(Value::Regex(std::sync::Arc::from((v.clone(), Regex::new(v)?))))
-                    }
-                    element::Element::Bool(v) => Ok(Value::Bool(*v)),
-                    element::Element::Empty(_) => Ok(Value::Empty),
-
-                    element::Element::SmallInteger(_) | element::Element::LargeInteger(_) => {
-                        Ok(Value::Integer(i128::deserialize(id, elements, state)?))
-                    }
-
-                    // `try_seconds`/`checked_add`, not `seconds`/`+`: both panic
-                    // (in release builds too) on a `secs`/`nanos` pair outside
-                    // `Duration`'s range, and both come straight off the wire.
-                    element::Element::Duration(d) => Duration::try_seconds(d.secs)
-                        .and_then(|s| s.checked_add(&Duration::nanoseconds(d.nanos as i64)))
-                        .map(Value::Duration)
-                        .ok_or_else(|| {
-                            data_error::<()>("Corrupt pup value: duration out of range").unwrap_err()
-                        }),
-
-                    element::Element::Time(t) => Ok(Value::Time(Local.timestamp_nanos(*t))),
-                    element::Element::List(_) => {
-                        Ok(std::sync::Arc::<List>::deserialize(id, elements, state)?.into())
-                    }
-                    element::Element::Type(_) => {
-                        Ok(Value::Type(Arc::new(ValueType::deserialize(id, elements, state)?)))
-                    }
-                    element::Element::Table(_) => {
-                        Ok(Value::Table(std::sync::Arc::<Table>::deserialize(id, elements, state)?))
-                    }
-                    element::Element::Struct(_) => {
-                        Ok(Value::Struct(Struct::deserialize(id, elements, state)?))
-                    }
-
-                    element::Element::Command(_)
-                    | element::Element::BoundCommand(_)
-                    | element::Element::Closure(_) => Ok(Value::Command(
-                        <dyn CrushCommand>::deserialize(id, elements, state)?,
-                    )),
-
-                    element::Element::UserScope(_) | element::Element::InternalScope(_) => {
-                        Ok(Value::Scope(Scope::deserialize(id, elements, state)?))
-                    }
-                    element::Element::Dict(_) => {
-                        Ok(std::sync::Arc::<Dict>::deserialize(id, elements, state)?.into())
-                    }
-
-                    element::Element::TrackedString(_)
-                    | element::Element::Strings(_)
-                    | element::Element::ColumnType(_)
-                    | element::Element::Row(_)
-                    | element::Element::Location(_)
-                    | element::Element::Source(_)
-                    | element::Element::Member(_) => error("Not a value"),
-                }?;
-                state.values.insert(id, value.clone());
-                Ok(value)
-            }
+        if let Some(v) = state.values.get(&id) {
+            return Ok(v.clone());
         }
+        state.nested(|state| {
+            let value = match element_at(id, elements)? {
+                element::Element::String(s) => Ok(Value::from(s.as_str())),
+                element::Element::File(f) => {
+                    Ok(Value::from(PathBuf::from(OsStr::from_bytes(&f[..]))))
+                }
+                element::Element::Float(v) => Ok(Value::Float(*v)),
+                element::Element::Binary(v) => Ok(Value::from(v)),
+                element::Element::Glob(v) => Ok(Value::Glob(Glob::new(v).into())),
+                element::Element::Regex(v) => {
+                    Ok(Value::Regex(std::sync::Arc::from((v.clone(), Regex::new(v)?))))
+                }
+                element::Element::Bool(v) => Ok(Value::Bool(*v)),
+                element::Element::Empty(_) => Ok(Value::Empty),
+
+                element::Element::SmallInteger(_) | element::Element::LargeInteger(_) => {
+                    Ok(Value::Integer(i128::deserialize(id, elements, state)?))
+                }
+
+                // `try_seconds`/`checked_add`, not `seconds`/`+`: both panic
+                // (in release builds too) on a `secs`/`nanos` pair outside
+                // `Duration`'s range, and both come straight off the wire.
+                element::Element::Duration(d) => Duration::try_seconds(d.secs)
+                    .and_then(|s| s.checked_add(&Duration::nanoseconds(d.nanos as i64)))
+                    .map(Value::Duration)
+                    .ok_or_else(|| {
+                        data_error::<()>("Corrupt pup value: duration out of range").unwrap_err()
+                    }),
+
+                element::Element::Time(t) => Ok(Value::Time(Local.timestamp_nanos(*t))),
+                element::Element::List(_) => {
+                    Ok(std::sync::Arc::<List>::deserialize(id, elements, state)?.into())
+                }
+                element::Element::Type(_) => {
+                    Ok(Value::Type(Arc::new(ValueType::deserialize(id, elements, state)?)))
+                }
+                element::Element::Table(_) => {
+                    Ok(Value::Table(std::sync::Arc::<Table>::deserialize(id, elements, state)?))
+                }
+                element::Element::Struct(_) => {
+                    Ok(Value::Struct(Struct::deserialize(id, elements, state)?))
+                }
+
+                element::Element::Command(_)
+                | element::Element::BoundCommand(_)
+                | element::Element::Closure(_) => Ok(Value::Command(
+                    <dyn CrushCommand>::deserialize(id, elements, state)?,
+                )),
+
+                element::Element::UserScope(_) | element::Element::InternalScope(_) => {
+                    Ok(Value::Scope(Scope::deserialize(id, elements, state)?))
+                }
+                element::Element::Dict(_) => {
+                    Ok(std::sync::Arc::<Dict>::deserialize(id, elements, state)?.into())
+                }
+
+                element::Element::TrackedString(_)
+                | element::Element::Strings(_)
+                | element::Element::ColumnType(_)
+                | element::Element::Row(_)
+                | element::Element::Location(_)
+                | element::Element::Source(_)
+                | element::Element::Member(_) => error("Not a value"),
+            }?;
+            state.values.insert(id, value.clone());
+            Ok(value)
+        })
     }
 
     fn serialize(

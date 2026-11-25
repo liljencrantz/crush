@@ -2,7 +2,7 @@ use super::super::errors::{CrushResult, error};
 use super::super::value::{Value, ValueType};
 use super::model;
 use super::model::{Element, element};
-use super::{DeserializationState, Serializable, SerializationState};
+use super::{DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::data::list::List;
 use crate::util::identity_arc::Identity;
 use std::collections::hash_map::Entry;
@@ -17,7 +17,7 @@ impl Serializable<Arc<List>> for Arc<List> {
         match state.lists.entry(id) {
             Entry::Occupied(o) => Ok(o.get().clone()),
             Entry::Vacant(_) => {
-                if let element::Element::List(l) = elements[id].element.as_ref().unwrap() {
+                if let element::Element::List(l) = element_at(id, elements)? {
                     let element_type =
                         ValueType::deserialize(l.element_type as usize, elements, state)?;
                     let list = Arc::new(List::new(element_type, []));

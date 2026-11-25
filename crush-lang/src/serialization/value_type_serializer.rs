@@ -2,7 +2,7 @@ use crate::lang::data::table::ColumnType;
 use crate::lang::errors::{CrushResult, error};
 use crate::lang::serialization::model;
 use crate::lang::serialization::model::{Element, element};
-use crate::lang::serialization::{DeserializationState, Serializable, SerializationState};
+use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::value::ValueType;
 use model::r#type::SimpleTypeKind;
 use model::r#type::Type::SimpleType;
@@ -13,70 +13,72 @@ impl Serializable<ValueType> for ValueType {
         elements: &[Element],
         state: &mut DeserializationState,
     ) -> CrushResult<ValueType> {
-        if let element::Element::Type(outer_type) = elements[id].element.as_ref().unwrap() {
-            match outer_type.r#type.as_ref().ok_or("Missing type")? {
-                SimpleType(simple_type) => Ok(match simple_type {
-                    0 => ValueType::String,
-                    1 => ValueType::Integer,
-                    2 => ValueType::File,
-                    3 => ValueType::Float,
-                    4 => ValueType::Command,
-                    5 => ValueType::Binary,
-                    6 => ValueType::Duration,
-                    8 => ValueType::Glob,
-                    9 => ValueType::Regex,
-                    10 => ValueType::Scope,
-                    11 => ValueType::Bool,
-                    12 => ValueType::Empty,
-                    13 => ValueType::Type,
-                    14 => ValueType::Time,
-                    15 => ValueType::Struct,
-                    16 => ValueType::Any,
-                    _ => return error("Unrecognised type"),
-                }),
-                model::r#type::Type::ListType(l) => Ok(ValueType::List(Box::from(
-                    ValueType::deserialize(l.element_type as usize, elements, state)?,
-                ))),
-                model::r#type::Type::DictType(d) => Ok(ValueType::Dict(
-                    Box::from(ValueType::deserialize(
-                        d.key_type as usize,
-                        elements,
-                        state,
-                    )?),
-                    Box::from(ValueType::deserialize(
-                        d.value_type as usize,
-                        elements,
-                        state,
-                    )?),
-                )),
-                model::r#type::Type::TableType(tt) => Ok(ValueType::Table(
-                    tt.column_types
-                        .iter()
-                        .map(|t| ColumnType::deserialize(*t as usize, elements, state))
-                        .collect::<CrushResult<Vec<_>>>()?,
-                )),
-                model::r#type::Type::TableInputStreamType(tt) => Ok(ValueType::TableInputStream(
-                    tt.column_types
-                        .iter()
-                        .map(|t| ColumnType::deserialize(*t as usize, elements, state))
-                        .collect::<CrushResult<Vec<_>>>()?,
-                )),
-                model::r#type::Type::TableOutputStreamType(tt) => Ok(ValueType::TableOutputStream(
-                    tt.column_types
-                        .iter()
-                        .map(|t| ColumnType::deserialize(*t as usize, elements, state))
-                        .collect::<CrushResult<Vec<_>>>()?,
-                )),
-                model::r#type::Type::OneOf(of) => Ok(ValueType::OneOf(std::borrow::Cow::Owned(
-                    of.types
-                        .iter()
-                        .map(|t| ValueType::deserialize(*t as usize, elements, state))
-                        .collect::<CrushResult<Vec<_>>>()?,
-                ))),
+        state.nested(|state| {
+            if let element::Element::Type(outer_type) = element_at(id, elements)? {
+                match outer_type.r#type.as_ref().ok_or("Missing type")? {
+                    SimpleType(simple_type) => Ok(match simple_type {
+                        0 => ValueType::String,
+                        1 => ValueType::Integer,
+                        2 => ValueType::File,
+                        3 => ValueType::Float,
+                        4 => ValueType::Command,
+                        5 => ValueType::Binary,
+                        6 => ValueType::Duration,
+                        8 => ValueType::Glob,
+                        9 => ValueType::Regex,
+                        10 => ValueType::Scope,
+                        11 => ValueType::Bool,
+                        12 => ValueType::Empty,
+                        13 => ValueType::Type,
+                        14 => ValueType::Time,
+                        15 => ValueType::Struct,
+                        16 => ValueType::Any,
+                        _ => return error("Unrecognised type"),
+                    }),
+                    model::r#type::Type::ListType(l) => Ok(ValueType::List(Box::from(
+                        ValueType::deserialize(l.element_type as usize, elements, state)?,
+                    ))),
+                    model::r#type::Type::DictType(d) => Ok(ValueType::Dict(
+                        Box::from(ValueType::deserialize(
+                            d.key_type as usize,
+                            elements,
+                            state,
+                        )?),
+                        Box::from(ValueType::deserialize(
+                            d.value_type as usize,
+                            elements,
+                            state,
+                        )?),
+                    )),
+                    model::r#type::Type::TableType(tt) => Ok(ValueType::Table(
+                        tt.column_types
+                            .iter()
+                            .map(|t| ColumnType::deserialize(*t as usize, elements, state))
+                            .collect::<CrushResult<Vec<_>>>()?,
+                    )),
+                    model::r#type::Type::TableInputStreamType(tt) => Ok(ValueType::TableInputStream(
+                        tt.column_types
+                            .iter()
+                            .map(|t| ColumnType::deserialize(*t as usize, elements, state))
+                            .collect::<CrushResult<Vec<_>>>()?,
+                    )),
+                    model::r#type::Type::TableOutputStreamType(tt) => Ok(ValueType::TableOutputStream(
+                        tt.column_types
+                            .iter()
+                            .map(|t| ColumnType::deserialize(*t as usize, elements, state))
+                            .collect::<CrushResult<Vec<_>>>()?,
+                    )),
+                    model::r#type::Type::OneOf(of) => Ok(ValueType::OneOf(std::borrow::Cow::Owned(
+                        of.types
+                            .iter()
+                            .map(|t| ValueType::deserialize(*t as usize, elements, state))
+                            .collect::<CrushResult<Vec<_>>>()?,
+                    ))),
+                }
+            } else {
+                error("Invalid type")
             }
-        } else {
-            error("Invalid type")
-        }
+        })
     }
 
     fn serialize(

@@ -1,8 +1,8 @@
-use super::super::errors::{CrushResult, error};
+use super::super::errors::{CrushResult, data_error, error};
 use super::super::value::{Value, ValueType};
 use super::model;
 use super::model::{Element, element};
-use super::{DeserializationState, Serializable, SerializationState};
+use super::{DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::data::dict::Dict;
 use crate::util::identity_arc::Identity;
 use std::collections::hash_map::Entry;
@@ -17,7 +17,10 @@ impl Serializable<Arc<Dict>> for Arc<Dict> {
         match state.dicts.entry(id) {
             Entry::Occupied(o) => Ok(o.get().clone()),
             Entry::Vacant(_) => {
-                if let element::Element::Dict(d) = elements[id].element.as_ref().unwrap() {
+                if let element::Element::Dict(d) = element_at(id, elements)? {
+                    if d.elements.len() % 2 != 0 {
+                        return data_error("Corrupt pup value: dict has a key without a value");
+                    }
                     let key_type = ValueType::deserialize(d.key_type as usize, elements, state)?;
                     let value_type =
                         ValueType::deserialize(d.value_type as usize, elements, state)?;

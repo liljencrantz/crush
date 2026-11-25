@@ -1,6 +1,6 @@
 use crate::lang::errors::{CrushResult, error};
 use crate::lang::serialization::model::{Element, element};
-use crate::lang::serialization::{DeserializationState, Serializable, SerializationState};
+use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::value::Value;
 use std::convert::TryFrom;
 
@@ -10,7 +10,7 @@ impl Serializable<i128> for i128 {
         elements: &[Element],
         _state: &mut DeserializationState,
     ) -> CrushResult<i128> {
-        match elements[id].element.as_ref().unwrap() {
+        match element_at(id, elements)? {
             element::Element::SmallInteger(i) => Ok(*i as i128),
             element::Element::LargeInteger(s) => Ok(s.parse()?),
             _ => error("Expected integer"),

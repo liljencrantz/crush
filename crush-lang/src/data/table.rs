@@ -1,10 +1,10 @@
 /**
 Code related to Table, TableInputStream and
  */
-use crate::lang::errors::{CrushError, CrushResult, command_error, eof_error, error};
+use crate::lang::errors::{CrushError, CrushResult, command_error, data_error, eof_error, error};
 use crate::lang::pipe::TableStreamReader;
 use crate::lang::serialization::model::{Element, element};
-use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, model};
+use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at, model};
 use crate::lang::value::ValueType;
 use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::{data::r#struct::Struct, value::Value};
@@ -307,14 +307,26 @@ impl Serializable<Arc<Table>> for Arc<Table> {
         elements: &[Element],
         state: &mut DeserializationState,
     ) -> CrushResult<Arc<Table>> {
-        if let element::Element::Table(lt) = elements[id].element.as_ref().unwrap() {
+        if let element::Element::Table(lt) = element_at(id, elements)? {
             let mut column_types = Vec::new();
             let mut rows = Vec::new();
             for ct in &lt.column_types {
                 column_types.push(ColumnType::deserialize(*ct as usize, elements, state)?);
             }
             for r in &lt.rows {
-                rows.push(Row::deserialize(*r as usize, elements, state)?);
+                let row = Row::deserialize(*r as usize, elements, state)?;
+                // Builtins index `row.cells()[column]` directly, and unlike a
+                // `TableInputStream` (whose `recv` validates every row), reading a
+                // `Table` checks nothing -- so a row off the wire whose width
+                // disagrees with the columns must be rejected here.
+                if row.cells().len() != column_types.len() {
+                    return data_error(format!(
+                        "Corrupt pup value: table row has {} cells, but the table has {} columns",
+                        row.cells().len(),
+                        column_types.len()
+                    ));
+                }
+                rows.push(row);
             }
             Ok(Arc::new(Table::from((column_types, rows))))
         } else {

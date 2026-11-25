@@ -1,6 +1,6 @@
 use crate::lang::errors::{CrushResult, error};
 use crate::lang::serialization::model::{Element, element};
-use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, model};
+use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at, model};
 
 /// Defined in the standalone `types` crate (see that crate's docs) so `AnyStr::Slice` -- and
 /// the `#[signature(...)]` macro, which also depends on `types` -- can use it; re-exported
@@ -15,11 +15,7 @@ impl Serializable<Location> for Location {
         elements: &[Element],
         _state: &mut DeserializationState,
     ) -> CrushResult<Location> {
-        match elements[id]
-            .element
-            .as_ref()
-            .ok_or(format!("Expected a location"))?
-        {
+        match element_at(id, elements)? {
             element::Element::Location(l) => Ok(Location::new(l.start as usize, l.end as usize)),
             _ => error("Expected a location"),
         }
