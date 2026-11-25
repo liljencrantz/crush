@@ -127,7 +127,15 @@ fn to_toml(value: Value) -> CrushResult<toml::Value> {
         Value::Integer(i) => Ok(toml::Value::from(i64::try_from(i)?)),
 
         Value::List(l) => Ok(toml::Value::Array(
-            l.iter().map(to_toml).collect::<CrushResult<Vec<_>>>()?,
+            l.iter()
+                .map(|v| match v {
+                    Value::Empty => error(
+                        "TOML has no null value, and an `empty` list element can't be omitted \
+                         without changing the list's meaning, so it can't be serialized to TOML.",
+                    ),
+                    v => to_toml(v),
+                })
+                .collect::<CrushResult<Vec<_>>>()?,
         )),
 
         Value::Table(t) => {
@@ -147,6 +155,11 @@ fn to_toml(value: Value) -> CrushResult<toml::Value> {
         Value::Struct(s) => {
             let mut map = toml::map::Map::new();
             for (k, v) in s.local_elements() {
+                // TOML has no null value: a missing key is its only way of saying "no
+                // value", so an empty field is omitted rather than written.
+                if let Value::Empty = v {
+                    continue;
+                }
                 map.insert(k.to_string(), to_toml(v)?);
             }
             Ok(toml::Value::Table(map))
@@ -157,6 +170,11 @@ fn to_toml(value: Value) -> CrushResult<toml::Value> {
         Value::Time(t) => Ok(toml::Value::from(t.to_rfc3339())),
 
         Value::Binary(b) => Ok(toml::Value::from(b.to_vec())),
+
+        Value::Empty => error(
+            "TOML has no null value, so an `empty` value can only be serialized to TOML as an \
+             omitted struct field, not on its own.",
+        ),
 
         Value::BinaryInputStream(_) => panic!("Impossible"),
 
@@ -177,6 +195,7 @@ fn to_toml(value: Value) -> CrushResult<toml::Value> {
     long = "When serializing a list, some types have to be squashed, because toml does not have all the same types that Crush does:",
     long = "* `time` values are turned into strings in the RFC 3339 format.",
     long = "* `duration` values are turned into the integer number of seconds in the duration.",
+    long = "* `empty` struct fields (and empty table cells) are omitted, since TOML has no null value. An `empty` value anywhere else (a list element, or the whole document) is an error.",
     example = "$(files)[0] | $toml.to")]
 struct To {
     #[unnamed()]

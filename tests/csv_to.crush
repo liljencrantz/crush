@@ -1,0 +1,34 @@
+# `$csv.to` writes a header row of column names, then one CSV row per input row.
+$d := $($dict.of a=1)
+$missing := $($d["no-such-key"])
+
+$t := $(seq 0 3 | select \
+    n={$value} \
+    half={(0.5 * $value)} \
+    even={($value mod 2 == 0)} \
+    maybe={if ($value mod 2 == 0) {$value} else {$missing}} \
+    | materialize)
+$t | $csv.to | echo
+
+# Fields containing the separator, a quote or a newline are quoted, with embedded
+# quotes doubled. An empty string is written as `""`, distinguishing it from an
+# `empty` value, which is written as nothing at all.
+$list.of "a,b" "say \"hi\"" "" "two\nlines" "plain" | select s={$value} e={$missing} | $csv.to | echo
+
+# Custom separator, and no header.
+$t | head 2 | $csv.to separator=";" header=$false | echo
+
+# An empty string and an empty value round-trip distinctly through a nullable column.
+$nullable := $($list.of "" "two\nlines" | select s={$value} | materialize)
+$back := $($csv.from $($nullable | $csv.to) head=1 s=$(one_of $string $empty) | materialize)
+$back_empty := $($csv.from "s\n\n" head=1 s=$(one_of $string $empty) | materialize)
+assert ($back[0].s == "") "a quoted empty field is an empty string, even in a nullable column"
+assert ($back[1].s == "two\nlines") "a quoted field may span lines"
+assert ($(typeof $back_empty[0].s) == $empty) "an unquoted empty field is empty in a nullable column"
+
+# Cells that have no sensible CSV text form are an error.
+$msg := ""
+try {
+    seq 0 1 | select l={$list.of 1 2} | $csv.to
+} catch {|$e| $msg = $e.message}
+assert ($msg != "")

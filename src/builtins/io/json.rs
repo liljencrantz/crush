@@ -129,6 +129,8 @@ fn to_json(value: Value) -> CrushResult<serde_json::Value> {
 
         Value::Binary(b) => Ok(serde_json::Value::from(b.to_vec())),
 
+        Value::Empty => Ok(serde_json::Value::Null),
+
         Value::BinaryInputStream(_) | Value::TableInputStream(_) => panic!("Impossible"),
 
         v => error(&format!("Unsupported data type `{}`.", v.value_type())),
@@ -167,6 +169,7 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
     long = "When serializing a list, some types have to be squashed, because json does not have all the same types that Crush does:",
     long = "* `time` values are turned into strings in the RFC 3339 format.",
     long = "* `duration` values are turned into the integer number of seconds in the duration.",
+    long = "* `empty` values are turned into `null`.",
     example = "files | $json.to")]
 struct To {
     #[unnamed()]

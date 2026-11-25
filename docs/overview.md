@@ -67,7 +67,7 @@ for TOML:
 | Namespace | Description                                       |
 |-----------|----------------------------------------------------|
 | `bin`     | Binary stream, i.e. no encoding at all.             |
-| `csv`     | Comma separated values. Only decoding supported.    |
+| `csv`     | Comma separated values.                             |
 | `json`    | JSON file format.                                   |
 | `lines`   | Lines of text files.                                |
 | `pup`     | The native file format of Crush.                    |

@@ -1,0 +1,61 @@
+# Parse a real, trimmed sample of the Titanic dataset (see
+# tests/fixtures/real_world_data/titanic_sample.csv: CRLF line endings, RFC 4180
+# quoting with embedded commas and doubled quotes, and genuinely empty cells in the
+# Age, Cabin and Embarked columns), using nullable `one_of(X, empty)` column types so
+# the empty cells come back as `empty` instead of failing to parse.
+$file := ./tests/fixtures/real_world_data/titanic_sample.csv
+$columns := $($dict.of \
+    PassengerId=$integer Survived=$integer Pclass=$integer Name=$string Sex=$string \
+    Age=$(one_of $float $empty) SibSp=$integer Parch=$integer Ticket=$string \
+    Fare=$float Cabin=$(one_of $string $empty) Embarked=$(one_of $string $empty))
+$t := $($csv.from $file head=1 @@ $columns | materialize)
+
+assert ($($t | count) == 26)
+
+# Empty cells became `empty`, in exactly as many rows as the file has empty cells
+# (counted independently, with Python's csv module: 3 Age, 18 Cabin, 1 Embarked).
+assert ($($t | where {($(typeof $Age) == $empty)} | count) == 3)
+assert ($($t | where {($(typeof $Cabin) == $empty)} | count) == 18)
+assert ($($t | where {($(typeof $Embarked) == $empty)} | count) == 1)
+# ...and every non-empty Age is a real float.
+assert ($($t | where {($(typeof $Age) == $float)} | count) == 23)
+$age_total := 0.0
+for row=$t {
+    if ($(typeof $row.Age) == $float) {$age_total = ($age_total + $row.Age)}
+}
+assert ($age_total == 634.0)
+
+$first := $($t | head 1 | materialize)[0]
+assert ($first.Name == "Braund, Mr. Owen Harris") "a quoted field's embedded comma is part of the value"
+assert ($first.Age == 22.0)
+assert ($(typeof $first.Cabin) == $empty)
+assert ($first.Embarked == "S") "the CRLF line ending is not part of the last field"
+
+$mcgowan := $($t | where {($PassengerId == 23)} | materialize)[0]
+assert ($mcgowan.Name == "McGowan, Miss. Anna \"Annie\"") "doubled quotes inside a quoted field are unescaped"
+$hewlett := $($t | where {($PassengerId == 16)} | materialize)[0]
+assert ($hewlett.Name == "Hewlett, Mrs. (Mary D Kingcome) ") "whitespace inside a quoted field is preserved"
+$icard := $($t | where {($PassengerId == 62)} | materialize)[0]
+assert ($(typeof $icard.Embarked) == $empty) "an empty last cell on a CRLF line is empty"
+assert ($icard.Cabin == "B28")
+
+# Round trip: `$csv.to` writes a header plus one row per input row, and parsing that
+# back with the same column types gives back an identical table -- every originally
+# empty cell is empty again, every filled cell has the same value.
+$written := $($t | $csv.to | materialize)
+$back := $($csv.from $written head=1 @@ $columns | materialize)
+assert ($back == $t) "the table should survive a csv round trip unchanged"
+
+# The written text is the original file, line for line, apart from the original's CRLF
+# line endings (`$csv.to` writes plain `\n`) -- same header, same quoting, same number
+# formatting.
+$original_lines := $($lines.from $file strip_whitespace=$true | $list.collect line)
+$written_lines := $($lines.from $written | $list.collect line)
+assert ($written_lines == $original_lines) "csv.to should reproduce the original file's text"
+
+# Fractional values in a nullable float column (not present in this sample, so checked
+# inline here).
+$ages := $($csv.from "a,20.5\nb,\nc,0.42\n" name=$string age=$(one_of $float $empty) | materialize)
+assert ($ages[0].age == 20.5)
+assert ($(typeof $ages[1].age) == $empty)
+assert ($ages[2].age == 0.42)

@@ -1,0 +1,16 @@
+n,half,even,maybe
+0,0,true,0
+1,0.5,false,
+2,1,true,2
+
+s,e
+"a,b",
+"say ""hi""",
+"",
+"two
+lines",
+plain,
+
+0;0;true;0
+1;0.5;false;
+

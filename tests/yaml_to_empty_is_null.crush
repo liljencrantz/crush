@@ -1,0 +1,19 @@
+# `Value::Empty` serializes to YAML's own `null` -- the inverse of `$yaml.from`, which
+# already maps `null` to `Value::Empty`.
+$d := $($dict.of a=1)
+$missing := $($d["no-such-key"])
+$struct.of x=$missing y=1 | $yaml.to | echo
+$list.of 1 $missing 3 | $yaml.to | echo
+
+# (`$yaml.from` reads a mapping as a dict, not a struct.)
+$back := $($yaml.from $(val $($struct.of x=$missing y=1) | $yaml.to))
+assert ($(typeof $back["x"]) == $empty) "null should read back as empty"
+assert ($back["y"] == 1)
+
+# And a real-world document's nulls survive a JSON -> YAML -> crush round trip.
+$orig := $($json.from ./tests/fixtures/real_world_data/github_repo.json)
+$via_yaml := $($yaml.from $(val $orig | $yaml.to))
+assert ($(typeof $via_yaml["mirror_url"]) == $empty)
+assert ($(typeof $via_yaml["temp_clone_token"]) == $empty)
+assert ($via_yaml["full_name"] == "liljencrantz/crush")
+assert ($via_yaml["owner"]["login"] == "liljencrantz")

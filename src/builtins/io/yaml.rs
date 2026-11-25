@@ -125,6 +125,8 @@ fn to_yaml(value: Value) -> CrushResult<serde_yaml_ng::Value> {
 
         Value::Binary(b) => Ok(serde_yaml_ng::Value::from(b.to_vec())),
 
+        Value::Empty => Ok(serde_yaml_ng::Value::Null),
+
         Value::BinaryInputStream(_) => panic!("Impossible"),
 
         Value::TableInputStream(_) => panic!("Impossible"),
@@ -165,6 +167,7 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
     long = "When serializing a list, some types have to be squashed, because yaml does not have all the same types that Crush does:",
     long = "* `time` values are turned into strings in the RFC 3339 format.",
     long = "* `duration` values are turned into the integer number of seconds in the duration.",
+    long = "* `empty` values are turned into `null`.",
     example = "files | $yaml.to")]
 struct To {
     #[unnamed()]

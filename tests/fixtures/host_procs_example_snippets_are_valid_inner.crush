@@ -36,8 +36,9 @@ $all := $($host.procs | all_match {($user == "root")})
 # integers/strings, no `one_of` column in the mix) before `$json.to`, inside the branch
 # itself so the snapshot still has useful data while the *passthrough* stream `tee`
 # hands downstream (what `where {($cpu > 50s)}` filters below) still has every original
-# column, including `cpu`. See todo.md for the separate, not-fixed-here JSON-encoding
-# gap this sidesteps, and tests/json_to_empty_value_is_unsupported.crush for its repro.
+# column, including `cpu`. (The JSON-encoding gap itself has since been fixed --
+# `$json.to` now writes `Value::Empty` as `null`, see tests/json_to_empty_is_null.crush
+# -- but selecting a few columns still keeps the example's snapshot small.)
 #
 # The snapshot path is a unique /tmp path (not a bare relative filename in the repo
 # root) so a failing run never leaves a stray file behind in the checkout.

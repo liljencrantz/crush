@@ -79,22 +79,6 @@
   injected/trait-object parser -- a real architectural change, not a file move. The
   type-level separation (AST node types vs. lexer/grammar/parser-driver) is otherwise
   clean, so this is tractable whenever it's worth doing.
-* `$json.to` has no encoding for `Value::Empty` -- `src/builtins/io/json.rs`'s own
-  `to_json` has no match arm for it, so encoding one hits the generic
-  `v => error(...)` catch-all ("Unsupported data type `empty`.") instead of producing
-  a real JSON `null` (the direction `from_json` already supports:
-  `serde_json::Value::Null => Ok(Value::Empty)`). Pre-existing on master, not
-  introduced by the native-commands migration -- just newly exercisable for real
-  once `$host.procs` (whose own `ppid` column is `one_of(integer, empty)`) became a
-  real, runnable native command rather than only ever rendered as help text. Found
-  while fixing `stream.tee`'s own doc example (`src/builtins/stream/tee.rs`), which
-  piped every raw `$host.procs` column into `$json.to` and silently produced a
-  0-byte snapshot file as a result; worked around there (and in
-  `tests/fixtures/host_procs_example_snippets_are_valid_inner.crush`) by selecting
-  only genuinely JSON-serializable columns before `$json.to` rather than fixing the
-  encoder itself, which is bigger scope than that task. See
-  `tests/json_to_empty_value_is_unsupported.crush`/`.crush.status` for the known-
-  failing repro.
 * `PATH_TEST_LOCK` exists as two separate `static`s -- one in
   `crush-lang/src/util/highlight.rs`, one in `crush-lang/src/completion/mod.rs` (plus
   a third, matching copy in `src/lang_tests/completion_tests.rs`) -- each guarding

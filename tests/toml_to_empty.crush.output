@@ -1,0 +1,11 @@
+a = 1
+c = "x"
+
+[[rows]]
+a = 1
+
+[[rows]]
+b = 2
+
+TOML has no null value, and an `empty` list element can't be omitted without changing the list's meaning, so it can't be serialized to TOML.
+TOML has no null value, so an `empty` value can only be serialized to TOML as an omitted struct field, not on its own.

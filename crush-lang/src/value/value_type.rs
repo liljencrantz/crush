@@ -153,6 +153,35 @@ impl ValueTypeExt for ValueType {
             ValueType::File => Ok(Value::from(s)),
             ValueType::Float => Ok(Value::Float(s.parse::<f64>()?)),
             ValueType::Bool => Ok(Value::Bool(s.parse::<bool>()?)),
+            ValueType::Empty => {
+                if s.is_empty() {
+                    Ok(Value::Empty)
+                } else {
+                    error(format!(
+                        "Can't parse non-empty string `{}` into a value of type `empty`",
+                        s
+                    ))
+                }
+            }
+            ValueType::OneOf(types) => {
+                // An empty string is the textual form of "no value" (e.g. an empty CSV
+                // cell), so a nullable type -- one whose members include `empty` --
+                // always maps it to `Value::Empty`, even if another member (like
+                // `string`) could also represent it.
+                if s.is_empty() && types.contains(&ValueType::Empty) {
+                    return Ok(Value::Empty);
+                }
+                for t in types.iter().filter(|t| **t != ValueType::Empty) {
+                    if let Ok(v) = t.parse(s) {
+                        return Ok(v);
+                    }
+                }
+                error(format!(
+                    "Can't parse string `{}` into a value of any of the types {}",
+                    s,
+                    types.iter().map(|t| format!("`{}`", t)).join(", ")
+                ))
+            }
             _ => error(format!("Can't parse string into value of type `{}`", self)),
         }
     }
@@ -539,5 +568,85 @@ pub(crate) mod test_support {
     /// concurrently, all racing to install the same resolver, which is harmless.
     pub(crate) fn install_fake_fields_resolver() {
         set_fields_resolver(resolve_fake_fields);
+    }
+}
+
+#[cfg(test)]
+mod parse_tests {
+    use super::*;
+    use std::borrow::Cow;
+
+    fn check(t: &ValueType, input: &str, expected: Value) {
+        match t.parse(input) {
+            Ok(v) => assert!(v == expected, "parsing {:?} as {}: got {}, expected {}", input, t, v, expected),
+            Err(e) => panic!("parsing {:?} as {} failed: {}", input, t, e.message()),
+        }
+    }
+
+    fn parse_error(t: &ValueType, input: &str) -> String {
+        match t.parse(input) {
+            Ok(v) => panic!("parsing {:?} as {} should fail, got {}", input, t, v),
+            Err(e) => e.message().to_string(),
+        }
+    }
+
+    fn nullable(t: ValueType) -> ValueType {
+        ValueType::OneOf(Cow::Owned(vec![t, ValueType::Empty]))
+    }
+
+    #[test]
+    fn empty_type_parses_empty_string_to_empty() {
+        check(&ValueType::Empty, "", Value::Empty);
+    }
+
+    #[test]
+    fn empty_type_rejects_non_empty_string() {
+        parse_error(&ValueType::Empty, "x");
+    }
+
+    #[test]
+    fn nullable_integer_parses_empty_string_to_empty() {
+        check(&nullable(ValueType::Integer), "", Value::Empty);
+    }
+
+    #[test]
+    fn nullable_integer_parses_real_integer() {
+        check(&nullable(ValueType::Integer), "42", Value::Integer(42));
+    }
+
+    #[test]
+    fn nullable_float_parses_fractional_values() {
+        check(&nullable(ValueType::Float), "0.42", Value::Float(0.42));
+        check(&nullable(ValueType::Float), "20.5", Value::Float(20.5));
+    }
+
+    #[test]
+    fn nullable_integer_rejects_garbage_naming_the_types() {
+        let err = parse_error(&nullable(ValueType::Integer), "abc");
+        assert!(err.contains("integer"), "{}", err);
+    }
+
+    #[test]
+    fn nullable_string_prefers_empty_for_empty_cell() {
+        // The `Empty` member wins for an empty cell even though `string` could also
+        // represent it -- that's what makes a nullable string column round-trip.
+        check(&nullable(ValueType::String), "", Value::Empty);
+        check(&nullable(ValueType::String), "x", Value::from("x"));
+    }
+
+    #[test]
+    fn one_of_without_empty_tries_members_in_order() {
+        let t = ValueType::OneOf(Cow::Owned(vec![ValueType::Integer, ValueType::String]));
+        check(&t, "7", Value::Integer(7));
+        check(&t, "seven", Value::from("seven"));
+        // No `Empty` member: an empty cell falls through to the members, and `string`
+        // accepts it.
+        check(&t, "", Value::from(""));
+    }
+
+    #[test]
+    fn one_of_without_empty_errors_on_empty_cell_if_no_member_accepts_it() {
+        let t = ValueType::OneOf(Cow::Owned(vec![ValueType::Integer, ValueType::Float]));
+        parse_error(&t, "");
     }
 }

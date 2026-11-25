@@ -1,0 +1,15 @@
+# `Value::Empty` serializes to JSON's own `null` -- the inverse of `$json.from`, which
+# already maps `null` to `Value::Empty`. This used to error with "Unsupported data
+# type", which bit e.g. `$host.procs | $json.to` (its `ppid` column is nullable).
+#
+# `$dict.get` on a missing key is the simplest way to produce a bare `Value::Empty`
+# from script (see src/builtins/types/dict.rs's own `__getitem__`).
+$d := $($dict.of a=1)
+$missing := $($d["no-such-key"])
+$struct.of x=$missing y=1 | $json.to compact=$true | echo
+$list.of 1 $missing 3 | $json.to compact=$true | echo
+val $missing | $json.to | echo
+
+# And back again: null comes back as Value::Empty.
+$back := $($json.from $(val $($struct.of x=$missing) | $json.to))
+assert ($(typeof $back.x) == $empty) "null should read back as empty"

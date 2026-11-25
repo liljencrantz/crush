@@ -1,14 +1,15 @@
 use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::command::{OutputType, PipeInputType};
 use crate::lang::state::contexts::CommandContext;
-use crate::{
-    lang::errors::CrushError,
-    lang::{data::table::Row, value::Value},
-};
+use crate::lang::{data::table::Row, value::Value};
 use std::{io::BufReader, io::prelude::*};
 
 use crate::lang::data::table::ColumnType;
-use crate::lang::errors::{CrushResult, error};
+use crate::lang::command::OutputType::Unknown;
+use crate::lang::errors::{CrushResult, data_error};
+use crate::lang::signature::files;
+use crate::lang::signature::files::Files;
+use std::borrow::Cow;
 
 use crate::lang::ordered_string_map::OrderedStringMap;
 use crate::lang::signature::binary_input::BinaryInput;
@@ -74,6 +75,9 @@ fn from_dynamic_output(
     io.csv.from,
     example = "$csv.from separator=\",\" head=1 name=$string age=$integer nick=$string",
     short = "Parse specified files as CSV files.",
+    long = "Fields starting with `\"` are quoted fields (RFC 4180 style): they may contain the separator and line breaks, and `\"\"` inside them is a literal quote. Both `\\n` and `\\r\\n` line endings are accepted.",
+    long = "",
+    long = "For a nullable column type such as `$(one_of $float $empty)`, an empty field is read as `empty`, while a quoted empty field (`\"\"`) is an empty string -- the same convention `$csv.to` writes.",
     dynamic_output = from_dynamic_output,
 )]
 struct From {
@@ -91,7 +95,7 @@ struct From {
     #[default(0usize)]
     #[description("skip this many lines of input from the beginning.")]
     head: usize,
-    #[description("trim this character from start and end of every value.")]
+    #[description("trim this character from start and end of every unquoted value.")]
     trim: Option<char>,
 }
 
@@ -107,56 +111,225 @@ fn from(mut context: CommandContext) -> CrushResult<()> {
 
     let mut reader = BufReader::new(cfg.files.to_reader(context.input, &command_handle)?);
 
-    let separator = cfg.separator;
-    let trim = cfg.trim;
-    let skip = cfg.head;
-
     let mut line = String::new();
-    let mut skipped = 0usize;
-    loop {
+    for _ in 0..cfg.head {
         line.clear();
-        reader.read_line(&mut line)?;
-        if line.is_empty() {
-            break;
-        }
-        if skipped < skip {
-            skipped += 1;
-            continue;
-        }
-        let line_without_newline = if line.ends_with('\n') {
-            &line[0..line.len() - 1]
-        } else {
-            &line
-        };
-
-        let mut split: Vec<&str> = line_without_newline
-            .split(separator)
-            .map(|s| trim.map(|c| s.trim_matches(c)).unwrap_or(s))
-            .collect();
-
-        if split.len() != columns.len() {
-            return error("Wrong number of columns in CSV file.");
-        }
-
-        if let Some(trim) = trim {
-            split = split.iter().map(|s| s.trim_matches(trim)).collect();
-        }
-
-        match split
-            .iter()
-            .zip(columns.iter())
-            .map(|(s, t)| t.cell_type.parse(*s))
-            .collect::<Result<Vec<Value>, CrushError>>()
-        {
-            Ok(cells) => {
-                let _ = output.send(Row::new(cells));
-            }
-            Err(err) => {
-                return Err(err);
-            }
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(());
         }
     }
+
+    while let Some(fields) = read_record(&mut reader, cfg.separator)? {
+        if fields.len() != columns.len() {
+            return data_error(format!(
+                "Wrong number of columns in CSV file: expected {}, got {}.",
+                columns.len(),
+                fields.len()
+            ));
+        }
+        let cells = fields
+            .iter()
+            .zip(columns.iter())
+            .map(|(field, column)| parse_cell(field, &column.cell_type, cfg.trim))
+            .collect::<CrushResult<Vec<Value>>>()?;
+        let _ = output.send(Row::new(cells));
+    }
     Ok(())
+}
+
+/// One field of a CSV record, after unquoting.
+struct Field {
+    text: String,
+    /// Whether the field was written as a quoted field (`"..."`) in the input.
+    quoted: bool,
+}
+
+/// Reads one RFC 4180-style record from `reader`, or `None` at end of input.
+///
+/// A field that starts with `"` is a quoted field: it ends at the next lone `"`, a
+/// doubled `""` inside it is a literal quote, and it may contain the separator and line
+/// breaks (in which case the record continues onto the next line). A `"` anywhere else
+/// is just an ordinary character. Both `\n` and `\r\n` line endings are accepted.
+fn read_record(reader: &mut impl BufRead, separator: char) -> CrushResult<Option<Vec<Field>>> {
+    let mut line = String::new();
+    if reader.read_line(&mut line)? == 0 {
+        return Ok(None);
+    }
+    let mut fields = Vec::new();
+    let mut text = String::new();
+    let mut quoted = false;
+    let mut in_quotes = false;
+    let mut at_field_start = true;
+    loop {
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            if in_quotes {
+                if c == '"' {
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                        text.push('"');
+                    } else {
+                        in_quotes = false;
+                    }
+                } else {
+                    text.push(c);
+                }
+            } else if c == separator {
+                fields.push(Field { text: std::mem::take(&mut text), quoted });
+                quoted = false;
+                at_field_start = true;
+                continue;
+            } else if c == '"' && at_field_start {
+                quoted = true;
+                in_quotes = true;
+            } else if c == '\n' || (c == '\r' && matches!(chars.peek(), Some('\n') | None)) {
+                // The record's own line terminator, not part of any field.
+            } else {
+                text.push(c);
+            }
+            at_field_start = false;
+        }
+        if !in_quotes {
+            break;
+        }
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            return data_error("Unterminated quoted field at end of CSV input.");
+        }
+    }
+    fields.push(Field { text, quoted });
+    Ok(Some(fields))
+}
+
+/// Parses one field into a value of the column's type. A quoted empty field (`""`) is
+/// an explicitly empty *string*, so for a nullable `one_of(..., empty)` column it is
+/// parsed against the non-`empty` member types, while an unquoted empty field is
+/// `empty` -- the same convention `$csv.to` writes, so both round-trip.
+fn parse_cell(field: &Field, cell_type: &ValueType, trim: Option<char>) -> CrushResult<Value> {
+    if field.quoted {
+        if let (true, ValueType::OneOf(types)) = (field.text.is_empty(), cell_type) {
+            let non_empty = types
+                .iter()
+                .filter(|t| **t != ValueType::Empty)
+                .cloned()
+                .collect::<Vec<_>>();
+            if !non_empty.is_empty() {
+                return ValueType::OneOf(Cow::Owned(non_empty)).parse("");
+            }
+        }
+        cell_type.parse(&field.text)
+    } else {
+        match trim {
+            Some(c) => cell_type.parse(field.text.trim_matches(c)),
+            None => cell_type.parse(&field.text),
+        }
+    }
+}
+
+#[signature(
+    io.csv.to,
+    can_block = true,
+    output = Unknown,
+    dynamic_output = files::writer_dynamic_output,
+    example = "$host.procs | select pid name | $csv.to procs.csv",
+    short = "Serialize a table to CSV format.",
+    long = "Writes a header row of column names (unless `header=$false`), then one row per input row, separated by `\\n`. Fields containing the separator, a `\"` or a line break are quoted, with embedded quotes doubled.",
+    long = "",
+    long = "Cells are written in the form `$csv.from` parses back:",
+    long = "* `empty` values are written as an empty field, while an empty string is written as `\"\"`, so a nullable `one_of(..., $empty)` column round-trips both.",
+    long = "* `bool` values are written as `true`/`false`.",
+    long = "* `time` values are written in the RFC 3339 format.",
+    long = "* `duration` values are written as the integer number of seconds in the duration.",
+    long = "* lists, dicts, structs, tables, binary data and other values with no single-field text form are an error.",
+)]
+struct To {
+    #[unnamed()]
+    #[description("destination file to write to. If unspecified, output is returned as a `binary_stream`.")]
+    file: Option<Files>,
+    #[description("column separator.")]
+    #[default(',')]
+    separator: char,
+    #[description("write a header row of column names first.")]
+    #[default(true)]
+    header: bool,
+}
+
+fn to(mut context: CommandContext) -> CrushResult<()> {
+    let cfg: To = To::parse(context.remove_arguments(), &context.global_state.printer())?;
+    if matches!(cfg.separator, '"' | '\n' | '\r') {
+        return data_error("The CSV separator can't be a quote or a line break.");
+    }
+    let mut input = context.input_stream()?;
+    let command_handle = context.command_handle().clone();
+    let mut writer = files::writer(cfg.file, context.output, &command_handle)?;
+
+    if cfg.header {
+        let names = input
+            .types()
+            .iter()
+            .map(|c| quote_field(c.name(), cfg.separator))
+            .collect::<Vec<_>>();
+        write_record(&mut writer, &names, cfg.separator)?;
+    }
+    while let Some(row) = input.next_row()? {
+        let fields = Vec::from(row)
+            .into_iter()
+            .map(|v| {
+                Ok(match format_cell(v)? {
+                    Some(text) => quote_field(&text, cfg.separator),
+                    None => String::new(),
+                })
+            })
+            .collect::<CrushResult<Vec<String>>>()?;
+        write_record(&mut writer, &fields, cfg.separator)?;
+    }
+    Ok(())
+}
+
+fn write_record(writer: &mut impl Write, fields: &[String], separator: char) -> CrushResult<()> {
+    let mut line = fields.join(separator.encode_utf8(&mut [0u8; 4]));
+    line.push('\n');
+    writer.write_all(line.as_bytes())?;
+    Ok(())
+}
+
+/// Quotes a field if it needs it (contains the separator, a quote or a line break, or
+/// is empty -- see `format_cell` for why an empty string is quoted).
+fn quote_field(text: &str, separator: char) -> String {
+    if text.is_empty() {
+        "\"\"".to_string()
+    } else if text.contains(|c| c == separator || c == '"' || c == '\n' || c == '\r') {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text.to_string()
+    }
+}
+
+/// The text a cell is written as, in the form `ValueTypeExt::parse` (what `$csv.from`
+/// uses) reads back, or `None` for `empty` -- written as a bare, unquoted empty field,
+/// as opposed to an empty string, which `quote_field` writes as `""`.
+fn format_cell(value: Value) -> CrushResult<Option<String>> {
+    Ok(Some(match value {
+        Value::Empty => return Ok(None),
+        Value::String(s) => s.to_string(),
+        Value::File(f) => f
+            .to_str()
+            .ok_or(format!("Invalid filename `{}`.", f.display()))?
+            .to_string(),
+        Value::Integer(i) => i.to_string(),
+        Value::Float(f) => f.to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Glob(g) => g.to_string(),
+        Value::Regex(r) => r.0.clone(),
+        Value::Time(t) => t.to_rfc3339(),
+        Value::Duration(d) => d.num_seconds().to_string(),
+        v => {
+            return data_error(format!(
+                "Can't write a value of type `{}` as a CSV field.",
+                v.value_type()
+            ));
+        }
+    }))
 }
 
 #[cfg(test)]
@@ -224,6 +397,7 @@ mod tests {
 
 static CSV_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
     "from" => Entry::Value(|| Ok(Value::Command(From::create_command()))),
+    "to" => Entry::Value(|| Ok(Value::Command(To::create_command()))),
 };
 
 pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
@@ -235,7 +409,9 @@ pub fn declare(root: &mut ScopeLoader) -> CrushResult<()> {
              spreadsheets and databases. Unlike most other `io` formats, `$csv.from` needs the \
              column names and types given explicitly, since a CSV file's header row (if any) \
              carries only names, never types; the separator character defaults to `,` but can \
-             be any character."
+             be any character. Quoted fields (RFC 4180 style) are supported in both directions. \
+             A nullable column type like `$(one_of $integer $empty)` reads an empty field as \
+             `empty`, and `$csv.to` writes `empty` back as an empty field."
                 .into(),
         ),
         &CSV_COMMANDS,

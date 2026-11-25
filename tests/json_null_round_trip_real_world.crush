@@ -1,0 +1,27 @@
+# Round-trip a real, downloaded GitHub API response (crush's own repo, see
+# tests/fixtures/real_world_data/github_repo.json) containing real `null` fields
+# through `$json.from` and `$json.to`, checking that the nulls survive as nulls and
+# that no other data is lost along the way.
+$orig := $($json.from ./tests/fixtures/real_world_data/github_repo.json)
+
+# The real null fields in the fixture read in as Value::Empty...
+assert ($(typeof $orig.mirror_url) == $empty) "mirror_url is null in the fixture"
+assert ($(typeof $orig.temp_clone_token) == $empty) "temp_clone_token is null in the fixture"
+
+# ...and serialize back out as null, not dropped and not stringified.
+$text := $(convert $string $(val $orig | $json.to))
+$back := $($json.from $text)
+assert ($(typeof $back.mirror_url) == $empty) "mirror_url should still be null after a round trip"
+assert ($(typeof $back.temp_clone_token) == $empty) "temp_clone_token should still be null after a round trip"
+
+# Nothing else was lost or changed either: the re-parsed document is structurally equal
+# to the original (struct `==` is deep and field-order sensitive, so a dropped,
+# reordered or altered field anywhere would make this fail), and re-serializing it
+# produces byte-identical JSON.
+assert ($back == $orig) "the round-tripped document should be structurally equal to the original"
+assert ($(convert $string $(val $back | $json.to)) == $text) "re-serializing should be stable"
+
+# Spot-check a few real non-null values of different types survive alongside the nulls.
+assert ($back.full_name == "liljencrantz/crush")
+assert ($back.owner.login == "liljencrantz")
+assert ($(typeof $back.fork) == $bool)

@@ -1,0 +1,35 @@
+# TOML has no null value at all, so `$toml.to` omits a struct field whose value is
+# `Value::Empty` entirely (a missing key is TOML's only way to say "no value", and
+# `$toml.from` naturally reads it back as simply not being there). Where omission isn't
+# possible -- as a list element, or as the whole document -- it's an error.
+$d := $($dict.of a=1)
+$missing := $($d["no-such-key"])
+
+$struct.of a=1 b=$missing c="x" | $toml.to | echo
+
+$back := $($toml.from $(val $($struct.of a=1 b=$missing c="x") | $toml.to))
+assert ($back == $($struct.of a=1 c="x")) "the empty field should have been omitted, the rest kept"
+
+# Nested structs omit their own empty fields too.
+$nested_back := $($toml.from $(val $($struct.of outer=$($struct.of keep=1 drop=$missing)) | $toml.to))
+assert ($nested_back == $($struct.of outer=$($struct.of keep=1)))
+
+# Table rows are structs too, so a nullable column's empty cells are omitted per row.
+$rows := $($csv.from "1,\n,2\n" a=$(one_of $integer $empty) b=$(one_of $integer $empty) | materialize)
+$struct.of rows=$rows | $toml.to | echo
+
+# An empty list element can't be omitted without changing the list's meaning.
+$list_msg := ""
+try {
+    $struct.of items=$($list.of 1 $missing 3) | $toml.to
+} catch {|$e| $list_msg = $e.message}
+assert ($list_msg != "") "an empty list element should be an error"
+echo $list_msg
+
+# Nor can the whole document be empty.
+$top_msg := ""
+try {
+    val $missing | $toml.to
+} catch {|$e| $top_msg = $e.message}
+assert ($top_msg != "") "an empty document should be an error"
+echo $top_msg
