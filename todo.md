@@ -157,10 +157,22 @@
   val $s | $pup.to f`) deadlocks forever with no CPU use, instead of serializing
   it -- the pup serializer itself handles such cycles (`with_id`), but
   `build_serialized_value` calls `Value::materialize` first, and
-  `Struct::materialize` (`crush-lang/src/data/struct.rs`) materializes every member
-  while still holding the struct's own mutex, so the `self` member re-locks it.
+  `Struct::materialize` (`crush-lang/src/data/struct.rs`) takes the struct's own
+  lock (`struct.rs:219`) and then, still holding it, materializes every member
+  (`struct.rs:227`), so the `self` member re-locks it.
   Materializing a member cycle also needs to preserve the cycle rather than
   recursing forever once the lock is no longer held. Pre-existing; found during
   review of the pup deserializer bounds sweep. See
   `tests/pup_self_referential_struct_deadlock_bug.crush` for the repro (passes only
   while the hang still reproduces, bounded by `timeout`; not a fix).
+* Defining a closure whose parameter default is a struct, list, dict, binary or
+  table value (e.g. `$f := {|$x=$($struct.of a=1)| val $x}`) panics the whole
+  process. Building the closure's signature string (`create_signature_string` ->
+  `Parameter`'s `Display`) renders the default with `Value::repr`, and that
+  function's `List`/`Dict`/`Binary`/`Struct`/`Empty`/table/stream arms are bare
+  `panic!()`s (`crush-lang/src/value/mod.rs:174-188`). Those arms need a real
+  rendering (or `Parameter` needs to fall back to `Display` for values with no
+  literal syntax). Found during review of the pup deserializer bounds sweep;
+  unrelated to it. See `tests/closure_with_struct_default_panics_bug.crush`/
+  `.crush.status` for the repro (exits 101, a Rust panic, only while the bug
+  reproduces; not a fix).
