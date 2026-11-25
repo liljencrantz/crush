@@ -1,0 +1,28 @@
+# Known bug, not fixed by the task that found it (pup deserializer bounds sweep, see
+# security-fix-deserializer-bounds-sweep-report.md and todo.md): serializing a struct
+# that contains itself -- `$s.self = $s` -- deadlocks instead of serializing (or
+# failing). `serialization::build_serialized_value` first calls `Value::materialize`,
+# and `Struct::materialize` (crush-lang/src/data/struct.rs) holds the struct's own
+# mutex while materializing each member; the `self` member is that same struct, so it
+# blocks forever trying to lock the mutex it already holds (confirmed by sampling the
+# hung process: `Struct::materialize` -> `Value::materialize` -> `Struct::materialize`
+# -> `RawMutex::lock_slow`). It predates that sweep.
+#
+# Per this project's CLAUDE.md convention ("write the repro test immediately, even
+# before it's fixed"), this test reproduces the bug and passes only while it still
+# reproduces, the same way tests/bin_from_channel_materialize_bug.crush does. `timeout`
+# bounds the hang (the stuck thread is simply abandoned when the script ends -- it
+# doesn't keep the process alive), so a reproducing run finishes in ~3s with status 0.
+# Any other outcome fails: an unrelated error, and -- once the bug is fixed -- the
+# serialization finishing. Then turn this into a real round-trip test: drop the
+# `timeout`, read the value back with `$pup.from` and check `$back.self` is `$back`'s
+# own shape.
+$s := $(class)
+$s.self = $s
+$outcome := "finished"
+try {
+    timeout 3s { val $s | $pup.to ./.test_pup_self_referential_struct }
+} catch {|$e|
+    $outcome = $e.message
+}
+assert ($outcome == "Command timed out") $("the self-referential struct deadlock seems fixed (or changed shape) -- update this test; outcome: {}".format $outcome)

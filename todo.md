@@ -153,3 +153,14 @@
   `ct.cell_type.is(cell)` like `validate` does needs care, since `Value::materialize`
   may leave a materialized table's column types saying `table_input_stream`. Found
   during the same sweep.
+* Serializing a struct that contains itself (`$s := $(class); $s.self = $s;
+  val $s | $pup.to f`) deadlocks forever with no CPU use, instead of serializing
+  it -- the pup serializer itself handles such cycles (`with_id`), but
+  `build_serialized_value` calls `Value::materialize` first, and
+  `Struct::materialize` (`crush-lang/src/data/struct.rs`) materializes every member
+  while still holding the struct's own mutex, so the `self` member re-locks it.
+  Materializing a member cycle also needs to preserve the cycle rather than
+  recursing forever once the lock is no longer held. Pre-existing; found during
+  review of the pup deserializer bounds sweep. See
+  `tests/pup_self_referential_struct_deadlock_bug.crush` for the repro (passes only
+  while the hang still reproduces, bounded by `timeout`; not a fix).
