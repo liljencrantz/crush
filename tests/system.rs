@@ -47,7 +47,8 @@ fn drain_to_string(mut pipe: impl std::io::Read) -> String {
 /// own doc comment for the full story).
 ///
 /// Computed from each script's own source text rather than a hand-maintained
-/// allowlist: every script that calls `$host.procs` or `$host.threads` directly, or
+/// allowlist: every script that calls `$host.procs`, `$host.threads` or the test-only
+/// `$test.fault` (see `host_native_xdg_config_home`) directly, or
 /// `source`s `tests/pty_test_helpers.crush` (whether or not it actually calls that
 /// file's `pty_child_pid`, which does), needs this. The `source` case isn't optional
 /// for a script that merely defines-but-never-calls `pty_child_pid`: `$host` already
@@ -87,6 +88,7 @@ fn test_needs_host_native_xdg_config(path: &Path) -> bool {
         Ok(contents) => {
             contents.contains("$host.procs")
                 || contents.contains("$host.threads")
+                || contents.contains("$test.fault")
                 || contents.contains("source tests/pty_test_helpers.crush")
         }
         Err(_) => false,
@@ -290,7 +292,9 @@ fn build_siblings_and_locate(name: &str) -> std::path::PathBuf {
     // procs.exec) -- is built here too, on demand, for exactly the same reason as the
     // three test-fixture servers: it's a workspace member with its own plain `[[bin]]`
     // target and no `#[test]`s of its own, so nothing else would build it as a side
-    // effect of `cargo test`/`cargo llvm-cov --workspace`.
+    // effect of `cargo test`/`cargo llvm-cov --workspace`. `native-threads` and the
+    // test-only `native-fault` (`$test.fault`, see `host_native_xdg_config_home`) are
+    // built here for the same reason.
     let status = Command::new("cargo")
         .args([
             "build",
@@ -304,16 +308,18 @@ fn build_siblings_and_locate(name: &str) -> std::path::PathBuf {
             "native-procs",
             "-p",
             "native-threads",
+            "-p",
+            "native-fault",
         ])
         .arg("--target-dir")
         .arg(target_dir)
         .status()
         .expect(
-            "failed to invoke cargo to build dns-service/grpc-service/ssh-service/native-procs/native-threads",
+            "failed to invoke cargo to build dns-service/grpc-service/ssh-service/native-procs/native-threads/native-fault",
         );
     assert!(
         status.success(),
-        "cargo build -p dns-service -p grpc-service -p ssh-service -p native-procs -p native-threads failed"
+        "cargo build -p dns-service -p grpc-service -p ssh-service -p native-procs -p native-threads -p native-fault failed"
     );
 
     crush_bin.with_file_name(name)
@@ -324,7 +330,9 @@ fn build_siblings_and_locate(name: &str) -> std::path::PathBuf {
 /// `threads.{exec,signature}` pairs -- real native commands wired up to the
 /// real, just-built `native-procs`/`native-threads` binaries (via
 /// `NATIVE_PROCS_BIN`/`NATIVE_THREADS_BIN`, read by the checked-in `.exec`
-/// wrappers this writes), for `test_needs_host_native_xdg_config` to point
+/// wrappers this writes) -- plus a `crush/modules/test/fault.{exec,signature}`
+/// pair for the test-only `native-fault` binary (`$test.fault`, via
+/// `NATIVE_FAULT_BIN`), for `test_needs_host_native_xdg_config` to point
 /// its callers' own `XDG_CONFIG_HOME` at.
 ///
 /// Named after the real, intended production module path, `host/`: `$host`
@@ -361,6 +369,16 @@ fn host_native_xdg_config_home() -> std::path::PathBuf {
 
     write_native_command_fixture(&modules_dir, "procs", "NATIVE_PROCS_BIN", &Path::new(env!("CARGO_MANIFEST_DIR")).join("native-procs").join("procs.signature"));
     write_native_command_fixture(&modules_dir, "threads", "NATIVE_THREADS_BIN", &Path::new(env!("CARGO_MANIFEST_DIR")).join("native-threads").join("threads.signature"));
+
+    // The test-only `native-fault` fixture, as `$test.fault`: deliberately its own
+    // `test/` namespace, never a real one (`$host`/`$io`) a real user would see --
+    // `native-fault` is never installed anywhere (it has no
+    // `[package.metadata.native-command]` table for scripts/install.sh to find), so
+    // this private directory is the only place it is ever discoverable at all.
+    let test_modules_dir = dir.join("crush").join("modules").join("test");
+    fs::create_dir_all(&test_modules_dir)
+        .unwrap_or_else(|e| panic!("failed to create {}: {}", test_modules_dir.display(), e));
+    write_native_command_fixture(&test_modules_dir, "fault", "NATIVE_FAULT_BIN", &Path::new(env!("CARGO_MANIFEST_DIR")).join("native-fault").join("fault.signature"));
 
     dir
 }
@@ -434,6 +452,7 @@ fn start_test_servers() {
     let ssh_service = target_dir.join("ssh-service");
     let native_procs = target_dir.join("native-procs");
     let native_threads = target_dir.join("native-threads");
+    let native_fault = target_dir.join("native-fault");
 
     let (dns_child, dns_port) = spawn_and_read_port(dns_service.to_str().unwrap(), &[]);
     children.push(dns_child);
@@ -475,6 +494,7 @@ fn start_test_servers() {
         // their paths (which depend on the target directory in use) at commit time.
         std::env::set_var("NATIVE_PROCS_BIN", &native_procs);
         std::env::set_var("NATIVE_THREADS_BIN", &native_threads);
+        std::env::set_var("NATIVE_FAULT_BIN", &native_fault);
         std::env::set_var(
             "HOST_NATIVE_XDG_CONFIG_HOME",
             host_native_xdg_config_home(),

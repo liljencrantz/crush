@@ -14,3 +14,6 @@ native-threads/threads.signature
 # comment) -- a build artifact, not hand-maintained, unlike
 # native-procs/procs.signature.
 native-ping/ping.signature
+# Generated at build time by native-fault/build.rs, the same way as
+# native-ping/ping.signature above.
+native-fault/fault.signature

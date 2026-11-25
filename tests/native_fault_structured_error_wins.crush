@@ -1,0 +1,33 @@
+# The exit-status backstop's override policy: a structured `Error` frame the command
+# sent itself always wins. `$test.fault error` (see tests/native_fault_exit_status.crush)
+# streams three rows, then ends its stream with a structured error and exits cleanly --
+# the caught error is that structured one, with its own type and message, never one of
+# the backstop's own.
+$type := ""
+$msg := ""
+try {
+    $test.fault error error_kind=invalid_data error_message="the real reason" | count
+} catch {
+    |$e| $type = $e.type; $msg = $e.message
+}
+assert ($type == "InvalidData") $("expected InvalidData, got {}: {}".format $type $msg)
+assert ($msg == "the real reason") $("unexpected message: {}".format $msg)
+
+# The other structured kind keeps its own variant too.
+$type = ""
+try {
+    $test.fault error error_kind=io_error | count
+} catch {
+    |$e| $type = $e.type; $msg = $e.message
+}
+assert ($type == "IOError") $("expected IOError, got {}: {}".format $type $msg)
+assert ($msg == "synthetic test error") $("unexpected message: {}".format $msg)
+
+# A bad argument is caught before any output, and reported as a structured error too.
+$type = ""
+try {
+    $test.fault explode | count
+} catch {
+    |$e| $type = $e.type; $msg = $e.message
+}
+assert ($type == "InvalidData") $("unknown mode: expected InvalidData, got {}: {}".format $type $msg)

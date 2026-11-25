@@ -1,0 +1,13 @@
+# The exit-status backstop's specific outcome for a signal-killed child: `$test.fault`
+# (see tests/native_fault_exit_status.crush) streams three rows, ends its stream
+# cleanly, then kills itself with SIGKILL (9) -- a `ProcessKilledBySignal`, not a
+# `ProcessExitedWithStatus`.
+$type := ""
+$msg := ""
+try {
+    $test.fault signal signal_number=9 | count
+} catch {
+    |$e| $type = $e.type; $msg = $e.message
+}
+assert ($type == "ProcessKilledBySignal") $("expected ProcessKilledBySignal, got {}: {}".format $type $msg)
+assert ($msg == "command `fault` was killed by signal 9") $("unexpected message: {}".format $msg)

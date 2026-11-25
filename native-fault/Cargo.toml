@@ -1,0 +1,40 @@
+[package]
+name = "native-fault"
+version = "0.1.0"
+edition = "2024"
+authors = ["Axel Liljencrantz <liljencrantz@gmail.com>"]
+publish = false
+description = "A deliberately test-only, NEVER-installed native-command fixture (discovered by tests/system.rs as $test.fault, in a private per-test-run XDG_CONFIG_HOME) whose sole purpose is to let golden tests exercise every failure mode of the native-command error-propagation system: Log/warning frames, a structured mid-stream Error frame, a clean nonzero exit, and death by a signal (including SIGSEGV) -- each after a few real rows have streamed, so the exit-status backstop's distinct ProcessExitedWithStatus/ProcessKilledBySignal outcomes and its structured-error-wins override policy can all be checked end to end. It is never installed because this Cargo.toml deliberately has NO [package.metadata.native-command] table: scripts/install.sh discovers installable native commands by scanning workspace members for exactly that table, so this crate is structurally invisible to it. Do not add one. Never runs with elevated privilege, so -- unlike native-procs/native-threads/native-ping -- it does no resource-limit hardening or privilege dropping at all. Depends only on crush-restricted-lang, signature, and nix (for its libc re-export, used to raise signals)."
+
+# NO [package.metadata.native-command] table here, on purpose -- see
+# `description` above. That table is the one thing that makes a workspace
+# member an installable native command (see native-procs/Cargo.toml's own
+# comment on it, and scripts/install.sh's discovery); leaving it out is what
+# keeps this test fixture from ever being installed onto a real machine.
+
+[dependencies]
+# Only `nix::libc` (raise/signal/setrlimit) and `nix::sys::signal::Signal`
+# (validating a signal number) are used -- `nix::libc` rather than a
+# separate `libc` dependency, the same re-export native-ping and
+# `crush-restricted-lang::hardening` already use.
+nix = { version = "0.32.0", default-features = false, features = ["signal"] }
+
+[dependencies.crush-restricted-lang]
+path = "../crush-restricted-lang"
+
+[dependencies.signature]
+path = "../signature"
+
+[dev-dependencies]
+# Only used by this crate's own tests -- see native-procs/Cargo.toml's own
+# identical comment.
+prost = "0.14.4"
+
+# See native-ping/Cargo.toml's own comment on this section: build.rs
+# `include!`s `src/args.rs` a second time, so it needs the same two crates
+# the `#[restricted_signature(...)]` expansion references.
+[build-dependencies.signature]
+path = "../signature"
+
+[build-dependencies.crush-restricted-lang]
+path = "../crush-restricted-lang"

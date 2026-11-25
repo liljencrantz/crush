@@ -1,0 +1,12 @@
+# A crash is reported the same way as any other death by signal: `$test.fault
+# segfault` (see tests/native_fault_exit_status.crush) raises SIGSEGV (11) against
+# itself after streaming its rows.
+$type := ""
+$msg := ""
+try {
+    $test.fault segfault | count
+} catch {
+    |$e| $type = $e.type; $msg = $e.message
+}
+assert ($type == "ProcessKilledBySignal") $("expected ProcessKilledBySignal, got {}: {}".format $type $msg)
+assert ($msg == "command `fault` was killed by signal 11") $("unexpected message: {}".format $msg)

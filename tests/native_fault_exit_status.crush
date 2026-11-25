@@ -1,0 +1,18 @@
+# The exit-status backstop's specific outcome for a clean nonzero exit: the test-only
+# `$test.fault` native command (native-fault/, never installed -- see its Cargo.toml)
+# streams three rows, ends its stream cleanly, then exits with status 7. With no
+# structured `Error` frame to explain it, the exit status is the only story there is,
+# and it surfaces once `count` has drained the stream as a `ProcessExitedWithStatus`.
+$type := ""
+$msg := ""
+try {
+    $test.fault exit exit_code=7 | count
+} catch {
+    |$e| $type = $e.type; $msg = $e.message
+}
+assert ($type == "ProcessExitedWithStatus") $("expected ProcessExitedWithStatus, got {}: {}".format $type $msg)
+assert ($msg == "command `fault` exited with status 7") $("unexpected message: {}".format $msg)
+
+# A clean exit (status 0) after the same three rows is no failure at all.
+$n := $($test.fault exit exit_code=0 | count)
+assert ($n == 3) $("expected 3 rows from a clean run, got {}".format $n)

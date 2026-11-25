@@ -1,0 +1,17 @@
+# Warnings a native command sends ahead of failing are not lost with it: `$test.fault`
+# (see tests/native_fault_exit_status.crush) sends three `Log` frames, then its rows,
+# then exits nonzero. All three warnings reach `$crush.warn.list` -- counted relative
+# to whatever was already there (enabling module discovery may itself warn at
+# startup) -- and the failure is still the exit-status backstop's.
+$before := $($crush.warn.list | count)
+$type := ""
+try {
+    $test.fault exit warnings=3 | count
+} catch {
+    |$e| $type = $e.type
+}
+assert ($type == "ProcessExitedWithStatus") $("expected ProcessExitedWithStatus, got {}".format $type)
+$after := $($crush.warn.list | count)
+assert (($after - $before) == 3) $("expected exactly 3 new warnings, got {} before and {} after".format $before $after)
+$commands := $($crush.warn.list | tail 3 | select command | $list.collect command)
+assert ($commands == [fault, fault, fault]) $("unexpected warning commands: {}".format $commands)

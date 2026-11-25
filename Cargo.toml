@@ -47,6 +47,7 @@ members = [
     "native-procs",
     "native-threads",
     "native-ping",
+    "native-fault",
     "crush-restricted-lang",
     "crush-interactive",
 ]
