@@ -770,3 +770,77 @@ fn shared_type_elements_within_budget_still_deserialize() {
     });
     assert!(decode(root, elements).is_ok());
 }
+
+// --- write/read depth symmetry with shared elements ------------------------------
+
+/// A chain of `len` nested structs (`{next: {next: ...}}`) whose innermost one has
+/// `bottom_parent` as its parent.
+fn chain(len: usize, bottom_parent: Option<Struct>) -> Value {
+    let mut node = Value::Struct(Struct::new(Vec::<(&str, Value)>::new(), bottom_parent));
+    for _ in 1..len {
+        node = Value::Struct(Struct::new(vec![("next", node)], None));
+    }
+    node
+}
+
+/// Built from ordinary struct operations only -- instances (`x_i`) of classes
+/// (`q_i`) held as fields, a parent (`p`) holding a linked structure:
+///
+/// - `q_1 .. q_k`: each holds a `chain` of length `len` whose innermost struct
+///   is an instance of the next one (`q_k`'s is of nothing);
+/// - the root holds instances `x_k .. x_1` of them (in that order), and has
+///   parent `p`, which holds one more such chain, its innermost an instance of `q_1`.
+///
+/// The writer used to serialize members before the parent: it reached each `q_i`
+/// shallowly through `x_i`, finding the next one down already written -- ~`len`
+/// deep. The reader resolves the parent first and fills its members first, so it
+/// reached `q_1` only at the bottom of `p`'s chain, `q_2` at the bottom of
+/// `q_1`'s, and so on: ~`(k + 1) * len` deep. pup wrote a value it then refused
+/// to read back.
+fn shared_through_parent_and_instances(k: usize, len: usize) -> Value {
+    let mut classes: Vec<Struct> = Vec::new();
+    let mut next: Option<Struct> = None;
+    for _ in 0..k {
+        let q = Struct::new(vec![("c", chain(len, next.clone()))], None);
+        classes.push(q.clone());
+        next = Some(q);
+    }
+    // classes[0] is q_k, classes[k-1] is q_1.
+    let q_1 = classes[k - 1].clone();
+    let p = Struct::new(vec![("n", chain(len, Some(q_1)))], None);
+    let members: Vec<(String, Value)> = classes
+        .iter()
+        .enumerate()
+        .map(|(i, q)| (format!("x{}", k - i), Value::Struct(Struct::new(Vec::<(&str, Value)>::new(), Some(q.clone())))))
+        .collect();
+    Value::Struct(Struct::new(members, Some(p)))
+}
+
+/// The invariant itself, on a shape whose read-side depth used to be ~5x its
+/// write-side depth: pup must either refuse to write it, or read it back.
+#[test]
+fn whatever_pup_writes_through_shared_parents_it_can_read_back() {
+    let value = shared_through_parent_and_instances(4, MAX_SERIALIZATION_DEPTH / 2);
+    let mut buf = Vec::new();
+    if serialize_writer_sync(value, &mut buf).is_err() {
+        return;
+    }
+    if let Err(e) = deserialize_reader_sync(&mut Cursor::new(buf), &Scope::create_root()) {
+        panic!("pup wrote a value it can't read back: {}", e.message());
+    }
+}
+
+/// The same shape small enough for both sides still round-trips.
+#[test]
+fn shared_parents_within_the_cap_round_trip() {
+    let value = shared_through_parent_and_instances(4, MAX_SERIALIZATION_DEPTH / 10);
+    let mut buf = Vec::new();
+    serialize_writer_sync(value, &mut buf).unwrap();
+    let Ok(Value::Struct(root)) = deserialize_reader_sync(&mut Cursor::new(buf), &Scope::create_root()) else {
+        panic!("expected a struct");
+    };
+    // x1 is an instance of q_1, so sees q_1's chain through its parent.
+    let Some(Value::Struct(x1)) = root.get("x1") else { panic!("x1 lost") };
+    assert!(matches!(x1.get("c"), Some(Value::Struct(_))));
+    assert!(matches!(root.get("n"), Some(Value::Struct(_))));
+}

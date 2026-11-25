@@ -84,6 +84,21 @@ impl Serializable<Struct> for Struct {
                 elements.push(model::Element::default());
                 v.insert(idx);
 
+                // Parent before members -- the same order `Struct::deserialize` reads
+                // them in (it resolves the parent link first, then fills members, the
+                // parent's before this struct's own). Every element shared between
+                // them is then first reached along the same path on both sides, never
+                // deeper on read than on write, so whatever passes
+                // `MAX_SERIALIZATION_DEPTH` here can be read back. Members-first let a
+                // member reached shallowly here be reached through the parent's members
+                // first on read -- arbitrarily deeper.
+                let parent = match self.parent() {
+                    Some(p) => Some(model::r#struct::Parent::ParentValue(
+                        state.nested(|state| p.serialize(elements, state))? as u64,
+                    )),
+                    None => None,
+                };
+
                 let mut members = Vec::new();
                 for (name, value) in self.local_elements() {
                     let el = model::Element {
@@ -95,13 +110,6 @@ impl Serializable<Struct> for Struct {
                     members.push(elements.len() as u64);
                     elements.push(el);
                 }
-
-                let parent = match self.parent() {
-                    Some(p) => Some(model::r#struct::Parent::ParentValue(
-                        state.nested(|state| p.serialize(elements, state))? as u64,
-                    )),
-                    None => None,
-                };
 
                 elements[idx] = model::Element {
                     element: Some(element::Element::Struct(model::Struct {

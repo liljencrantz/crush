@@ -123,11 +123,20 @@ pub(crate) enum DeferredFill {
 
 /// How deeply nested a value `$pup.to` & co. will serialize. Counted the same way
 /// as `MAX_DESERIALIZATION_DEPTH` (one level per nested value or type, struct
-/// parent, scope link, bound command or closure-syntax level), and half of it, so
-/// anything pup writes it can also read back: the reader may reach a shared
-/// element by a different path than the writer first did, and the margin absorbs
-/// that. Serialization also runs on a `PUP_STACK_SIZE` thread
-/// (`on_pup_stack`), so this is a limit on what pup supports, not on stack.
+/// parent, scope link, bound command or closure-syntax level).
+///
+/// What makes "anything pup writes it can read back" hold is traversal order,
+/// not this number: the writer visits every struct's/scope's links before its
+/// members, exactly the order the reader resolves them in (links first, members
+/// deferred and filled parent-first -- see `DeserializationState::fill_or_defer`).
+/// Every element is therefore first reached along the same path on both sides,
+/// and the reader -- which fills deferred members at the depth of the node that
+/// queued them, not deeper -- never reaches it deeper than the writer did. (When
+/// the writer did members first, a value written at ~500 levels could be read
+/// only at ~2500 -- see `whatever_pup_writes_through_shared_parents_it_can_read_back`.)
+/// The reading cap is still set to twice this, as margin. Serialization runs on a
+/// `PUP_STACK_SIZE` thread (`on_pup_stack`), so this is a limit on what pup
+/// supports, not on stack.
 pub(crate) const MAX_SERIALIZATION_DEPTH: usize = 1000;
 
 /// How deep the pup deserializer may recurse through element references. Every
@@ -147,6 +156,13 @@ pub(crate) const MAX_DESERIALIZATION_DEPTH: usize = 2 * MAX_SERIALIZATION_DEPTH;
 /// `hostile_element_graph_tests` hits the cap without overflowing on 64 MiB, and
 /// overflows on 32 MiB, so this leaves 4x headroom. The memory is only reserved,
 /// not committed: a shallow value touches no more of it than of a normal stack.
+///
+/// Not compatible with `crate::native_hardening::harden_resource_limits`: on
+/// Linux that caps `RLIMIT_AS` at 128 MiB, less than this one stack's
+/// reservation, so a process that did both would fail to spawn any pup thread.
+/// Nothing does both today -- the native commands that harden themselves use
+/// `crush-restricted-lang`'s own wire reader, not this module -- but whoever
+/// combines them needs to shrink this (or exempt it from that limit) first.
 pub(crate) const PUP_STACK_SIZE: usize = 256 << 20;
 
 /// The longest struct-parent / scope-link chain a deserialized value may contain.
