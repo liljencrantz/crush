@@ -34,14 +34,19 @@ use std::fmt;
 #[derive(Debug)]
 pub enum RestrictedError {
     InvalidData(String),
-    IoError(String),
+    /// `broken_pipe` is computed once, structurally, at the sole
+    /// construction site that ever has a real `std::io::Error` to read it
+    /// from (`From<std::io::Error>` below) -- see `is_broken_pipe()`'s own
+    /// doc comment for why this can't instead be re-derived later from
+    /// `message` alone.
+    IoError { message: String, broken_pipe: bool },
 }
 
 impl RestrictedError {
     pub fn message(&self) -> String {
         match self {
             RestrictedError::InvalidData(s) => s.clone(),
-            RestrictedError::IoError(s) => s.clone(),
+            RestrictedError::IoError { message, .. } => message.clone(),
         }
     }
 
@@ -53,31 +58,32 @@ impl RestrictedError {
     pub fn code(&self) -> &'static str {
         match self {
             RestrictedError::InvalidData(_) => "InvalidData",
-            RestrictedError::IoError(_) => "IOError",
+            RestrictedError::IoError { .. } => "IOError",
         }
     }
 
     /// Mirrors `crush_lang::errors::CrushError::is_broken_pipe` exactly
-    /// (same check, `ErrorKind::BrokenPipe`, just read from this type's
-    /// own narrower representation) -- used by `native-procs`/
-    /// `native-threads`'s own `run()` to treat "the downstream consumer
-    /// stopped reading early" as benign rather than a real failure, the
-    /// same way the full implementation's calling side already does for
-    /// the equivalent case on its own end of the same pipe.
+    /// (same check, `ErrorKind::BrokenPipe`, just read from this type's own
+    /// narrower representation) -- used by `native-procs`/`native-threads`/
+    /// `native-ping`'s own `run()` to treat "the downstream consumer stopped
+    /// reading early" as benign rather than a real failure, the same way the
+    /// full implementation's calling side already does for the equivalent
+    /// case on its own end of the same pipe.
     ///
-    /// Matched against the message text (rather than a stored
-    /// `std::io::ErrorKind`, which the old `{message, io_kind}` struct kept
-    /// separately) since the enum shape above only carries a `String`.
-    /// `std::io::Error`'s own `Display` renders a broken-pipe failure as
-    /// either `"broken pipe"` (lowercase, `From<ErrorKind>`'s own "simple"
-    /// error, as constructed directly from a `std::io::ErrorKind`) or
-    /// `"Broken pipe (os error 32)"` (capitalized, a real OS error via
-    /// `std::io::Error::last_os_error()`/`from_raw_os_error` -- the form an
-    /// actual failed syscall produces) -- confirmed directly on this
-    /// platform. Matched case-insensitively to cover both, rather than
-    /// coupling to one exact rendering.
+    /// Deliberately reads a `bool` computed once, up front, from the real
+    /// `std::io::Error::kind()` at construction time (see
+    /// `From<std::io::Error>` below) rather than pattern-matching the
+    /// message text: `std::io::Error`'s rendered text for a real OS error
+    /// goes through `strerror`/`strerror_r`, which is locale-sensitive
+    /// (`LC_MESSAGES`) -- under a non-English locale a genuine `EPIPE`
+    /// wouldn't render anything resembling "broken pipe" at all, which would
+    /// make a text-matching check silently stop recognizing a real, benign
+    /// disconnect. `kind()` has no such problem: it's a plain `ErrorKind`
+    /// enum value with no locale dependence, the same reasoning the old
+    /// `{message, io_kind}` struct's own doc comment already gave for why it
+    /// kept `io_kind` as a separate field rather than relying on `message`.
     pub fn is_broken_pipe(&self) -> bool {
-        matches!(self, RestrictedError::IoError(s) if s.to_lowercase().contains("broken pipe"))
+        matches!(self, RestrictedError::IoError { broken_pipe, .. } if *broken_pipe)
     }
 }
 
@@ -103,7 +109,8 @@ impl From<String> for RestrictedError {
 
 impl From<std::io::Error> for RestrictedError {
     fn from(e: std::io::Error) -> Self {
-        RestrictedError::IoError(e.to_string())
+        let broken_pipe = e.kind() == std::io::ErrorKind::BrokenPipe;
+        RestrictedError::IoError { message: e.to_string(), broken_pipe }
     }
 }
 
@@ -139,9 +146,15 @@ pub fn error<T>(message: impl Into<String>) -> RestrictedResult<T> {
 /// site that already has its own formatted message describing an I/O
 /// failure (e.g. one that embeds `std::io::Error::last_os_error()`'s own
 /// `Display` output alongside other context) rather than an `std::io::Error`
-/// value itself to convert via `From`/`.into()`.
+/// value itself to convert via `From`/`.into()`. Always `broken_pipe: false`
+/// -- every existing call site of this function (`hardening.rs`'s
+/// `setgroups`/`setegid`/`seteuid`/re-elevate/rlimit-lowering failures) is a
+/// privilege-dropping syscall, never a pipe write, so there's no real
+/// `std::io::Error::kind()` to read here the way `From<std::io::Error>`
+/// above has. A call site that *does* have a real `std::io::Error` should
+/// use `.into()` instead, so `is_broken_pipe()` reads the genuine `kind()`.
 pub fn io_error<T>(message: impl Into<String>) -> RestrictedResult<T> {
-    Err(RestrictedError::IoError(message.into()))
+    Err(RestrictedError::IoError { message: message.into(), broken_pipe: false })
 }
 
 #[cfg(test)]
@@ -155,17 +168,22 @@ mod tests {
 
     #[test]
     fn io_error_code_matches_crush_langs_real_iocase() {
-        assert_eq!(RestrictedError::IoError("x".into()).code(), "IOError");
+        assert_eq!(RestrictedError::IoError { message: "x".into(), broken_pipe: false }.code(), "IOError");
     }
 
     #[test]
     fn message_returns_the_wrapped_string_for_both_variants() {
         assert_eq!(RestrictedError::InvalidData("boom".into()).message(), "boom");
-        assert_eq!(RestrictedError::IoError("boom".into()).message(), "boom");
+        assert_eq!(
+            RestrictedError::IoError { message: "boom".into(), broken_pipe: false }.message(),
+            "boom"
+        );
     }
 
     #[test]
-    fn is_broken_pipe_true_only_for_io_error_with_broken_pipe_text() {
+    fn is_broken_pipe_true_only_for_io_error_with_broken_pipe_kind() {
+        // The real construction path: `From<std::io::Error>` reads
+        // `e.kind()` structurally, not the (locale-sensitive) message text.
         let broken: RestrictedError = std::io::Error::from(std::io::ErrorKind::BrokenPipe).into();
         assert!(broken.is_broken_pipe());
 
@@ -173,5 +191,20 @@ mod tests {
         assert!(!other_io.is_broken_pipe());
 
         assert!(!RestrictedError::InvalidData("Broken pipe".into()).is_broken_pipe());
+    }
+
+    /// Guards against the exact regression this check exists to prevent:
+    /// a message that merely *looks like* a broken pipe (in whatever
+    /// language) must not flip `is_broken_pipe()` to `true` unless the
+    /// `broken_pipe` bit was actually set from a real `ErrorKind::
+    /// BrokenPipe`. Stands in for an actual non-English locale, which isn't
+    /// reliably controllable from a plain `#[test]`.
+    #[test]
+    fn is_broken_pipe_ignores_message_text_entirely() {
+        let fake = RestrictedError::IoError { message: "rupture de pipe (os error 32)".into(), broken_pipe: false };
+        assert!(!fake.is_broken_pipe());
+
+        let real_but_relabeled = RestrictedError::IoError { message: "some unrelated text".into(), broken_pipe: true };
+        assert!(real_but_relabeled.is_broken_pipe());
     }
 }
