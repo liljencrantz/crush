@@ -176,11 +176,21 @@ fn read_length_delimited<M: Message + Default>(
             }
             return data_error("Truncated native-wire (minimal) stream: expected more of a frame length");
         }
-        len |= ((first_byte[0] & 0x7f) as u64) << shift;
+        let payload = (first_byte[0] & 0x7f) as u64;
+        // A u64 varint is at most 10 bytes, and the 10th (shift 63) carries only
+        // bit 63. Reject anything longer or wider explicitly, rather than letting
+        // the shift panic (debug) or silently drop high bits (release).
+        if shift == 63 && payload > 1 {
+            return data_error("Corrupt native-wire (minimal) stream: frame length varint overflows 64 bits");
+        }
+        len |= payload << shift;
         if first_byte[0] & 0x80 == 0 {
             break;
         }
         shift += 7;
+        if shift > 63 {
+            return data_error("Corrupt native-wire (minimal) stream: frame length varint longer than 10 bytes");
+        }
     }
     if let Some(max) = max_len {
         if len > max as u64 {
@@ -190,8 +200,15 @@ fn read_length_delimited<M: Message + Default>(
             ));
         }
     }
-    let mut buf = vec![0u8; len as usize];
-    src.read_exact(&mut buf)?;
+    // `take`+`read_to_end`, not `vec![0; len]`+`read_exact`: the buffer only
+    // grows as bytes actually arrive, so a lying length prefix (with no
+    // `max_len`) costs at most what the peer really sends instead of an
+    // up-front allocation of `len` bytes that aborts the process.
+    let mut buf = Vec::new();
+    (&mut *src).take(len).read_to_end(&mut buf)?;
+    if (buf.len() as u64) < len {
+        return data_error("Truncated native-wire (minimal) stream: frame shorter than its length prefix");
+    }
     M::decode(&buf[..])
         .map_err(|e| data_error::<()>(format!("Corrupt native-wire (minimal) frame: {}", e)).unwrap_err())
         .map(Some)
@@ -310,9 +327,15 @@ fn deserialize_scalar_value(idx: usize, elements: &[Element]) -> RestrictedResul
         }
         element::Element::SmallInteger(v) => Ok(RestrictedValue::Integer(*v as i128)),
         element::Element::LargeInteger(s) => Ok(RestrictedValue::Integer(s.parse()?)),
-        element::Element::Duration(d) => Ok(RestrictedValue::Duration(
-            chrono::Duration::seconds(d.secs) + chrono::Duration::nanoseconds(d.nanos as i64),
-        )),
+        // `try_seconds`/`checked_add`, not `seconds`/`+`: both of those panic (in
+        // release builds too) on a `secs`/`nanos` pair outside `chrono::Duration`'s
+        // range, and both fields here come straight off the wire.
+        element::Element::Duration(d) => chrono::Duration::try_seconds(d.secs)
+            .and_then(|s| s.checked_add(&chrono::Duration::nanoseconds(d.nanos as i64)))
+            .map(RestrictedValue::Duration)
+            .ok_or_else(|| {
+                data_error::<()>("native-wire (minimal): duration value out of range").unwrap_err()
+            }),
         _ => data_error(
             "native-wire (minimal) restricted deserialization: disallowed element kind \
              (not one of integer/float/bool/duration/time/string/file/glob/binary)",
@@ -762,6 +785,103 @@ mod tests {
 
         let trailing: Option<model::RestrictedCommandResponse> = read_length_delimited(&mut cursor, None).unwrap();
         assert!(trailing.is_none());
+    }
+
+    fn duration_element(secs: i64, nanos: i32) -> Vec<Element> {
+        vec![Element { element: Some(element::Element::Duration(model::Duration { secs, nanos })) }]
+    }
+
+    /// `secs` far beyond what `chrono::Duration` can represent used to panic
+    /// inside `chrono::Duration::seconds` (in release builds too) rather than
+    /// being rejected as corrupt input.
+    #[test]
+    fn duration_with_out_of_range_secs_is_a_clean_error() {
+        for secs in [i64::MAX, i64::MIN, i64::MAX / 1000 + 1, i64::MIN / 1000 - 1] {
+            let res = deserialize_scalar_value(0, &duration_element(secs, 0));
+            assert!(res.is_err(), "secs={} should be rejected", secs);
+        }
+    }
+
+    /// In-range `secs` plus a `nanos` that pushes the sum just past
+    /// `chrono::Duration::MAX`/`MIN` used to panic inside `Duration + Duration`.
+    #[test]
+    fn duration_whose_nanos_push_it_out_of_range_is_a_clean_error() {
+        let max_secs = chrono::Duration::MAX.num_seconds();
+        assert!(deserialize_scalar_value(0, &duration_element(max_secs, i32::MAX)).is_err());
+        let min_secs = chrono::Duration::MIN.num_seconds();
+        assert!(deserialize_scalar_value(0, &duration_element(min_secs, i32::MIN)).is_err());
+    }
+
+    #[test]
+    fn in_range_durations_still_round_trip() {
+        for d in [
+            chrono::Duration::seconds(3),
+            chrono::Duration::nanoseconds(-1_500_000_001),
+            chrono::Duration::MAX,
+            chrono::Duration::MIN,
+        ] {
+            let mut elements = Vec::new();
+            let idx = serialize_scalar_element(&RestrictedValue::Duration(d), &mut elements).unwrap();
+            match deserialize_scalar_value(idx, &elements).unwrap() {
+                RestrictedValue::Duration(back) => assert_eq!(back, d),
+                _ => panic!("expected a duration"),
+            }
+        }
+    }
+
+    /// A frame-length varint with more continuation bytes than any 64-bit
+    /// value needs used to panic with "attempt to shift left with overflow"
+    /// in debug builds (and silently wrap in release).
+    #[test]
+    fn overlong_frame_length_varint_is_a_clean_error() {
+        let mut bytes = vec![0x80u8; 11];
+        bytes.push(0x00);
+        let res: RestrictedResult<Option<model::StreamHeader>> =
+            read_length_delimited(&mut Cursor::new(bytes), None);
+        assert!(res.is_err());
+    }
+
+    /// The tenth byte of a varint holds only bit 63; anything more would be
+    /// silently discarded by the shift, so it must be rejected too.
+    #[test]
+    fn frame_length_varint_overflowing_64_bits_is_a_clean_error() {
+        let mut bytes = vec![0xffu8; 9];
+        bytes.push(0x02);
+        let res: RestrictedResult<Option<model::StreamHeader>> =
+            read_length_delimited(&mut Cursor::new(bytes), None);
+        assert!(res.is_err());
+    }
+
+    /// With no `max_len`, a length prefix claiming far more bytes than follow
+    /// used to be allocated up front (aborting the process); it must now just
+    /// report a truncated frame.
+    #[test]
+    fn huge_unbounded_length_prefix_without_payload_is_a_clean_error() {
+        let mut bytes = vec![0xffu8; 9];
+        bytes.push(0x01);
+        let res: RestrictedResult<Option<model::StreamHeader>> =
+            read_length_delimited(&mut Cursor::new(bytes), None);
+        assert!(res.is_err());
+    }
+
+    /// The same overlong varint, through the public entry point a setuid
+    /// native command actually calls on its (attacker-controlled) stdin.
+    #[test]
+    fn overlong_varint_through_read_restricted_request_minimal_is_a_clean_error() {
+        let bytes = vec![0x80u8; 64];
+        assert!(read_restricted_request_minimal(Cursor::new(bytes)).is_err());
+    }
+
+    #[test]
+    fn maximal_ten_byte_varint_is_still_accepted_by_the_varint_decoder() {
+        // u64::MAX encoded as a varint: nine 0xff bytes then 0x01. Rejected only
+        // by the explicit max_len check, never by the varint decoding itself.
+        let mut bytes = vec![0xffu8; 9];
+        bytes.push(0x01);
+        let res: RestrictedResult<Option<model::StreamHeader>> =
+            read_length_delimited(&mut Cursor::new(bytes), Some(10));
+        let msg = res.unwrap_err().message();
+        assert!(msg.contains(&u64::MAX.to_string()), "unexpected error: {}", msg);
     }
 
     #[test]

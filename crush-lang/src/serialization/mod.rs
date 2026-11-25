@@ -97,8 +97,7 @@ pub(crate) fn write_length_delimited(dest: &mut dyn Write, msg: &impl Message) -
 /// expected end of the frame sequence -- no bytes at all where a length prefix
 /// was about to be read. An EOF *after* that point (mid length-prefix, or with
 /// fewer payload bytes than the prefix promised) is a real error -- a truncated
-/// stream, not a graceful end -- and is reported as one, via `read_exact`'s own
-/// `UnexpectedEof`.
+/// stream, not a graceful end -- and is reported as one.
 ///
 /// `prost::Message::decode_length_delimited` can't be reused directly for this:
 /// it takes an in-memory `Buf` it already has the whole frame in, not a `Read`
@@ -110,7 +109,7 @@ pub(crate) fn write_length_delimited(dest: &mut dyn Write, msg: &impl Message) -
 /// that, not a guess at the format.
 ///
 /// `max_len`, when `Some`, is checked against the decoded length prefix
-/// *before* `vec![0u8; len]` is ever allocated for the payload -- rejecting
+/// *before* any of the payload is read or buffered -- rejecting
 /// immediately, with no allocation at all, if the caller-supplied length
 /// claims more than that. This exists for `read_native_request_restricted`'s
 /// sake: without it, a hostile length prefix (a handful of varint bytes
@@ -118,8 +117,12 @@ pub(crate) fn write_length_delimited(dest: &mut dyn Write, msg: &impl Message) -
 /// long before any byte-counting `Read` wrapper around `src` ever gets a
 /// chance to object to the *read* -- defeating a read-side byte cap entirely
 /// for exactly the attack it exists to stop. Every other, non-restricted
-/// caller passes `None` here and keeps its prior unbounded behavior
-/// unchanged.
+/// caller passes `None` here: no length cap, but (since the payload buffer
+/// only grows as bytes actually arrive) no up-front allocation of whatever
+/// size the prefix claims either.
+///
+/// The varint itself is capped at 10 bytes / 64 bits -- the most a `u64`
+/// varint can ever need -- and rejected with a clean error past that.
 pub(crate) fn read_length_delimited<M: Message + Default>(
     src: &mut dyn Read,
     max_len: Option<usize>,
@@ -135,11 +138,21 @@ pub(crate) fn read_length_delimited<M: Message + Default>(
             }
             return data_error("Truncated pup stream: expected more of a frame length");
         }
-        len |= ((first_byte[0] & 0x7f) as u64) << shift;
+        let payload = (first_byte[0] & 0x7f) as u64;
+        // A u64 varint is at most 10 bytes, and the 10th (shift 63) carries only
+        // bit 63. Reject anything longer or wider explicitly, rather than letting
+        // the shift panic (debug) or silently drop high bits (release).
+        if shift == 63 && payload > 1 {
+            return data_error("Corrupt pup stream: frame length varint overflows 64 bits");
+        }
+        len |= payload << shift;
         if first_byte[0] & 0x80 == 0 {
             break;
         }
         shift += 7;
+        if shift > 63 {
+            return data_error("Corrupt pup stream: frame length varint longer than 10 bytes");
+        }
     }
     if let Some(max) = max_len {
         if len > max as u64 {
@@ -149,8 +162,15 @@ pub(crate) fn read_length_delimited<M: Message + Default>(
             ));
         }
     }
-    let mut buf = vec![0u8; len as usize];
-    src.read_exact(&mut buf)?;
+    // `take`+`read_to_end`, not `vec![0; len]`+`read_exact`: the buffer only
+    // grows as bytes actually arrive, so for the `max_len: None` callers a
+    // lying length prefix costs at most what the peer really sends, instead of
+    // an up-front allocation of `len` bytes that aborts the whole process.
+    let mut buf = Vec::new();
+    (&mut *src).take(len).read_to_end(&mut buf)?;
+    if (buf.len() as u64) < len {
+        return data_error("Truncated pup stream: frame shorter than its length prefix");
+    }
     M::decode(&buf[..]).map_err(|e| data_error::<()>(format!("Corrupt pup frame: {}", e)).unwrap_err())
         .map(Some)
 }
@@ -2406,3 +2426,89 @@ mod restricted_native_request_tests {
     }
 }
 
+
+/// Hostile-input tests for the hand-written parts of the pup frame reader and
+/// the duration decoder: each of these used to panic (or abort on a huge
+/// allocation) instead of returning a clean error.
+#[cfg(test)]
+mod hostile_wire_input_tests {
+    use super::*;
+    use chrono::Duration;
+    use std::io::Cursor;
+
+    fn value_frames(el: model::element::Element) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let header = model::StreamHeader { kind: Some(model::stream_header::Kind::Value(true)) };
+        write_length_delimited(&mut buf, &header).unwrap();
+        let sv = SerializedValue { root: 0, elements: vec![Element { element: Some(el) }] };
+        write_length_delimited(&mut buf, &sv).unwrap();
+        buf
+    }
+
+    fn read_duration(secs: i64, nanos: i32) -> CrushResult<Value> {
+        let env = Scope::create_root();
+        let bytes = value_frames(model::element::Element::Duration(model::Duration { secs, nanos }));
+        deserialize_reader_sync(&mut Cursor::new(bytes), &env)
+    }
+
+    #[test]
+    fn duration_with_out_of_range_secs_is_a_clean_error() {
+        for secs in [i64::MAX, i64::MIN, i64::MAX / 1000 + 1, i64::MIN / 1000 - 1] {
+            assert!(read_duration(secs, 0).is_err(), "secs={} should be rejected", secs);
+        }
+    }
+
+    #[test]
+    fn duration_whose_nanos_push_it_out_of_range_is_a_clean_error() {
+        assert!(read_duration(Duration::MAX.num_seconds(), i32::MAX).is_err());
+        assert!(read_duration(Duration::MIN.num_seconds(), i32::MIN).is_err());
+    }
+
+    #[test]
+    fn in_range_durations_still_round_trip() {
+        let env = Scope::create_root();
+        for d in [Duration::seconds(3), Duration::nanoseconds(-1_500_000_001), Duration::MAX, Duration::MIN] {
+            let mut buf = Vec::new();
+            serialize_writer_sync(Value::Duration(d), &mut buf).unwrap();
+            let back = deserialize_reader_sync(&mut Cursor::new(buf), &env).unwrap();
+            assert!(back == Value::Duration(d), "{:?} did not round-trip", d);
+        }
+    }
+
+    #[test]
+    fn overlong_frame_length_varint_is_a_clean_error() {
+        let mut bytes = vec![0x80u8; 11];
+        bytes.push(0x00);
+        let res: CrushResult<Option<model::StreamHeader>> =
+            read_length_delimited(&mut Cursor::new(bytes), None);
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn frame_length_varint_overflowing_64_bits_is_a_clean_error() {
+        let mut bytes = vec![0xffu8; 9];
+        bytes.push(0x02);
+        let res: CrushResult<Option<model::StreamHeader>> =
+            read_length_delimited(&mut Cursor::new(bytes), None);
+        assert!(res.is_err());
+    }
+
+    /// With no `max_len` (every non-restricted reader), a length prefix
+    /// claiming far more bytes than actually follow used to be allocated up
+    /// front -- `u64::MAX`-ish lengths aborted the whole process. It must now
+    /// just report a truncated frame.
+    #[test]
+    fn huge_unbounded_length_prefix_without_payload_is_a_clean_error() {
+        let mut bytes = vec![0xffu8; 9];
+        bytes.push(0x01);
+        let res: CrushResult<Option<model::StreamHeader>> =
+            read_length_delimited(&mut Cursor::new(bytes), None);
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn overlong_varint_through_read_native_request_restricted_is_a_clean_error() {
+        let env = Scope::create_root();
+        assert!(read_native_request_restricted(Cursor::new(vec![0x80u8; 64]), &env).is_err());
+    }
+}

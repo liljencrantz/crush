@@ -3,7 +3,7 @@ use crate::lang::data::dict::Dict;
 use crate::lang::data::list::List;
 use crate::lang::data::r#struct::Struct;
 use crate::lang::data::table::Table;
-use crate::lang::errors::{CrushResult, error};
+use crate::lang::errors::{CrushResult, data_error, error};
 use crate::lang::serialization::model;
 use crate::lang::serialization::model::{Element, element};
 use crate::lang::serialization::{DeserializationState, Serializable, SerializationState};
@@ -96,9 +96,15 @@ impl Serializable<Value> for Value {
                         Ok(Value::Integer(i128::deserialize(id, elements, state)?))
                     }
 
-                    element::Element::Duration(d) => Ok(Value::Duration(
-                        Duration::seconds(d.secs) + Duration::nanoseconds(d.nanos as i64),
-                    )),
+                    // `try_seconds`/`checked_add`, not `seconds`/`+`: both panic
+                    // (in release builds too) on a `secs`/`nanos` pair outside
+                    // `Duration`'s range, and both come straight off the wire.
+                    element::Element::Duration(d) => Duration::try_seconds(d.secs)
+                        .and_then(|s| s.checked_add(&Duration::nanoseconds(d.nanos as i64)))
+                        .map(Value::Duration)
+                        .ok_or_else(|| {
+                            data_error::<()>("Corrupt pup value: duration out of range").unwrap_err()
+                        }),
 
                     element::Element::Time(t) => Ok(Value::Time(Local.timestamp_nanos(*t))),
                     element::Element::List(_) => {
