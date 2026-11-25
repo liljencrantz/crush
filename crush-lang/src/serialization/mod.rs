@@ -5,7 +5,10 @@ use crate::lang::data::dict::Dict;
 use crate::lang::data::list::List;
 use crate::lang::data::r#struct::Struct;
 use crate::lang::data::table::{ColumnType, Row};
-use crate::lang::errors::{CrushResult, command_error, data_error, error};
+use crate::lang::ast::source::Source;
+use crate::lang::errors::{CrushError, CrushResult, crush_error_type_from_code, data_error, error};
+use crate::lang::state::global_state::GlobalState;
+use crate::lang::state::warning::{LogLevel, Warning};
 use crate::lang::pipe::streams;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
@@ -15,6 +18,7 @@ use prost::Message;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 mod dict_serializer;
@@ -83,7 +87,7 @@ fn build_serialized_value(value: Value) -> CrushResult<SerializedValue> {
 /// `StreamHeader`/`TableStreamFrame`/`BinaryStreamFrame` in `crush.proto`) is one
 /// of these, one after another, with no frame-level wrapper beyond the length
 /// prefix itself.
-fn write_length_delimited(dest: &mut dyn Write, msg: &impl Message) -> CrushResult<()> {
+pub(crate) fn write_length_delimited(dest: &mut dyn Write, msg: &impl Message) -> CrushResult<()> {
     Ok(dest.write_all(&msg.encode_length_delimited_to_vec())?)
 }
 
@@ -284,17 +288,7 @@ fn write_table_stream(
     stream: Arc<crate::lang::pipe::TableInputStream>,
     mut destination: Box<dyn Write + Send>,
 ) -> CrushResult<()> {
-    let mut header_state = new_serialization_state();
-    let mut header = model::TableStreamHeader::default();
-    for column_type in stream.types() {
-        let idx = column_type.serialize(&mut header.elements, &mut header_state)?;
-        header.column_types.push(idx as u64);
-    }
-    let stream_header = model::StreamHeader {
-        kind: Some(model::stream_header::Kind::Table(header)),
-    };
-    write_length_delimited(destination.as_mut(), &stream_header)?;
-
+    write_table_stream_header(destination.as_mut(), stream.types())?;
     loop {
         let row = match stream.recv() {
             Ok(row) => row,
@@ -305,25 +299,66 @@ fn write_table_stream(
             Ok(row) => row,
             Err(e) => return report_table_error(destination.as_mut(), e),
         };
-        let mut row_state = new_serialization_state();
-        let mut elements = Vec::new();
-        let root = match row.serialize(&mut elements, &mut row_state) {
-            Ok(root) => root as u64,
-            Err(e) => return report_table_error(destination.as_mut(), e),
-        };
-        let frame = model::TableStreamFrame {
-            body: Some(model::table_stream_frame::Body::Row(SerializedValue {
-                root,
-                elements,
-            })),
-        };
-        write_length_delimited(destination.as_mut(), &frame)?;
+        if let Err(e) = write_table_row_frame(destination.as_mut(), &row) {
+            return match e.error_type() {
+                // A failure writing to `destination` itself can't usefully be reported
+                // by writing yet another frame to that same destination.
+                crate::lang::errors::CrushErrorType::IOError(_) => Err(e),
+                _ => report_table_error(destination.as_mut(), e),
+            };
+        }
+    }
+}
+
+/// Writes the `StreamHeader{table: ...}` frame a table stream starts with --
+/// `column_types` are known upfront, before any row. `pub(crate)` (rather than
+/// private to `write_table_stream`) so `execute::native_fixture` can hand-build
+/// a frame sequence `write_table_stream` itself never produces (a mid-stream
+/// `Log` frame, a stream cut off without any terminal frame at all) to
+/// exercise the reading side's handling of those end to end.
+pub(crate) fn write_table_stream_header(
+    destination: &mut dyn Write,
+    column_types: &[ColumnType],
+) -> CrushResult<()> {
+    let mut header_state = new_serialization_state();
+    let mut header = model::TableStreamHeader::default();
+    for column_type in column_types {
+        let idx = column_type.serialize(&mut header.elements, &mut header_state)?;
+        header.column_types.push(idx as u64);
+    }
+    let stream_header = model::StreamHeader {
+        kind: Some(model::stream_header::Kind::Table(header)),
+    };
+    write_length_delimited(destination, &stream_header)
+}
+
+/// Writes one `TableStreamFrame{row: ...}` frame for an already-materialized
+/// `row` -- see `write_table_stream_header` for why this is `pub(crate)`.
+pub(crate) fn write_table_row_frame(destination: &mut dyn Write, row: &Row) -> CrushResult<()> {
+    let mut row_state = new_serialization_state();
+    let mut elements = Vec::new();
+    let root = row.serialize(&mut elements, &mut row_state)? as u64;
+    let frame = model::TableStreamFrame {
+        body: Some(model::table_stream_frame::Body::Row(SerializedValue {
+            root,
+            elements,
+        })),
+    };
+    write_length_delimited(destination, &frame)
+}
+
+/// The wire form of `e`: its stable `type_name()` as the code (see
+/// `crush_error_type_from_code`, the reading side's inverse) plus its message.
+fn wire_error(e: &crate::lang::errors::CrushError) -> model::Error {
+    model::Error {
+        code: e.error_type().type_name(),
+        message: e.message(),
     }
 }
 
 fn report_table_error(destination: &mut dyn Write, e: crate::lang::errors::CrushError) -> CrushResult<()> {
     let frame = model::TableStreamFrame {
-        body: Some(model::table_stream_frame::Body::Error(e.message())),
+        body: Some(model::table_stream_frame::Body::Error(wire_error(&e))),
     };
     write_length_delimited(destination, &frame)?;
     Err(e)
@@ -346,11 +381,15 @@ fn write_binary_stream(
             Ok(0) => return Ok(()),
             Ok(n) => n,
             Err(e) => {
+                // Converted first (rather than just `e.to_string()`) so a real
+                // `CrushError` smuggled through this `io::Error` by a producer (see
+                // `ChannelReader::read`) keeps its own error code on the wire.
+                let e: crate::lang::errors::CrushError = e.into();
                 let frame = model::BinaryStreamFrame {
-                    body: Some(model::binary_stream_frame::Body::Error(e.to_string())),
+                    body: Some(model::binary_stream_frame::Body::Error(wire_error(&e))),
                 };
                 write_length_delimited(destination.as_mut(), &frame)?;
-                return Err(e.into());
+                return Err(e);
             }
         };
         let frame = model::BinaryStreamFrame {
@@ -393,13 +432,14 @@ fn deserialize_reader_impl(
     env: &Scope,
     max_len: Option<usize>,
 ) -> CrushResult<Value> {
-    deserialize_reader_boxed(Box::new(source), env, max_len)
+    deserialize_reader_boxed(Box::new(source), env, max_len, None)
 }
 
 fn deserialize_reader_boxed(
     mut source: Box<dyn Read + Send>,
     env: &Scope,
     max_len: Option<usize>,
+    hooks: Option<StreamHooks>,
 ) -> CrushResult<Value> {
     let Some(header) = read_length_delimited::<model::StreamHeader>(source.as_mut(), max_len)?
     else {
@@ -407,9 +447,9 @@ fn deserialize_reader_boxed(
     };
     match header.kind {
         Some(model::stream_header::Kind::Table(table_header)) => {
-            read_table_stream(table_header, source, env, max_len)
+            read_table_stream(table_header, source, env, max_len, hooks)
         }
-        Some(model::stream_header::Kind::Binary(_)) => read_binary_stream(source, max_len),
+        Some(model::stream_header::Kind::Binary(_)) => read_binary_stream(source, max_len, hooks),
         Some(model::stream_header::Kind::Value(_)) | None => {
             deserialize_value_frame(source.as_mut(), env, max_len)
         }
@@ -887,32 +927,170 @@ pub fn write_native_response(result: CrushResult<Value>, destination: &mut dyn W
         }
         Err(e) => {
             let response = model::NativeCommandResponse {
-                outcome: Some(model::native_command_response::Outcome::Error(e.message())),
+                outcome: Some(model::native_command_response::Outcome::Error(wire_error(&e))),
             };
             write_length_delimited(destination, &response)
         }
     }
 }
 
-/// The receiving-side counterpart to `write_native_response`. On an `error`
-/// outcome, turns it directly into a `command_error` -- there is never a
-/// result value to read in that case. On an `ok` outcome, reads the result
-/// value via `deserialize_reader` (this side owns `source` outright, so a
-/// genuine stream result value is fully supported here even though the
-/// writing side above can't produce one). A clean EOF before even the
-/// response frame itself (the native command's own process exited without
-/// writing anything at all) is reported as its own named error, not a bare,
-/// confusing I/O error.
-pub fn read_native_response(mut source: impl Read + Send + 'static, env: &Scope) -> CrushResult<Value> {
-    let Some(response) = read_length_delimited::<model::NativeCommandResponse>(&mut source, None)?
-    else {
-        return data_error("Native command exited without writing a response");
-    };
-    match response.outcome {
-        Some(model::native_command_response::Outcome::Error(msg)) => command_error(msg),
-        Some(model::native_command_response::Outcome::Ok(_)) => deserialize_reader(source, env),
-        None => data_error("Native command response had neither an ok nor an error outcome"),
+/// What a native-command (or, later, pup) response reader needs beyond the bytes
+/// themselves: somewhere to turn a received `Log` frame into a real `Warning`
+/// (`global_state`, attributed to `command`/`source` -- the original call site's own,
+/// threaded down from wherever a `CommandContext` was still in hand, see
+/// `NativeCommand::eval`), and a flag recording whether a structured `Error` frame
+/// was received anywhere in this response, for the caller's own exit-status
+/// backstop to consult (see `saw_structured_error`).
+///
+/// `Clone` shares the same flag between clones (it's an `Arc`), which is what lets
+/// one clone travel into a stream's background reader thread while another stays
+/// with whoever reads the flag afterward.
+#[derive(Clone)]
+pub struct ResponseContext {
+    global_state: GlobalState,
+    command: Option<String>,
+    source: Option<Source>,
+    saw_structured_error: Arc<AtomicBool>,
+}
+
+impl ResponseContext {
+    pub fn new(global_state: GlobalState, command: Option<String>, source: Option<Source>) -> ResponseContext {
+        ResponseContext {
+            global_state,
+            command,
+            source,
+            saw_structured_error: Arc::new(AtomicBool::new(false)),
+        }
     }
+
+    /// Whether a structured `Error` frame was received for this response, at the top
+    /// level or mid-stream. Only meaningful once whichever thread reads that part of
+    /// the response is known to be done: the flag's only writer is that thread,
+    /// storing it as its very last act (see `read_response_outcome` and
+    /// `read_table_stream`/`read_binary_stream`'s reader threads), so a read that
+    /// happens-after its completion -- a `join()`, or a channel receive of something
+    /// it sent afterward -- is race-free, and any earlier read is not.
+    pub fn saw_structured_error(&self) -> bool {
+        self.saw_structured_error.load(Ordering::SeqCst)
+    }
+
+    fn mark_structured_error(&self) {
+        self.saw_structured_error.store(true, Ordering::SeqCst);
+    }
+
+    fn log(&self, log: model::Log) {
+        self.global_state.report_warning(Warning::new_with_level(
+            log.message,
+            self.command.clone(),
+            self.source.clone(),
+            log_level_from_wire(log.level),
+        ));
+    }
+}
+
+/// Maps the wire's `model::LogLevel` (an `i32` on the decoded message, as prost
+/// represents every enum field) onto `Warning`'s own `LogLevel`. An unrecognized
+/// value -- a newer peer's level this build doesn't know -- is shown as a plain
+/// `Warning` rather than dropped or rejected.
+fn log_level_from_wire(level: i32) -> LogLevel {
+    match model::LogLevel::try_from(level) {
+        Ok(model::LogLevel::Debug) => LogLevel::Debug,
+        Ok(model::LogLevel::Info) => LogLevel::Info,
+        Ok(model::LogLevel::Warning) | Err(_) => LogLevel::Warning,
+    }
+}
+
+/// Rebuilds the real `CrushError` a peer reported in an `Error` frame -- see
+/// `crush_error_type_from_code` for how an unrecognized code is handled.
+fn error_from_wire(e: model::Error) -> CrushError {
+    CrushError::from(crush_error_type_from_code(&e.code, e.message))
+}
+
+/// The exit-status backstop a caller hands a streamed response's reader: run once
+/// the stream has been fully drained and its reader thread joined, *only* if no
+/// structured `Error` frame was received (a structured error always wins -- see
+/// `finish_stream`). Its own `Err` (e.g. "unexpected exit status") replaces whatever
+/// the stream itself ended with.
+pub type ExitStatusCheck = Box<dyn FnOnce() -> CrushResult<()> + Send>;
+
+/// What a streamed value's reader thread needs from `read_native_response`'s caller
+/// (see `ResponseContext`/`ExitStatusCheck`). `None` (`deserialize_reader`'s own,
+/// context-free path, used by pup) ignores `Log` frames and runs no backstop.
+struct StreamHooks {
+    context: ResponseContext,
+    exit_check: Option<ExitStatusCheck>,
+}
+
+/// Reads the top-level `NativeCommandResponse` frame sequence: zero or more `log`
+/// frames (each becoming a `Warning` via `context`, in order), then exactly one
+/// terminal frame -- `ok` returns `Ok(())` (the result value itself follows on
+/// `source`, for the caller to read); `error` returns the peer's own reconstructed
+/// `CrushError`, after marking `context`'s structured-error flag as this function's
+/// last act. A clean EOF before any terminal frame (the peer exited without
+/// responding at all) is its own, *non*-structured error -- whether that's really
+/// a failure is the caller's exit-status backstop's call, not this function's.
+pub fn read_response_outcome(source: &mut dyn Read, context: &ResponseContext) -> CrushResult<()> {
+    loop {
+        let Some(response) = read_length_delimited::<model::NativeCommandResponse>(source, None)? else {
+            return data_error("Native command exited without writing a response");
+        };
+        match response.outcome {
+            Some(model::native_command_response::Outcome::Log(log)) => context.log(log),
+            Some(model::native_command_response::Outcome::Ok(_)) => return Ok(()),
+            Some(model::native_command_response::Outcome::Error(e)) => {
+                let err = error_from_wire(e);
+                context.mark_structured_error();
+                return Err(err);
+            }
+            None => return data_error("Native command response had neither an ok nor an error outcome"),
+        }
+    }
+}
+
+/// The receiving-side counterpart to `write_native_response`: reads the top-level
+/// outcome via `read_response_outcome`, then (only on `ok`) the result value itself,
+/// exactly as `deserialize_reader` would -- this side owns `source` outright, so a
+/// genuine stream result value is fully supported. For a streamed result value,
+/// `Log`/`Error` frames inside the stream are handled the same way as top-level
+/// ones (see `read_table_stream`), and `exit_check` (if any) is the backstop run
+/// once that stream is fully drained -- see `ExitStatusCheck`. For an atomic result
+/// value, `exit_check` is simply dropped: the caller already knows everything there
+/// is to know as soon as this returns, and runs its own check synchronously.
+pub fn read_native_response(
+    mut source: impl Read + Send + 'static,
+    env: &Scope,
+    context: &ResponseContext,
+    exit_check: Option<ExitStatusCheck>,
+) -> CrushResult<Value> {
+    read_response_outcome(&mut source, context)?;
+    deserialize_reader_boxed(
+        Box::new(source),
+        env,
+        None,
+        Some(StreamHooks {
+            context: context.clone(),
+            exit_check,
+        }),
+    )
+}
+
+/// The completion step of a streamed response, run (via `with_producer`/
+/// `set_producer`) the first time a consumer reaches the stream's real end, after
+/// its reader thread has been joined -- so `hooks`' structured-error flag, whose
+/// only writer is that thread, is final by now. A structured error always wins, as
+/// is; otherwise the exit-status backstop (if any) gets the last word, overriding
+/// even a clean end of stream.
+fn finish_stream(result: CrushResult<()>, hooks: Option<StreamHooks>) -> CrushResult<()> {
+    let Some(hooks) = hooks else {
+        return result;
+    };
+    if hooks.context.saw_structured_error() {
+        return result;
+    }
+    if let Some(check) = hooks.exit_check {
+        check()?;
+    }
+    result
 }
 
 fn read_table_stream(
@@ -920,6 +1098,7 @@ fn read_table_stream(
     mut source: Box<dyn Read + Send>,
     env: &Scope,
     max_len: Option<usize>,
+    hooks: Option<StreamHooks>,
 ) -> CrushResult<Value> {
     let mut header_state = new_deserialization_state(env);
     let column_types: Vec<ColumnType> = header
@@ -929,66 +1108,133 @@ fn read_table_stream(
         .collect::<CrushResult<_>>()?;
     let (output, input) = streams(column_types)?;
     let env = env.clone();
+    let context = hooks.as_ref().map(|h| h.context.clone());
     let handle = thread::Builder::new()
         .name("pup-stream-reader".to_string())
         .spawn(move || -> CrushResult<()> {
-            loop {
-                let frame =
-                    match read_length_delimited::<model::TableStreamFrame>(source.as_mut(), max_len) {
-                        Ok(Some(frame)) => frame,
-                        Ok(None) => return Ok(()),
-                        Err(e) => return Err(e),
-                    };
-                match frame.body {
-                    Some(model::table_stream_frame::Body::Row(sv)) => {
-                        let mut state = new_deserialization_state(&env);
-                        let row = Row::deserialize(sv.root as usize, &sv.elements, &mut state)?;
-                        if output.send(row).is_err() {
-                            // Downstream stopped reading early (e.g. `head`/`take`) --
-                            // benign, same as everywhere else this pattern appears.
-                            return Ok(());
-                        }
-                    }
-                    Some(model::table_stream_frame::Body::Error(msg)) => return data_error(msg),
-                    None => return data_error("Empty table stream frame"),
+            let mut structured = false;
+            let result = drain_table_frames(source.as_mut(), output, &env, max_len, context.as_ref(), &mut structured);
+            drop(source);
+            // The very last thing this thread does (`output`, moved into
+            // `drain_table_frames`, and `source` are both already gone by now): see
+            // `ResponseContext::saw_structured_error`.
+            if structured {
+                if let Some(context) = &context {
+                    context.mark_structured_error();
                 }
             }
+            result
         })?;
-    input.with_producer(move || match handle.join() {
-        Ok(res) => res,
-        Err(_) => error("pup: stream reader thread panicked"),
+    input.with_producer(move || {
+        let result = match handle.join() {
+            Ok(res) => res,
+            Err(_) => error("pup: stream reader thread panicked"),
+        };
+        finish_stream(result, hooks)
     });
     Ok(Value::TableInputStream(Arc::new(input)))
 }
 
-fn read_binary_stream(mut source: Box<dyn Read + Send>, max_len: Option<usize>) -> CrushResult<Value> {
-    let (mut writer, mut reader) = binary_channel();
+/// `read_table_stream`'s reader-thread loop. Takes `output` by value so it's
+/// dropped (disconnecting the consumer's end) as soon as this returns. Sets
+/// `*structured` exactly when it returns because of an `Error` frame.
+fn drain_table_frames(
+    source: &mut dyn Read,
+    output: crate::lang::pipe::TableOutputStream,
+    env: &Scope,
+    max_len: Option<usize>,
+    context: Option<&ResponseContext>,
+    structured: &mut bool,
+) -> CrushResult<()> {
+    loop {
+        let Some(frame) = read_length_delimited::<model::TableStreamFrame>(source, max_len)? else {
+            return Ok(());
+        };
+        match frame.body {
+            Some(model::table_stream_frame::Body::Row(sv)) => {
+                let mut state = new_deserialization_state(env);
+                let row = Row::deserialize(sv.root as usize, &sv.elements, &mut state)?;
+                if output.send(row).is_err() {
+                    // Downstream stopped reading early (e.g. `head`/`take`) --
+                    // benign, same as everywhere else this pattern appears.
+                    return Ok(());
+                }
+            }
+            Some(model::table_stream_frame::Body::Log(log)) => {
+                if let Some(context) = context {
+                    context.log(log);
+                }
+            }
+            Some(model::table_stream_frame::Body::Error(e)) => {
+                *structured = true;
+                return Err(error_from_wire(e));
+            }
+            None => return data_error("Empty table stream frame"),
+        }
+    }
+}
+
+fn read_binary_stream(
+    mut source: Box<dyn Read + Send>,
+    max_len: Option<usize>,
+    hooks: Option<StreamHooks>,
+) -> CrushResult<Value> {
+    let (writer, mut reader) = binary_channel();
+    let context = hooks.as_ref().map(|h| h.context.clone());
     let handle = thread::Builder::new()
         .name("pup-stream-reader".to_string())
         .spawn(move || -> CrushResult<()> {
-            loop {
-                let frame =
-                    match read_length_delimited::<model::BinaryStreamFrame>(source.as_mut(), max_len) {
-                        Ok(Some(frame)) => frame,
-                        Ok(None) => return Ok(()),
-                        Err(e) => return Err(e),
-                    };
-                match frame.body {
-                    Some(model::binary_stream_frame::Body::Chunk(bytes)) => {
-                        if writer.write_all(&bytes).is_err() {
-                            return Ok(());
-                        }
-                    }
-                    Some(model::binary_stream_frame::Body::Error(msg)) => return data_error(msg),
-                    None => return data_error("Empty binary stream frame"),
+            let mut structured = false;
+            let result = drain_binary_frames(source.as_mut(), writer, max_len, context.as_ref(), &mut structured);
+            drop(source);
+            // The very last thing this thread does -- see `read_table_stream`.
+            if structured {
+                if let Some(context) = &context {
+                    context.mark_structured_error();
                 }
             }
+            result
         })?;
-    reader.set_producer(Box::new(move || match handle.join() {
-        Ok(res) => res,
-        Err(_) => error("pup: stream reader thread panicked"),
+    reader.set_producer(Box::new(move || {
+        let result = match handle.join() {
+            Ok(res) => res,
+            Err(_) => error("pup: stream reader thread panicked"),
+        };
+        finish_stream(result, hooks)
     }));
     Ok(Value::BinaryInputStream(reader))
+}
+
+/// `read_binary_stream`'s reader-thread loop -- see `drain_table_frames`.
+fn drain_binary_frames(
+    source: &mut dyn Read,
+    mut writer: Box<dyn crate::lang::data::binary::BinaryWriter>,
+    max_len: Option<usize>,
+    context: Option<&ResponseContext>,
+    structured: &mut bool,
+) -> CrushResult<()> {
+    loop {
+        let Some(frame) = read_length_delimited::<model::BinaryStreamFrame>(source, max_len)? else {
+            return Ok(());
+        };
+        match frame.body {
+            Some(model::binary_stream_frame::Body::Chunk(bytes)) => {
+                if writer.write_all(&bytes).is_err() {
+                    return Ok(());
+                }
+            }
+            Some(model::binary_stream_frame::Body::Log(log)) => {
+                if let Some(context) = context {
+                    context.log(log);
+                }
+            }
+            Some(model::binary_stream_frame::Body::Error(e)) => {
+                *structured = true;
+                return Err(error_from_wire(e));
+            }
+            None => return data_error("Empty binary stream frame"),
+        }
+    }
 }
 
 pub trait Serializable<T> {
@@ -1091,6 +1337,12 @@ mod native_command_tests {
     use crate::lang::errors::command_error;
     use std::io::Cursor;
 
+    fn test_context() -> ResponseContext {
+        let (printer, _handle) = crate::lang::printer::noop();
+        let global_state = GlobalState::new(printer, crate::lang::state::global_state::RunMode::NonInteractive).unwrap();
+        ResponseContext::new(global_state, None, None)
+    }
+
     #[test]
     fn a_request_with_no_input_round_trips() {
         let env = Scope::create_root();
@@ -1127,7 +1379,7 @@ mod native_command_tests {
             .unwrap()
             .join()
             .unwrap();
-        let result = read_native_response(Cursor::new(shared.take()), &env).unwrap();
+        let result = read_native_response(Cursor::new(shared.take()), &env, &test_context(), None).unwrap();
         assert!(result == value);
     }
 
@@ -1136,7 +1388,7 @@ mod native_command_tests {
         let env = Scope::create_root();
         let mut buf = Vec::new();
         write_native_response(command_error("boom"), &mut buf).unwrap();
-        let err = match read_native_response(Cursor::new(buf), &env) {
+        let err = match read_native_response(Cursor::new(buf), &env, &test_context(), None) {
             Err(e) => e,
             Ok(_) => panic!("expected a command_error, got a value"),
         };
@@ -1146,11 +1398,330 @@ mod native_command_tests {
     #[test]
     fn a_completely_empty_response_is_a_crush_result_err_not_a_panic() {
         let env = Scope::create_root();
-        let err = match read_native_response(Cursor::new(Vec::new()), &env) {
+        let err = match read_native_response(Cursor::new(Vec::new()), &env, &test_context(), None) {
             Err(e) => e,
             Ok(_) => panic!("expected an error, got a value"),
         };
         assert!(err.message().len() > 0); // exact wording is this task's own call
+    }
+}
+
+/// The reading side of `Log`/`Error` frames, at the top level
+/// (`read_response_outcome`) and mid-stream (`read_table_stream`/
+/// `read_binary_stream`, via `read_native_response`): every test here feeds real,
+/// proto-encoded frame bytes through the real reader, never a hand-built
+/// `model::...` value straight into a helper.
+#[cfg(test)]
+mod response_frame_tests {
+    use super::*;
+    use crate::lang::ast::source::SourceType;
+    use crate::lang::errors::CrushErrorType;
+    use crate::lang::state::global_state::RunMode;
+    use std::io::Cursor;
+    use std::sync::Mutex;
+
+    fn test_global_state() -> GlobalState {
+        let (printer, _handle) = crate::lang::printer::noop();
+        GlobalState::new(printer, RunMode::NonInteractive).unwrap()
+    }
+
+    fn test_source() -> Source {
+        Source::new(SourceType::Input, "$io.ping x")
+    }
+
+    fn context(global_state: &GlobalState) -> ResponseContext {
+        ResponseContext::new(global_state.clone(), Some("ping".to_string()), Some(test_source()))
+    }
+
+    fn log(message: &str, level: model::LogLevel) -> model::Log {
+        model::Log { message: message.to_string(), level: level as i32 }
+    }
+
+    fn wire_error(code: &str, message: &str) -> model::Error {
+        model::Error { code: code.to_string(), message: message.to_string() }
+    }
+
+    fn response(outcome: model::native_command_response::Outcome) -> model::NativeCommandResponse {
+        model::NativeCommandResponse { outcome: Some(outcome) }
+    }
+
+    fn table_frame(body: model::table_stream_frame::Body) -> model::TableStreamFrame {
+        model::TableStreamFrame { body: Some(body) }
+    }
+
+    fn columns() -> Vec<ColumnType> {
+        vec![ColumnType::new("n", ValueType::Integer, "n")]
+    }
+
+    fn row(n: i128) -> Row {
+        Row::new(vec![Value::from(n)])
+    }
+
+    /// `NativeCommandResponse{ok}` then a table stream header, then whatever
+    /// `frames` writes -- the full byte sequence of a streamed native response.
+    fn table_response(frames: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+        let mut buf = Vec::new();
+        write_length_delimited(&mut buf, &response(model::native_command_response::Outcome::Ok(true))).unwrap();
+        write_table_stream_header(&mut buf, &columns()).unwrap();
+        frames(&mut buf);
+        buf
+    }
+
+    fn read_table(bytes: Vec<u8>, ctx: &ResponseContext, exit_check: Option<ExitStatusCheck>) -> Arc<crate::lang::pipe::TableInputStream> {
+        match read_native_response(Cursor::new(bytes), &Scope::create_root(), ctx, exit_check) {
+            Ok(Value::TableInputStream(s)) => s,
+            Ok(other) => panic!("expected a table_input_stream, got {}", other.value_type()),
+            Err(e) => panic!("expected a table_input_stream, got error {}", e.message()),
+        }
+    }
+
+    /// Drains `stream` to its real end: the rows, then the error (if any) its
+    /// completion step resolved the end of the stream to.
+    fn drain(stream: &crate::lang::pipe::TableInputStream) -> (Vec<Row>, Option<CrushError>) {
+        let mut rows = Vec::new();
+        loop {
+            match stream.recv() {
+                Ok(row) => rows.push(row),
+                Err(e) if e.is_disconnected() => return (rows, None),
+                Err(e) => return (rows, Some(e)),
+            }
+        }
+    }
+
+    fn integers(rows: &[Row]) -> Vec<i128> {
+        rows.iter()
+            .map(|r| match &r.cells()[0] {
+                Value::Integer(i) => *i,
+                _ => panic!("expected an integer cell"),
+            })
+            .collect()
+    }
+
+    fn warning_summary(global_state: &GlobalState) -> Vec<(String, LogLevel)> {
+        global_state.warnings().iter().map(|w| (w.message().to_string(), w.log_level())).collect()
+    }
+
+    #[test]
+    fn read_response_outcome_surfaces_logs_as_warnings_before_the_terminal_frame() {
+        let global_state = test_global_state();
+        let ctx = context(&global_state);
+        let mut buf = Vec::new();
+        write_length_delimited(&mut buf, &response(model::native_command_response::Outcome::Log(log("careful", model::LogLevel::Info)))).unwrap();
+        write_length_delimited(&mut buf, &response(model::native_command_response::Outcome::Ok(true))).unwrap();
+        assert!(read_response_outcome(&mut Cursor::new(buf), &ctx).is_ok());
+        assert_eq!(warning_summary(&global_state), vec![("careful".to_string(), LogLevel::Info)]);
+        assert!(!ctx.saw_structured_error());
+    }
+
+    #[test]
+    fn read_response_outcome_reconstructs_the_specific_error_code() {
+        let global_state = test_global_state();
+        let ctx = context(&global_state);
+        let mut buf = Vec::new();
+        write_length_delimited(&mut buf, &response(model::native_command_response::Outcome::Error(wire_error("InvalidData", "bad")))).unwrap();
+        let err = read_response_outcome(&mut Cursor::new(buf), &ctx).unwrap_err();
+        assert!(matches!(err.error_type(), CrushErrorType::InvalidData(m) if m == "bad"));
+        assert!(ctx.saw_structured_error());
+    }
+
+    #[test]
+    fn read_response_outcome_falls_back_to_external_for_an_unrecognized_code_over_real_bytes() {
+        let global_state = test_global_state();
+        let ctx = context(&global_state);
+        let mut buf = Vec::new();
+        write_length_delimited(&mut buf, &response(model::native_command_response::Outcome::Error(wire_error("SomeFutureVariant", "bad")))).unwrap();
+        let err = read_response_outcome(&mut Cursor::new(buf), &ctx).unwrap_err();
+        assert!(matches!(err.error_type(), CrushErrorType::External(code, m) if *code == "SomeFutureVariant" && m == "bad"));
+        assert!(ctx.saw_structured_error());
+    }
+
+    /// No response at all is an error, but not a *structured* one -- whether it's
+    /// really a failure is left to the caller's exit-status backstop.
+    #[test]
+    fn read_response_outcome_on_an_empty_response_is_an_unstructured_error() {
+        let ctx = context(&test_global_state());
+        assert!(read_response_outcome(&mut Cursor::new(Vec::new()), &ctx).is_err());
+        assert!(!ctx.saw_structured_error());
+    }
+
+    #[test]
+    fn a_top_level_log_is_attributed_to_the_given_command_and_source() {
+        let global_state = test_global_state();
+        let mut buf = Vec::new();
+        write_length_delimited(&mut buf, &response(model::native_command_response::Outcome::Log(log("careful", model::LogLevel::Warning)))).unwrap();
+        write_native_response(Ok(Value::Empty), &mut buf).unwrap();
+        serialize_writer_sync(Value::from(1i128), &mut buf).unwrap();
+        let value = read_native_response(Cursor::new(buf), &Scope::create_root(), &context(&global_state), None).unwrap();
+        assert!(value == Value::from(1i128));
+        let warnings = global_state.warnings();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].command().as_deref(), Some("ping"));
+        let source = warnings[0].source().as_ref().expect("the warning should carry the call site's source");
+        assert_eq!(source.location(), test_source().location());
+        assert!(matches!(source.file(), None)); // `SourceType::Input`, as given
+    }
+
+    #[test]
+    fn read_table_stream_surfaces_mid_stream_log_as_warning_and_continues() {
+        let global_state = test_global_state();
+        let ctx = context(&global_state);
+        let bytes = table_response(|buf| {
+            write_table_row_frame(buf, &row(1)).unwrap();
+            write_length_delimited(buf, &table_frame(model::table_stream_frame::Body::Log(log("row 2 skipped", model::LogLevel::Warning)))).unwrap();
+            write_table_row_frame(buf, &row(3)).unwrap();
+        });
+        let stream = read_table(bytes, &ctx, None);
+        let (rows, err) = drain(&stream);
+        assert_eq!(integers(&rows), vec![1, 3]);
+        assert!(err.is_none());
+        assert_eq!(warning_summary(&global_state), vec![("row 2 skipped".to_string(), LogLevel::Warning)]);
+        let warnings = global_state.warnings();
+        assert_eq!(warnings[0].command().as_deref(), Some("ping"));
+        assert!(warnings[0].source().is_some());
+    }
+
+    #[test]
+    fn read_table_stream_sets_the_error_seen_flag_only_on_an_error_frame() {
+        // A clean end of stream: flag stays false.
+        let ctx = context(&test_global_state());
+        let stream = read_table(table_response(|buf| write_table_row_frame(buf, &row(1)).unwrap()), &ctx, None);
+        let (rows, err) = drain(&stream);
+        assert_eq!(integers(&rows), vec![1]);
+        assert!(err.is_none());
+        assert!(!ctx.saw_structured_error());
+
+        // Ending in a structured error frame: flag set, error reconstructed exactly.
+        let ctx = context(&test_global_state());
+        let stream = read_table(
+            table_response(|buf| {
+                write_table_row_frame(buf, &row(1)).unwrap();
+                write_length_delimited(buf, &table_frame(model::table_stream_frame::Body::Error(wire_error("InvalidData", "bad")))).unwrap();
+            }),
+            &ctx,
+            None,
+        );
+        let (rows, err) = drain(&stream);
+        assert_eq!(integers(&rows), vec![1]);
+        let err = err.expect("the stream should end with the structured error");
+        assert!(matches!(err.error_type(), CrushErrorType::InvalidData(m) if m == "bad"));
+        assert!(ctx.saw_structured_error());
+    }
+
+    #[test]
+    fn read_table_stream_surfaces_multiple_logs_in_order() {
+        let global_state = test_global_state();
+        let ctx = context(&global_state);
+        let bytes = table_response(|buf| {
+            write_length_delimited(buf, &table_frame(model::table_stream_frame::Body::Log(log("first", model::LogLevel::Info)))).unwrap();
+            write_table_row_frame(buf, &row(1)).unwrap();
+            write_length_delimited(buf, &table_frame(model::table_stream_frame::Body::Log(log("second", model::LogLevel::Warning)))).unwrap();
+            write_length_delimited(buf, &table_frame(model::table_stream_frame::Body::Log(log("third", model::LogLevel::Debug)))).unwrap();
+        });
+        let (rows, err) = drain(&read_table(bytes, &ctx, None));
+        assert_eq!(integers(&rows), vec![1]);
+        assert!(err.is_none());
+        assert_eq!(
+            warning_summary(&global_state),
+            vec![
+                ("first".to_string(), LogLevel::Info),
+                ("second".to_string(), LogLevel::Warning),
+                ("third".to_string(), LogLevel::Debug),
+            ]
+        );
+    }
+
+    /// An `ExitStatusCheck` that records that it ran, then fails the way the real
+    /// backstop does for a nonzero exit.
+    fn failing_exit_check(ran: &Arc<Mutex<bool>>) -> ExitStatusCheck {
+        let ran = ran.clone();
+        Box::new(move || {
+            *ran.lock().unwrap() = true;
+            Err(CrushErrorType::ExecutionError("Unexpected exit status for command `ping`".to_string()).into())
+        })
+    }
+
+    /// The streaming backstop: a stream that ends cleanly on the wire is still
+    /// overridden by the exit check, run only once the stream is fully drained.
+    #[test]
+    fn the_exit_check_overrides_a_clean_end_of_stream() {
+        let ran = Arc::new(Mutex::new(false));
+        let ctx = context(&test_global_state());
+        let stream = read_table(table_response(|buf| write_table_row_frame(buf, &row(1)).unwrap()), &ctx, Some(failing_exit_check(&ran)));
+        assert_eq!(stream.recv().ok().map(|r| integers(&[r])), Some(vec![1]));
+        let err = stream.recv().err().expect("the stream should end with the exit check's error");
+        assert!(matches!(err.error_type(), CrushErrorType::ExecutionError(_)));
+        assert!(*ran.lock().unwrap());
+    }
+
+    /// A structured error frame always wins: the exit check is never even run.
+    #[test]
+    fn a_structured_stream_error_wins_over_the_exit_check() {
+        let ran = Arc::new(Mutex::new(false));
+        let ctx = context(&test_global_state());
+        let stream = read_table(
+            table_response(|buf| {
+                write_length_delimited(buf, &table_frame(model::table_stream_frame::Body::Error(wire_error("InvalidData", "boom")))).unwrap();
+            }),
+            &ctx,
+            Some(failing_exit_check(&ran)),
+        );
+        let (_, err) = drain(&stream);
+        let err = err.expect("the stream should end with the structured error");
+        assert!(matches!(err.error_type(), CrushErrorType::InvalidData(m) if m == "boom"));
+        assert!(!*ran.lock().unwrap());
+    }
+
+    /// The same three behaviors -- a log continues, a structured error wins over
+    /// the exit check, a clean end defers to it -- for a binary stream.
+    #[test]
+    fn read_binary_stream_handles_log_and_error_frames() {
+        fn binary_response(frames: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+            let mut buf = Vec::new();
+            write_length_delimited(&mut buf, &response(model::native_command_response::Outcome::Ok(true))).unwrap();
+            write_length_delimited(&mut buf, &model::StreamHeader { kind: Some(model::stream_header::Kind::Binary(true)) }).unwrap();
+            frames(&mut buf);
+            buf
+        }
+        fn chunk(buf: &mut Vec<u8>, bytes: &[u8]) {
+            write_length_delimited(buf, &model::BinaryStreamFrame { body: Some(model::binary_stream_frame::Body::Chunk(bytes.to_vec())) }).unwrap();
+        }
+        fn read_all(bytes: Vec<u8>, ctx: &ResponseContext, exit_check: Option<ExitStatusCheck>) -> (Vec<u8>, std::io::Result<usize>) {
+            let Ok(Value::BinaryInputStream(mut reader)) = read_native_response(Cursor::new(bytes), &Scope::create_root(), ctx, exit_check) else {
+                panic!("expected a binary_stream");
+            };
+            let mut out = Vec::new();
+            let res = reader.read_to_end(&mut out);
+            (out, res)
+        }
+
+        let global_state = test_global_state();
+        let ctx = context(&global_state);
+        let ran = Arc::new(Mutex::new(false));
+        let (out, res) = read_all(
+            binary_response(|buf| {
+                chunk(buf, b"ab");
+                write_length_delimited(buf, &model::BinaryStreamFrame { body: Some(model::binary_stream_frame::Body::Log(log("careful", model::LogLevel::Info))) }).unwrap();
+                chunk(buf, b"cd");
+                write_length_delimited(buf, &model::BinaryStreamFrame { body: Some(model::binary_stream_frame::Body::Error(wire_error("InvalidData", "boom"))) }).unwrap();
+            }),
+            &ctx,
+            Some(failing_exit_check(&ran)),
+        );
+        assert_eq!(out, b"abcd");
+        let err: CrushError = res.expect_err("the stream should end with the structured error").into();
+        assert!(matches!(err.error_type(), CrushErrorType::InvalidData(m) if m == "boom"));
+        assert!(ctx.saw_structured_error());
+        assert!(!*ran.lock().unwrap());
+        assert_eq!(warning_summary(&global_state), vec![("careful".to_string(), LogLevel::Info)]);
+
+        let ctx = context(&test_global_state());
+        let ran = Arc::new(Mutex::new(false));
+        let (out, res) = read_all(binary_response(|buf| chunk(buf, b"ab")), &ctx, Some(failing_exit_check(&ran)));
+        assert_eq!(out, b"ab");
+        let err: CrushError = res.expect_err("the exit check should override the clean end").into();
+        assert!(matches!(err.error_type(), CrushErrorType::ExecutionError(_)));
+        assert!(!ctx.saw_structured_error());
+        assert!(*ran.lock().unwrap());
     }
 }
 

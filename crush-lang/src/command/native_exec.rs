@@ -174,7 +174,7 @@ use std::os::fd::RawFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 
 /// The result of `verify_exec_file`: an already-open file, plus whether *this
 /// specific file* (and every directory above it) looked safe enough to treat as
@@ -579,15 +579,13 @@ fn copy_verified_file_to_fresh_exec_path(file: &File) -> CrushResult<CString> {
 /// Returns the child's own pid (so a caller can send it real signals for
 /// job-control pause/resume/terminate -- see `native.rs`'s own
 /// `wait_for_native_child`), its stdin/stdout pipes, plus a receiver that
-/// reports once the child has exited (`Ok(())`) or that waiting on it itself
-/// failed at the OS level (`Err`) -- deliberately nothing richer than that (no
-/// exit code/signal detail) at this layer: wiring this into crush's own job
-/// control (pause/resume/terminate, `jobs`' status column, reporting the
-/// child's real exit code) is Task 11's job, not this one's.
+/// reports once the child has exited (`Ok`, carrying its real `ExitStatus`, which
+/// `NativeCommand::eval`'s exit-status backstop consults) or that waiting on it
+/// itself failed at the OS level (`Err`).
 pub fn spawn_native_command(
     verified: VerifiedExec,
     context: &CommandContext,
-) -> CrushResult<(u32, ChildStdin, ChildStdout, Receiver<CrushResult<()>>)> {
+) -> CrushResult<(u32, ChildStdin, ChildStdout, Receiver<CrushResult<ExitStatus>>)> {
     // Mirrors `cmd_internal`'s own early-exit check in `builtins/control/cmd.rs`:
     // avoids ever spawning a real OS process for a job that's already been
     // asked to terminate, rather than spawning it and then immediately racing
@@ -737,7 +735,7 @@ pub fn spawn_native_command(
     std::thread::Builder::new()
         .name("native-command:wait".to_string())
         .spawn(move || {
-            let result = child.wait().map(|_| ()).map_err(CrushError::from);
+            let result = child.wait().map_err(CrushError::from);
             let _ = sender.send(result);
         })?;
 

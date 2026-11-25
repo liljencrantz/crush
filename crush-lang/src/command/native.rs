@@ -24,6 +24,13 @@
 //! against whatever they're each actually waiting for -- see that function's own doc
 //! comment for how it relates to (and deliberately differs from) `cmd.rs`'s own
 //! `wait_for_child_inner`.
+//!
+//! Once the response is fully resolved -- immediately, for an atomic value; only once a
+//! streamed value has been drained to its end, by whoever consumes it -- the child's
+//! exit status is the backstop for any failure the command never explained itself: a
+//! nonzero/signal-killed exit becomes an `ExecutionError`, unless a structured `Error`
+//! frame was already received, which always wins. See `eval`'s own comments for how
+//! the streaming case defers this to the stream's completion step without racing it.
 
 use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{Argument, ArgumentDefinition};
@@ -35,13 +42,15 @@ use crate::lang::command::{
 };
 use crate::lang::data::r#struct::Struct;
 use crate::lang::errors::{
-    CrushError, CrushResult, error, serialization_error, terminate,
+    CrushError, CrushErrorType, CrushResult, error, serialization_error, terminate,
 };
 use crate::lang::help::Help;
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::serialization::SerializationState;
 use crate::lang::serialization::model::Element;
-use crate::lang::serialization::{read_native_response, serialize_writer, write_native_request};
+use crate::lang::serialization::{
+    ExitStatusCheck, ResponseContext, read_native_response, serialize_writer, write_native_request,
+};
 use crate::lang::state::contexts::{CommandContext, EvalContext};
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::scope::{Scope, ScopeType};
@@ -51,6 +60,7 @@ use nix::sys::signal;
 use nix::unistd::Pid;
 use std::fmt::{Display, Formatter};
 use std::path::PathBuf;
+use std::process::ExitStatus;
 use std::sync::Arc;
 
 /// Binds `arguments` against `signature_data` exactly the way a closure call would (via
@@ -186,10 +196,22 @@ fn wait_with_control<T>(
 /// way they did before that function was generalized.
 fn wait_for_native_child(
     pid: Pid,
-    exit: &Receiver<CrushResult<()>>,
+    exit: &Receiver<CrushResult<ExitStatus>>,
     control: &Receiver<StreamControlMessage>,
-) -> CrushResult<()> {
+) -> CrushResult<ExitStatus> {
     wait_with_control(pid, exit, control)
+}
+
+/// The exit-status backstop itself: a nonzero or signal-killed exit means something
+/// went wrong, whatever (if anything) the command managed to send first. Callers
+/// only consult this when no structured `Error` frame was received for the
+/// response -- a structured error is always the better explanation, and wins.
+fn check_exit_status(name: &AnyStr, status: ExitStatus) -> CrushResult<()> {
+    if status.success() {
+        Ok(())
+    } else {
+        Err(CrushErrorType::ExecutionError(format!("Unexpected exit status for command `{}`", name)).into())
+    }
 }
 
 /// A `CrushCommand` backed by an external executable, found as a `.exec`/`.signature`
@@ -369,14 +391,50 @@ impl CrushCommand for NativeCommand {
                 }
             })?;
 
+        // Everything the response reader needs to turn a `Log` frame into a real
+        // `Warning` -- attributed to this command's own name and this invocation's own
+        // call site, the same two things `bind_native_arguments` above reports
+        // argument errors against -- plus the shared flag recording whether a
+        // structured `Error` frame arrived anywhere in the response (see
+        // `ResponseContext::saw_structured_error` for when reading it is race-free).
+        let response_context = ResponseContext::new(
+            context.global_state.clone(),
+            Some(self.name.to_string()),
+            Some(context.source.clone()),
+        );
+
+        // The exit-status backstop for a *streamed* response, which can't be run
+        // here in `eval`: the stream is only fully drained (and any mid-stream
+        // `Error` frame only seen) by whoever consumes it downstream, possibly long
+        // after this function has returned. So it's handed to the stream itself
+        // instead, run by `read_table_stream`/`read_binary_stream`'s completion step
+        // after their reader thread is joined -- and only when that thread saw no
+        // structured error. It learns the child's exit status from this function,
+        // below, once `wait_for_native_child` has it: blocking for that at the end of
+        // the stream never deadlocks, since by then the reader thread has already
+        // stopped reading the child's stdout, so nothing the child is still doing
+        // waits on the consumer. If this function returns without ever sending a
+        // status (an error, a `terminate`), `exit_status_sender` is dropped and the
+        // check sees a disconnect instead: no status to judge, no override.
+        let (exit_status_sender, exit_status_receiver) = bounded::<ExitStatus>(1);
+        let backstop_name = self.name.clone();
+        let stream_exit_check: ExitStatusCheck = Box::new(move || match exit_status_receiver.recv() {
+            Ok(status) => check_exit_status(&backstop_name, status),
+            Err(_) => Ok(()),
+        });
+
         // Reported through a channel (not just the thread's own `JoinHandle`)
         // specifically so it can be raced against `control_receiver` below via
         // `wait_with_control`, exactly like `exit_receiver` already is -- a child
         // that never produces a response at all (e.g. hangs reading its own stdin)
         // must still be `terminate`-able while this is waiting on it, not just once
-        // `wait_for_native_child` below gets a turn.
+        // `wait_for_native_child` below gets a turn. The response itself is wrapped
+        // in an outer `Ok` so a failure *reading the response* stays distinguishable
+        // from one of `wait_with_control`'s own (a `terminate`, a disconnect): only
+        // the former goes on to consult the child's exit status below.
         let (response_sender, response_receiver) = bounded(1);
         let response_scope = context.scope.clone();
+        let reader_context = response_context.clone();
         std::thread::Builder::new()
             .name("native-command:read-response".to_string())
             .spawn(move || {
@@ -385,7 +443,12 @@ impl CrushCommand for NativeCommand {
                 // turns into an ordinary `CrushResult::Err` via `Receiver::recv`'s own
                 // `RecvError` -- no separate panic-detecting `join()` needed here, the
                 // way the old structure had for this exact thread.
-                let _ = response_sender.send(read_native_response(stdout, &response_scope));
+                let _ = response_sender.send(Ok(read_native_response(
+                    stdout,
+                    &response_scope,
+                    &reader_context,
+                    Some(stream_exit_check),
+                )));
             })?;
 
         // Waits for the response to become available -- racing `control_receiver` the
@@ -407,15 +470,45 @@ impl CrushCommand for NativeCommand {
         // this kind of lazy value, is well before the child need have exited at all)
         // lets whatever's downstream start draining concurrently with everything
         // below.
-        let value = wait_with_control(pid, &response_receiver, &control_receiver)?;
+        let value = match wait_with_control(pid, &response_receiver, &control_receiver)? {
+            Ok(value) => value,
+            // A structured error is the command's own explanation, and wins outright
+            // -- the exit status is irrelevant. The flag is final here: its only
+            // writer for this (top-level) part of the response is the reader thread
+            // above, which set it before sending the result just received.
+            Err(err) if response_context.saw_structured_error() => return Err(err),
+            // Anything else (no response at all, a truncated or corrupt one) is only
+            // a symptom: if the child also exited abnormally, that's the real story.
+            // Reading the response has already finished (and dropped the child's
+            // stdout), so the child can't be blocked on us any more.
+            Err(err) => {
+                let status = wait_for_native_child(pid, &exit_receiver, &control_receiver)?;
+                check_exit_status(&self.name, status)?;
+                return Err(err);
+            }
+        };
+        let is_stream = matches!(value, Value::TableInputStream(_) | Value::BinaryInputStream(_));
         context.output.send(value)?;
 
         // Only now wait for the child to actually exit -- purely job-control
-        // bookkeeping at this point (`terminate`/`pause`/`resume` still need to reach
-        // a child that may still be alive, e.g. still writing more frames of the
-        // stream value already forwarded above), never a precondition for anything
-        // downstream seeing the result anymore.
-        wait_for_native_child(pid, &exit_receiver, &control_receiver)?;
+        // bookkeeping as far as anything downstream is concerned (`terminate`/
+        // `pause`/`resume` still need to reach a child that may still be alive, e.g.
+        // still writing more frames of the stream value already forwarded above),
+        // never a precondition for anything downstream seeing the result.
+        let status = wait_for_native_child(pid, &exit_receiver, &control_receiver)?;
+        if is_stream {
+            // The stream's own completion step runs the check (see
+            // `stream_exit_check` above); checking here instead would race the reader
+            // thread that may yet see a structured `Error` frame. Fails harmlessly if
+            // the stream was already dropped undrained (nothing left to check for).
+            let _ = exit_status_sender.send(status);
+        } else {
+            // An atomic response is already fully resolved -- any structured error
+            // would have returned above -- so the check runs right here. Its error
+            // overrides the value already sent downstream: a nonzero exit means
+            // something went wrong even if a value was delivered first.
+            check_exit_status(&self.name, status)?;
+        }
 
         match write_handle
             .join()

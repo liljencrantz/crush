@@ -1,0 +1,30 @@
+# See tests/native_command_log_frames_become_warnings.crush.
+
+# Two top-level logs ahead of an atomic response: both surface, in order, and the
+# response itself is unaffected.
+$crush.env["CRUSH_NATIVE_TEST_SCENARIO"] = "log-then-echo"
+$result := $($io.ping "x")
+assert ($result.host == "x") "log-then-echo: the echoed arguments should come back unchanged"
+$messages := $($crush.warn.list | select message | $list.collect message)
+assert ($messages == ["fixture top-level log", "fixture second top-level log"]) $("log-then-echo: unexpected warnings: {}".format $messages)
+
+# A log between two rows of a streamed response: surfaces once the stream is drained,
+# after the two earlier ones, and both rows still come through.
+$crush.env["CRUSH_NATIVE_TEST_SCENARIO"] = "stream-with-log"
+$rows := $($io.ping "x" | $list.collect n)
+assert ($rows == [1, 2]) "stream-with-log: both rows should come back"
+$messages = $($crush.warn.list | select message | $list.collect message)
+assert ($messages == ["fixture top-level log", "fixture second top-level log", "fixture mid-stream log"]) $("stream-with-log: unexpected warnings: {}".format $messages)
+
+# Every one of them is attributed to the invoked command and to this very script --
+# the real call site, not an empty placeholder.
+$commands := $($crush.warn.list | select command | $list.collect command)
+assert ($commands == [ping, ping, ping]) $("unexpected warning commands: {}".format $commands)
+$files := $($crush.warn.list | select file | $list.collect file)
+$here := "tests/fixtures/native_command_log_frames_become_warnings_inner.crush"
+assert ($files == [$here, $here, $here]) $("unexpected warning files: {}".format $files)
+$locations := $($crush.warn.list | select location | $list.collect location)
+assert ($locations[0] != $locations[2]) "the top-level and mid-stream logs come from two different call sites"
+
+# Reachable only if every assertion above passed -- see the outer test's own comment.
+echo "reached"

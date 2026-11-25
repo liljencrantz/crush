@@ -29,7 +29,8 @@ use chrono::Duration;
 
 use crush_lang::data::table::{ColumnType, Row};
 use crush_lang::pipe::streams;
-use crush_lang::serialization::{read_native_response, serialize_writer, write_native_response};
+use crush_lang::serialization::{ResponseContext, read_native_response, serialize_writer, write_native_response};
+use crush_lang::state::global_state::{GlobalState, RunMode};
 use crush_lang::state::scope::Scope;
 use crush_lang::value::{Value, ValueType};
 
@@ -138,7 +139,11 @@ fn table_input_stream_round_trips_through_native_response_wire_protocol() {
     serialize_writer(value, shared.clone()).unwrap().join().unwrap();
 
     // Read it back using only the receiving-side counterpart.
-    let result = read_native_response(std::io::Cursor::new(shared.take()), &env).unwrap();
+    let (printer, _print_handle) = crush_lang::printer::noop();
+    let global_state = GlobalState::new(printer, RunMode::NonInteractive).unwrap();
+    let response_context = ResponseContext::new(global_state, None, None);
+    let result =
+        read_native_response(std::io::Cursor::new(shared.take()), &env, &response_context, None).unwrap();
 
     let Value::TableInputStream(result_stream) = result else {
         panic!("expected a Value::TableInputStream back from read_native_response");

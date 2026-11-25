@@ -1,0 +1,16 @@
+# Regression test: a `Log` frame a native command sends -- either at the top level,
+# before its response's outcome, or mid-stream, between rows of a streamed response --
+# becomes a real crush warning (visible via `$crush.warn.list`), attributed to the
+# command that was invoked and to the source location it was invoked from. See
+# `tests/fixtures/native_command_log_frames_become_warnings_inner.crush` for the
+# assertions, and `crush-lang/src/execute.rs`'s `native_fixture` for the
+# `log-then-echo`/`stream-with-log` scenarios that send these frames.
+#
+# Run against a *nested* crush process rather than this test's own: module discovery
+# happens once, at startup -- see `tests/native_command_is_discovered.crush` for why.
+# Checked against a `.crush.output` file (`"reached\n"`) because `cmd`'s own exit
+# status never reflects whether the inner script's own assertions passed -- see
+# `tests/native_command_failure_is_catchable.crush`.
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
+cmd $crush_bin "tests/fixtures/native_command_log_frames_become_warnings_inner.crush"

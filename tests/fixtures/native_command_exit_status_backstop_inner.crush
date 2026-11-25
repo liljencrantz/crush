@@ -1,0 +1,82 @@
+# See tests/native_command_exit_status_backstop.crush.
+
+# Atomic response, zero bytes written, nonzero exit: the exit status is the only
+# explanation there is, so it becomes an `ExecutionError` -- not the old generic
+# "exited without writing a response" data error.
+$crush.env["CRUSH_NATIVE_TEST_SCENARIO"] = "crash"
+$caught := $false
+try {
+    $ignored := $($io.ping "x")
+} catch {
+    |$e|
+    assert ($e.type == "ExecutionError") $("crash: expected an ExecutionError, got {}: {}".format $e.type $e.message)
+    assert ($e.message == "Unexpected exit status for command `ping`") $("crash: unexpected message: {}".format $e.message)
+    $caught = $true
+}
+assert $caught "crash: expected $io.ping to fail"
+
+# Atomic response, a value successfully delivered, then a nonzero exit anyway: the
+# exit status still overrides the apparently successful delivery.
+$crush.env["CRUSH_NATIVE_TEST_SCENARIO"] = "echo-then-exit-nonzero"
+$caught = $false
+try {
+    $ignored := $($io.ping "x")
+} catch {
+    |$e|
+    assert ($e.type == "ExecutionError") $("echo-then-exit-nonzero: expected an ExecutionError, got {}: {}".format $e.type $e.message)
+    $caught = $true
+}
+assert $caught "echo-then-exit-nonzero: expected $io.ping to fail"
+
+# Streamed response cut off after one row with no terminal frame, then a nonzero
+# exit: indistinguishable from a clean end of stream on the wire alone, so only the
+# backstop (run once the stream is fully drained) can catch it.
+$crush.env["CRUSH_NATIVE_TEST_SCENARIO"] = "stream-then-crash"
+$caught = $false
+try {
+    $ignored := $($io.ping "x" | $list.collect n)
+} catch {
+    |$e|
+    assert ($e.type == "ExecutionError") $("stream-then-crash: expected an ExecutionError, got {}: {}".format $e.type $e.message)
+    $caught = $true
+}
+assert $caught "stream-then-crash: expected draining $io.ping's stream to fail"
+
+# Streamed response ending in a structured `Error{InvalidData}` frame, then a nonzero
+# exit: the specific, structured error wins over the exit status.
+$crush.env["CRUSH_NATIVE_TEST_SCENARIO"] = "stream-error-then-exit-nonzero"
+$caught = $false
+try {
+    $ignored := $($io.ping "x" | $list.collect n)
+} catch {
+    |$e|
+    assert ($e.type == "InvalidData") $("stream-error-then-exit-nonzero: expected InvalidData, got {}: {}".format $e.type $e.message)
+    assert ($e.message == "fixture mid-stream error") $("stream-error-then-exit-nonzero: unexpected message: {}".format $e.message)
+    $caught = $true
+}
+assert $caught "stream-error-then-exit-nonzero: expected draining $io.ping's stream to fail"
+
+# A structured top-level error from a command that also exits nonzero (the `fail`
+# scenario does both) keeps its own message, not the backstop's.
+$crush.env["CRUSH_NATIVE_TEST_SCENARIO"] = "fail"
+$caught = $false
+try {
+    $ignored := $($io.ping "x")
+} catch {
+    |$e|
+    assert ($e.type == "InvalidArgument") $("fail: expected InvalidArgument, got {}: {}".format $e.type $e.message)
+    assert ($e.message == "fixture failure") $("fail: unexpected message: {}".format $e.message)
+    $caught = $true
+}
+assert $caught "fail: expected $io.ping to fail"
+
+# Clean exits are unaffected, for both an atomic and a streamed response.
+$crush.env["CRUSH_NATIVE_TEST_SCENARIO"] = "echo"
+$result := $($io.ping "x")
+assert ($result.host == "x") "echo: the echoed arguments should come back unchanged"
+$crush.env["CRUSH_NATIVE_TEST_SCENARIO"] = "stream-with-log"
+$rows := $($io.ping "x" | $list.collect n)
+assert ($rows == [1, 2]) "stream-with-log: both rows should come back"
+
+# Reachable only if every assertion above passed -- see the outer test's own comment.
+echo "reached"

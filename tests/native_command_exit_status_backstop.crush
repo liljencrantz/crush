@@ -1,0 +1,17 @@
+# Regression test for `NativeCommand::eval`'s exit-status backstop: after a native
+# command's response is fully resolved (its stream fully drained, for a streamed
+# response), a nonzero/signal-killed exit status becomes an `ExecutionError` --
+# unless the command already sent a structured `Error` frame, which always wins.
+# Each case selects a different scenario of the hidden `--native-test-fixture` CLI
+# mode (see `crush-lang/src/execute.rs`'s `native_fixture`) via
+# $CRUSH_NATIVE_TEST_SCENARIO, which `ping.exec` reads fresh on every invocation.
+# See `tests/fixtures/native_command_exit_status_backstop_inner.crush` for the cases.
+#
+# Run against a *nested* crush process rather than this test's own: module discovery
+# happens once, at startup -- see `tests/native_command_is_discovered.crush` for why.
+# Checked against a `.crush.output` file (`"reached\n"`) because `cmd`'s own exit
+# status never reflects whether the inner script's own assertions passed -- see
+# `tests/native_command_failure_is_catchable.crush`.
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
+cmd $crush_bin "tests/fixtures/native_command_exit_status_backstop_inner.crush"

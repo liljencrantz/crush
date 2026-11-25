@@ -6,17 +6,19 @@ use crate::lang::command_invocation::CommandInvocation;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::job::Job;
 use crate::lang::pipe::{ValueSender, empty_channel, immediate_pipeline_value, pipe};
+use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::serialization::{
-    deserialize_reader, deserialize_reader_sync, read_native_request,
-    read_native_request_restricted, serialize_writer, write_native_response,
+    deserialize_reader, deserialize_reader_sync, model, read_native_request,
+    read_native_request_restricted, serialize_writer, write_length_delimited,
+    write_native_response, write_table_row_frame, write_table_stream_header,
 };
 use crate::lang::state::contexts::JobContext;
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::handles::JobType;
 use crate::lang::state::handles::JobType::Background;
 use crate::lang::state::scope::Scope;
-use crate::lang::value::{Value, ValueDefinition};
-use std::io::Read;
+use crate::lang::value::{Value, ValueDefinition, ValueType};
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -134,6 +136,21 @@ pub fn pup(
 /// - `"crash"`: exits the process immediately via `std::process::exit(1)`
 ///   without writing anything, to exercise the "native command exited
 ///   without a response" path on the reading side.
+/// - `"echo-then-exit-nonzero"`: responds `Ok` with the arguments struct,
+///   exactly like `"echo"`, then exits the process with status 5 anyway --
+///   exercising the exit-status backstop overriding an already-delivered,
+///   apparently successful atomic value.
+/// - `"log-then-echo"`: writes two top-level `NativeCommandResponse{log}` frames
+///   before an `"echo"`-style `Ok` response, to exercise `Log` -> `Warning`
+///   conversion (and its `command`/`source` attribution) for an atomic response.
+/// - `"stream-with-log"`: responds with a two-row table stream with a `Log` frame
+///   between the rows, then exits cleanly.
+/// - `"stream-error-then-exit-nonzero"`: responds with a table stream of one row,
+///   then a structured `Error{InvalidData}` frame, then exits with status 3 -- the
+///   structured error must win over the exit status.
+/// - `"stream-then-crash"`: responds with a table stream of one row, then exits
+///   with status 4 without any terminal frame at all -- the exit-status backstop's
+///   streaming case.
 /// - `"sleep"`: never returns on its own -- blocks forever (a `SIGKILL`-only
 ///   death) so Task 11's own termination golden test has a real, separately
 ///   spawned process that's still alive to confirm is actually gone after
@@ -145,6 +162,12 @@ pub fn pup(
 ///   would see a clean EOF almost immediately and return instead of actually
 ///   blocking -- this needs something that blocks regardless of what the
 ///   caller does with its own end of the pipe.
+/// The one-integer-column table every `stream-*` `native_fixture` scenario
+/// hand-writes its frames against.
+fn fixture_columns() -> Vec<ColumnType> {
+    vec![ColumnType::new("n", ValueType::Integer, "a fixture value.")]
+}
+
 pub fn native_fixture(scenario: &str, global_state: &GlobalState) -> CrushResult<()> {
     // Unused for now -- kept for signature symmetry with `pup`/`file`/`string`
     // above, all of which take `&GlobalState`, and in case a future scenario
@@ -178,6 +201,83 @@ pub fn native_fixture(scenario: &str, global_state: &GlobalState) -> CrushResult
         "sleep" => loop {
             std::thread::sleep(std::time::Duration::from_secs(3600));
         },
+
+        "echo-then-exit-nonzero" => {
+            let (arguments, _) = read_native_request(std::io::stdin(), &env)?;
+            write_native_response(Ok(arguments.clone()), &mut std::io::stdout())?;
+            serialize_writer(arguments, std::io::stdout())?.join()?;
+            // `process::exit` skips `stdout`'s own buffered-writer flush.
+            std::io::stdout().flush()?;
+            std::process::exit(5);
+        }
+
+        "log-then-echo" => {
+            let (arguments, _) = read_native_request(std::io::stdin(), &env)?;
+            let mut stdout = std::io::stdout();
+            for (message, level) in [
+                ("fixture top-level log", model::LogLevel::Info),
+                ("fixture second top-level log", model::LogLevel::Debug),
+            ] {
+                write_length_delimited(
+                    &mut stdout,
+                    &model::NativeCommandResponse {
+                        outcome: Some(model::native_command_response::Outcome::Log(model::Log {
+                            message: message.to_string(),
+                            level: level as i32,
+                        })),
+                    },
+                )?;
+            }
+            write_native_response(Ok(arguments.clone()), &mut stdout)?;
+            serialize_writer(arguments, stdout)?.join()
+        }
+
+        "stream-with-log" => {
+            let _ = read_native_request(std::io::stdin(), &env)?;
+            let mut stdout = std::io::stdout();
+            write_native_response(Ok(Value::Empty), &mut stdout)?;
+            write_table_stream_header(&mut stdout, &fixture_columns())?;
+            write_table_row_frame(&mut stdout, &Row::new(vec![Value::from(1i128)]))?;
+            write_length_delimited(
+                &mut stdout,
+                &model::TableStreamFrame {
+                    body: Some(model::table_stream_frame::Body::Log(model::Log {
+                        message: "fixture mid-stream log".to_string(),
+                        level: model::LogLevel::Warning as i32,
+                    })),
+                },
+            )?;
+            write_table_row_frame(&mut stdout, &Row::new(vec![Value::from(2i128)]))
+        }
+
+        "stream-error-then-exit-nonzero" => {
+            let _ = read_native_request(std::io::stdin(), &env)?;
+            let mut stdout = std::io::stdout();
+            write_native_response(Ok(Value::Empty), &mut stdout)?;
+            write_table_stream_header(&mut stdout, &fixture_columns())?;
+            write_table_row_frame(&mut stdout, &Row::new(vec![Value::from(1i128)]))?;
+            write_length_delimited(
+                &mut stdout,
+                &model::TableStreamFrame {
+                    body: Some(model::table_stream_frame::Body::Error(model::Error {
+                        code: "InvalidData".to_string(),
+                        message: "fixture mid-stream error".to_string(),
+                    })),
+                },
+            )?;
+            stdout.flush()?;
+            std::process::exit(3);
+        }
+
+        "stream-then-crash" => {
+            let _ = read_native_request(std::io::stdin(), &env)?;
+            let mut stdout = std::io::stdout();
+            write_native_response(Ok(Value::Empty), &mut stdout)?;
+            write_table_stream_header(&mut stdout, &fixture_columns())?;
+            write_table_row_frame(&mut stdout, &Row::new(vec![Value::from(1i128)]))?;
+            stdout.flush()?;
+            std::process::exit(4);
+        }
 
         other => command_error(format!(
             "Unknown native-test-fixture scenario `{}`",

@@ -462,7 +462,14 @@ impl GlobalState {
     /// mode, also prints it immediately via the printer -- unless printing has been
     /// disabled via `set_warn_print`.
     pub fn warn(&self, err: &CrushError) {
-        let warning = Warning::from_error(err);
+        self.report_warning(Warning::from_error(err));
+    }
+
+    /// `warn`, for an already-built `Warning` rather than a `CrushError` to derive one
+    /// from -- e.g. a `Log` frame received from a native command, which carries its
+    /// own log level and is attributed to the invoking call site rather than to any
+    /// error (see `serialization::ResponseContext`).
+    pub fn report_warning(&self, warning: Warning) {
         let (run_mode, warn_print) = {
             let mut data = self.data.lock();
             data.warnings.push_back(warning.clone());

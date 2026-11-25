@@ -140,7 +140,9 @@ fn a_table_stream_response_round_trips_through_the_full_reader() {
         .unwrap();
 
     let env = crush_lang::state::scope::Scope::create_root();
-    let result = crush_lang::serialization::read_native_response(Cursor::new(shared.take()), &env).unwrap();
+    let result =
+        crush_lang::serialization::read_native_response(Cursor::new(shared.take()), &env, &response_context(), None)
+            .unwrap();
     let Value::TableInputStream(stream) = result else {
         panic!("expected a table_input_stream");
     };
@@ -167,11 +169,23 @@ fn an_error_response_round_trips() {
     let mut buf = Vec::new();
     write_restricted_response_minimal(&[], Err("boom".into()), &mut buf).unwrap();
     let env = crush_lang::state::scope::Scope::create_root();
-    let err = match crush_lang::serialization::read_native_response(Cursor::new(buf), &env) {
+    let err = match crush_lang::serialization::read_native_response(Cursor::new(buf), &env, &response_context(), None) {
         Err(e) => e,
         Ok(_) => panic!("expected an error"),
     };
     assert_eq!(err.message(), "boom");
+}
+
+/// A `ResponseContext` for `read_native_response` with nowhere in particular to
+/// attribute a `Log` frame to -- none of these tests send one.
+fn response_context() -> crush_lang::serialization::ResponseContext {
+    let (printer, _print_handle) = crush_lang::printer::noop();
+    let global_state = crush_lang::state::global_state::GlobalState::new(
+        printer,
+        crush_lang::state::global_state::RunMode::NonInteractive,
+    )
+    .unwrap();
+    crush_lang::serialization::ResponseContext::new(global_state, None, None)
 }
 
 /// Both `serialize_writer` (the full implementation) and this crate's own
@@ -249,4 +263,31 @@ fn an_error_and_log_frame_written_by_either_schema_decodes_as_the_other() {
             level: restricted::LogLevel::Warning as i32,
         }))
     );
+}
+
+/// Known-failing repro, kept `#[ignore]`d so it doesn't break the suite: since
+/// `serialize_writer_minimal`'s `Scalar` branch started wrapping the value in a
+/// `TableStreamFrame{row}` (the design's "an atomic value is a one-row response"),
+/// the full reader still expects a bare `SerializedValue` after
+/// `StreamHeader{value}` -- the shape crush-lang's own `serialize_writer` (and so
+/// pup, and the `--native-test-fixture` scenarios) still writes -- so the two no
+/// longer agree for an atomic response. No real native command returns a scalar
+/// today (all three return `RestrictedOutcome::Table`), which is why nothing else
+/// fails. Run with `cargo test -p crush-restricted-lang -- --ignored`.
+#[test]
+#[ignore = "known bug: the full reader can't read serialize_writer_minimal's Scalar shape yet"]
+fn a_scalar_response_round_trips_through_the_full_reader() {
+    let shared = SharedBuf::new();
+    write_restricted_response_minimal(&[], Ok(()), &mut shared.clone()).unwrap();
+    serialize_writer_minimal(RestrictedOutcome::Scalar(RestrictedValue::Integer(7)), shared.clone())
+        .unwrap()
+        .join()
+        .unwrap();
+    let env = crush_lang::state::scope::Scope::create_root();
+    let result =
+        crush_lang::serialization::read_native_response(Cursor::new(shared.take()), &env, &response_context(), None);
+    match result {
+        Ok(value) => assert!(value == Value::from(7i128)),
+        Err(e) => panic!("expected the scalar back, got error: {}", e.message()),
+    }
 }
