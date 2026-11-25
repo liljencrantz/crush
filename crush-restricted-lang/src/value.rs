@@ -21,6 +21,7 @@
 //! crush-lang's own type at all -- deliberately: see this file's own
 //! parent doc comment for why that independence is the whole point.
 
+use crate::errors::RestrictedError;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
@@ -180,12 +181,39 @@ impl RestrictedColumnType {
 /// cells, one per column).
 pub type RestrictedRow = Vec<RestrictedValue>;
 
+/// This crate's own log-level enum -- deliberately independent of
+/// `crush_lang::errors::LogLevel` (see this file's own top doc comment for
+/// why this whole crate stays independent of `crush-lang`). Mapped onto
+/// the wire's `model::LogLevel` (`Debug`/`Info`/`Warning`, 1:1) only at the
+/// point a `Log` frame is actually written (`write_table_stream` in
+/// `lib.rs`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RestrictedLogLevel {
+    Debug,
+    Info,
+    Warning,
+}
+
+/// The payload a `restricted_table_stream`'s channel actually carries --
+/// widened (from a bare `RestrictedRow`) so a native command's own
+/// row-producer thread can also emit a log message or a terminal error
+/// alongside its rows, exactly mirroring `crush_lang::pipe::
+/// TableOutputStream`'s own ability to emit a `Row`/`Log`/an error onto the
+/// same stream (see `write_table_stream` in `lib.rs`, which turns each of
+/// these into the matching `TableStreamFrame` oneof arm).
+#[derive(Debug)]
+pub enum RestrictedStreamMessage {
+    Row(RestrictedRow),
+    Log { message: String, level: RestrictedLogLevel },
+    Error(RestrictedError),
+}
+
 /// The producing half of a `restricted_table_stream` pair -- a native
 /// command's own row-producer thread holds one of these and calls `send`
 /// once per row, exactly like `crush_lang::pipe::TableOutputStream`'s own
 /// `send`.
 pub struct RestrictedTableOutput {
-    sender: SyncSender<RestrictedRow>,
+    sender: SyncSender<RestrictedStreamMessage>,
 }
 
 impl RestrictedTableOutput {
@@ -193,7 +221,19 @@ impl RestrictedTableOutput {
     /// downstream early pipeline stop) -- entirely ordinary, not a bug;
     /// see every caller's own identical comment on this exact pattern.
     pub fn send(&self, row: RestrictedRow) -> Result<(), ()> {
-        self.sender.send(row).map_err(|_| ())
+        self.sender.send(RestrictedStreamMessage::Row(row)).map_err(|_| ())
+    }
+
+    /// Same disconnect semantics as `send` -- see its own doc comment.
+    pub fn send_log(&self, message: impl Into<String>, level: RestrictedLogLevel) -> Result<(), ()> {
+        self.sender
+            .send(RestrictedStreamMessage::Log { message: message.into(), level })
+            .map_err(|_| ())
+    }
+
+    /// Same disconnect semantics as `send` -- see its own doc comment.
+    pub fn send_error(&self, error: RestrictedError) -> Result<(), ()> {
+        self.sender.send(RestrictedStreamMessage::Error(error)).map_err(|_| ())
     }
 }
 
@@ -203,7 +243,7 @@ impl RestrictedTableOutput {
 /// drains.
 pub struct RestrictedTableInput {
     pub column_types: Vec<RestrictedColumnType>,
-    receiver: Receiver<RestrictedRow>,
+    receiver: Receiver<RestrictedStreamMessage>,
 }
 
 impl RestrictedTableInput {
@@ -211,12 +251,13 @@ impl RestrictedTableInput {
     /// i.e. the producer thread finished) -- mirrors
     /// `crush_lang::pipe::TableInputStream::recv`'s own `is_disconnected()`
     /// case, just without needing a `CrushError` to express it (this
-    /// crate's own callers only ever care about "more rows" vs. "done",
-    /// never about a distinguished mid-stream error here -- an actual
-    /// producer-side error is reported through the row-producer's own
-    /// `JoinHandle`, exactly like `native-procs`/`native-threads`'s own
-    /// `run()` already does).
-    pub fn recv(&self) -> Result<RestrictedRow, ()> {
+    /// crate's own callers only ever care about "more messages" vs. "done",
+    /// never about a distinguished mid-stream channel error here -- an
+    /// actual producer-side error is reported through the row-producer's
+    /// own `JoinHandle`, exactly like `native-procs`/`native-threads`'s own
+    /// `run()` already does, *or* explicitly via `send_error`/`Error(...)`
+    /// above).
+    pub fn recv(&self) -> Result<RestrictedStreamMessage, ()> {
         self.receiver.recv().map_err(|_| ())
     }
 }
@@ -236,4 +277,20 @@ pub fn restricted_table_stream(column_types: Vec<RestrictedColumnType>) -> (Rest
         RestrictedTableOutput { sender },
         RestrictedTableInput { column_types, receiver },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn send_log_then_send_row_then_drop_recvs_in_order() {
+        let (output, input) = restricted_table_stream(vec![]);
+        output.send_log("careful", RestrictedLogLevel::Warning).unwrap();
+        output.send(vec![]).unwrap();
+        drop(output);
+        assert!(matches!(input.recv(), Ok(RestrictedStreamMessage::Log { .. })));
+        assert!(matches!(input.recv(), Ok(RestrictedStreamMessage::Row(_))));
+        assert!(matches!(input.recv(), Err(())));
+    }
 }

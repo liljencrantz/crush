@@ -121,7 +121,8 @@ use prost::Message;
 use std::io::{Read, Write};
 use std::thread;
 use value::{
-    RestrictedColumnFormat, RestrictedColumnType, RestrictedRow, RestrictedTableInput, RestrictedValue, RestrictedValueType,
+    RestrictedColumnFormat, RestrictedColumnType, RestrictedLogLevel, RestrictedRow, RestrictedStreamMessage, RestrictedTableInput,
+    RestrictedValue, RestrictedValueType,
 };
 
 pub mod model {
@@ -578,16 +579,26 @@ pub fn serialize_writer_minimal(
     }
 }
 
+/// Mirrors `RestrictedLogLevel`'s three variants onto the wire's own
+/// `model::LogLevel`, 1:1 -- see `RestrictedLogLevel`'s own doc comment in
+/// `value.rs` for why this crate keeps its own, independent enum instead of
+/// reusing `crush_lang::errors::LogLevel`.
+fn restricted_log_level_to_model(level: RestrictedLogLevel) -> model::LogLevel {
+    match level {
+        RestrictedLogLevel::Debug => model::LogLevel::Debug,
+        RestrictedLogLevel::Info => model::LogLevel::Info,
+        RestrictedLogLevel::Warning => model::LogLevel::Warning,
+    }
+}
+
 /// `stream.recv()`'s `Err(())` is always a clean end of stream (the sender
 /// half dropped) -- see `RestrictedTableInput::recv`'s own doc comment for why
 /// this crate's own producer/consumer pair has no separate "a real error
-/// occurred mid-stream" signal: a panicking producer thread is caught by
-/// `run()`'s own `JoinHandle::join()` check instead (see
-/// `native-procs`/`native-threads`'s own `run()`), which is what turns that
-/// into a real, reported failure -- a distinction crush-lang's own
-/// `TableInputStream::recv()` has to make here (`is_disconnected()`), since
-/// a real crush job genuinely can send an explicit error mid-stream in a
-/// way nothing in this crate's own, much narrower producer model can.
+/// occurred mid-stream" signal distinct from an explicit `RestrictedStreamMessage::
+/// Error(...)` sent deliberately through the channel: a panicking producer
+/// thread (as opposed to one that cleanly reports its own failure) is caught
+/// by `run()`'s own `JoinHandle::join()` check instead (see
+/// `native-procs`/`native-threads`'s own `run()`).
 fn write_table_stream(stream: RestrictedTableInput, mut destination: Box<dyn Write + Send>) -> RestrictedResult<()> {
     let mut header_elements = Vec::new();
     let mut column_type_indices = Vec::new();
@@ -603,19 +614,110 @@ fn write_table_stream(stream: RestrictedTableInput, mut destination: Box<dyn Wri
     write_length_delimited(destination.as_mut(), &stream_header)?;
 
     loop {
-        let row = match stream.recv() {
-            Ok(row) => row,
+        let message = match stream.recv() {
+            Ok(message) => message,
             Err(()) => return Ok(()),
         };
-        let mut elements = Vec::new();
-        let root = serialize_row(&row, &mut elements)? as u64;
-        let frame = model::TableStreamFrame {
-            body: Some(model::table_stream_frame::Body::Row(model::SerializedValue {
-                root,
-                elements,
-            })),
-        };
-        write_length_delimited(destination.as_mut(), &frame)?;
+        match message {
+            RestrictedStreamMessage::Row(row) => {
+                let mut elements = Vec::new();
+                let root = serialize_row(&row, &mut elements)? as u64;
+                let frame = model::TableStreamFrame {
+                    body: Some(model::table_stream_frame::Body::Row(model::SerializedValue {
+                        root,
+                        elements,
+                    })),
+                };
+                write_length_delimited(destination.as_mut(), &frame)?;
+            }
+            RestrictedStreamMessage::Log { message, level } => {
+                let frame = model::TableStreamFrame {
+                    body: Some(model::table_stream_frame::Body::Log(model::Log {
+                        message,
+                        level: restricted_log_level_to_model(level) as i32,
+                    })),
+                };
+                write_length_delimited(destination.as_mut(), &frame)?;
+            }
+            RestrictedStreamMessage::Error(e) => {
+                let frame = model::TableStreamFrame {
+                    body: Some(model::table_stream_frame::Body::Error(model::Error {
+                        code: e.code().to_string(),
+                        message: e.message(),
+                    })),
+                };
+                write_length_delimited(destination.as_mut(), &frame)?;
+                return Ok(());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use errors::RestrictedError;
+    use std::io::Cursor;
+    use std::sync::{Arc, Mutex};
+    use value::restricted_table_stream;
+
+    /// `write_table_stream` takes ownership of its `Box<dyn Write + Send>`
+    /// destination (which must be `'static`, ruling out `&mut Vec<u8>`
+    /// borrowed from the test's own stack frame) and never hands it back --
+    /// this shares the underlying buffer instead, so the test can read what
+    /// was written after the call returns.
+    #[derive(Clone)]
+    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for SharedBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.lock().unwrap().flush()
+        }
+    }
+
+    #[test]
+    fn write_table_stream_writes_row_then_log_then_error_frames() {
+        let (output, input) = restricted_table_stream(vec![]);
+        output.send(vec![]).unwrap();
+        output.send_log("careful", RestrictedLogLevel::Info).unwrap();
+        output.send_error(RestrictedError::InvalidData("boom".into())).unwrap();
+        drop(output);
+
+        let shared = SharedBuf(Arc::new(Mutex::new(Vec::new())));
+        write_table_stream(input, Box::new(shared.clone())).unwrap();
+        let buf = shared.0.lock().unwrap().clone();
+
+        let mut cursor = Cursor::new(buf);
+        let header: model::StreamHeader = read_length_delimited(&mut cursor, None).unwrap().unwrap();
+        assert!(matches!(header.kind, Some(model::stream_header::Kind::Table(_))));
+
+        let frame1: model::TableStreamFrame = read_length_delimited(&mut cursor, None).unwrap().unwrap();
+        assert!(matches!(frame1.body, Some(model::table_stream_frame::Body::Row(_))));
+
+        let frame2: model::TableStreamFrame = read_length_delimited(&mut cursor, None).unwrap().unwrap();
+        match frame2.body {
+            Some(model::table_stream_frame::Body::Log(log)) => {
+                assert_eq!(log.message, "careful");
+                assert_eq!(log.level, model::LogLevel::Info as i32);
+            }
+            _ => panic!("expected Log frame"),
+        }
+
+        let frame3: model::TableStreamFrame = read_length_delimited(&mut cursor, None).unwrap().unwrap();
+        match frame3.body {
+            Some(model::table_stream_frame::Body::Error(error)) => {
+                assert_eq!(error.code, "InvalidData");
+                assert_eq!(error.message, "boom");
+            }
+            _ => panic!("expected Error frame"),
+        }
+
+        // Stream ends right after the Error frame -- no further frame written.
+        let trailing: Option<model::TableStreamFrame> = read_length_delimited(&mut cursor, None).unwrap();
+        assert!(trailing.is_none());
     }
 }
 
