@@ -28,8 +28,7 @@ use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::value::{Value, ValueDefinition, ValueType};
 use crate::util::escape::unescape;
 use ordered_map::{Entry, OrderedMap};
-use crate::lang::validate::declare::{DeclarationKind, as_declaration};
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::fmt::Display;
 use std::sync::Arc;
 
@@ -1267,73 +1266,6 @@ impl Display for Closure {
     }
 }
 
-/// Names that are looked up by a string only known at runtime, not by a reference the
-/// closure's body itself contains: the `var` namespace (`$var.get`, `$var.list`,
-/// `$var.local`, ...), `eval`, `source`, and a scope's `__current_scope__`. A body that
-/// mentions any of them can look up any name at all -- see `referenced_names`.
-const DYNAMIC_LOOKUP_NAMES: [&str; 4] = ["var", "eval", "source", "__current_scope__"];
-
-/// Every name `jobs`, a closure's body, may look up in the scopes it captured (`env`):
-/// every reference in it -- in closures, blocks and substitutions nested anywhere
-/// inside, their parameters' types and defaults included -- and every variable it
-/// assigns to with `=` (`var.set`/`var.set_destructure`, which, unlike `:=`, need the
-/// variable to already exist somewhere). `None` if it uses one of
-/// `DYNAMIC_LOOKUP_NAMES`, and so may need any of them.
-///
-/// Doesn't track what the body declares itself: a name it both declares and uses is
-/// included anyway, and only costs writing a captured variable that happens to share
-/// its name. Used by `ClosureSerializer::closure` to write only those members of the
-/// captured scopes, see `serialization::scope_members`.
-fn referenced_names(jobs: &[Job], env: &Scope) -> Option<HashSet<AnyStr>> {
-    fn jobs_names(jobs: &[Job], env: &Scope, names: &mut HashSet<AnyStr>) -> bool {
-        jobs.iter()
-            .flat_map(|job| job.commands())
-            .all(|invocation| invocation_names(invocation, env, names))
-    }
-
-    fn invocation_names(invocation: &CommandInvocation, env: &Scope, names: &mut HashSet<AnyStr>) -> bool {
-        match as_declaration(invocation, env) {
-            Some(DeclarationKind::Set(pairs)) => names.extend(pairs.into_iter().map(|(name, _)| name)),
-            Some(DeclarationKind::SetDestructure(targets, _)) => names.extend(targets),
-            _ => {}
-        }
-        value_names(invocation.command(), env, names)
-            && invocation.arguments().iter().all(|a| value_names(&a.value, env, names))
-    }
-
-    fn value_names(value: &ValueDefinition, env: &Scope, names: &mut HashSet<AnyStr>) -> bool {
-        match value {
-            ValueDefinition::Value(..) => true,
-            ValueDefinition::Identifier(name, _) => {
-                let name = name.text();
-                let dynamic = DYNAMIC_LOOKUP_NAMES.contains(&name.as_ref());
-                names.insert(name);
-                !dynamic
-            }
-            ValueDefinition::GetAttr(parent, member) => {
-                !DYNAMIC_LOOKUP_NAMES.contains(&member.text().as_ref()) && value_names(parent, env, names)
-            }
-            ValueDefinition::Bound { reference, .. } => value_names(reference, env, names),
-            ValueDefinition::JobDefinition(job) => jobs_names(std::slice::from_ref(job.as_ref()), env, names),
-            ValueDefinition::JobListDefinition(jobs, _) => jobs_names(jobs, env, names),
-            ValueDefinition::ClosureDefinition { signature, jobs, .. } => {
-                signature.iter().flat_map(|s| s.iter()).all(|parameter| match parameter {
-                    ParameterDefinition::Normal(_, value_type, default, _) => {
-                        value_names(value_type, env, names)
-                            && default.as_ref().is_none_or(|d| value_names(d, env, names))
-                    }
-                    ParameterDefinition::Named { value_type, .. }
-                    | ParameterDefinition::Unnamed { value_type, .. } => value_names(value_type, env, names),
-                    ParameterDefinition::Meta(..) => true,
-                }) && jobs_names(jobs, env, names)
-            }
-        }
-    }
-
-    let mut names = HashSet::new();
-    jobs_names(jobs, env, &mut names).then_some(names)
-}
-
 struct ClosureSerializer<'a> {
     elements: &'a mut Vec<Element>,
     state: &'a mut SerializationState,
@@ -1354,12 +1286,6 @@ impl<'a> ClosureSerializer<'a> {
         // reads them -- env, jobs, signature, source -- so every element shared
         // between them is first reached along the same path on both sides, never
         // deeper on read than on write (see `MAX_SERIALIZATION_DEPTH`).
-        // Asked for before `env` is written, so the members it needs from scopes
-        // first reached through it are written right away.
-        match referenced_names(&closure.jobs, &closure.parent_scope) {
-            Some(names) => self.state.scope_members.want_names(&closure.parent_scope, &names),
-            None => self.state.scope_members.want_all(&closure.parent_scope),
-        }
         serialized.env = closure.parent_scope.serialize(self.elements, self.state)? as u64;
 
         for j in closure.jobs.iter() {

@@ -216,7 +216,7 @@ impl Serializable<Scope> for Scope {
         let members = scope_data.mapping.into_iter().collect();
         state.write_or_defer(
             mark,
-            DeferredWrite::Scope { idx, id, return_value: scope_data.return_value, members },
+            DeferredWrite::Scope { idx, return_value: scope_data.return_value, members },
             elements,
         )?;
         Ok(idx)

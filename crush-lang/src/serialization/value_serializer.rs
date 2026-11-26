@@ -6,7 +6,7 @@ use crate::lang::data::table::{ColumnType, ColumnTypeExt, Table};
 use crate::lang::errors::{CrushResult, data_error, error};
 use crate::lang::serialization::model;
 use crate::lang::serialization::model::{Element, element};
-use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at, scope_members};
+use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
 use crate::util::glob::Glob;
@@ -192,19 +192,7 @@ impl Value {
             Value::Command(c) => c.serialize(elements, state),
             Value::Struct(s) => s.serialize(elements, state),
             Value::Dict(d) => d.serialize(elements, state),
-            Value::Scope(s) => {
-                state.scope_members.want_all(s);
-                s.serialize(elements, state)
-            }
-            // A dry run (see `scope_members`) only looks for closures and scope values,
-            // and can't look inside a stream for them without consuming it.
-            Value::TableInputStream(stream) if state.dry_run => {
-                if stream.types().iter().any(|c| scope_members::may_hold_scopes(&c.cell_type)) {
-                    state.scope_members.unfiltered = true;
-                }
-                serialize_simple(&Value::Empty, elements, state)
-            }
-            Value::BinaryInputStream(_) if state.dry_run => serialize_simple(&Value::Empty, elements, state),
+            Value::Scope(s) => s.serialize(elements, state),
             // A stream nested somewhere inside the value being written (a struct
             // field, a list element, a table cell, a scope variable, ...). The wire
             // format can't represent "this cell is still an open channel", so it is
