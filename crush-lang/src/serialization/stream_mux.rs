@@ -55,21 +55,25 @@ block on it (and stall every other stream, possibly forever), or queue it. The
 dispatcher queues it, but only takes frames off the wire when they're wanted:
 each nested stream's channel is a rendezvous channel, so the dispatcher can see
 whether a stream's reader is waiting right now, and it reads ahead only a small
-prefetch (`PREFETCH_FRAMES`/`PREFETCH_BYTES`) unless some reader is waiting for
+prefetch (`PREFETCH_BYTES`) unless some reader is waiting for
 a frame it doesn't have yet. Hence:
 
 - a value nobody reads costs a bounded prefetch -- the writer is then held up by
   the transport, as with any pipe;
 - a reader waiting on one stream is never blocked behind another stream that
-  nobody reads; that one's frames are queued meanwhile -- but only up to a cap
-  (`MAX_QUEUED_BYTES_PER_STREAM` and friends). The writer is work-conserving, so
-  while the stream being read has a slow producer, an unread sibling with a fast
-  one gets all the bandwidth; without the cap that sibling's queue grows as fast
-  as it can produce (measured: gigabytes within seconds for an unread `$(yes)`).
-  Past the cap the sibling is *failed*: its reader, if it ever reads it, gets an
+  nobody reads; that one's frames are queued meanwhile, still encoded (compact:
+  ~40 bytes for a `seq` row, decoded only once read) -- up to
+  `MAX_QUEUED_BYTES_PER_STREAM` (64 MiB) per stream and `MAX_QUEUED_BYTES`
+  (256 MiB) in all, which is the real memory bound. Note that *any* value whose
+  streams are not read concurrently queues: reading a struct's fields one after
+  the other, the later fields' data arrives (interleaved on the wire) while the
+  earlier one is read. The writer is also work-conserving, so while the stream
+  being read has a slow producer, an unread sibling with a fast one gets all the
+  bandwidth (without the cap: gigabytes within seconds for an unread `$(yes)`).
+  Past the cap the stream is *failed*: its reader, if it ever reads it, gets an
   error saying why, and the rest of its frames are discarded as they arrive. So
-  memory is bounded, at the price of an explicit failure for a value whose
-  streams are read in a very different order (or pace) than they're produced.
+  a stream that isn't read while its siblings are fails once more than 64 MiB of
+  it (encoded) has arrived meanwhile.
 - the exit-status backstop of a response (`ResponseContext::finish_exchange`)
   drains the exchange: every remaining frame is taken off the wire, queued up to
   the same caps, so the peer can finish writing and exit.
@@ -104,23 +108,29 @@ use std::thread;
 /// it, so honest writers never trip the reader's check -- see `Exchange::register`.
 pub(crate) const MAX_OPEN_STREAMS: usize = 1024;
 
-/// How many frames / encoded bytes, in total over all of an exchange's streams,
-/// the reading side reads ahead of what their readers have asked for -- see
-/// `dispatch`.
-pub(crate) const PREFETCH_FRAMES: usize = 256;
+/// How many bytes, in total over all of an exchange's streams, the reading side
+/// reads ahead of what their readers have asked for -- see `dispatch`.
 pub(crate) const PREFETCH_BYTES: usize = 1 << 20;
 
-/// The most the reading side queues for one nested stream whose reader isn't
-/// reading it, while frames are being read off the transport to reach another
-/// stream's (or to finish the exchange): past either limit, that stream is failed
-/// (its reader gets an error saying so) and the rest of it is discarded as it
-/// arrives. Without a channel back to the writer, the alternative is unbounded
-/// memory -- e.g. an unread `$(yes)` next to a slow stream being read. Also capped
-/// in total over all of an exchange's streams (the largest queue is failed first).
-pub(crate) const MAX_QUEUED_BYTES_PER_STREAM: usize = 16 << 20;
-pub(crate) const MAX_QUEUED_FRAMES_PER_STREAM: usize = 1 << 18;
-pub(crate) const MAX_QUEUED_BYTES: usize = 64 << 20;
-pub(crate) const MAX_QUEUED_FRAMES: usize = 1 << 20;
+/// The most the reading side queues for one nested stream that isn't being read,
+/// while frames are taken off the transport to reach another stream's (or to
+/// finish the exchange) -- and in total over all of an exchange's streams (the
+/// largest queue is failed first). Counted as the rows/chunks came off the
+/// transport -- queued still encoded, back to back in one buffer per stream, and
+/// decoded only when read (see `Queue`) -- plus `ITEM_OVERHEAD` (a few dozen bytes)
+/// per queued row, so these figures are the real memory bound, give or take
+/// allocator slack. Past either, the stream is failed (its reader, if it ever reads
+/// it, gets an error saying so) and the rest of it discarded as it arrives. Without
+/// a channel back to the writer the alternative is unbounded memory -- e.g. an
+/// unread `$(yes)` next to a slow stream being read.
+///
+/// When it triggers: whenever the streams of one value aren't read concurrently --
+/// e.g. two struct fields read one after the other, the second's data arriving
+/// meanwhile -- and the unread one's data exceeds this. As a guide (debug build,
+/// measured): a `seq` row costs ~40 bytes queued, so ~1.6M such rows fit per
+/// stream; a row of `files` a few hundred.
+pub(crate) const MAX_QUEUED_BYTES_PER_STREAM: usize = 64 << 20;
+pub(crate) const MAX_QUEUED_BYTES: usize = 256 << 20;
 
 /// The reader-internal key of a top-level table stream routed through the
 /// dispatcher. Never a wire id: those start at 1, see `Exchange`.
@@ -687,89 +697,144 @@ pub(crate) fn declares_streams(collector: &SinkCollector) -> bool {
     !collector.new.is_empty()
 }
 
+/// What the source reader hands the dispatcher for one stream. A row is kept as
+/// it came off the wire -- encoded, and compact -- until someone reads it, with the
+/// ids of the streams it declares (see `SourceReader::scan`).
 enum SinkItem {
-    /// A row, with its encoded size.
-    Row(Row, usize),
-    Chunk(Box<[u8]>),
+    Row(Vec<u8>, Vec<u64>),
+    Chunk(Vec<u8>),
     End,
     Error(CrushError),
 }
 
-impl SinkItem {
-    fn size(&self) -> usize {
-        match self {
-            SinkItem::Row(_, n) => *n,
-            SinkItem::Chunk(c) => c.len(),
-            _ => 0,
-        }
+enum DispatchMsg {
+    /// A stream declared by a row still queued, encoded: its frames are queued
+    /// until that row is decoded and its handle given to someone (`Attach`).
+    Declare(u64),
+    /// A stream whose handle exists: its reader is at the other end of `SinkTx`.
+    Attach(u64, SinkTx, ErrorSlot),
+    Item(u64, SinkItem),
+    /// A row already decoded, for a stream just attached with nothing queued yet:
+    /// the row that made a top-level stream switch to the dispatcher.
+    First(u64, Row),
+}
+
+/// One queued item, its payload (if any) in `Queue::bytes`.
+enum Meta {
+    Row { len: usize, declares: bool },
+    Chunk { len: usize },
+    End,
+    Error(Box<CrushError>),
+}
+
+/// What a queued item costs beyond its payload bytes, for the caps.
+const ITEM_OVERHEAD: usize = std::mem::size_of::<Meta>();
+
+/// A stream's queue: every payload back to back in one buffer, so that what it
+/// costs is close to what was read off the wire -- see `MAX_QUEUED_BYTES_PER_STREAM`.
+#[derive(Default)]
+struct Queue {
+    meta: VecDeque<Meta>,
+    bytes: VecDeque<u8>,
+    /// The declared ids of every queued row that declares any, in order.
+    declares: VecDeque<Vec<u64>>,
+    /// Payload bytes plus `ITEM_OVERHEAD` per item.
+    cost: usize,
+}
+
+impl Queue {
+    fn push(&mut self, item: SinkItem) {
+        let meta = match item {
+            SinkItem::Row(bytes, ids) => {
+                let declares = !ids.is_empty();
+                if declares {
+                    self.declares.push_back(ids);
+                }
+                self.cost += bytes.len();
+                let len = bytes.len();
+                self.bytes.extend(bytes);
+                Meta::Row { len, declares }
+            }
+            SinkItem::Chunk(bytes) => {
+                self.cost += bytes.len();
+                let len = bytes.len();
+                self.bytes.extend(bytes);
+                Meta::Chunk { len }
+            }
+            SinkItem::End => Meta::End,
+            SinkItem::Error(e) => Meta::Error(Box::new(e)),
+        };
+        self.cost += ITEM_OVERHEAD;
+        self.meta.push_back(meta);
+    }
+
+    fn pop(&mut self) -> Option<SinkItem> {
+        let meta = self.meta.pop_front()?;
+        self.cost -= ITEM_OVERHEAD;
+        Some(match meta {
+            Meta::Row { len, declares } => {
+                self.cost -= len;
+                let bytes: Vec<u8> = self.bytes.drain(..len).collect();
+                let ids = if declares { self.declares.pop_front().unwrap_or_default() } else { Vec::new() };
+                SinkItem::Row(bytes, ids)
+            }
+            Meta::Chunk { len } => {
+                self.cost -= len;
+                SinkItem::Chunk(self.bytes.drain(..len).collect())
+            }
+            Meta::End => SinkItem::End,
+            Meta::Error(e) => SinkItem::Error(*e),
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.meta.is_empty()
+    }
+
+    /// Empties the queue, returning the ids of the streams its rows declared.
+    fn clear(&mut self) -> Vec<u64> {
+        let ids = self.declares.drain(..).flatten().collect();
+        *self = Queue::default();
+        ids
     }
 }
 
-enum DispatchMsg {
-    Declare(u64, SinkTx, ErrorSlot),
-    Item(u64, SinkItem),
+/// A row or chunk taken off a stream's queue (and, for a row, decoded), that its
+/// reader hasn't taken yet.
+enum Ready {
+    Row(Row),
+    Chunk(Box<[u8]>),
+}
+
+enum SinkState {
+    /// Declared by a row not decoded yet: no reader can exist yet.
+    Waiting,
+    Live { tx: SinkTx, slot: ErrorSlot },
+    /// Failed while `Waiting` (see `Dispatcher::overflow`): the handle its row
+    /// creates once decoded is failed with this at once.
+    Failed(String),
 }
 
 /// One stream, as the dispatcher sees it.
 struct Sink {
-    /// `None` once its reader is gone (or it ended): frames for it are dropped.
-    tx: Option<SinkTx>,
-    slot: ErrorSlot,
-    pending: VecDeque<SinkItem>,
-    pending_bytes: usize,
+    state: SinkState,
+    queue: Queue,
+    front: Option<Ready>,
+    /// What `front` cost when it was queued.
+    front_cost: usize,
 }
 
 impl Sink {
-    fn push(&mut self, item: SinkItem) {
-        if self.tx.is_none() {
-            return;
-        }
-        self.pending_bytes += item.size();
-        self.pending.push_back(item);
+    fn new(state: SinkState) -> Sink {
+        Sink { state, queue: Queue::default(), front: None, front_cost: 0 }
     }
 
-    fn discard(&mut self) {
-        self.tx = None;
-        self.pending.clear();
-        self.pending_bytes = 0;
+    fn cost(&self) -> usize {
+        self.queue.cost + self.front_cost
     }
 
-    /// Delivers as much of `pending` as fits, without blocking.
-    fn flush(&mut self) {
-        while let Some(item) = self.pending.pop_front() {
-            self.pending_bytes -= item.size();
-            let Some(tx) = &self.tx else {
-                return self.discard();
-            };
-            let back = match (tx, item) {
-                (SinkTx::Table(tx), SinkItem::Row(row, n)) => match tx.try_send(row) {
-                    Ok(()) => None,
-                    Err(TrySendError::Full(row)) => Some(SinkItem::Row(row, n)),
-                    Err(TrySendError::Disconnected(_)) => return self.discard(),
-                },
-                (SinkTx::Binary(tx), SinkItem::Chunk(c)) => match tx.try_send(c) {
-                    Ok(()) => None,
-                    Err(TrySendError::Full(c)) => Some(SinkItem::Chunk(c)),
-                    Err(TrySendError::Disconnected(_)) => return self.discard(),
-                },
-                (_, SinkItem::End) => {
-                    self.tx = None;
-                    None
-                }
-                (_, SinkItem::Error(e)) => {
-                    *self.slot.lock() = Some(e);
-                    self.tx = None;
-                    None
-                }
-                // Validated by the source reader: never happens.
-                _ => return self.discard(),
-            };
-            if let Some(item) = back {
-                self.pending_bytes += item.size();
-                self.pending.push_front(item);
-                return;
-            }
-        }
+    fn has_work(&self) -> bool {
+        self.front.is_some() || !self.queue.is_empty()
     }
 }
 
@@ -794,12 +859,25 @@ fn clone_tx(tx: &SinkTx) -> SinkTx {
     }
 }
 
+fn overflow_message() -> String {
+    format!(
+        "pup: dropped a nested stream: more of it arrived, while it wasn't being read, \
+         than pup holds for an unread stream ({} MiB per stream, {} MiB in all, counted \
+         as it came off the transport). Its data had to be read off the transport \
+         anyway: to reach another stream's -- whenever the streams of one value aren't \
+         read concurrently, e.g. one after another -- or to let the sender finish. Read \
+         such streams concurrently, or send them separately.",
+        MAX_QUEUED_BYTES_PER_STREAM >> 20,
+        MAX_QUEUED_BYTES >> 20,
+    )
+}
+
 /// The `pup-stream-demux` thread's state -- see `dispatch`.
 struct Dispatcher {
+    env: Scope,
     sinks: HashMap<u64, Sink>,
-    /// The totals of every sink's `pending`/`pending_bytes`.
-    queued_frames: usize,
-    queued_bytes: usize,
+    /// The total of every sink's `cost`.
+    queued: usize,
     source_done: bool,
     /// Set by `ResponseContext::finish_exchange`: take every frame off the wire,
     /// regardless of demand, so the exchange can finish -- see `ExchangeHandle`.
@@ -807,59 +885,186 @@ struct Dispatcher {
 }
 
 impl Dispatcher {
-    /// Runs `f` on sink `id`, keeping the totals right, and forgets the sink once
-    /// it's finished (ended, failed or abandoned, with nothing left to deliver).
-    fn with_sink(&mut self, id: u64, f: impl FnOnce(&mut Sink)) {
-        let Some(sink) = self.sinks.get_mut(&id) else {
-            return;
-        };
-        self.queued_frames -= sink.pending.len();
-        self.queued_bytes -= sink.pending_bytes;
-        f(sink);
-        self.queued_frames += sink.pending.len();
-        self.queued_bytes += sink.pending_bytes;
-        if sink.tx.is_none() && sink.pending.is_empty() {
-            self.sinks.remove(&id);
+    /// Forgets stream `id`, returning the streams its queued rows declared.
+    fn drop_sink(&mut self, id: u64) -> Vec<u64> {
+        match self.sinks.remove(&id) {
+            Some(mut sink) => {
+                self.queued -= sink.cost();
+                sink.queue.clear()
+            }
+            None => Vec::new(),
         }
     }
 
-    /// Fails stream `id`, dropping whatever of it is queued: more of it arrived
-    /// while nobody read it than pup will hold -- see `MAX_QUEUED_BYTES_PER_STREAM`.
+    /// Fails stream `id` with `e`, dropping everything queued for it (and every
+    /// stream declared by its dropped rows).
+    fn fail(&mut self, id: u64, e: CrushError) {
+        let Some(sink) = self.sinks.get(&id) else { return };
+        let waiting = !matches!(sink.state, SinkState::Live { .. });
+        let message = e.message();
+        if let SinkState::Live { slot, .. } = &sink.state {
+            *slot.lock() = Some(e);
+        }
+        let declared = self.drop_sink(id);
+        if waiting {
+            // Kept, failed, for its row to find once decoded.
+            self.sinks.insert(id, Sink::new(SinkState::Failed(message)));
+        }
+        self.abandon(declared);
+    }
+
+    /// Forgets streams declared by rows that were dropped undecoded: nobody can
+    /// ever get a handle to them.
+    fn abandon(&mut self, mut ids: Vec<u64>) {
+        while let Some(id) = ids.pop() {
+            ids.extend(self.drop_sink(id));
+        }
+    }
+
+    /// Fails stream `id` because too much of it is queued -- see
+    /// `MAX_QUEUED_BYTES_PER_STREAM`.
     fn overflow(&mut self, id: u64) {
-        self.with_sink(id, |sink| {
-            *sink.slot.lock() = Some(
-                data_error::<()>(format!(
-                    "pup: dropped a nested stream: more of it arrived while it wasn't being read \
-                     than pup holds for an unread stream ({} MiB / {} rows per stream, {} MiB / \
-                     {} rows in all), because its frames had to be read off the transport \
-                     anyway -- to reach another stream's, or to let the sender finish. Read \
-                     the streams of a value about as fast as they arrive, or send them \
-                     separately.",
-                    MAX_QUEUED_BYTES_PER_STREAM >> 20,
-                    MAX_QUEUED_FRAMES_PER_STREAM,
-                    MAX_QUEUED_BYTES >> 20,
-                    MAX_QUEUED_FRAMES,
-                ))
-                .unwrap_err(),
-            );
-            sink.discard();
-        });
+        self.fail(id, data_error::<()>(overflow_message()).unwrap_err());
+    }
+
+    fn attach(&mut self, id: u64, tx: SinkTx, slot: ErrorSlot) {
+        match self.sinks.get_mut(&id) {
+            Some(sink) => match &sink.state {
+                SinkState::Waiting => sink.state = SinkState::Live { tx, slot },
+                SinkState::Failed(message) => {
+                    *slot.lock() = Some(data_error::<()>(message.clone()).unwrap_err());
+                    self.drop_sink(id);
+                    return;
+                }
+                SinkState::Live { .. } => return,
+            },
+            None => {
+                self.sinks.insert(id, Sink::new(SinkState::Live { tx, slot }));
+            }
+        }
+        self.flush(id);
+    }
+
+    /// Decodes a row taken off a stream's queue, attaching the streams it declares.
+    fn decode(&mut self, bytes: &[u8]) -> CrushResult<Row> {
+        let sv = SerializedValue::decode(bytes)
+            .map_err(|e| data_error::<()>(format!("Corrupt pup frame: {}", e)).unwrap_err())?;
+        let mut state = new_deserialization_state(&self.env, sv.elements.len());
+        state.streams = Some(SinkCollector::default());
+        let row = Row::deserialize(sv.root as usize, &sv.elements, &mut state);
+        let collector = state.streams.take().unwrap_or_default();
+        let row = row?;
+        for (id, _, tx, slot) in collector.new {
+            self.attach(id, tx, slot);
+        }
+        Ok(row)
+    }
+
+    /// Hands stream `id`'s reader whatever it will take right now, without blocking.
+    fn flush(&mut self, id: u64) {
+        loop {
+            let Some(sink) = self.sinks.get_mut(&id) else { return };
+            if !matches!(sink.state, SinkState::Live { .. }) {
+                return;
+            }
+            if sink.front.is_none() {
+                let before = sink.queue.cost;
+                let Some(item) = sink.queue.pop() else { return };
+                let cost = before - sink.queue.cost;
+                match item {
+                    SinkItem::Row(bytes, ids) => {
+                        sink.front_cost = cost;
+                        match self.decode(&bytes) {
+                            Ok(row) => {
+                                if let Some(sink) = self.sinks.get_mut(&id) {
+                                    sink.front = Some(Ready::Row(row));
+                                }
+                            }
+                            Err(e) => {
+                                self.abandon(ids);
+                                self.fail(id, e);
+                                return;
+                            }
+                        }
+                        continue;
+                    }
+                    SinkItem::Chunk(bytes) => {
+                        sink.front_cost = cost;
+                        sink.front = Some(Ready::Chunk(bytes.into_boxed_slice()));
+                    }
+                    SinkItem::End => {
+                        self.queued -= cost;
+                        self.abandon(vec![id]);
+                        return;
+                    }
+                    SinkItem::Error(e) => {
+                        if let SinkState::Live { slot, .. } = &sink.state {
+                            *slot.lock() = Some(e);
+                        }
+                        self.queued -= cost;
+                        self.abandon(vec![id]);
+                        return;
+                    }
+                }
+            }
+            let Some(sink) = self.sinks.get_mut(&id) else { return };
+            let front = sink.front.take();
+            let SinkState::Live { tx, .. } = &sink.state else { return };
+            let outcome = match (tx, front) {
+                (SinkTx::Table(tx), Some(Ready::Row(row))) => match tx.try_send(row) {
+                    Ok(()) => Ok(()),
+                    Err(TrySendError::Full(row)) => Err(Some(Ready::Row(row))),
+                    Err(TrySendError::Disconnected(_)) => Err(None),
+                },
+                (SinkTx::Binary(tx), Some(Ready::Chunk(c))) => match tx.try_send(c) {
+                    Ok(()) => Ok(()),
+                    Err(TrySendError::Full(c)) => Err(Some(Ready::Chunk(c))),
+                    Err(TrySendError::Disconnected(_)) => Err(None),
+                },
+                // Kinds are validated by the source reader: never happens.
+                _ => Err(None),
+            };
+            match outcome {
+                Ok(()) => {
+                    let delivered = sink.front_cost;
+                    sink.front_cost = 0;
+                    self.queued -= delivered;
+                }
+                Err(Some(ready)) => {
+                    sink.front = Some(ready);
+                    return;
+                }
+                Err(None) => {
+                    // The reader is gone: nothing more of this stream is wanted.
+                    self.abandon(vec![id]);
+                    return;
+                }
+            }
+        }
     }
 
     /// Queues `item` for stream `id`, hands over what its reader will take now, and
     /// enforces the queue caps.
     fn push(&mut self, id: u64, item: SinkItem) {
-        self.with_sink(id, |sink| {
-            sink.push(item);
-            sink.flush();
-        });
-        if let Some(sink) = self.sinks.get(&id) {
-            if sink.pending.len() > MAX_QUEUED_FRAMES_PER_STREAM || sink.pending_bytes > MAX_QUEUED_BYTES_PER_STREAM {
-                self.overflow(id);
+        let Some(sink) = self.sinks.get_mut(&id) else {
+            // A stream already ended, failed, abandoned or dropped by its reader.
+            return;
+        };
+        if matches!(sink.state, SinkState::Failed(_)) {
+            if let SinkItem::Row(_, ids) = item {
+                self.abandon(ids);
             }
+            return;
         }
-        while self.queued_frames > MAX_QUEUED_FRAMES || self.queued_bytes > MAX_QUEUED_BYTES {
-            let Some(largest) = self.sinks.iter().max_by_key(|(_, s)| s.pending_bytes).map(|(id, _)| *id) else {
+        let before = sink.queue.cost;
+        sink.queue.push(item);
+        self.queued += sink.queue.cost - before;
+        self.flush(id);
+        if self.sinks.get(&id).is_some_and(|s| s.cost() > MAX_QUEUED_BYTES_PER_STREAM) {
+            self.overflow(id);
+        }
+        while self.queued > MAX_QUEUED_BYTES {
+            let Some(largest) = self.sinks.iter().max_by_key(|(_, s)| s.cost()).map(|(id, _)| *id) else {
                 break;
             };
             self.overflow(largest);
@@ -868,59 +1073,57 @@ impl Dispatcher {
 
     /// Whether some stream's reader is waiting with nothing queued for it.
     fn demand(&self) -> bool {
-        self.sinks.values().any(|s| s.pending.is_empty() && s.tx.as_ref().is_some_and(sink_ready))
+        self.sinks.values().any(|s| match &s.state {
+            SinkState::Live { tx, .. } => !s.has_work() && sink_ready(tx),
+            _ => false,
+        })
     }
 }
 
 /// The `pup-stream-demux` thread's body -- see this module's doc comment.
 ///
-/// Every row/chunk waits in its stream's own `pending` queue until that stream's
+/// Every row/chunk waits, encoded, in its stream's own queue until that stream's
 /// reader asks for it (each nested stream's channel is a rendezvous one, so a send
-/// succeeds only into a waiting reader's hands). Frames are taken off the wire --
-/// from the source reader, which reads them in wire order -- only while
+/// succeeds only into a waiting reader's hands); a row is decoded only then (one
+/// ahead, at most). Frames are taken off the wire -- from the source reader, which
+/// reads them in wire order -- only while
 ///
-/// - fewer than `PREFETCH_FRAMES`/`PREFETCH_BYTES` are queued in total, or
+/// - less than `PREFETCH_BYTES` is queued in total, or
 /// - some stream's reader is waiting and nothing is queued for it: it needs
 ///   whatever frames precede its next one, or
 /// - the exchange is being finished (`draining`, see `ExchangeHandle`).
 ///
 /// So a value nobody reads costs a bounded prefetch; a reader waiting on one stream
 /// is never blocked behind another stream nobody reads -- that one's frames are
-/// queued meanwhile; and what is queued for any one unread stream is capped (see
-/// `MAX_QUEUED_BYTES_PER_STREAM`): past that, the stream is failed and its frames
-/// discarded, rather than growing without bound.
-fn dispatch(rx: Receiver<DispatchMsg>, drain: Receiver<()>) {
-    let mut d = Dispatcher {
-        sinks: HashMap::new(),
-        queued_frames: 0,
-        queued_bytes: 0,
-        source_done: false,
-        draining: false,
-    };
+/// queued meanwhile; and what is queued is capped (see `MAX_QUEUED_BYTES_PER_STREAM`):
+/// past that, the stream is failed and its frames discarded, rather than growing
+/// without bound.
+fn dispatch(rx: Receiver<DispatchMsg>, drain: Receiver<()>, env: Scope) {
+    let mut d = Dispatcher { env, sinks: HashMap::new(), queued: 0, source_done: false, draining: false };
     loop {
-        if d.source_done && d.queued_frames == 0 {
+        if d.source_done && !d.sinks.values().any(|s| s.has_work() && matches!(s.state, SinkState::Live { .. })) {
             // Every stream still open lost its source thread without a terminal
             // frame -- which only a panic does.
             for sink in d.sinks.values_mut() {
-                if sink.tx.is_some() {
-                    *sink.slot.lock() = Some(error::<()>("pup: stream reader thread failed").unwrap_err());
+                if let SinkState::Live { slot, .. } = &sink.state {
+                    *slot.lock() = Some(error::<()>("pup: stream reader thread failed").unwrap_err());
                 }
             }
             return;
         }
-        let take = !d.source_done
-            && (d.draining
-                || (d.queued_frames < PREFETCH_FRAMES && d.queued_bytes < PREFETCH_BYTES)
-                || d.demand());
+        let take = !d.source_done && (d.draining || d.queued < PREFETCH_BYTES || d.demand());
         // Wait for a frame (if one may be taken), for the reader of a stream with
-        // something queued for it -- and, if no frame may be taken, for a reader
-        // turning up on any other stream, which may change that. Clones, since
-        // `Select` borrows what it waits on and `sinks` is changed once it's done.
+        // something for it -- and, if no frame may be taken, for a reader turning up
+        // on any other stream, which may change that. Clones, since `Select` borrows
+        // what it waits on and `sinks` is changed once it's done.
         let txs: Vec<(u64, SinkTx)> = d
             .sinks
             .iter()
-            .filter(|(_, s)| !take || !s.pending.is_empty())
-            .filter_map(|(id, s)| s.tx.as_ref().map(|tx| (*id, clone_tx(tx))))
+            .filter(|(_, s)| !take || s.has_work())
+            .filter_map(|(id, s)| match &s.state {
+                SinkState::Live { tx, .. } => Some((*id, clone_tx(tx))),
+                _ => None,
+            })
             .collect();
         let mut sel = Select::new();
         let msg_op = if take { Some(sel.recv(&rx)) } else { None };
@@ -938,10 +1141,19 @@ fn dispatch(rx: Receiver<DispatchMsg>, drain: Receiver<()>) {
         let i = sel.ready();
         if Some(i) == msg_op {
             match rx.try_recv() {
-                Ok(DispatchMsg::Declare(id, tx, slot)) => {
-                    d.sinks.insert(id, Sink { tx: Some(tx), slot, pending: VecDeque::new(), pending_bytes: 0 });
+                Ok(DispatchMsg::Declare(id)) => {
+                    d.sinks.insert(id, Sink::new(SinkState::Waiting));
                 }
+                Ok(DispatchMsg::Attach(id, tx, slot)) => d.attach(id, tx, slot),
                 Ok(DispatchMsg::Item(id, item)) => d.push(id, item),
+                Ok(DispatchMsg::First(id, row)) => {
+                    if let Some(sink) = d.sinks.get_mut(&id) {
+                        if sink.front.is_none() && sink.queue.is_empty() {
+                            sink.front = Some(Ready::Row(row));
+                        }
+                    }
+                    d.flush(id);
+                }
                 Err(crossbeam::channel::TryRecvError::Empty) => {}
                 Err(crossbeam::channel::TryRecvError::Disconnected) => d.source_done = true,
             }
@@ -952,7 +1164,7 @@ fn dispatch(rx: Receiver<DispatchMsg>, drain: Receiver<()>) {
         } else if let Some((id, _)) = txs.get(i - first_tx) {
             // A reader is waiting (or gone): hand it its next row/chunk -- or, if
             // nothing is queued for it, the next round sees it as demand.
-            d.with_sink(*id, Sink::flush);
+            d.flush(*id);
         }
     }
 }
@@ -1021,7 +1233,13 @@ impl SourceReader {
         if self.dispatch.is_none() {
             let (tx, rx) = bounded(16);
             let drain = self.drain.take().unwrap_or_else(|| bounded(0).1);
-            thread::Builder::new().name("pup-stream-demux".to_string()).spawn(move || dispatch(rx, drain))?;
+            let env = self.env.clone();
+            thread::Builder::new()
+                .name("pup-stream-demux".to_string())
+                // Decodes rows as they're handed over, so needs the same stack as
+                // `on_pup_stack`.
+                .stack_size(PUP_STACK_SIZE)
+                .spawn(move || dispatch(rx, drain, env))?;
             self.dispatch = Some(tx);
         }
         Ok(self.dispatch.as_ref().unwrap())
@@ -1042,9 +1260,44 @@ impl SourceReader {
         }
         for (id, kind, tx, slot) in collector.new {
             self.open.insert(id, kind);
-            self.send(DispatchMsg::Declare(id, tx, slot))?;
+            self.send(DispatchMsg::Attach(id, tx, slot))?;
         }
         Ok(())
+    }
+
+    /// Finds the streams an encoded row declares -- without decoding the rest of it,
+    /// which waits, encoded, until someone reads the row (see `dispatch`) -- checks
+    /// them as `deserialize_stream_ref` would, and declares them to the dispatcher.
+    fn scan(&mut self, bytes: &[u8]) -> CrushResult<Vec<u64>> {
+        let scan = model::SerializedValueScan::decode(bytes)
+            .map_err(|e| data_error::<()>(format!("Corrupt pup frame: {}", e)).unwrap_err())?;
+        let mut ids = Vec::new();
+        for r in scan.elements.into_iter().filter_map(|e| e.stream_ref) {
+            if !self.allow_streams {
+                return data_error("pup value holds a stream where none can be received");
+            }
+            let kind = match r.kind {
+                Some(model::stream_ref::Kind::Table(_)) => Kind::Table,
+                Some(model::stream_ref::Kind::Binary(_)) => Kind::Binary,
+                None => return data_error("Corrupt pup value: stream reference of unknown kind"),
+            };
+            if r.stream_id == TOP {
+                return data_error("Corrupt pup value: stream id 0");
+            }
+            if self.open.len() >= MAX_OPEN_STREAMS {
+                return data_error(format!(
+                    "pup value has more than {} nested streams open at once",
+                    MAX_OPEN_STREAMS
+                ));
+            }
+            if !self.declared.insert(r.stream_id) {
+                return data_error(format!("Corrupt pup value: stream id {} declared twice", r.stream_id));
+            }
+            self.open.insert(r.stream_id, kind);
+            self.send(DispatchMsg::Declare(r.stream_id))?;
+            ids.push(r.stream_id);
+        }
+        Ok(ids)
     }
 
     /// Deserializes one row of a stream, which may declare further streams.
@@ -1069,32 +1322,30 @@ impl SourceReader {
     }
 
     /// Handles one frame of a nested stream. `Err` is fatal to the whole exchange.
-    fn nested(&mut self, frame: model::StreamFrame) -> CrushResult<()> {
+    fn nested(&mut self, frame: model::StreamFrameRaw) -> CrushResult<()> {
         let id = frame.stream_id;
         let Some(kind) = self.open.get(&id).copied() else {
             return data_error(format!("Corrupt pup stream: frame for stream {}, which isn't open", id));
         };
         match frame.body {
-            Some(model::stream_frame::Body::Row(sv)) => {
+            Some(model::stream_frame_raw::Body::Row(bytes)) => {
                 if kind != Kind::Table {
                     return data_error("Corrupt pup stream: row frame for a binary stream");
                 }
-                let size = sv.encoded_len();
-                let (row, collector) = self.row(&sv)?;
-                self.declare(collector)?;
-                self.send(DispatchMsg::Item(id, SinkItem::Row(row, size)))
+                let ids = self.scan(&bytes)?;
+                self.send(DispatchMsg::Item(id, SinkItem::Row(bytes, ids)))
             }
-            Some(model::stream_frame::Body::Chunk(bytes)) => {
+            Some(model::stream_frame_raw::Body::Chunk(bytes)) => {
                 if kind != Kind::Binary {
                     return data_error("Corrupt pup stream: chunk frame for a table stream");
                 }
-                self.send(DispatchMsg::Item(id, SinkItem::Chunk(bytes.into_boxed_slice())))
+                self.send(DispatchMsg::Item(id, SinkItem::Chunk(bytes)))
             }
-            Some(model::stream_frame::Body::End(_)) => {
+            Some(model::stream_frame_raw::Body::End(_)) => {
                 self.open.remove(&id);
                 self.send(DispatchMsg::Item(id, SinkItem::End))
             }
-            Some(model::stream_frame::Body::Error(e)) => {
+            Some(model::stream_frame_raw::Body::Error(e)) => {
                 self.open.remove(&id);
                 self.send(DispatchMsg::Item(id, SinkItem::Error(error_from_wire(e))))
             }
@@ -1113,7 +1364,7 @@ impl SourceReader {
 
     fn run_value(&mut self, source: &mut dyn Read) {
         while !self.open.is_empty() {
-            let res = match read_length_delimited::<model::StreamFrame>(source, self.max_len) {
+            let res = match read_length_delimited::<model::StreamFrameRaw>(source, self.max_len) {
                 Ok(Some(frame)) => self.nested(frame),
                 Ok(None) => data_error("Truncated pup stream: it ended while nested streams were still open"),
                 Err(e) => Err(e),
@@ -1149,7 +1400,7 @@ impl SourceReader {
             if !top_open && self.open.is_empty() {
                 return;
             }
-            let frame = match read_length_delimited::<model::TableStreamFrame>(source, self.max_len) {
+            let frame = match read_length_delimited::<model::TableStreamFrameRaw>(source, self.max_len) {
                 Ok(Some(frame)) => frame,
                 Ok(None) => {
                     if top_open {
@@ -1170,9 +1421,18 @@ impl SourceReader {
                 }
             };
             let res: CrushResult<()> = match frame.body {
-                Some(model::table_stream_frame::Body::Row(sv)) if top_open => {
-                    let size = sv.encoded_len();
-                    match self.row(&sv) {
+                Some(model::table_stream_frame_raw::Body::Row(bytes)) if top_open && top.output.is_none() => {
+                    // Already routed through the dispatcher: queued encoded, like any
+                    // nested stream's rows.
+                    match self.scan(&bytes) {
+                        Ok(ids) => self.send(DispatchMsg::Item(TOP, SinkItem::Row(bytes, ids))),
+                        Err(e) => Err(e),
+                    }
+                }
+                Some(model::table_stream_frame_raw::Body::Row(bytes)) if top_open => {
+                    let sv = SerializedValue::decode(&bytes[..])
+                        .map_err(|e| data_error::<()>(format!("Corrupt pup frame: {}", e)).unwrap_err());
+                    match sv.and_then(|sv| self.row(&sv)) {
                         Err(e) => Err(e),
                         Ok((row, collector)) => {
                             let nested = declares_streams(&collector);
@@ -1182,7 +1442,7 @@ impl SourceReader {
                                 // blocks the others.
                                 let output = top.output.take().unwrap();
                                 let slot: ErrorSlot = Arc::new(Mutex::new(None));
-                                if let Err(e) = self.send(DispatchMsg::Declare(TOP, SinkTx::Table(output.into_sender()), slot)) {
+                                if let Err(e) = self.send(DispatchMsg::Attach(TOP, SinkTx::Table(output.into_sender()), slot)) {
                                     close_top(self, &mut top, Err(e), false);
                                     return;
                                 }
@@ -1201,31 +1461,33 @@ impl SourceReader {
                                         }
                                         Ok(())
                                     }
-                                    None => self.send(DispatchMsg::Item(TOP, SinkItem::Row(row, size))),
+                                    // The row that made the switch, decoded already: the
+                                    // first of the stream's in the dispatcher.
+                                    None => self.send(DispatchMsg::First(TOP, row)),
                                 },
                             }
                         }
                     }
                 }
-                Some(model::table_stream_frame::Body::Log(log)) => {
+                Some(model::table_stream_frame_raw::Body::Log(log)) => {
                     if let Some(context) = &top.context {
                         context.log(log);
                     }
                     Ok(())
                 }
-                Some(model::table_stream_frame::Body::Error(e)) if top_open => {
+                Some(model::table_stream_frame_raw::Body::Error(e)) if top_open => {
                     structured = true;
                     top_open = false;
                     let err = error_from_wire(e);
                     close_top(self, &mut top, Err(err), structured);
                     Ok(())
                 }
-                Some(model::table_stream_frame::Body::End(_)) if top_open => {
+                Some(model::table_stream_frame_raw::Body::End(_)) if top_open => {
                     top_open = false;
                     close_top(self, &mut top, Ok(()), false);
                     Ok(())
                 }
-                Some(model::table_stream_frame::Body::Nested(frame)) => self.nested(frame),
+                Some(model::table_stream_frame_raw::Body::Nested(frame)) => self.nested(frame),
                 Some(_) => data_error("Corrupt pup stream: frame for a table stream that already ended"),
                 None => data_error("Empty table stream frame"),
             };

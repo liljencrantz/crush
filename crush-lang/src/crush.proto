@@ -82,6 +82,41 @@ message StreamFrame {
 }
 
 /*
+  Reader-internal views of the frames above, never written: wire-compatible
+  (a message field and a bytes field are encoded alike), they let the reader keep a
+  row it can't hand to anyone yet in its compact encoded form -- decoding it only
+  once someone reads it -- and find the streams it declares without decoding the
+  rest of it. See crush-lang/src/serialization/stream_mux.rs.
+*/
+message StreamFrameRaw {
+  uint64 stream_id = 1;
+  oneof body {
+    bytes row = 2;
+    bytes chunk = 3;
+    Error error = 4;
+    bool end = 5;
+  }
+}
+
+message TableStreamFrameRaw {
+  oneof body {
+    bytes row = 1;
+    Error error = 2;
+    Log log = 3;
+    StreamFrameRaw nested = 4;
+    bool end = 5;
+  }
+}
+
+message SerializedValueScan {
+  repeated ElementScan elements = 2;
+}
+
+message ElementScan {
+  StreamRef stream_ref = 33;
+}
+
+/*
   A position in a value that holds a stream (see Element.stream_ref). The stream's
   contents follow out of band, in StreamFrames tagged with `stream_id` -- unique
   within one exchange, never 0. Declared by its first StreamRef; referring to an

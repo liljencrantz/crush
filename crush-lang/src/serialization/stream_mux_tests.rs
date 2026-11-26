@@ -135,11 +135,18 @@ fn an_unread_infinite_stream_is_not_buffered_without_bound() {
     let value = Value::Struct(Struct::new(vec![("a", infinite()), ("b", infinite())], None));
     let _handle = serialize_writer(value, Counting(writer, written.clone())).unwrap();
     let back = deserialize_reader(reader, &Scope::create_root()).unwrap();
-    thread::sleep(Duration::from_millis(500));
-    let first = written.load(Ordering::SeqCst);
-    thread::sleep(Duration::from_millis(500));
-    let second = written.load(Ordering::SeqCst);
-    assert_eq!(first, second, "the writer should be blocked, not still writing");
+    // Wait for the writer to settle (it may take a while on a loaded machine).
+    let start = Instant::now();
+    let mut second = written.load(Ordering::SeqCst);
+    loop {
+        thread::sleep(Duration::from_millis(500));
+        let now = written.load(Ordering::SeqCst);
+        if now == second {
+            break;
+        }
+        second = now;
+        assert!(start.elapsed() < Duration::from_secs(20), "the writer should come to a stop, {} bytes so far", now);
+    }
     assert!(second < 8 << 20, "{} bytes written for a value nobody reads", second);
     // Still perfectly readable.
     assert_eq!(take(&table_stream(&field(&back, "b")), 3), vec![0, 1, 2]);

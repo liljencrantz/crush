@@ -1,0 +1,21 @@
+# Nested streams with a few hundred thousand rows each, read one after the other --
+# the ordinary way to read a struct's fields. While the first is read, the
+# second's rows arrive too (they're interleaved on the wire) and are queued for
+# it: still encoded, so compactly (see MAX_QUEUED_BYTES_PER_STREAM in
+# crush-lang/src/serialization/stream_mux.rs). A cap counting decoded rows used to
+# make exactly this fail with "dropped a nested stream".
+
+# Through a file.
+$s := $($struct.of a=$(seq 300000) b=$(seq 300000))
+val $s | $pup.to ./.test_pup_large_nested_streams_read_one_after_another
+$back := $($pup.from ./.test_pup_large_nested_streams_read_one_after_another)
+assert ($($back.a | count) == 300000) "the first stream should arrive whole"
+assert ($($back.b | count) == 300000) "the second stream, queued while the first was read, should arrive whole"
+
+# Through another process, with more streams.
+$counts := $(timeout 60s {
+    $struct.of a=$(seq 200000) b=$(seq 200000) c=$(seq 200000) d=$(seq 200000) | $users.me.do {
+        sort name | select v={$($value | count)} | $list.collect v
+    }
+})
+assert ($counts == $($list.of 200000 200000 200000 200000)) "every stream should arrive whole, read one after another"

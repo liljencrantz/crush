@@ -1661,6 +1661,10 @@ impl ResponseContext {
     /// non-stream value back (`read_pup_response`'s atomic case) and runs the
     /// backstop itself must call this first.
     ///
+    /// Never returns for a response holding a genuinely unbounded nested stream:
+    /// its writer never finishes. Making such a response complete also needs the
+    /// peer to be stopped, which this doesn't do.
+    ///
     /// Must not be called from a thread that a stream of this response is read on
     /// *and* that is needed to read it to its end -- it doesn't read anything to
     /// anyone, only queues.
