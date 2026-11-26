@@ -1,0 +1,7 @@
+# `exit` stops every scope from the innermost one back out, along both parent
+# and calling-scope links. Each recursion level's `if` block reaches its call
+# scope along both, so a walk that followed every path took exponential time:
+# this used to take about a minute at 16 levels and never finish at 40.
+$rec := {|$n| if ($n == 0) { exit } else { $rec ($n - 1) } }
+$rec 40
+assert $false

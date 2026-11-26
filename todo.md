@@ -164,20 +164,18 @@
   unrelated to it. See `tests/closure_with_struct_default_panics_bug.crush`/
   `.crush.status` for the repro (exits 101, a Rust panic, only while the bug
   reproduces; not a fix).
-* `Scope::do_exit` (through `parent` *and* `calling`) and `Scope::get` (through
-  `parent` and `uses`) walk the scope graph one path at a time, with no memoization,
-  so a scope reachable along several paths is visited once per path -- exponential
-  in depth for a scope DAG. The runtime builds such DAGs by itself, no pup needed: a
-  closure created n calls deep in an ordinary recursion
-  (`$rec := {|$n| if ($n == 0) { val {|| "deep"} } else { $rec ($n - 1) } }`) has
-  each call's calling scope be the caller's `if` block, whose parent and calling
-  scope are both the caller's call scope; built directly with `Scope::create_child`,
-  `do_exit` on that shape took 114ms at 10 levels and didn't finish in 60s at 20.
-  The fix is to make those walks visit each scope once. (pup used to cap path counts
-  at its wire boundary, `MAX_LINK_WALK`, but that refused honest closures from 7
-  levels deep while leaving the runtime cost reachable without pup, so it was
-  removed -- see `tests/pup_round_trips_closure_from_shallow_recursion.crush`. A
-  crafted pup value can therefore now hand the runtime such a DAG directly too.)
+* `Scope::collect_internal` (behind `dump`/`dump_local`/`local_value_pairs`) still
+  walks `parent` and `uses` one path at a time, with no memoization, so a scope
+  reachable along several paths is visited once per path -- exponential in depth
+  for a scope DAG, the same shape `do_exit`/`get` had before they were made to
+  visit each scope once (`VisitedScopes` in `crush-lang/src/state/scope.rs`; see
+  `tests/exit_from_deep_recursion.crush`). Not measured, but structurally the same
+  walk. Fixing it isn't just adding a visited set: the walk's insertion order *is*
+  its precedence (later inserts win), so it needs a decision about which visit of
+  a repeated scope should count. (pup used to cap path counts at its wire
+  boundary, `MAX_LINK_WALK`, but that was removed -- see
+  `tests/pup_round_trips_closure_from_shallow_recursion.crush` -- so a crafted pup
+  value can hand the runtime such a DAG directly too.)
 * Writing a closure (or any scope) with pup -- `$users.me.do`, `$remote.exec` --
   writes its captured scopes' variables too, including ones it never uses, and a
   `table_input_stream`/`binary_stream` among them is drained into a table/binary on

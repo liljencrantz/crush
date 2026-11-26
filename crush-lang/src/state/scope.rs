@@ -16,6 +16,12 @@ use std::fmt::{Display, Formatter};
 use std::sync::Arc;
 use std::thread::ThreadId;
 use parking_lot::{Condvar, Mutex, MutexGuard};
+use smolset::SmolSet;
+
+/// The scopes (by `Identity::id`) one `do_exit`/`get` walk has already visited, so
+/// that walk visits each scope at most once. Inline capacity 8: most walks touch
+/// only a handful of distinct scopes, and only spill to the heap past that.
+type VisitedScopes = SmolSet<[u64; 8]>;
 
 /// Names `Scope::declare` (i.e. the `:=` operator, and its destructuring form) refuses to
 /// bind a new variable to -- either a bare-word control-flow keyword (`if`, `for`, ...;
@@ -668,14 +674,25 @@ impl Scope {
     }
 
     pub fn do_exit(&self) -> CrushResult<()> {
+        self.do_exit_visiting(&mut VisitedScopes::new())
+    }
+
+    /// `do_exit`'s walk over `calling_scope` and `parent_scope`. A scope is commonly
+    /// reachable along more than one of those links (an `if` block's parent and
+    /// calling scope are the same call scope), so without `visited` the walk would
+    /// cost one visit per *path* -- exponential in depth -- instead of one per scope.
+    fn do_exit_visiting(&self, visited: &mut VisitedScopes) -> CrushResult<()> {
+        if !visited.insert(self.id()) {
+            return Ok(());
+        }
         let mut data = self.lock()?;
         if !data.is_readonly {
             data.is_stopped = true;
             let caller = data.calling_scope.clone();
             let parent = data.parent_scope.clone();
             drop(data);
-            caller.map(|p| p.do_exit());
-            parent.map(|p| p.do_exit());
+            caller.map(|p| p.do_exit_visiting(visited));
+            parent.map(|p| p.do_exit_visiting(visited));
         }
         Ok(())
     }
@@ -1147,6 +1164,21 @@ impl Scope {
     }
 
     pub fn get(&self, name: &str) -> CrushResult<Option<Value>> {
+        self.get_visiting(name, &mut VisitedScopes::new())
+    }
+
+    /// `get`'s walk: own mapping, then each `uses` scope, then `parent_scope`,
+    /// recursively, stopping at the first match. A scope already in `visited` was
+    /// either fully searched earlier in this same walk and missed (any hit would have
+    /// ended the walk), or is still being searched further up the stack (a cycle) --
+    /// either way searching it again can't produce a match, so it's skipped. That
+    /// keeps the walk to one visit per distinct scope instead of one per path, which
+    /// is exponential in depth when scopes reach each other through both `uses` and
+    /// `parent_scope`, without changing which match is found first.
+    fn get_visiting(&self, name: &str, visited: &mut VisitedScopes) -> CrushResult<Option<Value>> {
+        if !visited.insert(self.id()) {
+            return Ok(None);
+        }
         let data = self.lock_for_lookup(name)?;
         match lookup(name, &data) {
             Some(v) => Ok(Some(v)),
@@ -1154,7 +1186,7 @@ impl Scope {
                 let uses = data.uses.clone();
                 drop(data);
                 for used in &uses {
-                    if let Some(res) = used.get(name)? {
+                    if let Some(res) = used.get_visiting(name, visited)? {
                         return Ok(Some(res));
                     }
                 }
@@ -1169,7 +1201,7 @@ impl Scope {
                 match data.parent_scope.clone() {
                     Some(p) => {
                         drop(data);
-                        p.get(name)
+                        p.get_visiting(name, visited)
                     }
                     None => Ok(None),
                 }
@@ -1204,8 +1236,10 @@ impl Scope {
         }
         let uses = data.uses.clone();
         drop(data);
+        let mut visited = VisitedScopes::new();
+        visited.insert(self.id());
         for used in &uses {
-            if let Some(v) = used.get(name)? {
+            if let Some(v) = used.get_visiting(name, &mut visited)? {
                 return Ok(Some(v));
             }
         }
@@ -1229,6 +1263,19 @@ impl Scope {
         &self,
         name: &str,
     ) -> CrushResult<Option<(Value, bool)>> {
+        self.get_with_read_only_origin_visiting(name, &mut VisitedScopes::new())
+    }
+
+    /// See `get_visiting`: the same visit-each-scope-once walk, so the two keep
+    /// agreeing on which value resolves.
+    fn get_with_read_only_origin_visiting(
+        &self,
+        name: &str,
+        visited: &mut VisitedScopes,
+    ) -> CrushResult<Option<(Value, bool)>> {
+        if !visited.insert(self.id()) {
+            return Ok(None);
+        }
         let data = self.lock_for_lookup(name)?;
         match lookup(name, &data) {
             Some(v) => {
@@ -1252,7 +1299,7 @@ impl Scope {
                 let uses = data.uses.clone();
                 drop(data);
                 for used in &uses {
-                    if let Some(res) = used.get_with_read_only_origin(name)? {
+                    if let Some(res) = used.get_with_read_only_origin_visiting(name, visited)? {
                         return Ok(Some(res));
                     }
                 }
@@ -1266,7 +1313,7 @@ impl Scope {
                 match data.parent_scope.clone() {
                     Some(p) => {
                         drop(data);
-                        p.get_with_read_only_origin(name)
+                        p.get_with_read_only_origin_visiting(name, visited)
                     }
                     None => Ok(None),
                 }
@@ -1884,6 +1931,126 @@ mod tests {
             help
         );
 
+        Ok(())
+    }
+
+    /// The scope shape an ordinary recursion builds by itself:
+    /// `$rec := {|$n| if ($n == 0) { ... } else { $rec ($n - 1) } }`. Each call's
+    /// scope has the closure's definition scope (`root`) as its parent and the
+    /// caller's `if` block as its calling scope, and each `if` block has the call
+    /// scope as *both* its parent and its calling scope -- so the number of
+    /// parent/calling *paths* from the innermost block back to `root` doubles with
+    /// every level, while the number of distinct scopes only grows by two.
+    /// Returns the innermost `if` block.
+    fn recursion_shaped_scope_dag(root: &Scope, depth: usize) -> Scope {
+        let mut caller = root.clone();
+        for _ in 0..depth {
+            let call = root.create_child(&caller, ScopeType::Block);
+            caller = call.create_child(&call, ScopeType::Conditional);
+        }
+        caller
+    }
+
+    /// A chain where every scope both has the previous one as its parent and `use`s
+    /// it, so a *missing* name's lookup has two paths into every earlier level.
+    /// Returns the innermost scope.
+    fn parent_and_use_scope_dag(root: &Scope, depth: usize) -> Scope {
+        let mut prev = root.clone();
+        for _ in 0..depth {
+            let next = prev.create_child(&prev, ScopeType::Block);
+            next.r#use(&prev);
+            prev = next;
+        }
+        prev
+    }
+
+    /// `do_exit` used to walk this shape once per path -- 114ms at 10 levels, not
+    /// finished in 60s at 20. Visiting each scope once makes it linear in depth.
+    #[test]
+    fn do_exit_visits_each_scope_once_on_a_recursion_shaped_dag() -> CrushResult<()> {
+        let root = Scope::create_root();
+        let innermost = recursion_shaped_scope_dag(&root, 200);
+        let start = std::time::Instant::now();
+        innermost.do_exit()?;
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "do_exit on a 200-level recursion-shaped scope DAG took {:?}",
+            elapsed
+        );
+        // Every scope on the way back to `root` must still have been stopped.
+        let mut s = Some(innermost);
+        while let Some(scope) = s {
+            assert!(scope.is_stopped());
+            s = scope.lock().unwrap().calling_scope.clone();
+        }
+        Ok(())
+    }
+
+    /// Same as above for `get`'s `uses` + `parent` walk: a name no scope has must be
+    /// a quick miss, and a name only `root` has must still resolve.
+    #[test]
+    fn get_visits_each_scope_once_on_a_parent_and_use_dag() -> CrushResult<()> {
+        let root = Scope::create_root();
+        root.declare("only_in_root", Value::from(7))?;
+        let innermost = parent_and_use_scope_dag(&root, 200);
+        let start = std::time::Instant::now();
+        assert!(innermost.get("no_such_name")?.is_none());
+        assert!(innermost.get_with_read_only_origin("no_such_name")?.is_none());
+        assert!(innermost.get_locally_visible("no_such_name")?.is_none());
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "missing-name lookups on a 200-level parent+use scope DAG took {:?}",
+            elapsed
+        );
+        assert!(innermost.get("only_in_root")? == Some(Value::from(7)));
+        assert!(
+            innermost.get_with_read_only_origin("only_in_root")?.map(|(v, _)| v)
+                == Some(Value::from(7))
+        );
+        Ok(())
+    }
+
+    /// A nearer definition still shadows a farther one: skipping already-visited
+    /// scopes must not change which match `get` finds first.
+    #[test]
+    fn get_still_returns_the_first_match_on_a_dag() -> CrushResult<()> {
+        let root = Scope::create_root();
+        root.declare("x", Value::from(1))?;
+        let mid = parent_and_use_scope_dag(&root, 5);
+        mid.declare("x", Value::from(2))?;
+        let innermost = parent_and_use_scope_dag(&mid, 5);
+        assert!(innermost.get("x")? == Some(Value::from(2)));
+        assert!(root.get("x")? == Some(Value::from(1)));
+        Ok(())
+    }
+
+    /// Not a regression test -- prints how long the scope walks take on the
+    /// pathological shapes above at several depths. Run with
+    /// `cargo test -p crush-lang scope_walk_timings -- --ignored --nocapture`.
+    /// `CRUSH_SCOPE_WALK_DEPTHS` overrides the depth list (comma-separated).
+    #[test]
+    #[ignore]
+    fn scope_walk_timings() -> CrushResult<()> {
+        let depths: Vec<usize> = std::env::var("CRUSH_SCOPE_WALK_DEPTHS")
+            .unwrap_or("10,20,30,40".to_string())
+            .split(',')
+            .map(|s| s.trim().parse().unwrap())
+            .collect();
+        for depth in depths {
+            let root = Scope::create_root();
+            let innermost = recursion_shaped_scope_dag(&root, depth);
+            let start = std::time::Instant::now();
+            innermost.do_exit()?;
+            println!("do_exit depth {}: {:?}", depth, start.elapsed());
+
+            let root = Scope::create_root();
+            let innermost = parent_and_use_scope_dag(&root, depth);
+            let start = std::time::Instant::now();
+            innermost.get("no_such_name")?;
+            println!("get-miss depth {}: {:?}", depth, start.elapsed());
+        }
         Ok(())
     }
 }
