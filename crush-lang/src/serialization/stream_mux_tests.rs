@@ -342,3 +342,79 @@ fn a_plain_top_level_stream_uses_the_old_framing() {
     }
     assert!(read_length_delimited::<model::TableStreamFrame>(&mut src, None).unwrap().is_none());
 }
+
+fn test_context() -> ResponseContext {
+    let (printer, _handle) = crate::lang::printer::noop();
+    let global_state = GlobalState::new(printer, crate::lang::state::global_state::RunMode::NonInteractive).unwrap();
+    ResponseContext::new(global_state, None, None)
+}
+
+/// `finish_exchange` makes a response whose nested stream nobody has read yet be
+/// taken off the transport to its end -- so the writer (in real use, a child
+/// process that can't exit before) finishes -- and the stream stays readable.
+#[test]
+fn finish_exchange_lets_the_writer_finish_and_keeps_the_stream() {
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let value = Value::Struct(Struct::new(vec![("x", finite(100000))], None));
+    let writer_thread = thread::spawn(move || {
+        write_native_response(Ok(Value::Empty), &mut writer).unwrap();
+        serialize_writer(value, writer).unwrap().join()
+    });
+    let context = test_context();
+    let back = read_pup_response(reader, &Scope::create_root(), &context, None).unwrap();
+    // Far more than the transport and prefetch hold: without draining, the writer
+    // can't be done yet.
+    thread::sleep(Duration::from_millis(200));
+    assert!(!writer_thread.is_finished());
+    context.finish_exchange();
+    let start = Instant::now();
+    while !writer_thread.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(10), "the writer should finish once drained");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(writer_thread.join().unwrap().is_ok());
+    let x = table_stream(&field(&back, "x"));
+    assert_eq!(take(&x, 100000).last(), Some(&99999));
+}
+
+/// Without any `finish_exchange`, a response with no nested stream returns at
+/// once from it.
+#[test]
+fn finish_exchange_without_streams_returns_at_once() {
+    let mut buf = Vec::new();
+    write_native_response(Ok(Value::Empty), &mut buf).unwrap();
+    serialize_writer_sync(Value::from(3i128), &mut buf).unwrap();
+    let context = test_context();
+    assert!(read_pup_response(Cursor::new(buf), &Scope::create_root(), &context, None).unwrap() == Value::from(3i128));
+    context.finish_exchange();
+}
+
+/// A binary stream nobody reads, next to a slow table stream that is read, would
+/// otherwise be queued without bound (the writer sends it whenever the slow one
+/// has nothing): past the cap it's failed and discarded instead.
+#[test]
+fn an_unread_fast_sibling_of_a_read_stream_is_capped() {
+    let (output, input) = streams(columns()).unwrap();
+    thread::spawn(move || {
+        for i in 0..4 {
+            thread::sleep(Duration::from_millis(300));
+            let _ = output.send(Row::new(vec![Value::from(i as i128)]));
+        }
+    });
+    let (bytes_writer, bytes_reader) = crate::lang::data::binary::binary_channel();
+    thread::spawn(move || {
+        let mut w = bytes_writer;
+        let chunk = vec![b'y'; 64 * 1024];
+        while w.write_all(&chunk).is_ok() {}
+    });
+    let value = Value::Struct(Struct::new(
+        vec![("a", Value::TableInputStream(Arc::new(input))), ("y", Value::BinaryInputStream(bytes_reader))],
+        None,
+    ));
+    let (back, _) = send(value);
+    assert_eq!(take(&table_stream(&field(&back, "a")), 4), vec![0, 1, 2, 3]);
+    let Value::BinaryInputStream(mut y) = field(&back, "y") else { panic!("expected a binary stream") };
+    let mut sink = Vec::new();
+    let Err(e) = y.read_to_end(&mut sink) else { panic!("the unread stream should have been failed") };
+    assert!(e.to_string().contains("dropped a nested stream"), "{}", e);
+}

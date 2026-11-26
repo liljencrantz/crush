@@ -1,0 +1,19 @@
+# A binary stream referred to twice in one value is one stream, read once between
+# its references -- the same as a table stream referred to twice -- not two streams
+# racing each other for its bytes. Sending it with pup must keep that: the first
+# reference read gets everything, the second nothing. (It used to be sent as two
+# streams sharing one source, each getting a nondeterministic share of its chunks,
+# with a line torn between them; see BinaryReader::id.)
+seq 200000 | select l={"{}".format $value} | $lines.to ./.test_pup_shared_binary_stream_sent_once
+$b := $(cat ./.test_pup_shared_binary_stream_sent_once)
+$counts := $(timeout 20s {
+    $struct.of a=$b c=$b | $users.me.do {sort name | select n={$($value | $lines.from | count)} | $list.collect n}
+})
+assert ($counts == $($list.of 200000 0)) "a binary stream referred to twice should be sent once, whole"
+
+# A file read twice: the same.
+$f := $($bin.from ./.test_pup_shared_binary_stream_sent_once)
+$file_counts := $(timeout 20s {
+    $struct.of a=$f c=$f | $users.me.do {sort name | select n={$($value | $lines.from | count)} | $list.collect n}
+})
+assert ($file_counts == $($list.of 200000 0)) "a file stream referred to twice should be sent once, whole"

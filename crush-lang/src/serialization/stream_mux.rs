@@ -61,11 +61,18 @@ a frame it doesn't have yet. Hence:
 - a value nobody reads costs a bounded prefetch -- the writer is then held up by
   the transport, as with any pipe;
 - a reader waiting on one stream is never blocked behind another stream that
-  nobody reads; that one's frames are queued meanwhile, costing (by the writer's
-  byte-fairness under congestion) about as many bytes as the waiting reader
-  receives. Reading far into one stream while an unbounded sibling goes unread
-  therefore buffers about as much of the sibling: unbounded memory only for
-  unboundedly much reading, never a hang.
+  nobody reads; that one's frames are queued meanwhile -- but only up to a cap
+  (`MAX_QUEUED_BYTES_PER_STREAM` and friends). The writer is work-conserving, so
+  while the stream being read has a slow producer, an unread sibling with a fast
+  one gets all the bandwidth; without the cap that sibling's queue grows as fast
+  as it can produce (measured: gigabytes within seconds for an unread `$(yes)`).
+  Past the cap the sibling is *failed*: its reader, if it ever reads it, gets an
+  error saying why, and the rest of its frames are discarded as they arrive. So
+  memory is bounded, at the price of an explicit failure for a value whose
+  streams are read in a very different order (or pace) than they're produced.
+- the exit-status backstop of a response (`ResponseContext::finish_exchange`)
+  drains the exchange: every remaining frame is taken off the wire, queued up to
+  the same caps, so the peer can finish writing and exit.
 
 A reader dropping a stream is noticed (its channel disconnects) and its frames
 are discarded from then on -- the writer still sends them, it can't know.
@@ -102,6 +109,18 @@ pub(crate) const MAX_OPEN_STREAMS: usize = 1024;
 /// `dispatch`.
 pub(crate) const PREFETCH_FRAMES: usize = 256;
 pub(crate) const PREFETCH_BYTES: usize = 1 << 20;
+
+/// The most the reading side queues for one nested stream whose reader isn't
+/// reading it, while frames are being read off the transport to reach another
+/// stream's (or to finish the exchange): past either limit, that stream is failed
+/// (its reader gets an error saying so) and the rest of it is discarded as it
+/// arrives. Without a channel back to the writer, the alternative is unbounded
+/// memory -- e.g. an unread `$(yes)` next to a slow stream being read. Also capped
+/// in total over all of an exchange's streams (the largest queue is failed first).
+pub(crate) const MAX_QUEUED_BYTES_PER_STREAM: usize = 16 << 20;
+pub(crate) const MAX_QUEUED_FRAMES_PER_STREAM: usize = 1 << 18;
+pub(crate) const MAX_QUEUED_BYTES: usize = 64 << 20;
+pub(crate) const MAX_QUEUED_FRAMES: usize = 1 << 20;
 
 /// The reader-internal key of a top-level table stream routed through the
 /// dispatcher. Never a wire id: those start at 1, see `Exchange`.
@@ -225,9 +244,17 @@ pub(crate) fn serialize_stream_ref(
             }
             (Some(s.id()), PendingStream::Table(s.clone()))
         }
-        // A binary stream has no stable identity (see `BinaryReader::id`), so two
-        // references to one are sent as two streams.
-        Value::BinaryInputStream(b) => (None, PendingStream::Binary(b.as_ref().clone())),
+        // Clones of a binary reader sharing one cursor report one id (see
+        // `BinaryReader::id`): sent as one stream, exactly like a table stream
+        // referred to twice, never as two pumps racing for its bytes. (A reader
+        // whose clones are independent copies reports a fresh id each time, and is
+        // sent once per reference -- correctly, each copy whole.)
+        Value::BinaryInputStream(b) => {
+            if let Some(idx) = collector.local.get(&b.id()) {
+                return Ok(*idx);
+            }
+            (Some(b.id()), PendingStream::Binary(b.as_ref().clone()))
+        }
         _ => return error("Expected a stream"),
     };
     let stream_id = collector.exchange.register(identity)?;
@@ -767,6 +794,84 @@ fn clone_tx(tx: &SinkTx) -> SinkTx {
     }
 }
 
+/// The `pup-stream-demux` thread's state -- see `dispatch`.
+struct Dispatcher {
+    sinks: HashMap<u64, Sink>,
+    /// The totals of every sink's `pending`/`pending_bytes`.
+    queued_frames: usize,
+    queued_bytes: usize,
+    source_done: bool,
+    /// Set by `ResponseContext::finish_exchange`: take every frame off the wire,
+    /// regardless of demand, so the exchange can finish -- see `ExchangeHandle`.
+    draining: bool,
+}
+
+impl Dispatcher {
+    /// Runs `f` on sink `id`, keeping the totals right, and forgets the sink once
+    /// it's finished (ended, failed or abandoned, with nothing left to deliver).
+    fn with_sink(&mut self, id: u64, f: impl FnOnce(&mut Sink)) {
+        let Some(sink) = self.sinks.get_mut(&id) else {
+            return;
+        };
+        self.queued_frames -= sink.pending.len();
+        self.queued_bytes -= sink.pending_bytes;
+        f(sink);
+        self.queued_frames += sink.pending.len();
+        self.queued_bytes += sink.pending_bytes;
+        if sink.tx.is_none() && sink.pending.is_empty() {
+            self.sinks.remove(&id);
+        }
+    }
+
+    /// Fails stream `id`, dropping whatever of it is queued: more of it arrived
+    /// while nobody read it than pup will hold -- see `MAX_QUEUED_BYTES_PER_STREAM`.
+    fn overflow(&mut self, id: u64) {
+        self.with_sink(id, |sink| {
+            *sink.slot.lock() = Some(
+                data_error::<()>(format!(
+                    "pup: dropped a nested stream: more of it arrived while it wasn't being read \
+                     than pup holds for an unread stream ({} MiB / {} rows per stream, {} MiB / \
+                     {} rows in all), because its frames had to be read off the transport \
+                     anyway -- to reach another stream's, or to let the sender finish. Read \
+                     the streams of a value about as fast as they arrive, or send them \
+                     separately.",
+                    MAX_QUEUED_BYTES_PER_STREAM >> 20,
+                    MAX_QUEUED_FRAMES_PER_STREAM,
+                    MAX_QUEUED_BYTES >> 20,
+                    MAX_QUEUED_FRAMES,
+                ))
+                .unwrap_err(),
+            );
+            sink.discard();
+        });
+    }
+
+    /// Queues `item` for stream `id`, hands over what its reader will take now, and
+    /// enforces the queue caps.
+    fn push(&mut self, id: u64, item: SinkItem) {
+        self.with_sink(id, |sink| {
+            sink.push(item);
+            sink.flush();
+        });
+        if let Some(sink) = self.sinks.get(&id) {
+            if sink.pending.len() > MAX_QUEUED_FRAMES_PER_STREAM || sink.pending_bytes > MAX_QUEUED_BYTES_PER_STREAM {
+                self.overflow(id);
+            }
+        }
+        while self.queued_frames > MAX_QUEUED_FRAMES || self.queued_bytes > MAX_QUEUED_BYTES {
+            let Some(largest) = self.sinks.iter().max_by_key(|(_, s)| s.pending_bytes).map(|(id, _)| *id) else {
+                break;
+            };
+            self.overflow(largest);
+        }
+    }
+
+    /// Whether some stream's reader is waiting with nothing queued for it.
+    fn demand(&self) -> bool {
+        self.sinks.values().any(|s| s.pending.is_empty() && s.tx.as_ref().is_some_and(sink_ready))
+    }
+}
+
 /// The `pup-stream-demux` thread's body -- see this module's doc comment.
 ///
 /// Every row/chunk waits in its stream's own `pending` queue until that stream's
@@ -776,74 +881,104 @@ fn clone_tx(tx: &SinkTx) -> SinkTx {
 ///
 /// - fewer than `PREFETCH_FRAMES`/`PREFETCH_BYTES` are queued in total, or
 /// - some stream's reader is waiting and nothing is queued for it: it needs
-///   whatever frames precede its next one.
+///   whatever frames precede its next one, or
+/// - the exchange is being finished (`draining`, see `ExchangeHandle`).
 ///
-/// So a value nobody reads costs a bounded prefetch, never a growing buffer; and a
-/// reader waiting on one stream is never blocked behind another stream nobody
-/// reads -- that one's frames are queued meanwhile, which (the writer sharing the
-/// transport between streams fairly by bytes, see `next_frame`) costs about as
-/// many bytes as the waiting reader receives.
-fn dispatch(rx: Receiver<DispatchMsg>) {
-    let mut sinks: HashMap<u64, Sink> = HashMap::new();
-    let mut source_done = false;
+/// So a value nobody reads costs a bounded prefetch; a reader waiting on one stream
+/// is never blocked behind another stream nobody reads -- that one's frames are
+/// queued meanwhile; and what is queued for any one unread stream is capped (see
+/// `MAX_QUEUED_BYTES_PER_STREAM`): past that, the stream is failed and its frames
+/// discarded, rather than growing without bound.
+fn dispatch(rx: Receiver<DispatchMsg>, drain: Receiver<()>) {
+    let mut d = Dispatcher {
+        sinks: HashMap::new(),
+        queued_frames: 0,
+        queued_bytes: 0,
+        source_done: false,
+        draining: false,
+    };
     loop {
-        for sink in sinks.values_mut() {
-            sink.flush();
-        }
-        sinks.retain(|_, s| s.tx.is_some() || !s.pending.is_empty());
-        let queued_frames: usize = sinks.values().map(|s| s.pending.len()).sum();
-        let queued_bytes: usize = sinks.values().map(|s| s.pending_bytes).sum();
-        if source_done && queued_frames == 0 {
+        if d.source_done && d.queued_frames == 0 {
             // Every stream still open lost its source thread without a terminal
             // frame -- which only a panic does.
-            for sink in sinks.values_mut() {
+            for sink in d.sinks.values_mut() {
                 if sink.tx.is_some() {
                     *sink.slot.lock() = Some(error::<()>("pup: stream reader thread failed").unwrap_err());
                 }
             }
             return;
         }
-        let demand = !source_done
-            && sinks.values().any(|s| s.pending.is_empty() && s.tx.as_ref().is_some_and(sink_ready));
-        let take = !source_done
-            && (demand || (queued_frames < PREFETCH_FRAMES && queued_bytes < PREFETCH_BYTES));
+        let take = !d.source_done
+            && (d.draining
+                || (d.queued_frames < PREFETCH_FRAMES && d.queued_bytes < PREFETCH_BYTES)
+                || d.demand());
         // Wait for a frame (if one may be taken), for the reader of a stream with
         // something queued for it -- and, if no frame may be taken, for a reader
         // turning up on any other stream, which may change that. Clones, since
         // `Select` borrows what it waits on and `sinks` is changed once it's done.
-        let txs: Vec<SinkTx> = sinks
-            .values()
-            .filter(|s| !take || !s.pending.is_empty())
-            .filter_map(|s| s.tx.as_ref().map(clone_tx))
+        let txs: Vec<(u64, SinkTx)> = d
+            .sinks
+            .iter()
+            .filter(|(_, s)| !take || !s.pending.is_empty())
+            .filter_map(|(id, s)| s.tx.as_ref().map(|tx| (*id, clone_tx(tx))))
             .collect();
         let mut sel = Select::new();
         let msg_op = if take { Some(sel.recv(&rx)) } else { None };
-        for tx in &txs {
+        let drain_op = if !d.draining { Some(sel.recv(&drain)) } else { None };
+        let first_tx = msg_op.iter().chain(drain_op.iter()).count();
+        for (_, tx) in &txs {
             match tx {
                 SinkTx::Table(t) => sel.send(t),
                 SinkTx::Binary(b) => sel.send(b),
             };
         }
-        if msg_op.is_none() && txs.is_empty() {
+        if msg_op.is_none() && txs.is_empty() && drain_op.is_none() {
             return;
         }
         let i = sel.ready();
         if Some(i) == msg_op {
             match rx.try_recv() {
                 Ok(DispatchMsg::Declare(id, tx, slot)) => {
-                    sinks.insert(id, Sink { tx: Some(tx), slot, pending: VecDeque::new(), pending_bytes: 0 });
+                    d.sinks.insert(id, Sink { tx: Some(tx), slot, pending: VecDeque::new(), pending_bytes: 0 });
                 }
-                Ok(DispatchMsg::Item(id, item)) => {
-                    if let Some(sink) = sinks.get_mut(&id) {
-                        sink.push(item);
-                    }
-                }
+                Ok(DispatchMsg::Item(id, item)) => d.push(id, item),
                 Err(crossbeam::channel::TryRecvError::Empty) => {}
-                Err(crossbeam::channel::TryRecvError::Disconnected) => source_done = true,
+                Err(crossbeam::channel::TryRecvError::Disconnected) => d.source_done = true,
             }
+        } else if Some(i) == drain_op {
+            if !matches!(drain.try_recv(), Err(crossbeam::channel::TryRecvError::Empty)) {
+                d.draining = true;
+            }
+        } else if let Some((id, _)) = txs.get(i - first_tx) {
+            // A reader is waiting (or gone): hand it its next row/chunk -- or, if
+            // nothing is queued for it, the next round sees it as demand.
+            d.with_sink(*id, Sink::flush);
         }
-        // Otherwise a reader is waiting (or gone): the next round's `flush` hands it
-        // its next row/chunk, or sees it as `demand`.
+    }
+}
+
+/// One exchange's reader, as registered with the `ResponseContext` of the response
+/// it belongs to -- see `ResponseContext::finish_exchange`.
+///
+/// An exchange only ends once its writer has written every nested stream to its
+/// end, and the writer (a child process, typically) can only do that as fast as
+/// the reader takes frames off the transport -- which, by design, it does only as
+/// fast as the streams are read (see `dispatch`). So "has the child exited yet"
+/// (the exit-status backstop) can't be asked of a response whose nested streams
+/// are still being sent without first making the exchange finish: `drain` (dropped
+/// to signal) makes the dispatcher take every remaining frame off the wire,
+/// queueing each stream's (up to the caps, past which a stream is failed), and
+/// `done` disconnects once the reader thread has read the exchange to its end.
+pub(crate) struct ExchangeHandle {
+    drain: Sender<()>,
+    done: Receiver<()>,
+}
+
+impl ExchangeHandle {
+    /// Drains the exchange and blocks until it has been read to its end.
+    pub(crate) fn finish(self) {
+        drop(self.drain);
+        let _ = self.done.recv();
     }
 }
 
@@ -876,13 +1011,17 @@ struct SourceReader {
     declared: HashSet<u64>,
     open: HashMap<u64, Kind>,
     dispatch: Option<Sender<DispatchMsg>>,
+    /// The dispatcher's drain signal, handed to it when it's started -- see
+    /// `ExchangeHandle`.
+    drain: Option<Receiver<()>>,
 }
 
 impl SourceReader {
     fn dispatcher(&mut self) -> CrushResult<&Sender<DispatchMsg>> {
         if self.dispatch.is_none() {
             let (tx, rx) = bounded(16);
-            thread::Builder::new().name("pup-stream-demux".to_string()).spawn(move || dispatch(rx))?;
+            let drain = self.drain.take().unwrap_or_else(|| bounded(0).1);
+            thread::Builder::new().name("pup-stream-demux".to_string()).spawn(move || dispatch(rx, drain))?;
             self.dispatch = Some(tx);
         }
         Ok(self.dispatch.as_ref().unwrap())
@@ -1105,19 +1244,37 @@ impl SourceReader {
 /// after the one(s) already read synchronously -- on a `pup-stream-reader` thread.
 /// `initial` is what reading those declared (none, for a top-level table stream
 /// whose rows haven't been read yet).
+///
+/// With a `context`, the exchange is registered with it, see `ExchangeHandle`.
 pub(crate) fn spawn_reader(
     mut source: Box<dyn Read + Send>,
     env: &Scope,
     max_len: Option<usize>,
     initial: SinkCollector,
     mode: ReadMode,
+    context: Option<&ResponseContext>,
 ) -> CrushResult<thread::JoinHandle<()>> {
     let env = env.clone();
+    let (drain_sender, drain) = bounded::<()>(0);
+    let (done, done_receiver) = bounded::<()>(0);
+    // Without a context nobody can ask for a drain: the sender lives as long as the
+    // reader thread, so the dispatcher never sees it disconnect.
+    let keep_drain_sender = match context {
+        Some(context) => {
+            context.register_exchange(ExchangeHandle { drain: drain_sender, done: done_receiver });
+            None
+        }
+        None => Some(drain_sender),
+    };
     Ok(thread::Builder::new()
         .name("pup-stream-reader".to_string())
         // Deserializes every row, so needs the same stack as `on_pup_stack`.
         .stack_size(PUP_STACK_SIZE)
         .spawn(move || {
+            // Dropped when this thread ends, for any reason: what `finish_exchange`
+            // waits for.
+            let _done = done;
+            let _keep_drain_sender = keep_drain_sender;
             let mut reader = SourceReader {
                 env,
                 max_len,
@@ -1125,6 +1282,7 @@ pub(crate) fn spawn_reader(
                 declared: HashSet::new(),
                 open: HashMap::new(),
                 dispatch: None,
+                drain: Some(drain),
             };
             if let Err(e) = reader.declare(initial) {
                 reader.fail_all(&e);

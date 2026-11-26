@@ -1,0 +1,12 @@
+# A `$users.me.do` result that is itself a stream, whose rows hold streams with
+# more data in them than the transport's buffer plus pup's read-ahead. The
+# top-level stream's own end runs the exit-status backstop, which waits for the
+# child to exit -- and the child can't, until the nested streams have been taken
+# off the transport. So the backstop first finishes the exchange
+# (`ResponseContext::finish_exchange`): the nested streams' rest is queued, and they
+# can still be read afterwards, in any order.
+$count := $(timeout 20s {
+    $cells := $($users.me.do {seq 3 | select s={seq 100000}} | $list.collect s)
+    $cells[1] | count
+})
+assert ($count == 100000) "a stream nested in a streamed do result should arrive whole, even unread until the end"

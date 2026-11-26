@@ -100,6 +100,8 @@ enum ChildEvent {
 struct OrphanAwareReader {
     inner: os_pipe::PipeReader,
     child_exited: Arc<AtomicBool>,
+    /// Shared by every clone, which reads the same pipe -- see `BinaryReader::id`.
+    id: crate::lang::pipe::StreamId,
 }
 
 impl OrphanAwareReader {
@@ -109,7 +111,7 @@ impl OrphanAwareReader {
             .map_err(std::io::Error::from)?;
         let flags = nix::fcntl::OFlag::from_bits_truncate(flags) | nix::fcntl::OFlag::O_NONBLOCK;
         nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_SETFL(flags)).map_err(std::io::Error::from)?;
-        Ok(OrphanAwareReader { inner, child_exited })
+        Ok(OrphanAwareReader { inner, child_exited, id: crate::lang::pipe::StreamId::new() })
     }
 }
 
@@ -155,7 +157,12 @@ impl BinaryReader for OrphanAwareReader {
         Box::new(OrphanAwareReader {
             inner: self.inner.try_clone().unwrap(),
             child_exited: self.child_exited.clone(),
+            id: self.id,
         })
+    }
+
+    fn id(&self) -> crate::lang::pipe::StreamId {
+        self.id
     }
 }
 

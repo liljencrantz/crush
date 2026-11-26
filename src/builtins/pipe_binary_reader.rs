@@ -15,14 +15,17 @@ standard way around that: the wrapper type itself *is* local, so implementing th
 */
 
 use crate::lang::data::binary::BinaryReader;
+use crate::lang::pipe::StreamId;
 use std::fmt::{Debug, Formatter};
 use std::io::Read;
 
-pub struct PipeBinaryReader(os_pipe::PipeReader);
+/// The id is shared by every clone: a clone dups the fd, reading the same pipe, so
+/// they are one stream -- see `BinaryReader::id`.
+pub struct PipeBinaryReader(os_pipe::PipeReader, StreamId);
 
 impl From<os_pipe::PipeReader> for PipeBinaryReader {
     fn from(inner: os_pipe::PipeReader) -> Self {
-        PipeBinaryReader(inner)
+        PipeBinaryReader(inner, StreamId::new())
     }
 }
 
@@ -40,6 +43,10 @@ impl Read for PipeBinaryReader {
 
 impl BinaryReader for PipeBinaryReader {
     fn clone(&self) -> Box<dyn BinaryReader + Send + Sync> {
-        Box::new(PipeBinaryReader(self.0.try_clone().unwrap()))
+        Box::new(PipeBinaryReader(self.0.try_clone().unwrap(), self.1))
+    }
+
+    fn id(&self) -> StreamId {
+        self.1
     }
 }

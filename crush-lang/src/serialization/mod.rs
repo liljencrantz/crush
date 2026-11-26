@@ -1085,7 +1085,7 @@ fn deserialize_reader_boxed(
         }
         Some(model::stream_header::Kind::Binary(_)) => read_binary_stream(source, max_len, None),
         Some(model::stream_header::Kind::Value(_)) | None => {
-            deserialize_value_frame_owned(source, env, max_len)
+            deserialize_value_frame_owned(source, env, max_len, None)
         }
     }
 }
@@ -1098,6 +1098,7 @@ fn deserialize_value_frame_owned(
     mut source: Box<dyn Read + Send>,
     env: &Scope,
     max_len: Option<usize>,
+    context: Option<&ResponseContext>,
 ) -> CrushResult<Value> {
     let Some(sv) = read_length_delimited::<SerializedValue>(source.as_mut(), max_len)? else {
         return data_error("Truncated pup stream: missing its one value frame");
@@ -1113,7 +1114,7 @@ fn deserialize_value_frame_owned(
     })?;
     if let Some(collector) = collector {
         if stream_mux::declares_streams(&collector) {
-            stream_mux::spawn_reader(source, env, max_len, collector, stream_mux::ReadMode::Value)?;
+            stream_mux::spawn_reader(source, env, max_len, collector, stream_mux::ReadMode::Value, context)?;
         }
     }
     Ok(value)
@@ -1627,6 +1628,9 @@ pub struct ResponseContext {
     command: Option<String>,
     source: Option<Source>,
     saw_structured_error: Arc<AtomicBool>,
+    /// Every exchange read for this response whose reader may still be running --
+    /// see `finish_exchange`.
+    exchanges: Arc<parking_lot::Mutex<Vec<stream_mux::ExchangeHandle>>>,
 }
 
 impl ResponseContext {
@@ -1636,7 +1640,39 @@ impl ResponseContext {
             command,
             source,
             saw_structured_error: Arc::new(AtomicBool::new(false)),
+            exchanges: Arc::new(parking_lot::Mutex::new(Vec::new())),
         }
+    }
+
+    /// Blocks until this response has been read off its transport to its very end,
+    /// making that possible first: every remaining frame of every stream nested in
+    /// the response value (or in a streamed response's rows) is taken off the
+    /// transport and queued for its stream -- up to the per-stream caps, past which
+    /// a stream nobody has read yet is failed (see
+    /// `stream_mux::MAX_QUEUED_BYTES_PER_STREAM`). Returns at once if the response
+    /// holds no nested stream, or once its reader has already finished.
+    ///
+    /// This is what the exit-status backstop must wait for before asking whether
+    /// the peer process has exited: a peer still sending nested streams can't exit
+    /// until they've been taken off the transport, which otherwise only happens as
+    /// fast as they're read -- so checking any earlier waits for a reader that may
+    /// itself be waiting for the check to return. A streamed response's own
+    /// completion step does this (`finish_stream`); a caller that gets a
+    /// non-stream value back (`read_pup_response`'s atomic case) and runs the
+    /// backstop itself must call this first.
+    ///
+    /// Must not be called from a thread that a stream of this response is read on
+    /// *and* that is needed to read it to its end -- it doesn't read anything to
+    /// anyone, only queues.
+    pub fn finish_exchange(&self) {
+        let handles: Vec<stream_mux::ExchangeHandle> = std::mem::take(&mut *self.exchanges.lock());
+        for handle in handles {
+            handle.finish();
+        }
+    }
+
+    pub(crate) fn register_exchange(&self, handle: stream_mux::ExchangeHandle) {
+        self.exchanges.lock().push(handle);
     }
 
     /// Whether a structured `Error` frame was received for this response, at the top
@@ -1760,8 +1796,8 @@ pub fn read_pup_response(
     exit_check: Option<ExitStatusCheck>,
 ) -> CrushResult<Value> {
     read_response_outcome(&mut source, context)?;
-    read_response_value(Box::new(source), env, context, exit_check, |source, env, _| {
-        deserialize_value_frame_owned(source, env, None)
+    read_response_value(Box::new(source), env, context, exit_check, |source, env, context| {
+        deserialize_value_frame_owned(source, env, None, Some(context))
     })
 }
 
@@ -1859,7 +1895,12 @@ fn finish_stream(result: CrushResult<()>, hooks: Option<StreamHooks>) -> CrushRe
         return result;
     };
     match hooks.exit_check {
-        Some(check) => apply_exit_status_backstop(result, &hooks.context, check),
+        Some(check) => {
+            // The top-level stream has ended, but streams nested in its rows may not
+            // have been sent yet -- and the peer can't exit until they have.
+            hooks.context.finish_exchange();
+            apply_exit_status_backstop(result, &hooks.context, check)
+        }
         None => result,
     }
 }
@@ -1965,6 +2006,7 @@ fn read_table_stream(
         max_len,
         stream_mux::new_sink_collector(),
         stream_mux::ReadMode::TopTable(top),
+        hooks.as_ref().map(|h| &h.context),
     )?;
     input.with_producer(move || {
         let result = match result_receiver.recv() {

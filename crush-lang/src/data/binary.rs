@@ -45,6 +45,9 @@ struct ChannelReader {
     /// method's own doc comment. `None` (the default) means a blocked `read()` behaves
     /// exactly as before: no control message can ever interrupt it.
     control: Option<Receiver<StreamControlMessage>>,
+    /// Shared by every clone: they all read from the same channel, so they are one
+    /// stream -- see `BinaryReader::id`.
+    id: StreamId,
 }
 
 impl Debug for ChannelReader {
@@ -73,7 +76,12 @@ impl BinaryReader for ChannelReader {
             buff: None,
             producer: self.producer.clone(),
             control: self.control.clone(),
+            id: self.id,
         })
+    }
+
+    fn id(&self) -> StreamId {
+        self.id
     }
 
     fn set_producer_job(&mut self, job: JobHandle, threads: ThreadStore, handles: Vec<ThreadHandle>) {
@@ -299,9 +307,16 @@ pub trait BinaryReader: Read + Debug + Send + Sync {
     /// with fields of its own -- so the default returns a fresh, never-reused id
     /// every call; harmless, since nothing ever registers interest in it (a
     /// reader whose id nobody asked about is never looked up in
-    /// `GlobalState`'s own listener map). Only `identify` (below) -- which
+    /// `GlobalState`'s own listener map). `identify` (below) -- which
     /// `Job::eval` uses to wrap a reader right before registering and sending it
-    /// -- overrides this with a real, stable id.
+    /// -- gives a reader a real, stable id.
+    ///
+    /// So does every reader whose clones share one cursor (a channel, a dup'd fd):
+    /// such clones are one stream, read once between them, and must report the same
+    /// id -- pup relies on that to send a stream referred to twice in a value once,
+    /// rather than as two streams racing each other for its bytes (see
+    /// `serialization::stream_mux::serialize_stream_ref`). Only a reader whose
+    /// clones are independent copies (`BinaryVecReader`) may keep this default.
     fn id(&self) -> StreamId {
         StreamId::new()
     }
@@ -321,8 +336,10 @@ struct IdentifiedReader {
 /// with `GlobalState` and sending the wrapped reader onward, so the printer can
 /// later recover the same id from the same value to resolve that registration.
 pub fn identify(reader: Box<dyn BinaryReader + Send + Sync>) -> Box<dyn BinaryReader + Send + Sync> {
+    // The reader's own id if it has a stable one, so the wrapper and any clone of
+    // the bare reader still count as the same stream (see `BinaryReader::id`).
     Box::new(IdentifiedReader {
-        id: StreamId::new(),
+        id: reader.id(),
         inner: reader,
     })
 }
@@ -366,11 +383,14 @@ impl BinaryReader for IdentifiedReader {
 
 pub struct FileReader {
     file: File,
+    /// Shared by every clone: a clone dups the fd, sharing its file offset, so they
+    /// are one stream -- see `BinaryReader::id`.
+    id: StreamId,
 }
 
 impl FileReader {
     pub fn new(file: File) -> FileReader {
-        FileReader { file }
+        FileReader { file, id: StreamId::new() }
     }
 }
 
@@ -390,7 +410,12 @@ impl BinaryReader for FileReader {
     fn clone(&self) -> Box<dyn BinaryReader + Send + Sync> {
         Box::from(FileReader {
             file: self.file.try_clone().unwrap(),
+            id: self.id,
         })
+    }
+
+    fn id(&self) -> StreamId {
+        self.id
     }
 }
 
@@ -405,9 +430,7 @@ impl dyn BinaryReader {
                 let f = Box::from(FileReader::new(File::open(p)?));
                 readers.push(f);
             }
-            Ok(Box::from(MultiReader {
-                readers: VecDeque::from(readers),
-            }))
+            Ok(Box::from(MultiReader::new(VecDeque::from(readers))))
         }
     }
 
@@ -428,6 +451,7 @@ pub fn binary_channel() -> (Box<dyn BinaryWriter>, Box<dyn BinaryReader + Send +
             buff: None,
             producer: Arc::new(Mutex::new(None)),
             control: None,
+            id: StreamId::new(),
         }),
     )
 }
@@ -446,17 +470,20 @@ pub(crate) fn binary_channel_raw() -> (Sender<Box<[u8]>>, Box<dyn BinaryReader +
             buff: None,
             producer: Arc::new(Mutex::new(None)),
             control: None,
+            id: StreamId::new(),
         }),
     )
 }
 
 pub(crate) struct MultiReader {
     readers: VecDeque<Box<dyn BinaryReader + Send + Sync>>,
+    /// Shared by every clone, whose readers share their cursors with this one's.
+    id: StreamId,
 }
 
 impl MultiReader {
     pub fn new(readers: VecDeque<Box<dyn BinaryReader + Send + Sync>>) -> MultiReader {
-        MultiReader { readers }
+        MultiReader { readers, id: StreamId::new() }
     }
 }
 
@@ -469,7 +496,12 @@ impl BinaryReader for MultiReader {
             .collect::<Vec<Box<dyn BinaryReader + Send + Sync>>>();
         Box::from(MultiReader {
             readers: VecDeque::from(vec),
+            id: self.id,
         })
+    }
+
+    fn id(&self) -> StreamId {
+        self.id
     }
 }
 
