@@ -171,6 +171,8 @@ impl Serializable<Scope> for Scope {
         // through the same mark-bounded queue.
         state.trace_first_visit(idx);
         let scope_data = self.export()?;
+        // Only the members discovery planned to send, see `capture`.
+        let members = state.capture.members_to_write(id, &scope_data.mapping)?;
         let mut sscope: model::Scope = model::Scope::default();
         sscope.name = match scope_data.name {
             None => Some(HasName(false)),
@@ -213,7 +215,6 @@ impl Serializable<Scope> for Scope {
         elements[idx] = Element {
             element: Some(element::Element::UserScope(sscope)),
         };
-        let members = scope_data.mapping.into_iter().collect();
         state.write_or_defer(
             mark,
             DeferredWrite::Scope { idx, return_value: scope_data.return_value, members },

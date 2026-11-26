@@ -15,13 +15,11 @@
 # leave `schedule` in heartbeat mode instead, which never naturally
 # terminates) and that it survived the round trip through pup correctly.
 #
-# The plain, no-pipeline check runs first, not after the streaming one: a
-# closure serialized to run in another process captures its own lexical
-# scope, including sibling variables it never actually references, and a
-# second `$users.me.do {...}` call with an earlier call's still-in-scope
-# stream variable sitting around fails with "Can't serialize streams" trying
-# to send that captured scope across -- a separate, pre-existing issue (see
-# table_stream_via_pup.crush's own comment), not this feature's concern.
+# The plain, no-pipeline check runs first. (It once had to: a closure sent to run in
+# another process used to carry every variable of its captured scope, so a second
+# `$users.me.do {...}` drained or choked on an earlier call's still-in-scope stream
+# variable. It now carries only variables some closure refers to, see
+# pup_closure_leaves_unreferenced_stream_alone.crush.)
 $plain := $($users.me.do {(1 + 1)})
 assert ($plain == 2) "a plain, no-pipeline do call must be unaffected by input forwarding"
 

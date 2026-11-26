@@ -25,6 +25,7 @@ use crate::lang::job::Job;
 use crate::lang::serialization::model;
 use crate::lang::serialization::model::{Element, element};
 use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at};
+use crate::lang::serialization::capture::Discovery;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::util::repr::{Repr, ReprExt};
@@ -164,6 +165,11 @@ pub trait CrushCommand: Help + Display {
         elements: &mut Vec<Element>,
         state: &mut SerializationState,
     ) -> CrushResult<usize>;
+    /// Hands every value this command holds that pup would write to `discovery`
+    /// (see `serialization::capture`). Nothing, for a command written as its path.
+    fn discover(&self, _discovery: &mut Discovery) -> CrushResult<()> {
+        Ok(())
+    }
     /// A helper method that binds this command to be a method of the specified object
     fn bind_helper(&self, wrapped: &Command, this: Value) -> Command;
     /// The return type of this command, if known. Owned rather than borrowed: a
@@ -823,6 +829,12 @@ impl CrushCommand for BoundCommand {
             })),
         });
         Ok(idx)
+    }
+
+    fn discover(&self, discovery: &mut Discovery) -> CrushResult<()> {
+        discovery.push(self.this.clone());
+        discovery.push(Value::Command(self.command.clone()));
+        Ok(())
     }
 
     fn bind_helper(&self, _: &Command, this: Value) -> Command {

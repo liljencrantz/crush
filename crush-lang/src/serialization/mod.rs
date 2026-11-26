@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
+pub mod capture;
 mod dict_serializer;
 mod integer_serializer;
 mod list_serializer;
@@ -61,6 +62,8 @@ pub struct SerializationState {
     deferred: Vec<DeferredWrite>,
     /// Test-only instrumentation, see `Trace`.
     trace: Option<Trace>,
+    /// Which captured variables to write, see `capture`.
+    pub(crate) capture: capture::CapturePlan,
 }
 
 /// A struct or scope (with the element index it is written at) whose links are
@@ -550,8 +553,9 @@ pub(crate) fn element_at(id: usize, elements: &[Element]) -> CrushResult<&model:
     }
 }
 
-fn new_serialization_state() -> SerializationState {
+fn new_serialization_state(capture: capture::CapturePlan) -> SerializationState {
     SerializationState {
+        capture,
         with_id: HashMap::new(),
         values: HashMap::new(),
         depth: 0,
@@ -588,7 +592,7 @@ fn new_deserialization_state(env: &Scope, element_count: usize) -> Deserializati
 fn build_serialized_value(value: Value) -> CrushResult<SerializedValue> {
     on_pup_stack(move || {
         let mut res = SerializedValue::default();
-        let mut state = new_serialization_state();
+        let mut state = new_serialization_state(capture::discover([&value])?);
         // Not `value.materialize()` first: that copies every struct/list/dict in the
         // value, so two references to one struct would be written as two unrelated
         // structs (and a shared DAG exponentially large) -- the writer's own
@@ -608,7 +612,7 @@ pub(crate) fn trace_round_trip(value: Value, env: &Scope) -> CrushResult<(Trace,
     let env = env.clone();
     on_pup_stack(move || {
         let mut sv = SerializedValue::default();
-        let mut w = new_serialization_state();
+        let mut w = new_serialization_state(capture::discover([&value])?);
         w.trace = Some(Trace::default());
         sv.root = value.serialize(&mut sv.elements, &mut w)? as u64;
         let mut r = new_deserialization_state(&env, sv.elements.len());
@@ -867,11 +871,13 @@ pub fn serialize_writer_sync(value: Value, destination: &mut dyn Write) -> Crush
         }
         _ => {}
     }
+    // Built before anything is written, so a value that fails to serialize writes
+    // nothing at all.
+    let sv = build_serialized_value(value)?;
     let header = model::StreamHeader {
         kind: Some(model::stream_header::Kind::Value(true)),
     };
     write_length_delimited(destination, &header)?;
-    let sv = build_serialized_value(value)?;
     write_length_delimited(destination, &sv)
 }
 
@@ -919,7 +925,7 @@ pub(crate) fn write_table_stream_header(
     destination: &mut dyn Write,
     column_types: &[ColumnType],
 ) -> CrushResult<()> {
-    let mut header_state = new_serialization_state();
+    let mut header_state = new_serialization_state(capture::CapturePlan::default());
     let mut header = model::TableStreamHeader::default();
     for column_type in column_types {
         let idx = column_type.serialize(&mut header.elements, &mut header_state)?;
@@ -943,7 +949,7 @@ pub(crate) fn write_table_row_frame(destination: &mut dyn Write, row: &Row) -> C
 /// serialize the row (reported as an `error` frame) from a failure to write to
 /// the destination (which can't be).
 fn table_row_frame(row: &Row) -> CrushResult<model::TableStreamFrame> {
-    let mut row_state = new_serialization_state();
+    let mut row_state = new_serialization_state(capture::discover(row.cells())?);
     let mut elements = Vec::new();
     let root = row.serialize(&mut elements, &mut row_state)? as u64;
     Ok(model::TableStreamFrame {

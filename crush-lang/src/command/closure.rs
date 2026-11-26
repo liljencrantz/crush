@@ -19,7 +19,9 @@ use crate::lang::serialization::model;
 use crate::lang::serialization::model::{
     Element, SignatureDefinition, Values, element, normal_parameter_definition,
 };
+use crate::lang::serialization::capture::Discovery;
 use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at};
+use crate::lang::validate::declare::{DeclarationKind, as_declaration};
 use crate::lang::state::contexts::{CommandContext, EvalContext, JobContext};
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::handles::JobHandle;
@@ -28,7 +30,7 @@ use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::value::{Value, ValueDefinition, ValueType};
 use crate::util::escape::unescape;
 use ordered_map::{Entry, OrderedMap};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fmt::Display;
 use std::sync::Arc;
 
@@ -613,6 +615,20 @@ impl CrushCommand for Closure {
         ClosureSerializer::new(elements, state).closure(self)
     }
 
+    fn discover(&self, discovery: &mut Discovery) -> CrushResult<()> {
+        let mut refs = References::default();
+        refs.jobs(&self.jobs, &self.parent_scope);
+        if let ClosureType::Command { signature_data, .. } = &self.closure_type {
+            for parameter in signature_data {
+                refs.values.extend(parameter.default.iter().chain(parameter.allowed.iter().flatten()).cloned());
+            }
+        }
+        for value in refs.values {
+            discovery.push(value);
+        }
+        discovery.closure(self.id(), &self.parent_scope, refs.names, refs.dynamic)
+    }
+
     fn bind_helper(&self, wrapped: &Command, this: Value) -> Command {
         Arc::from(BoundCommand {
             command: wrapped.clone(),
@@ -996,6 +1012,11 @@ fn join_now_if_not_pipeline(
 }
 
 impl Closure {
+    /// This closure's identity, for `serialization::capture`.
+    fn id(&self) -> u64 {
+        self as *const Closure as u64
+    }
+
     pub fn command(
         name: Option<Source>,
         signature: Arc<[ParameterDefinition]>,
@@ -1266,6 +1287,79 @@ impl Display for Closure {
     }
 }
 
+/// Names that are looked up by a string only known at runtime, not by a reference the
+/// closure's body itself contains: the `var` namespace (`$var.get`, `$var.list`, ...),
+/// `eval`, `source`, and a scope's `__current_scope__`.
+const DYNAMIC_LOOKUP_NAMES: [&str; 4] = ["var", "eval", "source", "__current_scope__"];
+
+/// What a closure's body may need from the scopes it captured, for
+/// `Closure::discover`: a plain syntactic walk, with no scope resolution.
+#[derive(Default)]
+struct References {
+    /// Every name it may look up: every reference anywhere in it -- in closures,
+    /// blocks and substitutions nested inside, their parameters' types and defaults
+    /// included -- and every variable it assigns to with `=` (`var.set`/
+    /// `var.set_destructure`, which need the variable to already exist). Includes
+    /// names it declares itself (a parameter, a loop variable, a `:=`), which only
+    /// makes pup send a captured variable that happens to share the name.
+    names: HashSet<AnyStr>,
+    /// It mentions one of `DYNAMIC_LOOKUP_NAMES`, so may look up any name at all.
+    dynamic: bool,
+    /// The values written into it literally.
+    values: Vec<Value>,
+}
+
+impl References {
+    fn jobs(&mut self, jobs: &[Job], env: &Scope) {
+        for invocation in jobs.iter().flat_map(|job| job.commands()) {
+            match as_declaration(invocation, env) {
+                Some(DeclarationKind::Set(pairs)) => self.names.extend(pairs.into_iter().map(|(name, _)| name)),
+                Some(DeclarationKind::SetDestructure(targets, _)) => self.names.extend(targets),
+                _ => {}
+            }
+            self.value(invocation.command(), env);
+            for argument in invocation.arguments() {
+                self.value(&argument.value, env);
+            }
+        }
+    }
+
+    fn value(&mut self, value: &ValueDefinition, env: &Scope) {
+        match value {
+            ValueDefinition::Value(value, _) => self.values.push(value.clone()),
+            ValueDefinition::Identifier(name, _) => {
+                let name = name.text();
+                self.dynamic |= DYNAMIC_LOOKUP_NAMES.contains(&name.as_ref());
+                self.names.insert(name);
+            }
+            ValueDefinition::GetAttr(parent, member) => {
+                self.dynamic |= DYNAMIC_LOOKUP_NAMES.contains(&member.text().as_ref());
+                self.value(parent, env);
+            }
+            // Sent as the reference, see `value_definition_unguarded`.
+            ValueDefinition::Bound { reference, .. } => self.value(reference, env),
+            ValueDefinition::JobDefinition(job) => self.jobs(std::slice::from_ref(job.as_ref()), env),
+            ValueDefinition::JobListDefinition(jobs, _) => self.jobs(jobs, env),
+            ValueDefinition::ClosureDefinition { signature, jobs, .. } => {
+                for parameter in signature.iter().flat_map(|s| s.iter()) {
+                    match parameter {
+                        ParameterDefinition::Normal(_, value_type, default, _) => {
+                            self.value(value_type, env);
+                            if let Some(default) = default {
+                                self.value(default, env);
+                            }
+                        }
+                        ParameterDefinition::Named { value_type, .. }
+                        | ParameterDefinition::Unnamed { value_type, .. } => self.value(value_type, env),
+                        ParameterDefinition::Meta(..) => {}
+                    }
+                }
+                self.jobs(jobs, env);
+            }
+        }
+    }
+}
+
 struct ClosureSerializer<'a> {
     elements: &'a mut Vec<Element>,
     state: &'a mut SerializationState,
@@ -1280,6 +1374,7 @@ impl<'a> ClosureSerializer<'a> {
     }
 
     fn closure(&mut self, closure: &Closure) -> CrushResult<usize> {
+        self.state.capture.check_closure(closure.id())?;
         let mut serialized: model::Closure = model::Closure::default();
 
         // Fields are written in exactly the order `ClosureDeserializer::closure`

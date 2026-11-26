@@ -1,0 +1,41 @@
+# A captured variable holding a stream is never sent along with a closure, not even
+# when the closure really uses it: sending it would drain the caller's stream. Pipe
+# the stream in as the closure's input instead. See
+# crush-lang/src/serialization/capture.rs.
+
+# A scope value is sent with all of its variables (and those of every scope linked
+# from it, here this file's own top-level scope), so a stream in it is refused. First
+# in this file, so that no other stream is visible yet.
+$make := { $in_scope := $(seq 2); $var.local }
+$sc := $($make)
+$scope_msg := ""
+try { $users.me.do {val $sc} } catch { |$e| $scope_msg = $e.message }
+assert ($scope_msg.starts_with("Can't send variable `\$in_scope`: it holds a stream")) "a stream in a sent scope value should be refused"
+
+# A closure that looks names up at runtime sends every variable it can see, so any
+# captured stream is refused. (The first stream declared, so the one reported.)
+$d := $(seq 3)
+$dynamic_msg := ""
+try { $users.me.do {$var.get "d"} } catch { |$e| $dynamic_msg = $e.message }
+assert ($dynamic_msg.starts_with("Can't send variable `\$d`: it holds a stream")) "a dynamic lookup should refuse a captured stream"
+assert ($dynamic_msg.ends_with("pipe it in as the closure's input instead, e.g. `\$d | \$users.me.do {...}`.")) "the error should say how to send a stream"
+assert ($($d | count) == 3) "the refused stream should not be drained"
+
+$s := $(seq 5)
+$msg := ""
+try { $users.me.do {$s | count} } catch { |$e| $msg = $e.message }
+assert ($msg.starts_with("Can't send variable `\$s`: it holds a stream (`table_input_stream value=\$integer`), and a closure can't capture a stream from its environment.")) "a captured stream the closure uses should be refused"
+assert ($msg.ends_with("pipe it in as the closure's input instead, e.g. `\$s | \$users.me.do {...}`.")) "the error should say how to send a stream"
+$s_count := $($s | count)
+assert ($s_count == 5) "the refused stream should not be drained"
+# What the error suggests works.
+$s2 := $(seq 5)
+$piped := $($s2 | $users.me.do {count})
+assert ($piped == 5) "a stream piped in as input should arrive whole"
+
+# A binary stream too.
+$b := $("hello" | $pup.to)
+$b_msg := ""
+try { $users.me.do {val $b} } catch { |$e| $b_msg = $e.message }
+assert ($b_msg.starts_with("Can't send variable `\$b`: it holds a stream")) "a captured binary stream should be refused"
+

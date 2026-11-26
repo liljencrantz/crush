@@ -1,0 +1,30 @@
+# Sending a closure with pup ($users.me.do, $remote.exec) sends only the captured
+# variables some closure in the value may refer to (see
+# crush-lang/src/serialization/capture.rs). A stream no closure refers to is not
+# even a candidate: it stays where it is, unread.
+$x := $(seq 5)
+assert ($($users.me.do {val "hi"}) == "hi") "precondition: the closure should run"
+$x_count := $($x | count)
+assert ($x_count == 5) "an unreferenced stream should not be drained by sending an unrelated closure"
+
+# A stream declared in the same scope as a variable the closure does refer to.
+$foo := $(files)
+$bar := 5
+$users.me.do {echo $bar}
+assert ($($users.me.do {val $bar}) == 5) "the referenced variable should be sent"
+$foo_count := $($foo | count)
+$files_count := $(files | count)
+assert ($foo_count == $files_count) "an unreferenced stream next to a referenced variable should not be drained"
+
+# The same, with the closure sent from inside a function.
+$fn := {
+    $inner := $(seq 3)
+    $users.me.do {val "hi"}
+    $inner | count
+}
+assert ($($fn) == 3) "an unreferenced stream in a function's scope should not be drained"
+
+# Pipeline input is not a captured variable, so the stream piped in arrives whole.
+$t := $(seq 3)
+$t_count := $($t | $users.me.do {count})
+assert ($t_count == 3) "a stream piped into the closure should arrive whole"

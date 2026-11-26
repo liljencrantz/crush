@@ -10,6 +10,7 @@ use crate::lang::serialization::{DeserializationState, Serializable, Serializati
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
 use crate::util::glob::Glob;
+use crate::util::identity_arc::Identity;
 use chrono::offset::TimeZone;
 use chrono::{Duration, Local};
 use regex::Regex;
@@ -192,16 +193,23 @@ impl Value {
             Value::Command(c) => c.serialize(elements, state),
             Value::Struct(s) => s.serialize(elements, state),
             Value::Dict(d) => d.serialize(elements, state),
-            Value::Scope(s) => s.serialize(elements, state),
+            Value::Scope(s) => {
+                state.capture.check_scope_value(s)?;
+                s.serialize(elements, state)
+            }
             // A stream nested somewhere inside the value being written (a struct
-            // field, a list element, a table cell, a scope variable, ...). The wire
-            // format can't represent "this cell is still an open channel", so it is
-            // drained right here into the concrete value it stands for and that is
+            // field, a list element, a table cell, ...; never a captured variable,
+            // see `capture`). The wire format can't represent "this cell is still
+            // an open channel", so it is drained right here into the concrete value it stands for and that is
             // written instead -- what `Value::materialize` does to it, but without
             // `materialize`'s copy of every struct/list/dict around it, which would
             // destroy their sharing. A *top-level* stream never gets here: see
             // `serialize_writer`, which streams it frame by frame instead.
             Value::TableInputStream(stream) => {
+                // Usually already drained by `capture::discover`.
+                if let Some(table) = state.capture.drained(stream.id()) {
+                    return table.serialize(elements, state);
+                }
                 let mut rows = Vec::new();
                 // Not `while let Ok(..)`: only a disconnection is a clean end of
                 // stream, any other error is the producer's own and must surface --

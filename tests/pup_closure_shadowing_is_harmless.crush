@@ -1,0 +1,39 @@
+# Which captured variables pup sends with a closure is decided by name only, with no
+# scope resolution (see crush-lang/src/serialization/capture.rs): a closure's own
+# loop variable, parameter or local variable pulls in an unrelated captured variable
+# of the same name. For a plain value that only sends a copy that is never used. For
+# a stream it is a clean error -- never a silently drained stream.
+
+# Plain values: sent, unused, and unchanged here.
+$line := "outer"
+$i := $($list.of 1 2)
+$k := 9
+$res := $($users.me.do {
+    for line=$(seq 3) {$k := 0}
+    $f := {|$i| ($i + 1)}
+    $k := 1
+    f 1
+})
+assert ($res == 2) "the closure should use its own parameter"
+assert ($line == "outer") "a shadowed plain variable should be unchanged"
+assert ($i == $($list.of 1 2)) "a shadowed list should be unchanged"
+assert ($k == 9) "a shadowed plain variable should be unchanged"
+
+# Streams of the same name: refused, and still unread afterwards.
+$z := $(seq 4)
+$loop_msg := ""
+try { $users.me.do {for z=$(seq 2) {val $z}} } catch { |$e| $loop_msg = $e.message }
+assert ($loop_msg.starts_with("Can't send variable `\$z`: it holds a stream")) "a stream shadowed by a loop variable should be refused"
+assert ($($z | count) == 4) "a stream shadowed by a loop variable should not be drained"
+
+$w := $(seq 4)
+$param_msg := ""
+try { $users.me.do {$f := {|$w| val $w}; f 1} } catch { |$e| $param_msg = $e.message }
+assert ($param_msg.starts_with("Can't send variable `\$w`: it holds a stream")) "a stream shadowed by a parameter should be refused"
+assert ($($w | count) == 4) "a stream shadowed by a parameter should not be drained"
+
+$q := $(seq 4)
+$local_msg := ""
+try { $users.me.do {$q := 5; val $q} } catch { |$e| $local_msg = $e.message }
+assert ($local_msg.starts_with("Can't send variable `\$q`: it holds a stream")) "a stream shadowed by a local variable should be refused"
+assert ($($q | count) == 4) "a stream shadowed by a local variable should not be drained"

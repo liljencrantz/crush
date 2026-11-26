@@ -1,0 +1,18 @@
+# pup decides which captured variables to send before it starts writing (see
+# crush-lang/src/serialization/capture.rs). If one of them changes in between, the
+# whole write fails, loudly, rather than send something other than what was checked.
+#
+# To make the window wide enough to hit reliably: the value written holds a closure
+# (whose captured `$v` discovery records first) and, one level further in, a stream
+# that only finishes after a while -- discovery drains it before the write starts. A
+# background job reassigns `$v` in the meantime.
+$v := 1
+$c := {val $v}
+$slow := $(seq 3 | schedule 400ms)
+{sleep 200ms; $v = 2} &
+$msg := ""
+try {
+    $struct.of f=$c later=$($list.of $slow) | $pup.to ./.test_pup_closure_captured_variable_changed_while_sending
+} catch { |$e| $msg = $e.message }
+assert ($v == 2) "precondition: the background job should have reassigned the variable"
+assert ($msg == "Can't serialize value: captured variable `\$v` was reassigned while it was being sent, presumably by something running concurrently. What pup would write no longer matches what it checked before starting, so the value was not written.") "a captured variable changed while being sent should fail the write"

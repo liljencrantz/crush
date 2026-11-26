@@ -1,0 +1,22 @@
+# Only a captured variable that itself holds a stream is refused (see
+# pup_closure_refuses_captured_stream.crush). A stream in ordinary data -- here a
+# struct field, both in a value written directly and in a captured variable's
+# value -- is still drained and sent as the table it stands for, as in
+# pup_round_trips_nested_streams.crush.
+$s := $($struct.of t=$(seq 5) n=7)
+val $s | $pup.to ./.test_pup_closure_sends_stream_in_ordinary_data
+$back := $($pup.from ./.test_pup_closure_sends_stream_in_ordinary_data)
+assert ($($back.t | $list.collect value) == $($list.of 0 1 2 3 4)) "a stream in a struct field should arrive drained"
+assert ($back.n == 7) "the struct's other fields should be unaffected"
+
+$held := $($struct.of t=$(seq 3))
+$remote_count := $($users.me.do {$held.t | count})
+assert ($remote_count == 3) "a stream in a captured struct's field should arrive drained"
+
+# A closure in a stream nested in the value: discovery drains the stream to look
+# inside it, so the closure's references are sent too -- `in_stream` is referred to
+# by nothing but the closure inside the stream.
+$in_stream := "from a closure in a stream"
+$h := $($struct.of t=$(seq 1 | select c={ val {val $in_stream} }))
+$r := $($users.me.do {$rows := $($h.t | $list.collect c); $f := $rows[0]; f})
+assert ($r == "from a closure in a stream") "a closure in a stream in a captured struct should have its references sent"
