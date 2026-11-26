@@ -176,10 +176,13 @@
   boundary, `MAX_LINK_WALK`, but that was removed -- see
   `tests/pup_round_trips_closure_from_shallow_recursion.crush` -- so a crafted pup
   value can hand the runtime such a DAG directly too.)
-* Writing a closure (or any scope) with pup -- `$users.me.do`, `$remote.exec` --
-  writes its captured scopes' variables too, including ones it never uses, and a
-  `table_input_stream`/`binary_stream` among them is drained into a table/binary on
-  the way out, consuming the caller's own stream:
-  `$x := $(seq 5); $users.me.do {val "hi"}; $x | count` gives 0. (Before pup
-  stopped materializing values first, this failed with "Can't serialize streams"
-  instead; a stream nested in a struct field was already drained the same way.)
+* pup still drains a captured stream the receiving side may not need in a few
+  conservative cases (a closure now carries only the variables it references, see
+  `crush-lang/src/serialization/scope_members.rs`): a scope value is written whole;
+  a closure that uses `$var`/`eval`/`source`/`__current_scope__` carries every
+  variable it can see; a captured variable that merely shares a name with one the
+  closure declares or takes as a parameter is carried too; and if a captured stream
+  that *is* carried has a column that may hold a closure or a scope (`any`, `struct`,
+  `command`, ...), every captured variable is carried, as before. Conversely, a
+  dynamic lookup through an alias (`$get := $var.get` outside the closure, `get x`
+  inside) isn't recognized, so `x` isn't carried.

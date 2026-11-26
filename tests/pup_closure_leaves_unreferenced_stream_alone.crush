@@ -1,0 +1,25 @@
+# Sending a closure over pup writes the variables it references from its captured
+# scopes, not every variable declared in them: a stream the closure never mentions
+# stays where it is, undrained. (It used to be written too -- drained into a table on
+# the way out, consuming the caller's own stream.)
+$x := $(seq 5)
+$users.me.do {val "hi"}
+assert ($($x | count) == 5) "an unreferenced stream should not be drained by sending an unrelated closure"
+
+# The same from inside a function, where the stream lives in the closure's own
+# defining scope rather than the script's.
+$f := {
+    $inner := $(seq 3)
+    $users.me.do {val "hi"}
+    $inner | count
+}
+assert ($($f) == 3) "an unreferenced stream in the defining scope should not be drained"
+
+# A stream nested in an unreferenced struct, likewise.
+$s := $($struct.of t=$(seq 4))
+$users.me.do {val "hi"}
+assert ($($s.t | count) == 4) "a stream in an unreferenced struct should not be drained"
+
+# A stream the closure *does* use still arrives, every row of it.
+$y := $(seq 6)
+assert ($($users.me.do {$y | count}) == 6) "a referenced stream should be sent, drained, in full"

@@ -26,6 +26,7 @@ use std::thread;
 mod dict_serializer;
 mod integer_serializer;
 mod list_serializer;
+mod scope_members;
 mod scope_serializer;
 mod string_serializer;
 mod struct_serializer;
@@ -59,6 +60,11 @@ pub struct SerializationState {
     linking: HashSet<usize>,
     link_depth: HashMap<usize, usize>,
     deferred: Vec<DeferredWrite>,
+    /// Which members of each scope get written -- see `scope_members`.
+    pub(crate) scope_members: scope_members::ScopeMembers,
+    /// Whether this is one of `serialize_graph`'s dry runs, which only collect
+    /// `scope_members` and must not drain any stream.
+    pub(crate) dry_run: bool,
     /// Test-only instrumentation, see `Trace`.
     trace: Option<Trace>,
 }
@@ -74,6 +80,7 @@ pub(crate) enum DeferredWrite {
     },
     Scope {
         idx: usize,
+        id: u64,
         return_value: Option<Value>,
         members: Vec<(AnyStr, Value)>,
     },
@@ -191,7 +198,8 @@ impl SerializationState {
                 DeferredWrite::Struct { idx, members } => {
                     struct_serializer::write_struct_members(idx, members, elements, self)?
                 }
-                DeferredWrite::Scope { idx, return_value, members } => {
+                DeferredWrite::Scope { idx, id, return_value, members } => {
+                    let members = self.scope_members.select(id, members);
                     scope_serializer::write_scope_members(idx, return_value, members, elements, self)?
                 }
             }
@@ -558,8 +566,40 @@ fn new_serialization_state() -> SerializationState {
         linking: HashSet::new(),
         link_depth: HashMap::new(),
         deferred: Vec::new(),
+        scope_members: Default::default(),
+        dry_run: false,
         trace: None,
     }
+}
+
+/// Writes a value graph with `write` (which writes its root into the elements and
+/// state it is given) -- for real only once dry runs have settled which members of
+/// each scope it needs, see `scope_members`. `may_hold_scopes` is whether there can be
+/// a closure or scope value in it at all; if not, there is nothing to settle.
+fn serialize_graph<T>(
+    may_hold_scopes: bool,
+    mut write: impl FnMut(&mut Vec<Element>, &mut SerializationState) -> CrushResult<T>,
+) -> CrushResult<(Vec<Element>, T)> {
+    let mut members = scope_members::ScopeMembers::default();
+    if may_hold_scopes {
+        loop {
+            let mut dry = new_serialization_state();
+            dry.dry_run = true;
+            dry.scope_members = members;
+            write(&mut Vec::new(), &mut dry)?;
+            members = dry.scope_members;
+            let done = !members.stale || members.unfiltered;
+            members.restart();
+            if done {
+                break;
+            }
+        }
+    }
+    let mut state = new_serialization_state();
+    state.scope_members = members;
+    let mut elements = Vec::new();
+    let res = write(&mut elements, &mut state)?;
+    Ok((elements, res))
 }
 
 /// A fresh state for deserializing one `SerializedValue`/`TableStreamHeader`
@@ -587,15 +627,16 @@ fn new_deserialization_state(env: &Scope, element_count: usize) -> Deserializati
 
 fn build_serialized_value(value: Value) -> CrushResult<SerializedValue> {
     on_pup_stack(move || {
-        let mut res = SerializedValue::default();
-        let mut state = new_serialization_state();
         // Not `value.materialize()` first: that copies every struct/list/dict in the
         // value, so two references to one struct would be written as two unrelated
         // structs (and a shared DAG exponentially large) -- the writer's own
         // identity dedup (`with_id`) keeps them one. A stream nested anywhere inside
         // is drained as it is reached instead, see `Value::serialize`.
-        res.root = value.serialize(&mut res.elements, &mut state)? as u64;
-        Ok(res)
+        let (elements, root) = serialize_graph(
+            scope_members::may_hold_scopes(&value.value_type()),
+            |elements, state| value.serialize(elements, state),
+        )?;
+        Ok(SerializedValue { root: root as u64, elements })
     })
 }
 
@@ -607,14 +648,19 @@ fn build_serialized_value(value: Value) -> CrushResult<SerializedValue> {
 pub(crate) fn trace_round_trip(value: Value, env: &Scope) -> CrushResult<(Trace, CrushResult<Trace>)> {
     let env = env.clone();
     on_pup_stack(move || {
-        let mut sv = SerializedValue::default();
-        let mut w = new_serialization_state();
-        w.trace = Some(Trace::default());
-        sv.root = value.serialize(&mut sv.elements, &mut w)? as u64;
+        let (elements, (root, write_trace)) = serialize_graph(
+            scope_members::may_hold_scopes(&value.value_type()),
+            |elements, w| {
+                w.trace = Some(Trace::default());
+                let root = value.serialize(elements, w)?;
+                Ok((root, w.trace.take().unwrap()))
+            },
+        )?;
+        let sv = SerializedValue { root: root as u64, elements };
         let mut r = new_deserialization_state(&env, sv.elements.len());
         r.trace = Some(Trace::default());
         let read = Value::deserialize(sv.root as usize, &sv.elements, &mut r).map(|_| r.trace.take().unwrap());
-        Ok((w.trace.take().unwrap(), read))
+        Ok((write_trace, read))
     })
 }
 
@@ -943,12 +989,13 @@ pub(crate) fn write_table_row_frame(destination: &mut dyn Write, row: &Row) -> C
 /// serialize the row (reported as an `error` frame) from a failure to write to
 /// the destination (which can't be).
 fn table_row_frame(row: &Row) -> CrushResult<model::TableStreamFrame> {
-    let mut row_state = new_serialization_state();
-    let mut elements = Vec::new();
-    let root = row.serialize(&mut elements, &mut row_state)? as u64;
+    let (elements, root) = serialize_graph(
+        row.cells().iter().any(|c| scope_members::may_hold_scopes(&c.value_type())),
+        |elements, state| row.serialize(elements, state),
+    )?;
     Ok(model::TableStreamFrame {
         body: Some(model::table_stream_frame::Body::Row(SerializedValue {
-            root,
+            root: root as u64,
             elements,
         })),
     })
