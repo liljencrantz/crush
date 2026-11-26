@@ -178,7 +178,10 @@
   value can hand the runtime such a DAG directly too.)
 * pup sends a closure's captured variables by name (see
   `crush-lang/src/serialization/capture.rs`), so a dynamic lookup through an alias
-  made outside the closure (`$get := $var.get`, then `get x` inside it) isn't
-  recognized and `x` isn't sent: the far side fails to find it. (`$var.*`, `eval`,
-  `source` and `__current_scope__` written in the closure itself are recognized, and
-  send everything.)
+  made outside the closure (`$get := $var.get`, then `get "x"` inside it) isn't
+  recognized and `x` isn't sent. Usually the far side then fails with "Unknown
+  variable", but if the far side has something else by that name the lookup
+  silently finds that instead: with `$get := $var.get; $seq := "user value"`,
+  `get "seq"` gives "user value" locally, but `$users.me.do {get "seq"}` gives the
+  far side's `seq` builtin. (`$var.*`, `eval`, `source` and `__current_scope__`
+  written in the closure itself are recognized, and send everything.)

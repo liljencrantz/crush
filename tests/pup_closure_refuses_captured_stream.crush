@@ -39,3 +39,14 @@ $b_msg := ""
 try { $users.me.do {val $b} } catch { |$e| $b_msg = $e.message }
 assert ($b_msg.starts_with("Can't send variable `\$b`: it holds a stream")) "a captured binary stream should be refused"
 
+
+# A refused write reads no stream in ordinary data either: discovery drains those
+# only after everything else, by which time the refusal has already happened.
+$t := $(seq 3)
+$bad := $(seq 2)
+$v := $($struct.of t=$t f={$bad | count})
+$v_msg := ""
+try { val $v | $pup.to ./.test_pup_closure_refuses_captured_stream } catch { |$e| $v_msg = $e.message }
+assert ($v_msg.starts_with("Can't send variable `\$bad`: it holds a stream")) "the write should be refused"
+$t_count := $($t | count)
+assert ($t_count == 3) "a refused write should leave a stream in ordinary data unread"

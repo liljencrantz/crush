@@ -3,16 +3,16 @@
 # whole write fails, loudly, rather than send something other than what was checked.
 #
 # To make the window wide enough to hit reliably: the value written holds a closure
-# (whose captured `$v` discovery records first) and, one level further in, a stream
-# that only finishes after a while -- discovery drains it before the write starts. A
-# background job reassigns `$v` in the meantime.
+# (whose captured `$v` discovery records first) and a stream that only finishes
+# after a while -- discovery drains it, last, before the write starts. A background
+# job reassigns `$v` in the meantime.
 $v := 1
 $c := {val $v}
 $slow := $(seq 3 | schedule 400ms)
 {sleep 200ms; $v = 2} &
 $msg := ""
 try {
-    $struct.of f=$c later=$($list.of $slow) | $pup.to ./.test_pup_closure_captured_variable_changed_while_sending
+    $struct.of f=$c later=$slow | $pup.to ./.test_pup_closure_captured_variable_changed_while_sending
 } catch { |$e| $msg = $e.message }
 assert ($v == 2) "precondition: the background job should have reassigned the variable"
-assert ($msg == "Can't serialize value: captured variable `\$v` was reassigned while it was being sent, presumably by something running concurrently. What pup would write no longer matches what it checked before starting, so the value was not written.") "a captured variable changed while being sent should fail the write"
+assert ($msg == "Can't serialize value: captured variable `\$v` was reassigned while it was being sent -- most likely by something running concurrently, otherwise because of a bug in pup's own bookkeeping. What pup would write no longer matches what it checked before starting, so the value was not written.") "a captured variable changed while being sent should fail the write"

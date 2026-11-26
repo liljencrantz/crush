@@ -25,7 +25,9 @@ the whole value once and makes a `CapturePlan`:
    captured variable at all: pipe it in as the closure's input instead. (A stream in
    ordinary data -- a struct field, a list element -- is still drained and sent as
    the table/binary it stands for, see `Value::serialize`. A table stream is drained
-   by discovery already, so that closures in its rows are found too.)
+   by discovery already, so that closures in its rows are found too -- but only once
+   everything else has been walked, so that a write refused for any reason found
+   without reading a stream reads none.)
 
 Discovery only ever adds names and members, and each (scope, name) pair is looked
 at once, when the later of the two is found -- it is a single pass over the value,
@@ -40,7 +42,9 @@ serialization: nothing is retried.
 
 use crate::lang::any_str::AnyStr;
 use crate::lang::data::table::{ColumnType, ColumnTypeExt, Table};
+use crate::lang::command::Command;
 use crate::lang::errors::{CrushResult, data_error};
+use crate::lang::pipe::TableInputStream;
 use crate::lang::state::scope::{Scope, ScopeData};
 use crate::lang::value::Value;
 use crate::util::identity_arc::Identity;
@@ -63,6 +67,9 @@ pub(crate) struct CapturePlan {
     members: HashMap<u64, HashMap<AnyStr, Value>>,
     /// Every closure discovery reached.
     closures: HashSet<u64>,
+    /// Keeps every command discovery reached alive, so that no other closure can
+    /// be allocated at an address in `closures` before the write is done.
+    commands: Vec<Command>,
     /// Every `table_input_stream` found in ordinary data, drained so discovery could
     /// look for closures in its rows; the write sends this table in its place.
     drained: HashMap<u64, Arc<Table>>,
@@ -128,9 +135,10 @@ impl CapturePlan {
 
 fn changed<T>(what: &str) -> CrushResult<T> {
     data_error(format!(
-        "Can't serialize value: {} while it was being sent, presumably by something running \
-         concurrently. What pup would write no longer matches what it checked before \
-         starting, so the value was not written.",
+        "Can't serialize value: {} while it was being sent -- most likely by something \
+         running concurrently, otherwise because of a bug in pup's own bookkeeping. What \
+         pup would write no longer matches what it checked before starting, so the value \
+         was not written.",
         what
     ))
 }
@@ -180,6 +188,8 @@ pub struct Discovery {
     /// Where each of them is in `scopes`.
     index: HashMap<u64, usize>,
     queue: VecDeque<Work>,
+    /// Table streams found in ordinary data, drained once `queue` is empty.
+    streams: VecDeque<Arc<TableInputStream>>,
 }
 
 /// Walks `values` (the value being written, or the cells of one table row) and
@@ -191,15 +201,21 @@ pub(crate) fn discover<'a>(values: impl IntoIterator<Item = &'a Value>) -> Crush
         scopes: Vec::new(),
         index: HashMap::new(),
         queue: values.into_iter().cloned().map(Work::Value).collect(),
+        streams: VecDeque::new(),
     };
-    while let Some(work) = d.queue.pop_front() {
-        match work {
-            Work::Value(v) => d.value(v)?,
-            Work::Scope(s) => d.scope(s)?,
-            Work::Whole(s) => d.whole(s)?,
+    loop {
+        while let Some(work) = d.queue.pop_front() {
+            match work {
+                Work::Value(v) => d.value(v)?,
+                Work::Scope(s) => d.scope(s)?,
+                Work::Whole(s) => d.whole(s)?,
+            }
+        }
+        match d.streams.pop_front() {
+            Some(stream) => d.drain(stream)?,
+            None => return Ok(d.plan),
         }
     }
-    Ok(d.plan)
 }
 
 impl Discovery {
@@ -244,6 +260,7 @@ impl Discovery {
             Value::Command(c) => {
                 if self.first_visit(Arc::as_ptr(&c) as *const () as u64) {
                     c.discover(self)?;
+                    self.plan.commands.push(c);
                 }
             }
             Value::Struct(s) => {
@@ -273,26 +290,31 @@ impl Discovery {
             }
             Value::Table(t) => self.table(&t),
             Value::Scope(s) => self.whole(s)?,
-            // Drained now, rather than when it is written, so its rows can be
-            // searched for closures too. See `Value::serialize`.
+            // Drained by discovery rather than when it is written, so its rows can
+            // be searched for closures too -- last, see `discover`.
             Value::TableInputStream(stream) => {
                 if self.first_visit(stream.id()) {
-                    let mut rows = Vec::new();
-                    loop {
-                        match stream.recv() {
-                            Ok(row) => rows.push(row),
-                            Err(e) if e.is_disconnected() => break,
-                            Err(e) => return Err(e),
-                        }
-                    }
-                    let table = Arc::new(Table::from((ColumnType::materialize(stream.types())?, rows)));
-                    self.table(&table);
-                    self.plan.drained.insert(stream.id(), table);
+                    self.streams.push_back(stream);
                 }
             }
             // Bytes hold no closures; drained when written.
             _ => {}
         }
+        Ok(())
+    }
+
+    fn drain(&mut self, stream: Arc<TableInputStream>) -> CrushResult<()> {
+        let mut rows = Vec::new();
+        loop {
+            match stream.recv() {
+                Ok(row) => rows.push(row),
+                Err(e) if e.is_disconnected() => break,
+                Err(e) => return Err(e),
+            }
+        }
+        let table = Arc::new(Table::from((ColumnType::materialize(stream.types())?, rows)));
+        self.table(&table);
+        self.plan.drained.insert(stream.id(), table);
         Ok(())
     }
 
