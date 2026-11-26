@@ -122,12 +122,19 @@ fn install_graceful_shutdown() {
 
 /// Set only in pup mode, by `install_pup_shutdown`.
 static PUP_STATE: std::sync::OnceLock<GlobalState> = std::sync::OnceLock::new();
+/// Set once `terminate_pup_jobs` has started: from then on, it alone ends the process.
+/// Terminating the jobs also ends the closure pup's main thread is running, which
+/// would otherwise go on to exit the process immediately -- before the jobs' own
+/// control threads had acted on it (e.g. `cmd`'s `killpg` of its external process).
+static PUP_SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// How long a pup-mode process waits, after terminating its jobs, before exiting --
-/// time for each terminated job's own control thread to act on it (e.g. `cmd`'s
-/// `killpg` of its external process, which happens the moment that thread sees the
-/// message).
-const PUP_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
+/// The most a pup-mode process waits, after terminating its jobs, for them to
+/// actually finish before exiting anyway -- comfortably under `do`'s own 2s SIGKILL
+/// fallback (`TERMINATE_GRACE` in src/builtins/users.rs), so a nested `do` still
+/// working through its SIGTERM retries gets most of its time without this process ever
+/// outliving its own parent's patience.
+const PUP_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_millis(1500);
+const PUP_SHUTDOWN_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// A `crush --pup` process (what `$users.me.do`/`$remote.exec` run a closure in) is
 /// asked to stop by its parent with SIGTERM (`do` sends it via sudo, see
@@ -149,12 +156,33 @@ fn install_pup_shutdown(global_state: &GlobalState) {
     });
 }
 
+/// Terminates every job, then waits -- at most `PUP_SHUTDOWN_GRACE` -- until none is
+/// left: each terminated job's own control thread has to act on it first (e.g. `cmd`'s
+/// `killpg` of its external process, a nested `do`'s signals to its sudo), and a job is
+/// only gone once its threads have finished. Finished threads are joined here
+/// (`try_join_job`, which never blocks) so their jobs can actually go away. The
+/// termination itself runs on a thread of its own: a controller's `terminate()` can
+/// block (see `GlobalState::terminate`), and must not stall this past the deadline.
 fn terminate_pup_jobs() {
     if let Some(state) = PUP_STATE.get() {
-        for job in state.jobs() {
-            let _ = state.terminate(job.id);
+        PUP_SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + PUP_SHUTDOWN_GRACE;
+        let terminating = state.clone();
+        std::thread::spawn(move || {
+            for job in terminating.jobs() {
+                let _ = terminating.terminate(job.id);
+            }
+        });
+        while std::time::Instant::now() < deadline {
+            let jobs = state.jobs();
+            if jobs.is_empty() {
+                break;
+            }
+            for job in jobs {
+                let _ = state.threads().try_join_job(job.id);
+            }
+            std::thread::sleep(PUP_SHUTDOWN_POLL);
         }
-        std::thread::sleep(PUP_SHUTDOWN_GRACE);
     }
 }
 
@@ -211,6 +239,10 @@ fn run() -> CrushResult<i32> {
                 && global_state.exit_status().is_none()
             {
                 global_state.set_exit_status(1);
+            }
+            // See `PUP_SHUTTING_DOWN`: the shutdown thread exits the process itself.
+            while PUP_SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::park();
             }
         }
 

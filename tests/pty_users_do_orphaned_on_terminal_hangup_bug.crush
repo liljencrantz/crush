@@ -1,0 +1,53 @@
+# Known bug, not fixed by the task that found it: when an interactive crush dies from
+# SIGHUP (its terminal was closed), every `$users.me.do`/`users[...].do` job it was
+# running is orphaned -- sudo, the `crush --pup` sudo runs, and any external command
+# that closure started all keep running, reparented to pid 1. A plain `cmd sleep ... &`
+# in the same session does not leak this way. Nothing tells the `do` job's sudo
+# anything: crush just dies, and sudo is in a process group of its own (or, when it had
+# to prompt for a password, the command is in a session of its own on sudo's pty), so
+# the terminal's own SIGHUP never reaches the command. See todo.md's entry for this
+# bug, and the `$remote.exec` entry next to it: having pup mode treat its stdin
+# closing as "parent gone, terminate my own jobs" would fix both.
+#
+# Per this project's CLAUDE.md convention (write the repro immediately), this asserts
+# the bug still reproduces, the same way tests/users_do_mid_stream_warnings_are_lost_bug
+# .crush does: it exits with the dedicated status 7 (see the `.crush.status` file) only
+# when the remote `crush --pup` survived its session's SIGHUP, and 1 once that is fixed
+# (or on any other failure). Then delete the `.crush.status` file and turn the final
+# check into a plain assert. It always kills the orphan itself before exiting.
+source tests/pty_test_helpers.crush
+
+$pid_file := $(convert $file $("/tmp/.pty_users_do_orphaned_on_hangup_{}".format $($random.integer 1000000000)))
+$t := $(pty_spawn)
+$n := $(pty_enable_counted_prompt $t)
+$n = $(pty_run $t $n $("$pid_file := $(convert $file \"{}\")".format $pid_file))
+$n = $(pty_run $t $n "$users.me.do {$bin.from $(\"{}\".format $($crush.pid)) | $bin.to $pid_file; sleep 100s} &")
+
+$deadline := ($($time.now) + 20s)
+while {((!($pid_file.exists())) and ($($time.now) < $deadline))} {
+    sleep 50ms
+}
+assert ($pid_file.exists()) "expected the remote crush --pup to report its pid"
+$remote_pid := $(convert $integer $($lines.from $pid_file | $list.collect line)[0])
+rm $pid_file
+
+$host.signal ($t.pid()) signal=SIGHUP
+$deadline = ($($time.now) + 10s)
+while {(($t.alive()) and ($($time.now) < $deadline))} {
+    sleep 50ms
+}
+assert (!($t.alive())) "the session should have died from SIGHUP"
+
+# Gone within a generous window once fixed; still there when the bug reproduces.
+$deadline = ($($time.now) + 5s)
+$alive := ($($host.procs | where {($pid == $remote_pid)} | count) > 0)
+while {($alive and ($($time.now) < $deadline))} {
+    sleep 50ms
+    $alive = ($($host.procs | where {($pid == $remote_pid)} | count) > 0)
+}
+if $alive {
+    # SIGTERM, so the remote crush terminates its own jobs too; sudo exits after it.
+    $host.signal $remote_pid signal=SIGTERM
+    exit status=7
+}
+assert $false "the remote crush --pup died with its session -- the bug seems fixed; update this test"
