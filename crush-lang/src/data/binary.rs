@@ -432,6 +432,24 @@ pub fn binary_channel() -> (Box<dyn BinaryWriter>, Box<dyn BinaryReader + Send +
     )
 }
 
+/// Like `binary_channel`, but with a zero-capacity (rendezvous) channel, handing
+/// back its raw sending half instead of a `BinaryWriter` -- for pup's stream
+/// demultiplexer (`serialization::stream_mux`), which buffers chunks itself, uses
+/// "a send would succeed right now" as its signal that someone is reading, and
+/// (unlike `ChannelWriter`, which ignores it) needs to see a reader that is gone.
+pub(crate) fn binary_channel_raw() -> (Sender<Box<[u8]>>, Box<dyn BinaryReader + Send + Sync>) {
+    let (s, r) = bounded(0);
+    (
+        s,
+        Box::from(ChannelReader {
+            receiver: r,
+            buff: None,
+            producer: Arc::new(Mutex::new(None)),
+            control: None,
+        }),
+    )
+}
+
 pub(crate) struct MultiReader {
     readers: VecDeque<Box<dyn BinaryReader + Send + Sync>>,
 }

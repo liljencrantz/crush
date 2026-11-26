@@ -28,6 +28,7 @@ mod dict_serializer;
 mod integer_serializer;
 mod list_serializer;
 mod scope_serializer;
+pub(crate) mod stream_mux;
 mod string_serializer;
 mod struct_serializer;
 mod table_serializer;
@@ -43,6 +44,9 @@ mod hostile_element_graph_tests;
 
 #[cfg(test)]
 mod writer_reader_symmetry_tests;
+
+#[cfg(test)]
+mod stream_mux_tests;
 
 pub mod model {
     include!(concat!(env!("OUT_DIR"), "/model.rs"));
@@ -64,6 +68,9 @@ pub struct SerializationState {
     trace: Option<Trace>,
     /// Which captured variables to write, see `capture`.
     pub(crate) capture: capture::CapturePlan,
+    /// Streams found in the value, to be sent out of band after it -- `None` if
+    /// this value can't carry any, see `stream_mux::StreamCollector`.
+    pub(crate) streams: Option<stream_mux::StreamCollector>,
 }
 
 /// A struct or scope (with the element index it is written at) whose links are
@@ -266,6 +273,9 @@ pub struct DeserializationState {
     deferred: Vec<DeferredFill>,
     /// Test-only instrumentation, see `Trace`.
     trace: Option<Trace>,
+    /// Streams declared by the value, whose data follows it out of band -- `None`
+    /// if this value can't hold any, see `stream_mux::SinkCollector`.
+    pub(crate) streams: Option<stream_mux::SinkCollector>,
 }
 
 /// A struct or scope (with its element id) whose links are final but whose
@@ -563,6 +573,7 @@ fn new_serialization_state(capture: capture::CapturePlan) -> SerializationState 
         link_depth: HashMap::new(),
         deferred: Vec::new(),
         trace: None,
+        streams: None,
     }
 }
 
@@ -586,20 +597,36 @@ fn new_deserialization_state(env: &Scope, element_count: usize) -> Deserializati
         link_depth: HashMap::new(),
         deferred: Vec::new(),
         trace: None,
+        streams: None,
     }
 }
 
+/// Serializes `value`, which must not hold a stream anywhere: for a caller that
+/// can't send anything after it (see `stream_mux::StreamCollector`).
 fn build_serialized_value(value: Value) -> CrushResult<SerializedValue> {
+    Ok(build_serialized_value_with_streams(value, None)?.0)
+}
+
+/// Serializes `value`. With an `exchange`, every stream anywhere in it is written
+/// as a `StreamRef` placeholder and returned, to be sent after the value by
+/// `stream_mux::run_mux`; without one, a stream in it is an error.
+fn build_serialized_value_with_streams(
+    value: Value,
+    exchange: Option<Arc<stream_mux::Exchange>>,
+) -> CrushResult<(SerializedValue, Vec<(u64, stream_mux::PendingStream)>)> {
     on_pup_stack(move || {
         let mut res = SerializedValue::default();
         let mut state = new_serialization_state(capture::discover([&value])?);
+        state.streams = exchange.map(stream_mux::StreamCollector::new);
         // Not `value.materialize()` first: that copies every struct/list/dict in the
         // value, so two references to one struct would be written as two unrelated
         // structs (and a shared DAG exponentially large) -- the writer's own
-        // identity dedup (`with_id`) keeps them one. A stream nested anywhere inside
-        // is drained as it is reached instead, see `Value::serialize`.
+        // identity dedup (`with_id`) keeps them one -- and it drains every stream in
+        // it, which may never end. A stream nested anywhere inside is written as a
+        // placeholder instead, see `stream_mux`.
         res.root = value.serialize(&mut res.elements, &mut state)? as u64;
-        Ok(res)
+        let declared = state.streams.take().map(|c| c.declared).unwrap_or_default();
+        Ok((res, declared))
     })
 }
 
@@ -716,8 +743,8 @@ pub(crate) fn read_length_delimited<M: Message + Default>(
 }
 
 /// A handle for `serialize_writer`'s own background write, if one was spawned
-/// (only for a top-level `table_input_stream`/`binary_stream` -- see that
-/// function's own doc comment). `join` is a no-op returning `Ok(())`
+/// (only for a value that is or holds a `table_input_stream`/`binary_stream` --
+/// see that function's own doc comment). `join` is a no-op returning `Ok(())`
 /// immediately for every other value, since nothing was ever spawned for it.
 pub struct CompletionHandle(Option<thread::JoinHandle<CrushResult<()>>>);
 
@@ -746,23 +773,25 @@ impl CompletionHandle {
 /// Writes `value` to `destination`, returning a `CompletionHandle` to block on
 /// for the real end of that write.
 ///
-/// For every value except a bare, top-level `table_input_stream`/
-/// `binary_stream` (a stream nested inside something else -- e.g. a struct
-/// field, a table cell -- is drained into a table/binary, eagerly, as the
-/// serializer reaches it; see `Value::serialize`), this writes a
-/// `StreamHeader{value: true}` frame followed by one ordinary `SerializedValue`
-/// frame, synchronously, and returns an already-`done` handle: there is
-/// nothing to wait for beyond the call itself having returned.
+/// For an ordinary value, this writes a `StreamHeader{value: true}` frame
+/// followed by one `SerializedValue` frame, synchronously. If the value holds
+/// no stream anywhere, that's all, and the returned handle is already `done`.
+/// A stream nested anywhere in it (a struct field, a list/dict element, a table
+/// cell, at any depth) is never drained into the value: it's written as a
+/// placeholder, and its data follows as multiplexed `StreamFrame`s written by a
+/// newly spawned thread, as it actually arrives -- see `stream_mux`.
 ///
-/// For the one case this is actually *for*, writing happens on a newly spawned
-/// thread instead: a `StreamHeader{table: ...}`/`StreamHeader{binary: true}`
-/// frame, then one `TableStreamFrame`/`BinaryStreamFrame` per row/chunk as they
-/// actually arrive from `value`'s own producer, however long that legitimately
-/// takes (the entire reason this exists -- see `crush::builtins::control::
-/// schedule`'s own doc comment for a producer that deliberately paces its
-/// output over real time). The returned handle is how a caller learns when
+/// For a bare, top-level `table_input_stream`/`binary_stream`, writing happens
+/// on a newly spawned thread too: a `StreamHeader{table: ...}`/
+/// `StreamHeader{binary: true}` frame, then one `TableStreamFrame`/
+/// `BinaryStreamFrame` per row/chunk as they actually arrive from `value`'s own
+/// producer, however long that legitimately takes (see `crush::builtins::
+/// control::schedule`'s own doc comment for a producer that deliberately paces
+/// its output over real time) -- plus, multiplexed among them, the frames of any
+/// stream nested in its rows. The returned handle is how a caller learns when
 /// that's actually finished and whether it succeeded, without having to block
-/// its own thread on it immediately.
+/// its own thread on it immediately. A reader that goes away before a stream
+/// ends (a broken pipe) ends the write early, but isn't an error.
 pub fn serialize_writer(
     value: Value,
     destination: impl Write + Send + 'static,
@@ -816,11 +845,22 @@ fn serialize_writer_boxed(
 ) -> CrushResult<CompletionHandle> {
     match value {
         Value::TableInputStream(stream) => {
+            let exchange = stream_mux::Exchange::new();
+            // A row holding the top-level stream itself is refused, not sent as a
+            // second reader of the same rows.
+            exchange.reserve(stream.id());
             let handle = thread::Builder::new()
                 .name("pup-stream-writer".to_string())
-                // Serializes every row, so needs the same stack as `on_pup_stack`.
-                .stack_size(PUP_STACK_SIZE)
-                .spawn(move || write_table_stream(stream, destination))?;
+                .spawn(move || {
+                    write_table_stream_header(destination.as_mut(), stream.types())?;
+                    stream_mux::run_mux(
+                        destination,
+                        exchange,
+                        stream_mux::Mode::TopTable,
+                        stream_mux::Top::Table(stream),
+                        Vec::new(),
+                    )
+                })?;
             Ok(CompletionHandle::spawned(handle))
         }
         Value::BinaryInputStream(reader) => {
@@ -830,10 +870,31 @@ fn serialize_writer_boxed(
             Ok(CompletionHandle::spawned(handle))
         }
         other => {
-            serialize_writer_sync(other, destination.as_mut())?;
-            Ok(CompletionHandle::done())
+            let exchange = stream_mux::Exchange::new();
+            // Built before anything is written, so a value that fails to serialize
+            // writes nothing at all.
+            let (sv, declared) = build_serialized_value_with_streams(other, Some(exchange.clone()))?;
+            write_value_frames(destination.as_mut(), &sv)?;
+            if declared.is_empty() {
+                return Ok(CompletionHandle::done());
+            }
+            let handle = thread::Builder::new()
+                .name("pup-stream-writer".to_string())
+                .spawn(move || {
+                    stream_mux::run_mux(destination, exchange, stream_mux::Mode::Value, stream_mux::Top::None, declared)
+                })?;
+            Ok(CompletionHandle::spawned(handle))
         }
     }
+}
+
+/// The `StreamHeader{value}` + `SerializedValue` frame pair of an ordinary value.
+fn write_value_frames(destination: &mut dyn Write, sv: &SerializedValue) -> CrushResult<()> {
+    let header = model::StreamHeader {
+        kind: Some(model::stream_header::Kind::Value(true)),
+    };
+    write_length_delimited(destination, &header)?;
+    write_length_delimited(destination, sv)
 }
 
 /// Writes the leading marker byte every `crush --pup` child process's own
@@ -855,8 +916,9 @@ pub fn write_pup_command(
     serialize_writer_sync(command, destination)
 }
 
-/// Writes a single *ordinary* value (never a top-level table/binary stream;
-/// errors on one of those instead of silently materializing it) to
+/// Writes a single *ordinary* value (never a stream, at the top level or nested
+/// anywhere inside it; errors on one of those instead of silently materializing
+/// it -- there is nowhere to send its data after the value) to
 /// `destination`, synchronously, without taking ownership of it -- for a
 /// caller writing more than one pup value to the same destination in
 /// sequence, e.g. `users.rs`'s own `do`, writing the closure to run and then
@@ -874,51 +936,13 @@ pub fn serialize_writer_sync(value: Value, destination: &mut dyn Write) -> Crush
     // Built before anything is written, so a value that fails to serialize writes
     // nothing at all.
     let sv = build_serialized_value(value)?;
-    let header = model::StreamHeader {
-        kind: Some(model::stream_header::Kind::Value(true)),
-    };
-    write_length_delimited(destination, &header)?;
-    write_length_delimited(destination, &sv)
-}
-
-/// `serialize_writer`'s own background path for a top-level `table_input_stream`
-/// -- writes the `TableStreamHeader` (the stream's own column types, which are
-/// known upfront) first, then one `TableStreamFrame` per row as it actually
-/// arrives, until a clean end of stream. A row that fails to serialize (e.g. a
-/// nested stream in one of its cells failing while it is drained), or a
-/// genuine (not clean-end-of-stream) error reading the next one, is reported as
-/// an `error`-bodied frame before this returns it as this thread's own result --
-/// see `read_table_stream`'s matching doc comment for why the reading side needs
-/// that distinguished from a bare, early disconnection.
-fn write_table_stream(
-    stream: Arc<crate::lang::pipe::TableInputStream>,
-    mut destination: Box<dyn Write + Send>,
-) -> CrushResult<()> {
-    write_table_stream_header(destination.as_mut(), stream.types())?;
-    loop {
-        let row = match stream.recv() {
-            Ok(row) => row,
-            Err(e) if e.is_disconnected() => return Ok(()),
-            Err(e) => return report_table_error(destination.as_mut(), e),
-        };
-        // The row as is, not `row.materialize()`d first, for the same reason as
-        // `build_serialized_value`: materializing would unshare structs its cells
-        // share. (Sharing *between* rows is lost regardless: every row is its own
-        // frame, with its own elements.)
-        let frame = match table_row_frame(&row) {
-            Ok(frame) => frame,
-            Err(e) => return report_table_error(destination.as_mut(), e),
-        };
-        // A failure writing to `destination` itself can't usefully be reported by
-        // writing yet another frame to that same destination.
-        write_length_delimited(destination.as_mut(), &frame)?;
-    }
+    write_value_frames(destination, &sv)
 }
 
 /// Writes the `StreamHeader{table: ...}` frame a table stream starts with --
 /// `column_types` are known upfront, before any row. `pub(crate)` (rather than
-/// private to `write_table_stream`) so `execute::native_fixture` can hand-build
-/// a frame sequence `write_table_stream` itself never produces (a mid-stream
+/// private to `stream_mux::run_mux`) so `execute::native_fixture` can hand-build
+/// a frame sequence `run_mux` itself never produces (a mid-stream
 /// `Log` frame, a stream cut off without any terminal frame at all) to
 /// exercise the reading side's handling of those end to end.
 pub(crate) fn write_table_stream_header(
@@ -944,10 +968,9 @@ pub(crate) fn write_table_row_frame(destination: &mut dyn Write, row: &Row) -> C
     write_length_delimited(destination, &frame)
 }
 
-/// Serializes `row` into the `TableStreamFrame{row: ...}` frame that carries it.
-/// Separate from writing it so `write_table_stream` can tell a failure to
-/// serialize the row (reported as an `error` frame) from a failure to write to
-/// the destination (which can't be).
+/// Serializes `row`, which must not hold a stream, into the
+/// `TableStreamFrame{row: ...}` frame that carries it. (A real stream's rows are
+/// serialized by `stream_mux`, which can send streams nested in them.)
 fn table_row_frame(row: &Row) -> CrushResult<model::TableStreamFrame> {
     let mut row_state = new_serialization_state(capture::discover(row.cells())?);
     let mut elements = Vec::new();
@@ -969,16 +992,10 @@ fn wire_error(e: &crate::lang::errors::CrushError) -> model::Error {
     }
 }
 
-fn report_table_error(destination: &mut dyn Write, e: crate::lang::errors::CrushError) -> CrushResult<()> {
-    let frame = model::TableStreamFrame {
-        body: Some(model::table_stream_frame::Body::Error(wire_error(&e))),
-    };
-    write_length_delimited(destination, &frame)?;
-    Err(e)
-}
-
 /// `serialize_writer`'s own background path for a top-level `binary_stream` --
-/// same shape as `write_table_stream`, just chunked bytes instead of rows.
+/// a `StreamHeader{binary}`, then one `BinaryStreamFrame` per chunk as it arrives
+/// (or a final `error` one). Like a table stream's writer (`stream_mux::run_mux`),
+/// a reader that goes away first (a broken pipe) just ends the write.
 fn write_binary_stream(
     mut reader: Box<dyn BinaryReader + Send + Sync>,
     mut destination: Box<dyn Write + Send>,
@@ -1008,15 +1025,20 @@ fn write_binary_stream(
         let frame = model::BinaryStreamFrame {
             body: Some(model::binary_stream_frame::Body::Chunk(buf[..n].to_vec())),
         };
-        write_length_delimited(destination.as_mut(), &frame)?;
+        match destination.write_all(&frame.encode_length_delimited_to_vec()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
     }
 }
 
 /// Reads one value from `source`, written by `serialize_writer`.
 ///
 /// For an ordinary value (see that function's own doc comment), this reads
-/// both of its frames synchronously and returns the fully decoded value, same
-/// as before the incremental format existed.
+/// both of its frames synchronously and returns the decoded value. If that value
+/// holds streams, each is a live handle, fed by a background thread that keeps
+/// reading their multiplexed frames off `source` -- see `stream_mux`.
 ///
 /// For a top-level `table_input_stream`/`binary_stream`, only the header is
 /// read synchronously (it's small, and has to be read before this can return
@@ -1063,9 +1085,38 @@ fn deserialize_reader_boxed(
         }
         Some(model::stream_header::Kind::Binary(_)) => read_binary_stream(source, max_len, None),
         Some(model::stream_header::Kind::Value(_)) | None => {
-            deserialize_value_frame(source.as_mut(), env, max_len)
+            deserialize_value_frame_owned(source, env, max_len)
         }
     }
+}
+
+/// Reads an ordinary value's `SerializedValue` frame off a `source` this owns
+/// outright, so the value may hold streams: each is handed back as a live handle,
+/// fed by a background reader that keeps reading the frames that follow -- see
+/// `stream_mux`. Not in restricted mode (`max_len`), which accepts no streams.
+fn deserialize_value_frame_owned(
+    mut source: Box<dyn Read + Send>,
+    env: &Scope,
+    max_len: Option<usize>,
+) -> CrushResult<Value> {
+    let Some(sv) = read_length_delimited::<SerializedValue>(source.as_mut(), max_len)? else {
+        return data_error("Truncated pup stream: missing its one value frame");
+    };
+    let allow_streams = max_len.is_none();
+    let (value, collector) = on_pup_stack(|| {
+        let mut state = new_deserialization_state(env, sv.elements.len());
+        if allow_streams {
+            state.streams = Some(stream_mux::new_sink_collector());
+        }
+        let value = Value::deserialize(sv.root as usize, &sv.elements, &mut state)?;
+        Ok((value, state.streams.take()))
+    })?;
+    if let Some(collector) = collector {
+        if stream_mux::declares_streams(&collector) {
+            stream_mux::spawn_reader(source, env, max_len, collector, stream_mux::ReadMode::Value)?;
+        }
+    }
+    Ok(value)
 }
 
 fn deserialize_value_frame(
@@ -1690,7 +1741,9 @@ pub fn read_native_response(
     exit_check: Option<ExitStatusCheck>,
 ) -> CrushResult<Value> {
     read_response_outcome(&mut source, context)?;
-    read_response_value(Box::new(source), env, context, exit_check, read_atomic_response_value)
+    read_response_value(Box::new(source), env, context, exit_check, |mut source, env, context| {
+        read_atomic_response_value(source.as_mut(), env, context)
+    })
 }
 
 /// The `crush --pup` counterpart to `read_native_response`, for `users.rs`'s `do` and
@@ -1708,7 +1761,7 @@ pub fn read_pup_response(
 ) -> CrushResult<Value> {
     read_response_outcome(&mut source, context)?;
     read_response_value(Box::new(source), env, context, exit_check, |source, env, _| {
-        deserialize_value_frame(source, env, None)
+        deserialize_value_frame_owned(source, env, None)
     })
 }
 
@@ -1720,7 +1773,7 @@ fn read_response_value(
     env: &Scope,
     context: &ResponseContext,
     exit_check: Option<ExitStatusCheck>,
-    read_atomic: impl FnOnce(&mut dyn Read, &Scope, &ResponseContext) -> CrushResult<Value>,
+    read_atomic: impl FnOnce(Box<dyn Read + Send>, &Scope, &ResponseContext) -> CrushResult<Value>,
 ) -> CrushResult<Value> {
     let Some(header) = read_length_delimited::<model::StreamHeader>(source.as_mut(), None)? else {
         return data_error("Response had an ok outcome but no value");
@@ -1734,7 +1787,7 @@ fn read_response_value(
             read_table_stream(table_header, source, env, None, hooks)
         }
         Some(model::stream_header::Kind::Binary(_)) => read_binary_stream(source, None, hooks),
-        Some(model::stream_header::Kind::Value(_)) | None => read_atomic(source.as_mut(), env, context),
+        Some(model::stream_header::Kind::Value(_)) | None => read_atomic(source, env, context),
     }
 }
 
@@ -1786,6 +1839,9 @@ fn read_atomic_response_value(
                 let err = error_from_wire(e);
                 context.mark_structured_error();
                 return Err(err);
+            }
+            Some(model::table_stream_frame::Body::Nested(_)) | Some(model::table_stream_frame::Body::End(_)) => {
+                return data_error("Corrupt native command response: a stream frame where its value was expected");
             }
             None => return data_error("Empty native command response value frame"),
         }
@@ -1872,9 +1928,18 @@ pub fn check_exit_status(name: &str, status: std::process::ExitStatus) -> CrushR
     }
 }
 
+/// Reads a top-level table stream: hands back a live stream at once, fed by a
+/// `pup-stream-reader` thread reading its `TableStreamFrame`s (and those of any
+/// stream nested in its rows) as they arrive -- see `stream_mux::run_top_table`.
+///
+/// The stream's producer hook, run when a consumer reaches its end, takes the
+/// stream's own result from that thread (which publishes it, after the
+/// structured-error flag, just before disconnecting the stream -- see
+/// `ResponseContext::saw_structured_error`), then runs `hooks`' exit-status
+/// backstop, see `finish_stream`.
 fn read_table_stream(
     header: model::TableStreamHeader,
-    mut source: Box<dyn Read + Send>,
+    source: Box<dyn Read + Send>,
     env: &Scope,
     max_len: Option<usize>,
     hooks: Option<StreamHooks>,
@@ -1888,73 +1953,27 @@ fn read_table_stream(
             .collect::<CrushResult<_>>()
     })?;
     let (output, input) = streams(column_types)?;
-    let env = env.clone();
-    let context = hooks.as_ref().map(|h| h.context.clone());
-    let handle = thread::Builder::new()
-        .name("pup-stream-reader".to_string())
-        // Deserializes every row, so needs the same stack as `on_pup_stack`.
-        .stack_size(PUP_STACK_SIZE)
-        .spawn(move || -> CrushResult<()> {
-            let mut structured = false;
-            let result = drain_table_frames(source.as_mut(), output, &env, max_len, context.as_ref(), &mut structured);
-            drop(source);
-            // The very last thing this thread does (`output`, moved into
-            // `drain_table_frames`, and `source` are both already gone by now): see
-            // `ResponseContext::saw_structured_error`.
-            if structured {
-                if let Some(context) = &context {
-                    context.mark_structured_error();
-                }
-            }
-            result
-        })?;
+    let (result_sender, result_receiver) = crossbeam::channel::bounded(1);
+    let top = stream_mux::TopTableReader {
+        output: Some(output),
+        result: result_sender,
+        context: hooks.as_ref().map(|h| h.context.clone()),
+    };
+    stream_mux::spawn_reader(
+        source,
+        env,
+        max_len,
+        stream_mux::new_sink_collector(),
+        stream_mux::ReadMode::TopTable(top),
+    )?;
     input.with_producer(move || {
-        let result = match handle.join() {
+        let result = match result_receiver.recv() {
             Ok(res) => res,
             Err(_) => error("pup: stream reader thread panicked"),
         };
         finish_stream(result, hooks)
     });
     Ok(Value::TableInputStream(Arc::new(input)))
-}
-
-/// `read_table_stream`'s reader-thread loop. Takes `output` by value so it's
-/// dropped (disconnecting the consumer's end) as soon as this returns. Sets
-/// `*structured` exactly when it returns because of an `Error` frame.
-fn drain_table_frames(
-    source: &mut dyn Read,
-    output: crate::lang::pipe::TableOutputStream,
-    env: &Scope,
-    max_len: Option<usize>,
-    context: Option<&ResponseContext>,
-    structured: &mut bool,
-) -> CrushResult<()> {
-    loop {
-        let Some(frame) = read_length_delimited::<model::TableStreamFrame>(source, max_len)? else {
-            return Ok(());
-        };
-        match frame.body {
-            Some(model::table_stream_frame::Body::Row(sv)) => {
-                let mut state = new_deserialization_state(env, sv.elements.len());
-                let row = Row::deserialize(sv.root as usize, &sv.elements, &mut state)?;
-                if output.send(row).is_err() {
-                    // Downstream stopped reading early (e.g. `head`/`take`) --
-                    // benign, same as everywhere else this pattern appears.
-                    return Ok(());
-                }
-            }
-            Some(model::table_stream_frame::Body::Log(log)) => {
-                if let Some(context) = context {
-                    context.log(log);
-                }
-            }
-            Some(model::table_stream_frame::Body::Error(e)) => {
-                *structured = true;
-                return Err(error_from_wire(e));
-            }
-            None => return data_error("Empty table stream frame"),
-        }
-    }
 }
 
 fn read_binary_stream(
@@ -1988,7 +2007,9 @@ fn read_binary_stream(
     Ok(Value::BinaryInputStream(reader))
 }
 
-/// `read_binary_stream`'s reader-thread loop -- see `drain_table_frames`.
+/// `read_binary_stream`'s reader-thread loop. Takes `writer` by value so it's
+/// dropped (disconnecting the consumer's end) as soon as this returns; sets
+/// `*structured` exactly when it returns because of an `Error` frame.
 fn drain_binary_frames(
     source: &mut dyn Read,
     mut writer: Box<dyn crate::lang::data::binary::BinaryWriter>,

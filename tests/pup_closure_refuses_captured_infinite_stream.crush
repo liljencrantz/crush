@@ -1,0 +1,29 @@
+# A stream reached through a closure's captured variables is refused (see
+# pup_closure_refuses_captured_stream.crush) -- and telling that takes nothing but
+# the variable's type, so the stream isn't read at all: not even an unbounded one,
+# whose draining would never end. Every infinite stream here is `$var.unset` at the
+# end: one kept in a variable keeps the script from exiting (unrelated to pup).
+
+$inf := $(seq)
+$msg := ""
+try { timeout 10s { $users.me.do {$inf | head 1} } } catch { |$e| $msg = $e.message }
+assert ($msg.starts_with("Can't send variable `\$inf`: it holds a stream")) "a captured unbounded stream should be refused, promptly"
+assert ($($inf | head 3 | $list.collect value) == $($list.of 0 1 2)) "the refused stream should not have been read at all"
+
+# The same, with the stream nested inside a captured struct, not the variable itself.
+$held := $($struct.of t=$(seq) n=1)
+$nested_msg := ""
+try { timeout 10s { $users.me.do {$held.n} } } catch { |$e| $nested_msg = $e.message }
+assert ($nested_msg.starts_with("Can't send variable `\$held`: it holds a stream (`table_input_stream value=\$integer`) inside it")) "a stream nested in a captured variable should be refused, promptly"
+assert ($nested_msg.ends_with("pipe it in as the closure's input instead, e.g. `\$held | \$users.me.do {...}`.")) "the error should say how to send it"
+assert ($($held.t | head 3 | $list.collect value) == $($list.of 0 1 2)) "the refused nested stream should not have been read at all"
+
+# And what the error suggests works: piped in, a struct holding an unbounded stream is
+# ordinary data, sent with the stream live.
+$piped := $(timeout 10s {
+    $struct.of t=$(seq) n=1 | $users.me.do {where {($name == "t")} | select v={$($value | head 3 | sum)} | $list.collect v}
+})
+assert ($piped == $($list.of 3)) "piped in, the struct's unbounded stream should arrive live"
+
+$var.unset "inf"
+$var.unset "held"

@@ -1,0 +1,23 @@
+# Known bug, introduced by sending nested streams live instead of draining them
+# (crush-lang/src/serialization/stream_mux.rs), but whose fix belongs in
+# src/builtins/users.rs: a `$users.me.do` *result* that holds a stream more than a
+# little data long (here 100000 rows, nested in a struct field) never arrives.
+#
+# The child process writes the stream's rows after the value, as they're read; it
+# can't exit before they all are. But `do`'s "sudo:stdout" thread, once it has
+# forwarded a result that isn't itself a stream, waits for the child's exit status
+# (the exit-status backstop) -- and `do` doesn't finish until it does, so the
+# `$(...)` around it never returns to read the stream. Small streams fit in the
+# transport's buffers and the reader's prefetch, so the child exits and nothing
+# shows (tests/pup_round_trips_nested_streams.crush). The fix: treat a result
+# holding nested streams like a stream result -- run the backstop once its streams
+# have been read to their end, not before handing it on.
+#
+# Passes only while the bug reproduces (see CLAUDE.md): `timeout` bounds the hang.
+$outcome := "finished"
+try {
+    timeout 3s { $r := $($users.me.do {$struct.of x=$(seq 100000)}) }
+} catch {|$e|
+    $outcome = $e.message
+}
+assert ($outcome == "Command timed out") $("a large nested stream in a do result seems to arrive now -- update this test; outcome: {}".format $outcome)

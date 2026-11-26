@@ -1,0 +1,7 @@
+# Like pup_infinite_stream_in_struct.crush, for unbounded streams that are list
+# elements. The list arrives holding live streams (one per element), of which the
+# far side reads a bounded prefix each.
+$sums := $(timeout 10s {
+    $list.of $(seq) $(seq) | $users.me.do {select v={$($value | head 5 | sum)} | $list.collect v}
+})
+assert ($sums == $($list.of 10 10)) "a bounded prefix of every unbounded list element should arrive"

@@ -2,7 +2,7 @@ use crate::lang::command::CrushCommand;
 use crate::lang::data::dict::Dict;
 use crate::lang::data::list::List;
 use crate::lang::data::r#struct::Struct;
-use crate::lang::data::table::{ColumnType, ColumnTypeExt, Table};
+use crate::lang::data::table::Table;
 use crate::lang::errors::{CrushResult, data_error, error};
 use crate::lang::serialization::model;
 use crate::lang::serialization::model::{Element, element};
@@ -10,7 +10,6 @@ use crate::lang::serialization::{DeserializationState, Serializable, Serializati
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
 use crate::util::glob::Glob;
-use crate::util::identity_arc::Identity;
 use chrono::offset::TimeZone;
 use chrono::{Duration, Local};
 use regex::Regex;
@@ -141,6 +140,10 @@ impl Serializable<Value> for Value {
                 | element::Element::Location(_)
                 | element::Element::Source(_)
                 | element::Element::Member(_) => error("Not a value"),
+
+                element::Element::StreamRef(r) => {
+                    super::stream_mux::deserialize_stream_ref(r, elements, state)
+                }
             }?;
             state.values.insert(id, value.clone());
             Ok(value)
@@ -199,36 +202,12 @@ impl Value {
             }
             // A stream nested somewhere inside the value being written (a struct
             // field, a list element, a table cell, ...; never a captured variable,
-            // see `capture`). The wire format can't represent "this cell is still
-            // an open channel", so it is drained right here into the concrete value it stands for and that is
-            // written instead -- what `Value::materialize` does to it, but without
-            // `materialize`'s copy of every struct/list/dict around it, which would
-            // destroy their sharing. A *top-level* stream never gets here: see
-            // `serialize_writer`, which streams it frame by frame instead.
-            Value::TableInputStream(stream) => {
-                // Usually already drained by `capture::discover`.
-                if let Some(table) = state.capture.drained(stream.id()) {
-                    return table.serialize(elements, state);
-                }
-                let mut rows = Vec::new();
-                // Not `while let Ok(..)`: only a disconnection is a clean end of
-                // stream, any other error is the producer's own and must surface --
-                // see `Value::materialize`.
-                loop {
-                    match stream.recv() {
-                        Ok(row) => rows.push(row),
-                        Err(e) if e.is_disconnected() => break,
-                        Err(e) => return Err(e),
-                    }
-                }
-                let table = Table::from((ColumnType::materialize(stream.types())?, rows));
-                Arc::new(table).serialize(elements, state)
-            }
-            Value::BinaryInputStream(reader) => {
-                let mut reader = reader.as_ref().clone();
-                let mut bytes = Vec::new();
-                std::io::copy(reader.as_mut(), &mut bytes)?;
-                serialize_simple(&Value::from(bytes), elements, state)
+            // see `capture`). Never drained -- it may never end: written as a
+            // placeholder, its data sent after the value, see `stream_mux`. Not
+            // read from at all here. (A *top-level* stream never gets here: see
+            // `serialize_writer`.)
+            Value::TableInputStream(_) | Value::BinaryInputStream(_) => {
+                super::stream_mux::serialize_stream_ref(self, elements, state)
             }
             Value::TableOutputStream(_) => error("Can't serialize streams"),
         }

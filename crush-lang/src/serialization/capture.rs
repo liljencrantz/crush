@@ -20,14 +20,26 @@ the whole value once and makes a `CapturePlan`:
    `eval`, `source`, `__current_scope__`) makes every captured scope send everything,
    and a scope sent as a value (`Value::Scope`) sends all of its members, and so
    does every scope linked from it.
-3. A captured variable that would be sent and holds a stream is an error, whether
-   or not the closure it belongs to really uses it. A stream can't be sent as a
-   captured variable at all: pipe it in as the closure's input instead. (A stream in
-   ordinary data -- a struct field, a list element -- is still drained and sent as
-   the table/binary it stands for, see `Value::serialize`. A table stream is drained
-   by discovery already, so that closures in its rows are found too -- but only once
-   everything else has been walked, so that a write refused for any reason found
-   without reading a stream reads none.)
+3. A captured variable that would be sent and holds a stream -- itself, or anywhere
+   inside it (a struct field, a list/dict element, a table cell, at any depth) -- is
+   an error, whether or not the closure it belongs to really uses it. Sending it
+   would consume the caller's stream, and a closure is sent where nothing could
+   carry the stream's data after it anyway (`write_pup_command`). Pipe it in as the
+   closure's input instead. Telling is immediate -- it is the value's type -- and
+   reads nothing from the stream. A stream in *ordinary* data (the value being
+   written, outside any captured scope) is fine: it is sent after the value, never
+   drained, see `stream_mux`.
+
+Discovery never looks inside a stream: its rows don't exist yet, and may never end.
+So a closure reachable only through a stream's rows isn't found here, and the names
+it refers to don't join the value's set. That costs nothing a row needs: every row
+of a stream is sent as its own frame, with its own discovery
+(`stream_mux::serialize_row`), which does find the closures in that row and sends
+what they refer to. What is lost is only sharing: a scope such a closure captured
+is sent with that row, as its own copy, not as the same scope as elsewhere in the
+value -- as was always the case for a top-level stream's rows. It also means
+nothing discovery does can consume a stream, so a write refused for any reason
+leaves every stream in the value unread.
 
 Discovery only ever adds names and members, and each (scope, name) pair is looked
 at once, when the later of the two is found -- it is a single pass over the value,
@@ -41,10 +53,9 @@ serialization: nothing is retried.
 */
 
 use crate::lang::any_str::AnyStr;
-use crate::lang::data::table::{ColumnType, ColumnTypeExt, Table};
+use crate::lang::data::table::Table;
 use crate::lang::command::Command;
 use crate::lang::errors::{CrushResult, data_error};
-use crate::lang::pipe::TableInputStream;
 use crate::lang::state::scope::{Scope, ScopeData};
 use crate::lang::value::Value;
 use crate::util::identity_arc::Identity;
@@ -70,9 +81,6 @@ pub(crate) struct CapturePlan {
     /// Keeps every command discovery reached alive, so that no other closure can
     /// be allocated at an address in `closures` before the write is done.
     commands: Vec<Command>,
-    /// Every `table_input_stream` found in ordinary data, drained so discovery could
-    /// look for closures in its rows; the write sends this table in its place.
-    drained: HashMap<u64, Arc<Table>>,
 }
 
 impl CapturePlan {
@@ -126,11 +134,6 @@ impl CapturePlan {
             changed("a scope value that wasn't there when pup examined the value was reached")
         }
     }
-
-    /// The table a `table_input_stream` was drained into by discovery, if it was.
-    pub(crate) fn drained(&self, stream: u64) -> Option<Arc<Table>> {
-        self.drained.get(&stream).cloned()
-    }
 }
 
 fn changed<T>(what: &str) -> CrushResult<T> {
@@ -171,7 +174,9 @@ fn same_value(a: &Value, b: &Value) -> bool {
 }
 
 enum Work {
-    Value(Value),
+    /// A value, and the captured variable it was reached through, if any -- see
+    /// `Discovery::value`.
+    Value(Value, Option<AnyStr>),
     /// A scope a closure captured, or one linked from it.
     Scope(Scope),
     /// A scope sent as a value, or one linked from it.
@@ -181,15 +186,19 @@ enum Work {
 /// The state of one `discover` walk -- see this module's doc comment.
 pub struct Discovery {
     plan: CapturePlan,
-    /// Identities of everything already walked.
+    /// Identities of everything already walked as ordinary data...
     seen: HashSet<u64>,
+    /// ...and as part of a captured variable. Something reached both ways is walked
+    /// both ways (at most twice): only the second walk refuses a stream in it.
+    seen_captured: HashSet<u64>,
+    /// The captured variable the value being walked was reached through, if any;
+    /// what `push` passes on to what it queues.
+    current: Option<AnyStr>,
     /// Every scope in `plan.members`, with all of its members as discovery found them.
     scopes: Vec<(u64, OrderedMap<AnyStr, Value>)>,
     /// Where each of them is in `scopes`.
     index: HashMap<u64, usize>,
     queue: VecDeque<Work>,
-    /// Table streams found in ordinary data, drained once `queue` is empty.
-    streams: VecDeque<Arc<TableInputStream>>,
 }
 
 /// Walks `values` (the value being written, or the cells of one table row) and
@@ -198,30 +207,31 @@ pub(crate) fn discover<'a>(values: impl IntoIterator<Item = &'a Value>) -> Crush
     let mut d = Discovery {
         plan: CapturePlan::default(),
         seen: HashSet::new(),
+        seen_captured: HashSet::new(),
+        current: None,
         scopes: Vec::new(),
         index: HashMap::new(),
-        queue: values.into_iter().cloned().map(Work::Value).collect(),
-        streams: VecDeque::new(),
+        queue: values.into_iter().cloned().map(|v| Work::Value(v, None)).collect(),
     };
-    loop {
-        while let Some(work) = d.queue.pop_front() {
-            match work {
-                Work::Value(v) => d.value(v)?,
-                Work::Scope(s) => d.scope(s)?,
-                Work::Whole(s) => d.whole(s)?,
+    while let Some(work) = d.queue.pop_front() {
+        match work {
+            Work::Value(v, through) => {
+                d.current = through;
+                d.value(v)?;
+                d.current = None;
             }
-        }
-        match d.streams.pop_front() {
-            Some(stream) => d.drain(stream)?,
-            None => return Ok(d.plan),
+            Work::Scope(s) => d.scope(s)?,
+            Work::Whole(s) => d.whole(s)?,
         }
     }
+    Ok(d.plan)
 }
 
 impl Discovery {
-    /// Queues `value` to be walked.
+    /// Queues `value` to be walked, as part of whatever the value being walked now
+    /// is part of.
     pub(crate) fn push(&mut self, value: Value) {
-        self.queue.push_back(Work::Value(value));
+        self.queue.push_back(Work::Value(value, self.current.clone()));
     }
 
     /// Records the closure `id`, which captured `env` and may look up `names` in it
@@ -251,8 +261,15 @@ impl Discovery {
         Ok(())
     }
 
+    /// Whether the value `id` still needs walking: as ordinary data, unless it was
+    /// already walked either way; as part of a captured variable, unless it was
+    /// already walked that way.
     fn first_visit(&mut self, id: u64) -> bool {
-        self.seen.insert(id)
+        if self.current.is_some() {
+            self.seen_captured.insert(id)
+        } else {
+            !self.seen_captured.contains(&id) && self.seen.insert(id)
+        }
     }
 
     fn value(&mut self, value: Value) -> CrushResult<()> {
@@ -290,32 +307,47 @@ impl Discovery {
             }
             Value::Table(t) => self.table(&t),
             Value::Scope(s) => self.whole(s)?,
-            // Drained by discovery rather than when it is written, so its rows can
-            // be searched for closures too -- last, see `discover`.
-            Value::TableInputStream(stream) => {
-                if self.first_visit(stream.id()) {
-                    self.streams.push_back(stream);
+            // Never read from: its rows don't exist yet and may never end. In
+            // ordinary data it's sent after the value (see `stream_mux`), its rows
+            // getting a discovery of their own then; inside a captured variable it
+            // can't be sent at all -- which its type alone says, without reading it.
+            Value::TableInputStream(_) | Value::BinaryInputStream(_) => {
+                if let Some(name) = self.current.clone() {
+                    return data_error(format!(
+                        "Can't send variable `${}`: it holds a stream (`{}`) inside it, and a \
+                         closure can't capture a stream from its environment, not even inside a \
+                         struct, list, dict or table. It is captured because {}. To pass a stream \
+                         to a closure that runs elsewhere, pipe it in as the closure's input \
+                         instead, e.g. `${} | $users.me.do {{...}}`.",
+                        name,
+                        value.value_type(),
+                        self.why(&name),
+                        name,
+                    ));
                 }
             }
-            // Bytes hold no closures; drained when written.
             _ => {}
         }
         Ok(())
     }
 
-    fn drain(&mut self, stream: Arc<TableInputStream>) -> CrushResult<()> {
-        let mut rows = Vec::new();
-        loop {
-            match stream.recv() {
-                Ok(row) => rows.push(row),
-                Err(e) if e.is_disconnected() => break,
-                Err(e) => return Err(e),
-            }
+    /// Why the captured variable `name` is sent, for an error refusing it.
+    fn why(&self, name: &str) -> String {
+        if self.plan.names.contains(name) {
+            format!(
+                "a closure being sent uses the name `{}` (pup doesn't tell a closure's own \
+                 parameters and local variables apart from the variables it captures)",
+                name
+            )
+        } else if self.plan.any_name {
+            "a closure being sent looks variables up by name at runtime ($var, eval, source \
+             or __current_scope__), so every variable it can see is sent"
+                .to_string()
+        } else {
+            "it is in a scope value being sent (or in a scope linked from one), all of whose \
+             variables are sent"
+                .to_string()
         }
-        let table = Arc::new(Table::from((ColumnType::materialize(stream.types())?, rows)));
-        self.table(&table);
-        self.plan.drained.insert(stream.id(), table);
-        Ok(())
     }
 
     fn table(&mut self, table: &Arc<Table>) {
@@ -398,21 +430,7 @@ impl Discovery {
             return Ok(());
         }
         if let Value::TableInputStream(_) | Value::BinaryInputStream(_) = value {
-            let why = if self.plan.names.contains(name) {
-                format!(
-                    "a closure being sent uses the name `{}` (pup doesn't tell a closure's own \
-                     parameters and local variables apart from the variables it captures)",
-                    name
-                )
-            } else if self.plan.any_name {
-                "a closure being sent looks variables up by name at runtime ($var, eval, source \
-                 or __current_scope__), so every variable it can see is sent"
-                    .to_string()
-            } else {
-                "it is in a scope value being sent (or in a scope linked from one), all of whose \
-                 variables are sent"
-                    .to_string()
-            };
+            let why = self.why(name);
             return data_error(format!(
                 "Can't send variable `${}`: it holds a stream (`{}`), and a closure can't capture \
                  a stream from its environment. It is captured because {}. To pass a stream to a \
@@ -425,7 +443,58 @@ impl Discovery {
             ));
         }
         planned.insert(name.clone(), value.clone());
-        self.push(value.clone());
+        let value = value.clone();
+        self.queue.push_back(Work::Value(value, Some(name.clone())));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::serialization::{Serializable, new_serialization_state};
+    use crate::lang::state::scope::ScopeType;
+
+    /// A captured variable reassigned between discovery and the write fails the write.
+    /// (A script can't hit that window reliably any more: discovery used to drain a
+    /// stream in the value, which a test could make slow. It reads none now.)
+    #[test]
+    fn a_variable_changed_between_discovery_and_the_write_fails_it() {
+        let root = Scope::create_root();
+        let s = root.create_child(&root, ScopeType::Block);
+        s.declare("v", Value::from(1i128)).unwrap();
+        let value = Value::Scope(s.clone());
+        let plan = discover([&value]).unwrap();
+        s.set("v", Value::from(2i128)).unwrap();
+        let mut state = new_serialization_state(plan);
+        let mut elements = Vec::new();
+        let Err(e) = value.serialize(&mut elements, &mut state) else {
+            panic!("the write should have failed");
+        };
+        assert!(e.message().contains("captured variable `$v` was reassigned"), "{}", e.message());
+    }
+
+    /// Discovery never reads a stream: neither one in ordinary data nor a captured
+    /// one it refuses.
+    #[test]
+    fn discovery_reads_no_stream() {
+        use crate::lang::data::table::{ColumnType, Row};
+        use crate::lang::pipe::streams;
+        use crate::lang::value::ValueType;
+        let (output, input) = streams(vec![ColumnType::new("value", ValueType::Integer, "")]).unwrap();
+        output.send(Row::new(vec![Value::from(1i128)])).unwrap();
+        let stream = Value::TableInputStream(Arc::new(input.clone()));
+        let root = Scope::create_root();
+        let s = root.create_child(&root, ScopeType::Block);
+        s.declare("held", Value::Struct(crate::lang::data::r#struct::Struct::new(vec![("t", stream.clone())], None))).unwrap();
+        // Ordinary data: fine.
+        assert!(discover([&stream]).is_ok());
+        // Nested in a captured variable: refused.
+        let Err(e) = discover([&Value::Scope(s)]) else {
+            panic!("a stream nested in a captured variable should be refused");
+        };
+        assert!(e.message().starts_with("Can't send variable `$held`: it holds a stream"), "{}", e.message());
+        // And the stream's one row is still there.
+        assert!(input.recv_timeout(chrono::Duration::milliseconds(100)).is_ok());
     }
 }

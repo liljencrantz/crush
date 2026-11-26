@@ -1,0 +1,24 @@
+# Several unbounded streams nested in one value are multiplexed: their frames are
+# interleaved as their producers make data, so none can starve another, and the far
+# side can read any of them, in any order, a prefix at a time (see
+# crush-lang/src/serialization/stream_mux.rs). If they were sent one after another,
+# the second would never arrive: the first never ends.
+
+# Read the *last* field first, then the first: neither waits for the other to end.
+$sums := $(timeout 10s {
+    $struct.of a=$(seq) b=$(seq 1000 1000000000000) c=$(seq) | $users.me.do {
+        sort name --reverse | select name v={$($value | head 5 | sum)} | $list.collect v
+    }
+})
+assert ($sums == $($list.of 10 5010 10)) "every unbounded stream should be readable, whichever is read first"
+
+# Read a lot of one while the other two, unbounded too, are not read at all yet: the
+# unread ones are buffered (boundedly), not in the way.
+$deep := $(timeout 20s {
+    $struct.of a=$(seq) b=$(seq) c=$(yes) | $users.me.do {
+        sort name --reverse | select name v={
+            if ($name == "c") {$($value | $lines.from | head 3 | count)} else {$($value | head 5000 | count)}
+        } | $list.collect v
+    }
+})
+assert ($deep == $($list.of 3 5000 5000)) "reading far into one stream should not stall on the others"

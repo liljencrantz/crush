@@ -320,6 +320,15 @@ impl TableOutputStream {
         &self.types
     }
 
+    /// The raw sending half of this stream's channel, for pup's stream
+    /// demultiplexer (`serialization::stream_mux`), which needs non-blocking
+    /// `try_send` and `Select`-based sends to feed many streams from one thread
+    /// without any one full stream blocking the rest. Only meaningful for a stream
+    /// with no control channel (as `streams()` creates them).
+    pub(crate) fn into_sender(self) -> Sender<Row> {
+        self.sender
+    }
+
     pub fn interruptible(self) -> (TableOutputStream, JobController) {
         let (control_sender, control_receiver) = unbounded();
         (
@@ -681,7 +690,22 @@ pub fn printer_pipe() -> (ValueSender, ValueReceiver) {
 }
 
 pub fn streams(signature: Vec<ColumnType>) -> CrushResult<(TableOutputStream, TableInputStream)> {
-    let (output, input) = bounded(128);
+    streams_with_capacity(signature, 128)
+}
+
+/// `streams`, but with a zero-capacity (rendezvous) channel: a row is only ever
+/// handed over to a reader already waiting for it. Used by pup's stream
+/// demultiplexer (`serialization::stream_mux`), which buffers rows itself and uses
+/// "a send would succeed right now" as its signal that someone is reading.
+pub(crate) fn rendezvous_streams(signature: Vec<ColumnType>) -> CrushResult<(TableOutputStream, TableInputStream)> {
+    streams_with_capacity(signature, 0)
+}
+
+fn streams_with_capacity(
+    signature: Vec<ColumnType>,
+    capacity: usize,
+) -> CrushResult<(TableOutputStream, TableInputStream)> {
+    let (output, input) = bounded(capacity);
     let mut seen = HashMap::new();
 
     for (idx, sig) in signature.iter().enumerate() {

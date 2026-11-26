@@ -4,7 +4,6 @@ use super::model;
 use super::model::{Element, element};
 use super::{DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::data::list::List;
-use crate::lang::value::value_type::ValueTypeExt;
 use crate::util::identity_arc::Identity;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
@@ -55,11 +54,10 @@ impl Serializable<Arc<List>> for Arc<List> {
                 state.trace_first_visit(idx);
 
                 // The type directly, not wrapped in a `Value`: the reader reads it as a
-                // bare `ValueType`, one nesting level, not two. Materialized, since any
-                // stream element is drained into its concrete value on the way out (see
-                // `Value::serialize`), so a `list<table_input_stream>` arrives holding
-                // tables.
-                let type_idx = self.element_type().materialize()?.serialize(elements, state)?;
+                // bare `ValueType`, one nesting level, not two. As is, not
+                // materialized: a stream element arrives as a live stream (see
+                // `stream_mux`), so a `list<table_input_stream>` still holds streams.
+                let type_idx = self.element_type().serialize(elements, state)?;
                 let mut ll = model::List::default();
                 ll.elements.reserve(self.len());
                 for el in self.iter() {

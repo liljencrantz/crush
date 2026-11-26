@@ -40,8 +40,9 @@ try { $users.me.do {val $b} } catch { |$e| $b_msg = $e.message }
 assert ($b_msg.starts_with("Can't send variable `\$b`: it holds a stream")) "a captured binary stream should be refused"
 
 
-# A refused write reads no stream in ordinary data either: discovery drains those
-# only after everything else, by which time the refusal has already happened.
+# A refused write reads no stream in ordinary data either: nothing reads a stream in
+# the value before the write starts (discovery never looks inside one; telling a
+# captured one apart is just its type), so a refusal can't have consumed any.
 $t := $(seq 3)
 $bad := $(seq 2)
 $v := $($struct.of t=$t f={$bad | count})

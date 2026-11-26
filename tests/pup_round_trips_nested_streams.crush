@@ -1,8 +1,9 @@
 # A table or binary stream nested inside a value (a struct field, a list element)
-# is drained into the table/binary it stands for when the value is written with
-# pup, so every row/byte arrives on the other side, in order. Only a *top-level*
-# stream is streamed frame by frame (see table_stream_via_pup.crush); this is the
-# nested case.
+# is sent live when the value is written with pup: a placeholder in the value, its
+# rows/bytes following it (see crush-lang/src/serialization/stream_mux.rs), so it
+# arrives as a stream again, every row/byte in order. A *top-level* stream is
+# streamed frame by frame too (see table_stream_via_pup.crush); this is the nested
+# case. (Unbounded nested streams: see pup_infinite_stream_in_*.crush.)
 $s := $($struct.of t=$(seq 5) b=$("hello nested stream" | $pup.to) n=7)
 assert ($(typeof $s.t) == $(typeof $(seq 1))) "precondition: the field should hold a live stream"
 val $s | $pup.to ./.test_pup_round_trips_nested_streams
@@ -14,12 +15,12 @@ assert ($back.n == 7) "the struct's other fields should be unaffected"
 $l := $($list.of $(seq 2) $(seq 3))
 val $l | $pup.to ./.test_pup_round_trips_nested_streams
 $lb := $($pup.from ./.test_pup_round_trips_nested_streams)
-assert ($($lb[0] | $list.collect value) == $($list.of 0 1)) "a stream list element should arrive drained"
-assert ($($lb[1] | $list.collect value) == $($list.of 0 1 2)) "a stream list element should arrive drained"
-# A stream drained on the way out is a table on the other side, and so is the
-# list's element type.
-$lb.push $($lb[0])
+assert ($(typeof $lb) == $(typeof $l)) "the list should arrive with its element type, a stream type, intact"
+assert ($($lb[0] | $list.collect value) == $($list.of 0 1)) "a stream list element should arrive whole"
+assert ($($lb[1] | $list.collect value) == $($list.of 0 1 2)) "a stream list element should arrive whole"
+# A list of streams arrives as a list of streams: another stream fits in it.
+$lb.push $(seq 1)
 
 # The same, across a process boundary.
 $remote := $($users.me.do {$struct.of t=$(seq 4)})
-assert ($($remote.t | $list.collect value) == $($list.of 0 1 2 3)) "a nested stream in another process's result should arrive drained"
+assert ($($remote.t | $list.collect value) == $($list.of 0 1 2 3)) "a nested stream in another process's result should arrive whole"

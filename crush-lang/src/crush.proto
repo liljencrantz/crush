@@ -10,13 +10,21 @@ message SerializedValue {
 }
 
 /*
-  Pup's own incremental framing (see src/lang/serialization/mod.rs's own
-  stream_writer/stream_reader): written once, before any row/chunk frames,
-  whenever the top-level value being transmitted is itself (not nested inside
-  something else -- out of scope for now) a table_input_stream or
-  binary_stream. Every other value still uses a single SerializedValue as its
-  own one and only frame, exactly as before this existed -- `kind` is how the
-  reader tells which shape is coming before reading anything else.
+  Pup's own incremental framing (see crush-lang/src/serialization/mod.rs and
+  stream_mux.rs). `kind` is how the reader tells which shape is coming before
+  reading anything else:
+
+  - `value`: one SerializedValue frame follows. If that value holds a stream
+    anywhere (a struct field, a list/dict element, a table cell, ... -- see
+    StreamRef), the stream's contents are *not* in it: a sequence of StreamFrame
+    frames follows the SerializedValue instead, multiplexing the data of every
+    such stream, tagged by stream id, until every stream declared in the exchange
+    has received its terminal (`end`/`error`) frame. A value that holds no stream
+    is followed by nothing, exactly as before streams could be nested.
+  - `table`/`binary`: the top-level value is itself a table_input_stream/
+    binary_stream, written incrementally as TableStreamFrame/BinaryStreamFrame
+    frames. A table stream's rows may themselves hold streams; their frames are
+    carried inside the same sequence, as TableStreamFrame.nested.
 */
 message StreamHeader {
   oneof kind {
@@ -44,6 +52,46 @@ message TableStreamFrame {
     SerializedValue row = 1;
     Error error = 2;
     Log log = 3;
+    // A frame of a stream nested in one of this stream's rows (declared by a
+    // StreamRef in an earlier row frame) -- see StreamFrame.
+    StreamFrame nested = 4;
+    // The clean end of the top-level stream itself, written only when some of
+    // its rows held nested streams: their frames may still follow, so EOF can't
+    // mark the top-level stream's own end any more. Without nested streams, EOF
+    // still ends the stream, exactly as before nesting existed.
+    bool end = 5;
+  }
+}
+
+/*
+  One frame of the data of a stream nested somewhere in a value, multiplexed with
+  the frames of every other such stream in the same exchange -- see StreamHeader
+  and StreamRef. Frames of different streams are interleaved in whatever order
+  the writer's streams produce data (no stream waits for another to finish);
+  the reader routes each to its stream by `stream_id`. Every stream gets exactly
+  one terminal frame, `end` or `error`, after which no frame for it follows.
+*/
+message StreamFrame {
+  uint64 stream_id = 1;
+  oneof body {
+    SerializedValue row = 2; // One row of a table stream. May declare further streams.
+    bytes chunk = 3; // Bytes of a binary stream.
+    Error error = 4; // The stream's producer failed; terminal.
+    bool end = 5; // Clean end of stream; terminal.
+  }
+}
+
+/*
+  A position in a value that holds a stream (see Element.stream_ref). The stream's
+  contents follow out of band, in StreamFrames tagged with `stream_id` -- unique
+  within one exchange, never 0. Declared by its first StreamRef; referring to an
+  id declared in an earlier frame is invalid.
+*/
+message StreamRef {
+  uint64 stream_id = 1;
+  oneof kind {
+    TableType table = 2; // A table_input_stream with these columns.
+    bool binary = 3; // A binary_stream.
   }
 }
 
@@ -96,6 +144,7 @@ message Element {
     TrackedString tracked_string = 30; // A string with location
     Location location = 31;
     Source source = 32;
+    StreamRef stream_ref = 33; // A Value::TableInputStream/BinaryInputStream, see StreamRef
   }
 }
 

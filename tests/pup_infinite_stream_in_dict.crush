@@ -1,0 +1,8 @@
+# Like pup_infinite_stream_in_struct.crush, for unbounded streams that are dict
+# values.
+$sums := $(timeout 10s {
+    $dict.of a=$(seq) b=$(seq) | $users.me.do {
+        sort key | select v={$($value | head 5 | sum)} | $list.collect v
+    }
+})
+assert ($sums == $($list.of 10 10)) "a bounded prefix of every unbounded dict value should arrive"

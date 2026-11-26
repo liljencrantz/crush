@@ -1,0 +1,34 @@
+# A stream nested in ordinary data -- here a struct field -- is never drained when
+# the value is sent with pup: it's written as a placeholder, and its rows follow the
+# value, multiplexed with any other nested stream's (see
+# crush-lang/src/serialization/stream_mux.rs). So an unbounded one (`seq` with no
+# arguments counts forever) is no obstacle: sending the value completes at once,
+# however much of the stream is ever read. Each `timeout` bounds the whole exchange,
+# so a regression fails fast instead of hanging. No infinite stream is ever kept in a
+# variable: one that is keeps the script from exiting (unrelated to pup).
+
+# The original repro: the closure never even looks at its input.
+$hello := $(timeout 10s { $struct.of all_the_numbers=$(seq) | $users.me.do {val "hello"} })
+assert ($hello == "hello") "a value holding an unbounded stream should be sent promptly"
+
+# The far side gets a live stream: reading a bounded prefix of it returns at once,
+# and the struct's other fields are there too.
+$sums := $(timeout 10s {
+    $struct.of all_the_numbers=$(seq) n=7 | $users.me.do {
+        where {($name == "all_the_numbers")} | select v={$($value | head 5 | sum)} | $list.collect v
+    }
+})
+assert ($sums == $($list.of 10)) "a bounded prefix of the nested unbounded stream should arrive: 0+1+2+3+4"
+$n := $(timeout 10s {
+    $struct.of all_the_numbers=$(seq) n=7 | $users.me.do {where {($name == "n")} | $list.collect value}
+})
+assert ($n == $($list.of 7)) "the struct's other fields should arrive alongside the stream"
+
+# Reading much more of it than any buffer holds still works: it is streamed, not
+# sent up front.
+$big := $(timeout 20s {
+    $struct.of all_the_numbers=$(seq) | $users.me.do {
+        where {($name == "all_the_numbers")} | select v={$($value | head 100000 | count)} | $list.collect v
+    }
+})
+assert ($big == $($list.of 100000)) "a long prefix of the nested stream should arrive"

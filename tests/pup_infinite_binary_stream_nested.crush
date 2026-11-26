@@ -1,0 +1,19 @@
+# Like pup_infinite_stream_in_struct.crush, for an unbounded *binary* stream --
+# the output of `yes` -- nested in ordinary data. It's sent chunk by chunk, never
+# read to its end; the far side reads a few of its lines.
+$got := $(timeout 10s {
+    $struct.of b=$(yes) n=1 | $users.me.do {
+        where {($name == "b")} | select v={$($value | $lines.from | head 3 | where {($line == "y")} | count)} | $list.collect v
+    }
+})
+assert ($got == $($list.of 3)) "a bounded prefix of the nested unbounded binary stream should arrive, intact"
+
+# One in a list, next to an unbounded table stream in a struct.
+$mixed := $(timeout 10s {
+    $list.of $($struct.of b=$(yes) t=$(seq)) | $users.me.do {
+        select v={$(val $value | sort name | select w={
+            if ($name == "b") {$($value | $lines.from | head 2 | count)} else {$($value | head 2 | count)}
+        } | sum w)} | $list.collect v
+    }
+})
+assert ($mixed == $($list.of 4)) "binary and table streams nested together should both arrive: two lines plus two rows"

@@ -1,0 +1,29 @@
+# Like pup_infinite_stream_in_struct.crush, for unbounded streams in table cells --
+# the cells of the rows of another stream (`select` with a closure-valued column
+# makes each cell a live `seq` stream). Each row is sent as a frame of its own as it
+# is produced, declaring its cell's stream, whose rows then follow multiplexed with
+# everything else. (A materialized `table` can't be given a stream cell from a
+# script; that shape is covered by the Rust tests in
+# crush-lang/src/serialization/stream_mux_tests.rs.)
+
+# The outer stream nested in a struct field.
+$sums := $(timeout 10s {
+    $struct.of t=$(seq 2 | select s={seq}) | $users.me.do {
+        where {($name == "t")} | select v={$($value | select q={$($s | head 3 | sum)} | $list.collect q)} | $list.collect v
+    }
+})
+assert ($sums == $($list.of $($list.of 3 3))) "a bounded prefix of the stream in every cell should arrive"
+
+# The outer stream as the whole value piped in -- the top-level stream case, whose
+# rows' streams are multiplexed in among its own rows.
+$top := $(timeout 10s {
+    seq 3 | select s={seq} | $users.me.do {select v={$($s | head 3 | sum)} | $list.collect v}
+})
+assert ($top == $($list.of 3 3 3)) "streams in a top-level stream's cells should arrive too"
+
+# The outer stream itself unbounded, and so every cell's: the far side reads a few
+# rows of the outer one, and a prefix of each of their cells.
+$both := $(timeout 10s {
+    seq | select s={seq} | $users.me.do {head 4 | select v={$($s | head 2 | sum)} | $list.collect v}
+})
+assert ($both == $($list.of 1 1 1 1)) "an unbounded stream of unbounded streams should be readable a prefix at a time"
