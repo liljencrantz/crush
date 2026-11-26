@@ -1,0 +1,41 @@
+# `pause`/`resume` on a `$users.me.do {...}` job must really stop and restart the work
+# its `crush --pup` does -- `do` maps them onto SIGSTOP/SIGCONT for the child's own
+# process group (see `control_child` in src/builtins/users.rs), the same as `cmd`.
+#
+# The remote closure creates one new, empty file in $dir every 50ms (one file each, so
+# a count read mid-write is never torn), so its progress is visible from here as that
+# directory's file count: steady while paused, growing again once resumed.
+$dir := $(convert $file $("/tmp/.users_do_pause_resume_{}".format $($random.integer 1000000000)))
+mkdir $dir
+$file_count := {$(files $dir | count)}
+$wait_for_progress := {|$from $what|
+    $deadline := ($($time.now) + 20s)
+    while {(($($file_count) <= $from) and ($($time.now) < $deadline))} {
+        sleep 50ms
+    }
+    assert ($($file_count) > $from) $("{}: the remote closure should be making progress".format $what)
+}
+
+$job_id := $($users.me.do {
+    $i := 0
+    loop {
+        $i = ($i + 1)
+        touch $dir[$("{}".format $i)]
+        sleep 50ms
+    }
+} &)
+$wait_for_progress 0 "before pause"
+
+pause $job_id
+# Give a SIGSTOP racing one last in-flight iteration time to land before sampling.
+sleep 300ms
+$paused_at := $($file_count)
+sleep 1s
+$still_paused_at := $($file_count)
+assert ($still_paused_at == $paused_at) $("pause should stop the remote closure, but it went from {} to {} files".format $paused_at $still_paused_at)
+
+resume $job_id
+$wait_for_progress $still_paused_at "after resume"
+
+terminate $job_id
+cmd rm "-rf" $dir

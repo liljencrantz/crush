@@ -1,0 +1,14 @@
+# `$users.me.do {...}` returns as soon as its result is in hand, even when that result
+# is a stream whose remote producer never exits on its own -- here `schedule`'s
+# heartbeat mode. `do` deliberately never waits for its child process to exit before
+# returning (see the `child.wait()` comment in src/builtins/users.rs); before that, a
+# `do` like this one never returned at all, so the pipeline it is part of never
+# finished. Pinned here so the job-control plumbing `do` registers for terminate/pause
+# (its "sudo:control" thread, alive for as long as the child is) can't regress it. A
+# hang fails this test via the harness's own timeout.
+#
+# Consumed in one pipeline, not kept in a variable: once `head` is done and the stream
+# is dropped, the remote `schedule` fails its next write and exits on its own, so
+# nothing is left running afterward.
+$rows := $($users.me.do {schedule 50ms} | head 3 | count)
+assert ($rows == 3) "should read rows from the still-running remote schedule"

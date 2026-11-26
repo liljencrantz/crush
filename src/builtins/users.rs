@@ -4,7 +4,8 @@ use crate::lang::command::OutputType::Known;
 use crate::lang::command::OutputType::Unknown;
 use crate::lang::command::{Command, CrushCommand};
 use crate::lang::data::r#struct::Struct;
-use crate::lang::errors::{CrushResult, command_error};
+use crate::lang::errors::{CrushResult, command_error, terminate};
+use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::serialization::{
     ExitStatusCheck, ResponseContext, apply_exit_status_backstop, check_exit_status,
     read_pup_response, serialize_writer, write_pup_command,
@@ -17,12 +18,16 @@ use crate::lang::value::{Value, ValueType};
 use crate::lang::{data::table::ColumnType, data::table::Row};
 use crate::util::logins;
 use crate::util::user_map::{get_all_users, get_user};
-use nix::unistd::getuid;
+use crossbeam::channel::{Receiver, RecvTimeoutError, bounded, select};
+use nix::sys::signal;
+use nix::unistd::{Pid, geteuid, getuid};
 use signature::signature;
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::process;
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 #[signature(
     users.me,
@@ -139,11 +144,55 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
         cmd.stdin(Stdio::piped());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
+        // Its own process group (pgid == sudo's own pid), the same as `cmd` gives every
+        // external command (see `cmd_internal`): one signal to the group then reaches
+        // sudo *and* the `crush --pup` it starts as the target user, which sudo leaves
+        // in its own process group unless configured with `use_pty` (then the command
+        // gets its own session on a pty sudo owns, and loses it -- SIGHUP -- when sudo
+        // dies). See `control_child` below.
+        cmd.process_group(0);
 
+        // Registered before anything is spawned, the same as `cmd_internal`: a
+        // terminate/pause/resume arriving any time after this point lands in
+        // `control_receiver` and is acted on by the "sudo:control" thread below once
+        // it starts, rather than being broadcast to nobody. Without this, terminating
+        // a `do` job only stopped crush *waiting* on it -- the sudo and `crush --pup`
+        // processes kept running, orphaned, forever (confirmed directly: `timeout 3s {
+        // ... | $users.me.do {...} }` timed out promptly and left both spinning).
+        let (control_sender, control_receiver) = bounded(1);
+        context
+            .command_handle()
+            .register(Arc::from(ChannelBasedController::new(control_sender)));
+        // A terminate that already happened before the line above was broadcast to
+        // every controller registered *at that time* and will never be re-sent (see
+        // `cmd_internal`'s identical check, and `remote.rs`'s `run_remote`, for the
+        // race in full). Checked before spawning, so there is nothing to clean up yet.
+        if context.command_handle().job_handle.termination_requested() {
+            return terminate();
+        }
+
+        let direct = can_signal_uid(match this.get("uid") {
+            Some(Value::Integer(uid)) => u32::try_from(uid).ok(),
+            _ => None,
+        });
         let mut child = cmd.spawn()?;
+        let child_pid = Pid::from_raw(child.id() as i32);
+        // Disconnected (by dropping the sender) by the "sudo:stderr" thread right after
+        // `child.wait()` reaps the child, so the "sudo:control" thread stops signaling
+        // a pid (and process group) the OS is now free to reuse.
+        let (exited_sender, exited_receiver) = bounded::<()>(0);
+        context.global_state.threads().spawn(
+            "sudo:control",
+            &context.next_command_handle(),
+            move || {
+                control_child(child_pid, direct, &control_receiver, &exited_receiver);
+                Ok(())
+            },
+        )?;
         let mut stdin = child.stdin.take().ok_or("Expected stdin stream")?;
         let input = context.input.clone();
         let command = cfg.command;
+        let stdin_job = context.command_handle().job_handle.clone();
 
         context.global_state.threads().spawn(
             "sudo:stdin",
@@ -155,11 +204,17 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                 // `context.input.is_pipeline()` the same way it would have
                 // locally (e.g. `schedule`'s own heartbeat-vs-piped check).
                 let has_input = input.is_pipeline();
-                write_pup_command(Value::Command(command), has_input, &mut stdin)?;
-                if has_input {
-                    serialize_writer(input.recv()?, stdin)?.join()?;
+                let result = write_pup_command(Value::Command(command), has_input, &mut stdin)
+                    .and_then(|()| match has_input {
+                        true => serialize_writer(input.recv()?, stdin)?.join(),
+                        false => Ok(()),
+                    });
+                // Writing to a child killed by a terminate fails (broken pipe) as
+                // expected, not as an error worth printing -- see "sudo:stdout" below.
+                if result.is_err() && stdin_job.termination_requested() {
+                    return Ok(());
                 }
-                Ok(())
+                result
             },
         )?;
 
@@ -203,7 +258,7 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                 // atomic value is this very thread (inside `read_pup_response`), so
                 // reading it below is race-free; a streamed value's own reader thread
                 // writes it for the stream, read only by the stream's completion step.
-                match read_pup_response(stdout, &env, &response_context, Some(stream_exit_check)) {
+                let result = match read_pup_response(stdout, &env, &response_context, Some(stream_exit_check)) {
                     Ok(value) => {
                         let is_stream =
                             matches!(value, Value::TableInputStream(_) | Value::BinaryInputStream(_));
@@ -224,7 +279,14 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                     Err(err) => apply_exit_status_backstop(Err(err), &response_context, || {
                         exit_check(&exit_receiver)
                     }),
+                };
+                // A terminated job's child was killed on purpose (see `control_child`):
+                // the truncated response or kill-signal exit status that follows is
+                // the expected consequence, not an error worth printing.
+                if result.is_err() && my_context.command_handle().job_handle.termination_requested() {
+                    return Ok(());
                 }
+                result
             },
         )?;
 
@@ -233,9 +295,12 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
             "sudo:stderr",
             &context.next_command_handle(),
             move || {
+                // Neither a read error nor non-UTF-8 output returns early: the
+                // `child.wait()` below must always run, both to reap the child and to
+                // keep the "sudo:control" thread able to signal it until it has.
                 let mut buff = Vec::new();
-                stderr.read_to_end(&mut buff)?;
-                let errors = String::from_utf8(buff)?;
+                let read_result = stderr.read_to_end(&mut buff);
+                let errors = String::from_utf8_lossy(&buff);
                 for e in errors.split('\n') {
                     let err = e.trim();
                     if !err.is_empty() {
@@ -256,8 +321,10 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                 // Handed to whichever side runs the exit-status backstop (see
                 // `exit_sender` above); fails harmlessly if nothing is left to check,
                 // e.g. a streamed value dropped undrained.
-                let status = child.wait()?;
-                let _ = exit_sender.send(status);
+                let status = child.wait();
+                drop(exited_sender);
+                let _ = exit_sender.send(status?);
+                read_result?;
                 Ok(())
             },
         )?;
@@ -265,6 +332,98 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
         Ok(())
     } else {
         command_error("Invalid user")
+    }
+}
+
+/// How long `control_child` keeps asking sudo to relay a `SIGTERM` to a target-user
+/// command it may not signal itself, before falling back to `SIGKILL`ing the group.
+const TERMINATE_GRACE: Duration = Duration::from_secs(2);
+/// How often, within `TERMINATE_GRACE`, that `SIGTERM` is re-sent -- see
+/// `control_child` for why once is not enough.
+const TERMINATE_RETRY: Duration = Duration::from_millis(100);
+
+/// Whether this process may signal a process running as `target_uid` directly: the
+/// kernel allows it when the sender's real or effective uid matches the target's real
+/// or saved uid (both `target_uid`, for the `crush --pup` sudo starts), or the sender
+/// is root.
+fn can_signal_uid(target_uid: Option<u32>) -> bool {
+    let euid = geteuid();
+    euid.is_root()
+        || target_uid.is_some_and(|uid| uid == getuid().as_raw() || uid == euid.as_raw())
+}
+
+/// The "sudo:control" thread's body: maps this job's control messages onto real
+/// signals for the `sudo` child (`pid`, also its process group id -- see
+/// `process_group(0)` in `r#do`), until `exited` disconnects (the child has been
+/// reaped) or the job is terminated.
+///
+/// Terminate, when `direct` (crush may signal the target user's processes itself, as
+/// for `$users.me.do`, or when crush runs as root), is `cmd`'s own `SIGKILL` to the
+/// whole group: immediate, unconditional, and effective on a stopped (paused) job too.
+///
+/// Otherwise -- the case `do` mostly exists for, `users[root].do {...}` run by an
+/// ordinary user -- the `crush --pup` sudo starts runs as root and a group-wide
+/// `SIGKILL` would only reach sudo itself (EPERM for the rest), which can't relay an
+/// uncatchable signal, leaving the root process orphaned exactly like the bug this
+/// fixes. sudo *does* relay a catchable `SIGTERM` (sent from outside the command's own
+/// process group, as crush is) to the command, as root; `crush --pup` exits on it (see
+/// `install_graceful_shutdown` in `main.rs`) and sudo exits right after. `SIGCONT`
+/// first wakes a paused job. The `SIGTERM` is re-sent every `TERMINATE_RETRY`:
+/// confirmed directly, a `SIGTERM` reaching sudo right after a `SIGSTOP`/`SIGCONT`
+/// pair (a paused-then-terminated job) is not relayed at all, while one sent a moment
+/// later is. The group-wide `SIGKILL` is the last resort after `TERMINATE_GRACE`.
+///
+/// Pause/Resume are `SIGSTOP`/`SIGCONT` to the group, as in `cmd`. For a target user
+/// crush may not signal, that stops only sudo, not the command itself -- a known
+/// limitation: sudo relays no stop signal that would work here (confirmed directly, a
+/// `SIGTSTP` sent to sudo did not stop its command). There is no terminal handoff for
+/// `ResumeForeground` (it is just a Resume here): `do`'s child always has piped
+/// stdin/stdout/stderr and never holds the real tty, so `cmd`'s `tcsetpgrp` dance has
+/// nothing to hand over.
+fn control_child(
+    pid: Pid,
+    direct: bool,
+    control: &Receiver<StreamControlMessage>,
+    exited: &Receiver<()>,
+) {
+    let group = Pid::from_raw(-pid.as_raw());
+    loop {
+        select! {
+            recv(exited) -> _ => return,
+            recv(control) -> message => match message {
+                Ok(StreamControlMessage::Terminate) => {
+                    if !direct {
+                        let _ = signal::kill(group, signal::Signal::SIGCONT);
+                        let deadline = Instant::now() + TERMINATE_GRACE;
+                        loop {
+                            let _ = signal::kill(pid, signal::Signal::SIGTERM);
+                            let now = Instant::now();
+                            if now >= deadline {
+                                break;
+                            }
+                            match exited.recv_timeout(TERMINATE_RETRY.min(deadline - now)) {
+                                Err(RecvTimeoutError::Timeout) => {}
+                                _ => return,
+                            }
+                        }
+                    }
+                    let _ = signal::kill(group, signal::Signal::SIGKILL);
+                    return;
+                }
+                Ok(StreamControlMessage::Pause) => {
+                    let _ = signal::kill(group, signal::Signal::SIGSTOP);
+                }
+                Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) => {
+                    let _ = signal::kill(group, signal::Signal::SIGCONT);
+                }
+                // Every controller handle dropped: nothing can ask for anything any
+                // more, but the child may still be running -- just wait for it.
+                Err(_) => {
+                    let _ = exited.recv();
+                    return;
+                }
+            },
+        }
     }
 }
 

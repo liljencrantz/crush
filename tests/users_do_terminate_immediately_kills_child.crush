@@ -1,0 +1,48 @@
+# Regression test: a `$users.me.do {...}` job terminated immediately after being
+# started -- no sleep in between, deliberately, so `terminate` races `do`'s own
+# startup -- must not leave its sudo (or the `crush --pup` sudo runs) behind. The
+# companion to tests/users_do_terminate_kills_child.crush's steady-state checks, for
+# the same race `cmd_internal` and `remote.rs`'s `run_remote` each guard against: a
+# terminate broadcast before `do` has registered its controller is never re-sent, so
+# `do` checks `termination_requested()` right after registering (and then spawns
+# nothing at all), while one arriving after registration but before the child exists
+# waits, buffered, in that controller's channel. Looped to give the race many chances
+# against real thread scheduling.
+#
+# Checked by counting this script's own direct child processes with the system's
+# `pgrep -P`, not `$host.procs`: in this race the remote closure never gets far enough
+# to report its own pid (the way users_do_terminate_kills_child.crush finds it) -- a
+# leaked attempt's `crush --pup` is left blocked waiting for a closure that never
+# arrives -- and sudo, the process that *is* this script's child, is setuid root,
+# which an unprivileged `$host.procs` can't see at all on macOS. Confirmed directly:
+# before `do` registered a controller, every one of the 20 attempts left its sudo
+# running here (each with its `crush --pup` child under it). Every leaked sudo is a
+# direct child of this script, for as long as its `crush --pup` lives (sudo waits for
+# it), and `$users.me.do`'s terminate kills the whole group, so no child left means
+# nothing leaked; matching on this script's own pid also keeps concurrently running
+# tests' processes out of it. pgrep never lists itself.
+$my_pid := $("{}".format $($crush.pid))
+$child_count := {
+    $n := 0
+    try {
+        # pgrep exits nonzero when nothing matches.
+        $n = $(cmd pgrep "-P" $my_pid | $lines.from | count)
+    } catch {|$e| }
+    $n
+}
+
+$i := 0
+while {($i < 20)} {
+    $job_id := $($users.me.do {sleep 100s} &)
+    terminate $job_id
+    $i = ($i + 1)
+}
+
+# A 10s deadline: comfortably past `do`'s own SIGKILL fallback (TERMINATE_GRACE, 2s).
+$deadline := ($($time.now) + 10s)
+$left := $($child_count)
+while {(($left > 0) and ($($time.now) < $deadline))} {
+    sleep 50ms
+    $left = $($child_count)
+}
+assert ($left == 0) $("{} sudo process(es) survived an immediate terminate of their do job".format $left)
