@@ -1,0 +1,33 @@
+# A `cmd` job terminated immediately after being started -- no sleep in between, so
+# `terminate` races `cmd_internal`'s own startup and controller registration -- must
+# not leave its external process behind. Written while checking `cmd` for the same
+# orphaned-process bug `$users.me.do` had (see
+# tests/users_do_terminate_immediately_kills_child.crush, whose approach this
+# mirrors); `cmd` already handled this correctly, this pins it.
+#
+# Counted with the system's `pgrep -P` (this script's own direct children), so
+# concurrently running tests' processes never interfere; pgrep never lists itself.
+$my_pid := $("{}".format $($crush.pid))
+$child_count := {
+    $n := 0
+    try {
+        # pgrep exits nonzero when nothing matches.
+        $n = $(cmd pgrep "-P" $my_pid | $lines.from | count)
+    } catch {|$e| }
+    $n
+}
+
+$i := 0
+while {($i < 20)} {
+    $job_id := $(cmd sleep 100 &)
+    terminate $job_id
+    $i = ($i + 1)
+}
+
+$deadline := ($($time.now) + 10s)
+$left := $($child_count)
+while {(($left > 0) and ($($time.now) < $deadline))} {
+    sleep 50ms
+    $left = $($child_count)
+}
+assert ($left == 0) $("{} external process(es) survived an immediate terminate of their cmd job".format $left)

@@ -171,6 +171,13 @@ impl BinaryReader for OrphanAwareReader {
 /// unconditional semantics `terminate()` has everywhere else in the job control
 /// system.
 ///
+/// Every one of these signals goes to the child's whole process group (`killpg`;
+/// `pid` is also its pgid, see `process_group(0)` in `cmd_internal`), the way a real
+/// shell's job control signals a job: signaling only `pid` itself stopped/killed the
+/// direct child but nothing it had started -- confirmed directly, terminating `cmd sh
+/// -c "sleep 4321; true"` killed the `sh` and left its `sleep` running, orphaned (see
+/// tests/cmd_terminate_kills_process_tree.crush).
+///
 /// `holds_terminal` is true whenever this specific invocation currently has the real
 /// controlling terminal handed over to the child's own process group (see
 /// `cmd_internal` for the initial handoff, and the `ResumeForeground` arms below for a
@@ -215,7 +222,7 @@ fn wait_for_child_inner(
         },
         recv(control) -> message => match message {
             Ok(StreamControlMessage::Terminate) => {
-                let _ = signal::kill(pid, signal::Signal::SIGKILL);
+                let _ = signal::killpg(pid, signal::Signal::SIGKILL);
                 (terminate(), holds_terminal)
             }
             Ok(StreamControlMessage::Resume) => {
@@ -228,7 +235,7 @@ fn wait_for_child_inner(
                 // `cmd_internal`), so `tcsetpgrp` either succeeds pointlessly (nothing
                 // was reading the terminal anyway) or fails and is ignored.
                 let now_holds = tcsetpgrp(&std::io::stdin(), pid).is_ok();
-                let _ = signal::kill(pid, signal::Signal::SIGCONT);
+                let _ = signal::killpg(pid, signal::Signal::SIGCONT);
                 wait_for_child_inner(pid, events, control, context, now_holds, crush_pgid)
             }
             Ok(StreamControlMessage::Pause) => {
@@ -240,21 +247,21 @@ fn wait_for_child_inner(
                 if holds_terminal {
                     let _ = tcsetpgrp(&std::io::stdin(), crush_pgid);
                 }
-                let _ = signal::kill(pid, signal::Signal::SIGSTOP);
+                let _ = signal::killpg(pid, signal::Signal::SIGSTOP);
                 let mut now_holds = false;
                 loop {
                     match control.recv() {
                         Ok(StreamControlMessage::Resume) => {
-                            let _ = signal::kill(pid, signal::Signal::SIGCONT);
+                            let _ = signal::killpg(pid, signal::Signal::SIGCONT);
                             break;
                         }
                         Ok(StreamControlMessage::ResumeForeground) => {
                             now_holds = tcsetpgrp(&std::io::stdin(), pid).is_ok();
-                            let _ = signal::kill(pid, signal::Signal::SIGCONT);
+                            let _ = signal::killpg(pid, signal::Signal::SIGCONT);
                             break;
                         }
                         Ok(StreamControlMessage::Terminate) => {
-                            let _ = signal::kill(pid, signal::Signal::SIGKILL);
+                            let _ = signal::killpg(pid, signal::Signal::SIGKILL);
                             return (terminate(), now_holds);
                         }
                         Ok(StreamControlMessage::Pause) => {}

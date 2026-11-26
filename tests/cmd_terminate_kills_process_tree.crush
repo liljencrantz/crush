@@ -1,0 +1,44 @@
+# Regression test: terminating a `cmd` job must kill everything the external command
+# started, not only the direct child. `cmd` gives every external command its own
+# process group (`process_group(0)` in `cmd_internal`), but its Terminate handling
+# used to `SIGKILL` just the child's own pid -- so `cmd sh -c "sleep 4321; true"`
+# killed the `sh` and left its `sleep` running, reparented to init, forever. Found
+# while checking `cmd` for the same orphaned-process bug `$users.me.do` had (see
+# tests/users_do_terminate_kills_child.crush); every signal `cmd` sends for job
+# control now goes to the whole group.
+#
+# Found via `$host.procs` by ppid: the `sh` is this script's own direct child, the
+# `sleep` is the `sh`'s. `; true` keeps `sh` from simply exec'ing into `sleep`.
+$my_pid := $($crush.pid)
+
+$find_by_parent := {|$parent $suffix|
+    $host.procs | where {(($ppid == $parent) and ($name.ends_with($suffix)))} | select pid | $list.collect pid
+}
+# The single pid of a process named `*suffix` whose parent is `parent`, once it exists.
+$wait_for := {|$parent $suffix|
+    $deadline := ($($time.now) + 20s)
+    $found := $($find_by_parent $parent $suffix)
+    while {(($($found | count) == 0) and ($($time.now) < $deadline))} {
+        sleep 50ms
+        $found = $($find_by_parent $parent $suffix)
+    }
+    assert ($($found | count) == 1) $("expected exactly one running {} child of {}".format $suffix $parent)
+    $found[0]
+}
+$is_alive := {|$p| ($($host.procs | where {($pid == $p)} | count) > 0)}
+$assert_gone := {|$p $what|
+    $deadline := ($($time.now) + 10s)
+    $alive := $($is_alive $p)
+    while {($alive and ($($time.now) < $deadline))} {
+        sleep 50ms
+        $alive = $($is_alive $p)
+    }
+    assert (!$alive) $("{} should have been killed by terminate, not left running orphaned".format $what)
+}
+
+$job_id := $(cmd sh -c "sleep 4321; true" &)
+$sh_pid := $($wait_for $my_pid "sh")
+$sleep_pid := $($wait_for $sh_pid "sleep")
+terminate $job_id
+$assert_gone $sh_pid "the external command itself"
+$assert_gone $sleep_pid "the external command's own child process"
