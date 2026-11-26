@@ -1046,16 +1046,20 @@ impl Dispatcher {
     /// Queues `item` for stream `id`, hands over what its reader will take now, and
     /// enforces the queue caps.
     fn push(&mut self, id: u64, item: SinkItem) {
-        let Some(sink) = self.sinks.get_mut(&id) else {
-            // A stream already ended, failed, abandoned or dropped by its reader.
-            return;
-        };
-        if matches!(sink.state, SinkState::Failed(_)) {
+        // Nobody will ever decode a row of a stream that is gone or failed, so
+        // nobody can ever get a handle to the streams it declares: forget their
+        // placeholders, or they'd queue all their data for nothing (they used to be
+        // cleaned up implicitly, when rows were decoded on arrival and dropped).
+        let wanted = self.sinks.get(&id).is_some_and(|s| !matches!(s.state, SinkState::Failed(_)));
+        if !wanted {
+            // A stream already ended, failed (overflowed, or failed while waiting),
+            // abandoned, or dropped by its reader.
             if let SinkItem::Row(_, ids) = item {
                 self.abandon(ids);
             }
             return;
         }
+        let sink = self.sinks.get_mut(&id).expect("checked above");
         let before = sink.queue.cost;
         sink.queue.push(item);
         self.queued += sink.queue.cost - before;
@@ -1555,4 +1559,115 @@ pub(crate) fn spawn_reader(
                 ReadMode::TopTable(top) => reader.run_top_table(source.as_mut(), top),
             }
         })?)
+}
+
+#[cfg(test)]
+mod dispatcher_tests {
+    use super::*;
+
+    fn dispatcher() -> Dispatcher {
+        Dispatcher { env: Scope::create_root(), sinks: HashMap::new(), queued: 0, source_done: false, draining: false }
+    }
+
+    fn row(len: usize, declares: Vec<u64>) -> SinkItem {
+        // Never decoded by these tests: the bytes needn't be a real row.
+        SinkItem::Row(vec![0u8; len], declares)
+    }
+
+    fn declare(d: &mut Dispatcher, id: u64) {
+        d.sinks.insert(id, Sink::new(SinkState::Waiting));
+    }
+
+    #[test]
+    fn a_queue_hands_back_what_it_was_given_and_costs_it() {
+        let mut q = Queue::default();
+        q.push(row(10, vec![7, 8]));
+        q.push(SinkItem::Chunk(vec![1, 2, 3]));
+        q.push(row(5, vec![]));
+        q.push(SinkItem::End);
+        assert_eq!(q.cost, 18 + 4 * ITEM_OVERHEAD);
+        assert!(matches!(q.pop(), Some(SinkItem::Row(b, ids)) if b.len() == 10 && ids == vec![7, 8]));
+        assert!(matches!(q.pop(), Some(SinkItem::Chunk(b)) if b == vec![1, 2, 3]));
+        assert!(matches!(q.pop(), Some(SinkItem::Row(b, ids)) if b.len() == 5 && ids.is_empty()));
+        assert!(matches!(q.pop(), Some(SinkItem::End)));
+        assert!(q.pop().is_none());
+        assert_eq!(q.cost, 0);
+        q.push(row(3, vec![9]));
+        assert_eq!(q.clear(), vec![9]);
+        assert_eq!(q.cost, 0);
+    }
+
+    /// The leak review found: a row of a stream that's already gone (its reader
+    /// stopped early, say) declares streams nobody can ever get a handle to.
+    #[test]
+    fn a_row_of_a_stream_that_is_gone_abandons_the_streams_it_declares() {
+        let mut d = dispatcher();
+        declare(&mut d, 2);
+        d.push(2, row(100, vec![]));
+        d.push(1, row(10, vec![2]));
+        assert!(!d.sinks.contains_key(&2), "the declared stream's placeholder should be forgotten");
+        assert_eq!(d.queued, 0, "and what it had queued with it");
+    }
+
+    #[test]
+    fn a_row_of_a_failed_stream_abandons_the_streams_it_declares() {
+        let mut d = dispatcher();
+        declare(&mut d, 1);
+        d.overflow(1);
+        assert!(matches!(d.sinks[&1].state, SinkState::Failed(_)));
+        declare(&mut d, 2);
+        d.push(1, row(10, vec![2]));
+        assert!(!d.sinks.contains_key(&2));
+        assert!(matches!(d.sinks[&1].state, SinkState::Failed(_)), "the failed stream stays failed for its row to find");
+    }
+
+    #[test]
+    fn abandoning_a_placeholder_abandons_what_its_queued_rows_declare() {
+        let mut d = dispatcher();
+        declare(&mut d, 2);
+        declare(&mut d, 3);
+        declare(&mut d, 4);
+        d.push(2, row(10, vec![3]));
+        d.push(3, row(10, vec![4]));
+        d.push(4, row(10, vec![]));
+        assert!(d.queued > 0);
+        d.abandon(vec![2]);
+        assert!(d.sinks.is_empty());
+        assert_eq!(d.queued, 0);
+    }
+
+    /// A placeholder queued past the cap is failed; the handle its row creates
+    /// later gets that failure at once.
+    #[test]
+    fn an_overflowing_placeholder_fails_the_handle_created_for_it_later() {
+        let mut d = dispatcher();
+        declare(&mut d, 1);
+        declare(&mut d, 2);
+        d.push(1, row(MAX_QUEUED_BYTES_PER_STREAM / 2, vec![2]));
+        d.push(1, row(MAX_QUEUED_BYTES_PER_STREAM / 2, vec![]));
+        assert!(matches!(d.sinks[&1].state, SinkState::Failed(_)));
+        assert!(!d.sinks.contains_key(&2), "what its dropped rows declared is forgotten");
+        assert_eq!(d.queued, 0);
+        let (tx, _rx) = bounded::<Row>(0);
+        let slot: ErrorSlot = Arc::new(Mutex::new(None));
+        d.attach(1, SinkTx::Table(tx), slot.clone());
+        assert!(!d.sinks.contains_key(&1));
+        let e = slot.lock().take().expect("the handle should be failed");
+        assert!(e.message().contains("dropped a nested stream"), "{}", e.message());
+    }
+
+    /// The total cap fails the largest queue, and leaked placeholders must not be
+    /// what pushes a wanted stream over it -- they're gone, see above.
+    #[test]
+    fn the_total_cap_fails_the_largest_queue() {
+        let mut d = dispatcher();
+        let n = MAX_QUEUED_BYTES / MAX_QUEUED_BYTES_PER_STREAM + 1;
+        for id in 1..=n as u64 {
+            declare(&mut d, id);
+            d.push(id, row(MAX_QUEUED_BYTES_PER_STREAM - 1024 - id as usize, vec![]));
+        }
+        assert!(d.queued <= MAX_QUEUED_BYTES);
+        assert!(matches!(d.sinks[&1].state, SinkState::Failed(_)), "the largest queue should be failed first");
+        assert!(matches!(d.sinks[&(n as u64)].state, SinkState::Waiting));
+    }
 }

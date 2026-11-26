@@ -1,0 +1,19 @@
+# An outer stream whose rows each hold a nested stream, of which only the first
+# row is read (`head 1`) before every handle to it is dropped, next to siblings
+# read afterwards. Every later row of the outer stream still arrives, declaring its
+# own nested stream -- one nobody can ever get a handle to, since nobody will
+# decode that row. Those must be forgotten, not queued: they used to be kept,
+# holding all their data (measured, at 150 x 20000 nested rows: 145 MB instead of
+# 21 MB), counting against pup's total queue cap and so able to get a wanted
+# sibling failed in their place (see Dispatcher::push in
+# crush-lang/src/serialization/stream_mux.rs; the leak itself is pinned by its unit
+# tests -- data big enough to hit the cap would make this test too slow).
+$s := $($struct.of a=$(seq 100 | select i={$value} t={$(seq 2000)}) c=$(seq 200000) z=$(seq 10))
+val $s | $pup.to ./.test_pup_abandoned_outer_stream_does_not_leak_nested_streams
+$back := $($pup.from ./.test_pup_abandoned_outer_stream_does_not_leak_nested_streams)
+$z := $back.z
+$c := $back.c
+assert ($($back.a | head 1 | count) == 1) "the first row of the outer stream should arrive"
+$var.unset "back"
+assert ($($z | count) == 10) "a small sibling read next should arrive whole"
+assert ($($c | count) == 200000) "a large sibling read last should arrive whole"
