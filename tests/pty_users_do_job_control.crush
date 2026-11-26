@@ -1,0 +1,118 @@
+# `pause`/`resume`/`terminate` on a `$users.me.do {...}` job inside a real interactive
+# session, i.e. with a controlling terminal. That is a different setup from the plain
+# golden tests (tests/users_do_terminate_kills_child.crush, users_do_pause_resume.crush),
+# which have no terminal: with one, sudo stays in crush's own process group (so it can
+# prompt for a password, see tests/pty_users_do_password_prompt.crush) and, being
+# `use_pty` by default since sudo 1.9.14, runs the command in a session of its own on a
+# new pty, so no process-group signal from crush reaches it. `do` pauses it with a
+# `SIGTSTP` sudo relays and terminates it with a relayed `SIGTERM` (see `control_child`
+# in src/builtins/users.rs). Confirmed directly, before that: pausing here did nothing
+# at all (the closure's file counter kept growing).
+#
+# Two more jobs run an external command inside the closure, one in the foreground
+# (`cmd sleep 4473`) and one backgrounded (`cmd sleep 4474 &`); `cmd` puts each in a
+# process group of its own, so terminating the `do` job only reaches them through the
+# remote `crush --pup` terminating its own jobs on SIGTERM (`install_pup_shutdown` in
+# src/main.rs) rather than just exiting. Confirmed directly, before that: the `sleep`
+# survived under pid 1. (Pausing does not reach such an external command: pause stops
+# the remote crush itself, not processes it started -- a documented limitation, so it
+# is only checked against a builtin loop here.)
+#
+# The remote closure writes its own pid to a file first (an unprivileged `$host.procs`
+# can't see sudo, a setuid-root process, on macOS, so there's no ppid chain to follow
+# from the session down), and creates one new file per iteration in $dir, so progress
+# is a plain file count.
+source tests/pty_test_helpers.crush
+
+$base := $("/tmp/.pty_users_do_job_control_{}".format $($random.integer 1000000000))
+$dir := $(convert $file $base)
+mkdir $dir
+$pid_file := $(convert $file $("{}.pid".format $base))
+$pid_file1 := $(convert $file $("{}.pid1".format $base))
+$pid_file2 := $(convert $file $("{}.pid2".format $base))
+$file_count := {$(files $dir | count)}
+$is_alive := {|$p| ($($host.procs | where {($pid == $p)} | count) > 0)}
+$wait_for_progress := {|$from $what|
+    $deadline := ($($time.now) + 20s)
+    while {(($($file_count) <= $from) and ($($time.now) < $deadline))} {
+        sleep 50ms
+    }
+    assert ($($file_count) > $from) $("{}: the remote closure should be making progress".format $what)
+}
+
+$read_pid := {|$f|
+    $deadline := ($($time.now) + 20s)
+    while {((!($f.exists())) and ($($time.now) < $deadline))} {
+        sleep 50ms
+    }
+    assert ($f.exists()) "expected the remote crush --pup to report its pid"
+    convert $integer $($lines.from $f | $list.collect line)[0]
+}
+$find_sleep := {|$parent|
+    $host.procs | where {(($ppid == $parent) and ($name.ends_with("sleep")))} | select pid | $list.collect pid
+}
+$wait_for_sleep := {|$parent|
+    $deadline := ($($time.now) + 20s)
+    $found := $($find_sleep $parent)
+    while {(($($found | count) == 0) and ($($time.now) < $deadline))} {
+        sleep 50ms
+        $found = $($find_sleep $parent)
+    }
+    assert ($($found | count) == 1) "expected the closure's own external command to be running"
+    $found[0]
+}
+$assert_gone := {|$p $what|
+    $deadline := ($($time.now) + 10s)
+    $alive := $($is_alive $p)
+    while {($alive and ($($time.now) < $deadline))} {
+        sleep 50ms
+        $alive = $($is_alive $p)
+    }
+    assert (!$alive) $("{} should have been killed by terminate, not left running orphaned".format $what)
+}
+
+$t := $(pty_spawn)
+$n := $(pty_enable_counted_prompt $t)
+$n = $(pty_run $t $n $("$base := \"{}\"".format $base))
+$n = $(pty_run $t $n "$dir := $(convert $file $base)")
+$n = $(pty_run $t $n "$pid_file := $(convert $file $(\"{}.pid\".format $base))")
+$n = $(pty_run $t $n "$pid_file1 := $(convert $file $(\"{}.pid1\".format $base))")
+$n = $(pty_run $t $n "$pid_file2 := $(convert $file $(\"{}.pid2\".format $base))")
+
+# Job 0: a builtin counter loop, for pause/resume.
+$n = $(pty_run $t $n "$users.me.do {$bin.from $(\"{}\".format $($crush.pid)) | $bin.to $pid_file; $i := 0; loop {$i = ($i + 1); touch $dir[$(\"{}\".format $i)]; sleep 50ms}} &")
+pty_assert_job_status $t 0 "Running"
+$wait_for_progress 0 "before pause"
+$remote_pid := $($read_pid $pid_file)
+
+$n = $(pty_run $t $n "pause 0")
+sleep 300ms
+$paused_at := $($file_count)
+sleep 1s
+$still_paused_at := $($file_count)
+assert ($still_paused_at == $paused_at) $("pause should stop the remote closure, but it went from {} to {} files".format $paused_at $still_paused_at)
+
+$n = $(pty_run $t $n "resume 0")
+$wait_for_progress $still_paused_at "after resume"
+
+$n = $(pty_run $t $n "terminate 0")
+$assert_gone $remote_pid "the remote crush --pup"
+
+# Job 1: an external command the closure is blocked in, in the foreground.
+$n = $(pty_run $t $n "$users.me.do {$bin.from $(\"{}\".format $($crush.pid)) | $bin.to $pid_file1; cmd sleep 4473} &")
+$remote_pid1 := $($read_pid $pid_file1)
+$sleep_pid1 := $($wait_for_sleep $remote_pid1)
+# Job 2: an external command the closure backgrounded.
+$n = $(pty_run $t $n "$users.me.do {$bin.from $(\"{}\".format $($crush.pid)) | $bin.to $pid_file2; cmd sleep 4474 &; sleep 100s} &")
+$remote_pid2 := $($read_pid $pid_file2)
+$sleep_pid2 := $($wait_for_sleep $remote_pid2)
+
+$n = $(pty_run $t $n "terminate 1")
+$n = $(pty_run $t $n "terminate 2")
+$assert_gone $remote_pid1 "the first remote crush --pup"
+$assert_gone $sleep_pid1 "the closure's own foreground external command"
+$assert_gone $remote_pid2 "the second remote crush --pup"
+$assert_gone $sleep_pid2 "the closure's own backgrounded external command"
+
+$t.close
+cmd rm "-rf" $base $("{}.pid".format $base) $("{}.pid1".format $base) $("{}.pid2".format $base)

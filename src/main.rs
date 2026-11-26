@@ -107,13 +107,55 @@ fn print_help(printer: &Printer) {
 /// anything this function does. Installed unconditionally, not just for interactive
 /// sessions: a bare SIGTERM should just mean "stop", here exactly as it already did
 /// before this existed.
+///
+/// In pup mode (see `install_pup_shutdown`) the same signal first terminates every
+/// job this process is running.
 fn install_graceful_shutdown() {
     std::thread::spawn(|| {
         let mut signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM])
             .expect("failed to register SIGTERM handler");
         signals.forever().next();
+        terminate_pup_jobs();
         std::process::exit(0);
     });
+}
+
+/// Set only in pup mode, by `install_pup_shutdown`.
+static PUP_STATE: std::sync::OnceLock<GlobalState> = std::sync::OnceLock::new();
+
+/// How long a pup-mode process waits, after terminating its jobs, before exiting --
+/// time for each terminated job's own control thread to act on it (e.g. `cmd`'s
+/// `killpg` of its external process, which happens the moment that thread sees the
+/// message).
+const PUP_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// A `crush --pup` process (what `$users.me.do`/`$remote.exec` run a closure in) is
+/// asked to stop by its parent with SIGTERM (`do` sends it via sudo, see
+/// `control_child` in src/builtins/users.rs), or gets SIGHUP when the sudo owning its
+/// pty dies. Plain `exit` would leave every external process the closure had started
+/// (`cmd ... &`, or a foreground `cmd` it is blocked in) running, orphaned -- `cmd`
+/// gives each one its own process group, out of reach of any signal aimed at this
+/// process's own. Confirmed directly: `cmd sleep 4471 &` inside a terminated `do`
+/// survived under pid 1. So terminate every job first, through the same job-control
+/// path `terminate` uses, then exit.
+fn install_pup_shutdown(global_state: &GlobalState) {
+    let _ = PUP_STATE.set(global_state.clone());
+    std::thread::spawn(|| {
+        let mut signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGHUP])
+            .expect("failed to register SIGHUP handler");
+        signals.forever().next();
+        terminate_pup_jobs();
+        std::process::exit(0);
+    });
+}
+
+fn terminate_pup_jobs() {
+    if let Some(state) = PUP_STATE.get() {
+        for job in state.jobs() {
+            let _ = state.terminate(job.id);
+        }
+        std::thread::sleep(PUP_SHUTDOWN_GRACE);
+    }
 }
 
 fn run() -> CrushResult<i32> {
@@ -159,6 +201,7 @@ fn run() -> CrushResult<i32> {
         Mode::Interactive => interactive::run(local_scope.clone(), &pretty_printer, &global_state)?,
 
         Mode::Pup => {
+            install_pup_shutdown(&global_state);
             // Any failure has already been reported to the calling crush process as
             // pup's own top-level `error` frame (see `execute::pup_to`) -- printing it
             // here too would only reach the caller a second time, as an unstructured

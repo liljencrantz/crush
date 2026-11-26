@@ -3,8 +3,8 @@
 # stop waiting on it, leaving it (and the sudo waiting on it) running, orphaned,
 # forever. `do` used to register no job controller at all, so `terminate` -- and
 # `timeout` giving up, which terminates the same way -- had no way to reach either
-# process; it now registers one that signals the child's own process group (see
-# `control_child` in src/builtins/users.rs).
+# process; it now registers one that signals sudo, which relays a SIGTERM to the
+# remote crush (see `control_child` in src/builtins/users.rs).
 #
 # The remote closure reports its own pid by writing it to a file before blocking,
 # rather than this script finding it in `$host.procs` by ppid: sudo, the remote
@@ -44,7 +44,7 @@ $assert_gone := {|$p $what|
         sleep 50ms
         $alive = $($is_alive $p)
     }
-    assert (!$alive) $("{}: do's remote crush --pup should have been killed, not left running orphaned".format $what)
+    assert (!$alive) $("{} should have been killed, not left running orphaned".format $what)
 }
 
 # `terminate` on a backgrounded `do`, well past its own startup.
@@ -52,7 +52,7 @@ $job_id := $($users.me.do {$bin.from $("{}".format $($crush.pid)) | $bin.to $pid
 $remote_pid := $($read_pid)
 assert $($is_alive $remote_pid) "the remote crush --pup should be running before terminate"
 terminate $job_id
-$assert_gone $remote_pid "terminate"
+$assert_gone $remote_pid "terminate: the remote crush --pup"
 
 # `timeout` giving up on a foreground `do` -- the originally reported symptom: it said
 # "Command timed out" promptly, but left the processes running.
@@ -64,7 +64,7 @@ try {
 }
 assert $timed_out "timeout should have given up on the do"
 $remote_pid = $($read_pid)
-$assert_gone $remote_pid "timeout"
+$assert_gone $remote_pid "timeout: the remote crush --pup"
 
 # A paused job is terminated too: its processes are stopped, so a signal they would
 # have to act on themselves only lands once they are resumed.
@@ -72,4 +72,38 @@ $job_id = $($users.me.do {$bin.from $("{}".format $($crush.pid)) | $bin.to $pid_
 $remote_pid = $($read_pid)
 pause $job_id
 terminate $job_id
-$assert_gone $remote_pid "terminate after pause"
+$assert_gone $remote_pid "terminate after pause: the remote crush --pup"
+
+# An external command the closure started must die too, whether the closure is blocked
+# in it (foreground) or backgrounded it. `cmd` gives each its own process group, which
+# no signal aimed at the remote crush's own group reaches: the remote `crush --pup`
+# terminates its own jobs on the SIGTERM `do` sends first (`install_pup_shutdown` in
+# src/main.rs) rather than just exiting, or being SIGKILLed with no chance to.
+# Confirmed directly, before that: the `sleep` survived under pid 1. Found by ppid: it
+# is the remote crush's own direct child, and the same user's, so visible.
+$find_sleep := {|$parent|
+    $host.procs | where {(($ppid == $parent) and ($name.ends_with("sleep")))} | select pid | $list.collect pid
+}
+$wait_for_sleep := {|$parent|
+    $deadline := ($($time.now) + 20s)
+    $found := $($find_sleep $parent)
+    while {(($($found | count) == 0) and ($($time.now) < $deadline))} {
+        sleep 50ms
+        $found = $($find_sleep $parent)
+    }
+    assert ($($found | count) == 1) "expected the closure's own external command to be running"
+    $found[0]
+}
+$job_id = $($users.me.do {$bin.from $("{}".format $($crush.pid)) | $bin.to $pid_file; cmd sleep 4475} &)
+$remote_pid = $($read_pid)
+$sleep_pid := $($wait_for_sleep $remote_pid)
+terminate $job_id
+$assert_gone $remote_pid "foreground external command: the remote crush --pup"
+$assert_gone $sleep_pid "foreground external command: the external process"
+
+$job_id = $($users.me.do {$bin.from $("{}".format $($crush.pid)) | $bin.to $pid_file; cmd sleep 4476 &; sleep 100s} &)
+$remote_pid = $($read_pid)
+$sleep_pid = $($wait_for_sleep $remote_pid)
+terminate $job_id
+$assert_gone $remote_pid "backgrounded external command: the remote crush --pup"
+$assert_gone $sleep_pid "backgrounded external command: the external process"

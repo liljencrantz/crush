@@ -20,7 +20,7 @@ use crate::util::logins;
 use crate::util::user_map::{get_all_users, get_user};
 use crossbeam::channel::{Receiver, RecvTimeoutError, bounded, select};
 use nix::sys::signal;
-use nix::unistd::{Pid, geteuid, getuid};
+use nix::unistd::{Pid, getuid};
 use signature::signature;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -139,18 +139,9 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
 
         let exe = std::env::current_exe()?.to_str().ok_or("crush")?.to_string();
 
-        cmd.arg("--user").arg(&username.to_string());
-        cmd.arg("--").arg(exe).arg("--pup");
         cmd.stdin(Stdio::piped());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
-        // Its own process group (pgid == sudo's own pid), the same as `cmd` gives every
-        // external command (see `cmd_internal`): one signal to the group then reaches
-        // sudo *and* the `crush --pup` it starts as the target user, which sudo leaves
-        // in its own process group unless configured with `use_pty` (then the command
-        // gets its own session on a pty sudo owns, and loses it -- SIGHUP -- when sudo
-        // dies). See `control_child` below.
-        cmd.process_group(0);
 
         // Registered before anything is spawned, the same as `cmd_internal`: a
         // terminate/pause/resume arriving any time after this point lands in
@@ -171,24 +162,46 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
             return terminate();
         }
 
-        let direct = can_signal_uid(match this.get("uid") {
-            Some(Value::Integer(uid)) => u32::try_from(uid).ok(),
-            _ => None,
-        });
+        // Whether sudo gets a process group of its own, as `cmd` gives every external
+        // command: only then do job-control signals reach the command sudo runs (see
+        // `control_child`). But a sudo outside the terminal's foreground group can't
+        // read a password from it -- confirmed directly, via a real pty session, that
+        // `users[root].do {...}` then just printed "Password:" over and over instead
+        // of prompting. So with a controlling terminal, it only gets one when a
+        // `sudo -n` probe shows no password is needed (cached credentials, NOPASSWD,
+        // or the target being the current user), and then runs with `-n` itself, so
+        // credentials expiring in between fail cleanly instead of reviving that loop.
+        // Without a terminal, sudo can't prompt on one anyway.
+        let terminal = has_controlling_terminal();
+        let own_group = !terminal || sudo_needs_no_password(&username.to_string());
+        if own_group {
+            cmd.process_group(0);
+            if terminal {
+                cmd.arg("--non-interactive");
+            }
+        }
+        cmd.arg("--user").arg(&username.to_string());
+        cmd.arg("--").arg(exe).arg("--pup");
+
         let mut child = cmd.spawn()?;
         let child_pid = Pid::from_raw(child.id() as i32);
         // Disconnected (by dropping the sender) by the "sudo:stderr" thread right after
         // `child.wait()` reaps the child, so the "sudo:control" thread stops signaling
         // a pid (and process group) the OS is now free to reuse.
         let (exited_sender, exited_receiver) = bounded::<()>(0);
-        context.global_state.threads().spawn(
+        if let Err(err) = context.global_state.threads().spawn(
             "sudo:control",
             &context.next_command_handle(),
             move || {
-                control_child(child_pid, direct, &control_receiver, &exited_receiver);
+                control_child(child_pid, own_group, terminal, &control_receiver, &exited_receiver);
                 Ok(())
             },
-        )?;
+        ) {
+            // Nothing would ever be able to stop the child otherwise.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
         let mut stdin = child.stdin.take().ok_or("Expected stdin stream")?;
         let input = context.input.clone();
         let command = cfg.command;
@@ -335,87 +348,103 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
     }
 }
 
-/// How long `control_child` keeps asking sudo to relay a `SIGTERM` to a target-user
-/// command it may not signal itself, before falling back to `SIGKILL`ing the group.
+/// How long `control_child` keeps asking sudo to relay a `SIGTERM` to its command
+/// (giving the `crush --pup` there time to terminate its own jobs, see
+/// `install_pup_shutdown` in main.rs) before falling back to `SIGKILL`.
 const TERMINATE_GRACE: Duration = Duration::from_secs(2);
 /// How often, within `TERMINATE_GRACE`, that `SIGTERM` is re-sent -- see
 /// `control_child` for why once is not enough.
 const TERMINATE_RETRY: Duration = Duration::from_millis(100);
 
-/// Whether this process may signal a process running as `target_uid` directly: the
-/// kernel allows it when the sender's real or effective uid matches the target's real
-/// or saved uid (both `target_uid`, for the `crush --pup` sudo starts), or the sender
-/// is root.
-fn can_signal_uid(target_uid: Option<u32>) -> bool {
-    let euid = geteuid();
-    euid.is_root()
-        || target_uid.is_some_and(|uid| uid == getuid().as_raw() || uid == euid.as_raw())
+/// Whether this process has a controlling terminal, i.e. one sudo could prompt on.
+fn has_controlling_terminal() -> bool {
+    std::fs::File::open("/dev/tty").is_ok()
+}
+
+/// Whether sudo would run a command as `username` without asking for a password.
+fn sudo_needs_no_password(username: &str) -> bool {
+    process::Command::new("sudo")
+        .args(["--non-interactive", "--user", username, "--", "true"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// The "sudo:control" thread's body: maps this job's control messages onto real
-/// signals for the `sudo` child (`pid`, also its process group id -- see
-/// `process_group(0)` in `r#do`), until `exited` disconnects (the child has been
-/// reaped) or the job is terminated.
+/// signals for the `sudo` child `pid`, until `exited` disconnects (the child has been
+/// reaped) or the job is terminated. `own_group` is whether sudo was given its own
+/// process group (see `r#do`): if so, continue/kill go to that whole group; otherwise
+/// only to sudo itself, since its group is crush's own. `terminal` is whether crush
+/// has a controlling terminal.
 ///
-/// Terminate, when `direct` (crush may signal the target user's processes itself, as
-/// for `$users.me.do`, or when crush runs as root), is `cmd`'s own `SIGKILL` to the
-/// whole group: immediate, unconditional, and effective on a stopped (paused) job too.
+/// Terminate always starts gracefully, with `SIGTERM` to sudo, which relays it to the
+/// command -- as the target user, so it works even for `users[root].do {...}` run by
+/// an ordinary user, who may not signal that root process directly. The `crush --pup`
+/// there then terminates its own jobs (and so whatever external processes its closure
+/// started, which live in process groups of their own) before exiting; a bare
+/// `SIGKILL` would leave those orphaned. `SIGCONT` first wakes a paused job. The
+/// `SIGTERM` is re-sent every `TERMINATE_RETRY`: confirmed directly, one reaching sudo
+/// right after a `SIGSTOP`/`SIGCONT` pair (a paused-then-terminated job) is not relayed
+/// at all, while one sent a moment later is. `SIGKILL` is the last resort after
+/// `TERMINATE_GRACE`.
 ///
-/// Otherwise -- the case `do` mostly exists for, `users[root].do {...}` run by an
-/// ordinary user -- the `crush --pup` sudo starts runs as root and a group-wide
-/// `SIGKILL` would only reach sudo itself (EPERM for the rest), which can't relay an
-/// uncatchable signal, leaving the root process orphaned exactly like the bug this
-/// fixes. sudo *does* relay a catchable `SIGTERM` (sent from outside the command's own
-/// process group, as crush is) to the command, as root; `crush --pup` exits on it (see
-/// `install_graceful_shutdown` in `main.rs`) and sudo exits right after. `SIGCONT`
-/// first wakes a paused job. The `SIGTERM` is re-sent every `TERMINATE_RETRY`:
-/// confirmed directly, a `SIGTERM` reaching sudo right after a `SIGSTOP`/`SIGCONT`
-/// pair (a paused-then-terminated job) is not relayed at all, while one sent a moment
-/// later is. The group-wide `SIGKILL` is the last resort after `TERMINATE_GRACE`.
-///
-/// Pause/Resume are `SIGSTOP`/`SIGCONT` to the group, as in `cmd`. For a target user
-/// crush may not signal, that stops only sudo, not the command itself -- a known
-/// limitation: sudo relays no stop signal that would work here (confirmed directly, a
-/// `SIGTSTP` sent to sudo did not stop its command). There is no terminal handoff for
-/// `ResumeForeground` (it is just a Resume here): `do`'s child always has piped
-/// stdin/stdout/stderr and never holds the real tty, so `cmd`'s `tcsetpgrp` dance has
-/// nothing to hand over.
+/// Pause/Resume, with its own group: `SIGSTOP`/`SIGCONT` to the group, as in `cmd`,
+/// except with a terminal, where sudo (`use_pty`, the default since sudo 1.9.14) runs
+/// the command in a session of its own on a new pty, out of the group's reach: then
+/// `SIGTSTP` to sudo, which relays it -- confirmed directly, via a real pty session,
+/// that this stops the command (and sudo then stops itself), and that `SIGCONT` to
+/// sudo resumes both. Without its own group (sudo had to prompt for a password, see
+/// `r#do`), pause does nothing at all: a `SIGSTOP` would stop only sudo, and sudo,
+/// sharing crush's foreground group, ignores a `SIGTSTP` (confirmed directly, even one
+/// sent from another process group). Nor does pause ever reach an external command
+/// the closure started (`cmd`, in a process group of its own): it stops the remote
+/// crush, not its children -- unlike terminate (see `install_pup_shutdown`). There
+/// is no terminal
+/// handoff for `ResumeForeground` (it is just a Resume here): `do`'s child always has
+/// piped stdin/stdout/stderr and never takes over crush's terminal for its output.
 fn control_child(
     pid: Pid,
-    direct: bool,
+    own_group: bool,
+    terminal: bool,
     control: &Receiver<StreamControlMessage>,
     exited: &Receiver<()>,
 ) {
-    let group = Pid::from_raw(-pid.as_raw());
+    let target = if own_group { Pid::from_raw(-pid.as_raw()) } else { pid };
     loop {
         select! {
             recv(exited) -> _ => return,
             recv(control) -> message => match message {
                 Ok(StreamControlMessage::Terminate) => {
-                    if !direct {
-                        let _ = signal::kill(group, signal::Signal::SIGCONT);
-                        let deadline = Instant::now() + TERMINATE_GRACE;
-                        loop {
-                            let _ = signal::kill(pid, signal::Signal::SIGTERM);
-                            let now = Instant::now();
-                            if now >= deadline {
-                                break;
-                            }
-                            match exited.recv_timeout(TERMINATE_RETRY.min(deadline - now)) {
-                                Err(RecvTimeoutError::Timeout) => {}
-                                _ => return,
-                            }
+                    let _ = signal::kill(target, signal::Signal::SIGCONT);
+                    let deadline = Instant::now() + TERMINATE_GRACE;
+                    loop {
+                        let _ = signal::kill(pid, signal::Signal::SIGTERM);
+                        let now = Instant::now();
+                        if now >= deadline {
+                            break;
+                        }
+                        match exited.recv_timeout(TERMINATE_RETRY.min(deadline - now)) {
+                            Err(RecvTimeoutError::Timeout) => {}
+                            _ => return,
                         }
                     }
-                    let _ = signal::kill(group, signal::Signal::SIGKILL);
+                    let _ = signal::kill(target, signal::Signal::SIGKILL);
                     return;
                 }
-                Ok(StreamControlMessage::Pause) => {
-                    let _ = signal::kill(group, signal::Signal::SIGSTOP);
+                Ok(StreamControlMessage::Pause) if own_group => {
+                    let _ = match terminal {
+                        true => signal::kill(pid, signal::Signal::SIGTSTP),
+                        false => signal::kill(target, signal::Signal::SIGSTOP),
+                    };
                 }
-                Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) => {
-                    let _ = signal::kill(group, signal::Signal::SIGCONT);
+                Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) if own_group => {
+                    let _ = signal::kill(target, signal::Signal::SIGCONT);
                 }
+                Ok(StreamControlMessage::Pause)
+                | Ok(StreamControlMessage::Resume)
+                | Ok(StreamControlMessage::ResumeForeground) => {}
                 // Every controller handle dropped: nothing can ask for anything any
                 // more, but the child may still be running -- just wait for it.
                 Err(_) => {

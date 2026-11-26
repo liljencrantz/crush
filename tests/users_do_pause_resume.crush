@@ -1,6 +1,8 @@
 # `pause`/`resume` on a `$users.me.do {...}` job must really stop and restart the work
 # its `crush --pup` does -- `do` maps them onto SIGSTOP/SIGCONT for the child's own
-# process group (see `control_child` in src/builtins/users.rs), the same as `cmd`.
+# process group, the same as `cmd`, or (with a controlling terminal, where sudo runs the
+# command on a pty of its own) onto a SIGTSTP sudo relays; see `control_child` in
+# src/builtins/users.rs. tests/pty_users_do_job_control.crush covers the terminal case.
 #
 # The remote closure creates one new, empty file in $dir every 50ms (one file each, so
 # a count read mid-write is never torn), so its progress is visible from here as that

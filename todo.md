@@ -190,3 +190,38 @@
   `get "seq"` gives "user value" locally, but `$users.me.do {get "seq"}` gives the
   far side's `seq` builtin. (`$var.*`, `eval`, `source` and `__current_scope__`
   written in the closure itself are recognized, and send everything.)
+* `$remote.exec`/`$remote.pexec` terminate probably orphans the remote process
+  against a real OpenSSH `sshd`. `run_remote` (src/builtins/remote.rs) handles
+  `Terminate` with `channel.close()`, relying on the server to kill the remote
+  `crush --pup` once the channel closes. Only the test fixture (ssh-service's
+  `channel_close` handler) does that. For a non-pty session, stock `sshd` just closes
+  the command's pipes, and a command that isn't writing (mid-`sleep`, say) never
+  notices. So tests/pty_remote_exec_terminate_kills_remote_process.crush passes but
+  can't catch the real-world orphan. Two client-side fixes for whoever picks this up:
+  (1) send the SSH "signal" channel request (RFC 4254 6.9; OpenSSH 7.9+ honors it for
+  a command session). libssh2 has `libssh2_channel_signal_ex`; the `ssh2`/`libssh2-sys`
+  crates don't bind it today, but a small `extern "C"` declaration reaches it.
+  (2) Leave the channel's stdin open instead of calling `send_eof()`, and have pup mode
+  treat stdin EOF/hangup as "parent gone: terminate my own jobs and exit" (the same
+  path `install_pup_shutdown` in src/main.rs uses for SIGTERM). That would also cover a
+  `$users.me.do` whose crush dies before it can signal sudo.
+* A backgrounded statement inside a closure body (`{sleep 2s &; ...}`,
+  `{cmd sleep 2 &; ...}`) doesn't run in the background: the next statement only
+  starts once it has finished, because `Closure::eval_inner` `join_job`s every
+  non-last statement. At a script's top level the same `&` returns at once. See
+  tests/closure_background_statement_blocks_next_bug.crush (exits 7 while the bug
+  reproduces). Found while testing `$users.me.do` job control.
+* `pause` on a `$users.me.do`/`users[...].do` job has gaps (see `control_child` in
+  src/builtins/users.rs). (a) When sudo had to prompt for a password, it shares
+  crush's foreground process group and nothing reaches the command: sudo ignores a
+  `SIGTSTP` there, and a `SIGSTOP` would stop only sudo, so pause is a no-op.
+  (b) Pause never reaches an external command the closure started (`cmd`, in its own
+  process group): it stops the remote crush, not its children. A fix for (b) could
+  have pup mode catch `SIGTSTP` (the relayed form) and pause its own jobs, the way
+  `install_pup_shutdown` terminates them on SIGTERM. (a) needs sudo in a background
+  group to be handed the terminal while it prompts, the way `cmd` does for foreground
+  commands.
+* Native commands (`crush-lang/src/command/native.rs`'s `wait_for_native_child`)
+  signal only the child's own pid on terminate/pause, like `cmd` did before it switched
+  to `killpg` (tests/cmd_terminate_kills_process_tree.crush). A native command that
+  starts processes of its own would orphan them. Not checked whether any does.
