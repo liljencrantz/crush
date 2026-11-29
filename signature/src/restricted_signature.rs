@@ -121,20 +121,82 @@ enum FieldKind {
     /// `Binary`'s own bytes must be valid UTF-8 -- neither is silently
     /// lossy-converted).
     Text,
+    /// A table/stream-shaped field, written `Table<(Col1, Col2, ...)>` (or
+    /// `Table<Col>` for a single column -- no tuple required). Each `Col*`
+    /// is itself validated by a recursive `field_kind` call and must come
+    /// back as one of this enum's own *non*-`Table` variants -- i.e. a
+    /// primitive leaf type -- enforcing, at macro-expansion time, the
+    /// invariant the "pup pull-based flow control" design doc's own
+    /// "Scope" section calls for: `crush-restricted-lang` must not support
+    /// nested streams at all, so a stream's columns may never themselves be
+    /// struct/list/dict/nested-stream-shaped. See that doc's own
+    /// "Open questions" section for why this check belongs here, at
+    /// signature-declaration time, rather than only being discovered later
+    /// at serialization time.
+    ///
+    /// `RestrictedValue` itself has no `Table` variant to hold an actual
+    /// table *value* in (by design -- see that type's own doc comment in
+    /// `crush-restricted-lang/src/value.rs`), so a field of this kind can't
+    /// yet be bound from a real wire argument; `parse()` says so plainly,
+    /// at the one point it's ever reached, rather than silently
+    /// mishandling it. This variant exists purely as the type-level
+    /// declaration/validation hook the design doc calls for.
+    Table(Vec<FieldKind>),
 }
 
 impl FieldKind {
     /// The full JSON `"type"` *value* (already including its own quotes for
     /// a plain scalar, or `{...}` for `Text`'s own `one_of`) -- not just a
-    /// bare type name, since `Text` has no single name of its own.
-    fn json_type(&self) -> &'static str {
+    /// bare type name, since `Text` has no single name of its own. Returns
+    /// an owned `String` (rather than `&'static str`, like every other
+    /// variant could use on its own) only because `Table`'s own value is
+    /// assembled recursively from its columns' own `json_type()`s.
+    fn json_type(&self) -> String {
         match self {
-            FieldKind::String => "\"string\"",
-            FieldKind::Bool => "\"bool\"",
-            FieldKind::Duration => "\"duration\"",
-            FieldKind::Integer => "\"integer\"",
-            FieldKind::Text => "{\"one_of\": [\"string\", \"file\", \"binary\"]}",
+            FieldKind::String => "\"string\"".to_string(),
+            FieldKind::Bool => "\"bool\"".to_string(),
+            FieldKind::Duration => "\"duration\"".to_string(),
+            FieldKind::Integer => "\"integer\"".to_string(),
+            FieldKind::Text => "{\"one_of\": [\"string\", \"file\", \"binary\"]}".to_string(),
+            FieldKind::Table(columns) => {
+                let column_json: Vec<String> = columns.iter().map(FieldKind::json_type).collect();
+                format!("{{\"table\": [{}]}}", column_json.join(", "))
+            }
         }
+    }
+}
+
+/// `Table<...>`'s own single type argument -- either a tuple of column
+/// types (`Table<(String, i64)>`), or a single bare type for a one-column
+/// table (`Table<String>`, equivalent to `Table<(String,)>` without the
+/// awkward 1-tuple trailing comma).
+fn table_column_types(ty: &Type) -> NativeSignatureResult<Vec<Type>> {
+    let Type::Path(p) = ty else {
+        return fail!(ty.span(), "#[restricted_signature(...)] does not support this field type");
+    };
+    let Some(seg) = p.path.segments.last() else {
+        return fail!(ty.span(), "#[restricted_signature(...)] does not support this field type");
+    };
+    let syn::PathArguments::AngleBracketed(args) = &seg.arguments else {
+        return fail!(
+            ty.span(),
+            "`Table<...>` requires an explicit column type argument, e.g. `Table<(String, i64)>`"
+        );
+    };
+    let type_args: Vec<&Type> = args
+        .args
+        .iter()
+        .filter_map(|a| if let syn::GenericArgument::Type(t) = a { Some(t) } else { None })
+        .collect();
+    match type_args.as_slice() {
+        [single] => match single {
+            Type::Tuple(tuple) => Ok(tuple.elems.iter().cloned().collect()),
+            other => Ok(vec![(*other).clone()]),
+        },
+        _ => fail!(
+            ty.span(),
+            "`Table<...>` takes exactly one type argument -- a tuple of column types, or a single type for a one-column table"
+        ),
     }
 }
 
@@ -155,6 +217,40 @@ fn field_kind(ty: &Type) -> NativeSignatureResult<FieldKind> {
         "Duration" => Ok(FieldKind::Duration),
         "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => {
             Ok(FieldKind::Integer)
+        }
+        // See `FieldKind::Table`'s own doc comment for the full rationale.
+        // Each column is validated by recursing into `field_kind` itself --
+        // which already is a strict allowlist, erroring on anything not
+        // explicitly matched above -- so a struct/list/dict column (an
+        // unrecognized type name, e.g. `Vec<...>`/`HashMap<...>`/a plain
+        // struct name) is already rejected for free by that existing
+        // fallthrough. The one case that existing fallthrough *wouldn't*
+        // catch on its own -- a column that is itself another `Table<...>`,
+        // which `field_kind` would otherwise happily resolve as `Ok(...)`
+        // -- is checked explicitly instead, since nesting a stream inside a
+        // stream's own column is exactly the one thing this whole check
+        // exists to forbid.
+        "Table" => {
+            let columns = table_column_types(ty)?;
+            let mut kinds = Vec::with_capacity(columns.len());
+            for column in &columns {
+                match field_kind(column) {
+                    Ok(FieldKind::Table(_)) => {
+                        return fail!(
+                            column.span(),
+                            "a stream column type must be primitive -- a nested table/stream column is not supported by crush-restricted-lang"
+                        );
+                    }
+                    Ok(k) => kinds.push(k),
+                    Err(_) => {
+                        return fail!(
+                            column.span(),
+                            "a stream column type must be primitive (string, integer, bool, duration, ...) -- struct/list/dict column types are not supported by crush-restricted-lang"
+                        );
+                    }
+                }
+            }
+            Ok(FieldKind::Table(kinds))
         }
         _ => fail!(ty.span(), "#[restricted_signature(...)] does not support this field type"),
     }
@@ -326,6 +422,19 @@ pub fn restricted_signature_real(metadata: TokenStream, input: TokenStream) -> N
                     }
                 }
             }
+            // `RestrictedValue` has no `Table` variant to extract an actual
+            // value out of at all (see `FieldKind::Table`'s own doc
+            // comment) -- `return`, not a placeholder value, since `return
+            // <expr>;` type-checks as any expected type via never-type
+            // coercion, and this really is a hard "not yet supported"
+            // rather than a value this code could ever plausibly produce.
+            FieldKind::Table(_) => {
+                let not_yet_supported =
+                    format!("argument `{name_str}` is table/stream-typed, which #[restricted_signature(...)]'s own parse() does not yet support binding from a wire argument");
+                quote! {
+                    return crush_restricted_lang::errors::data_error(#not_yet_supported);
+                }
+            }
         };
         parse_assignments.extend(quote! { #name: #extraction, });
 
@@ -396,4 +505,111 @@ pub fn restricted_signature_real(metadata: TokenStream, input: TokenStream) -> N
     };
 
     Ok(generated)
+}
+
+// Mirrors the pattern `signature/src/lib.rs`'s own `mod tests` uses for
+// `signature_real()`: call `restricted_signature_real()` -- the plain
+// function this module's `#[proc_macro_attribute]` wrapper in `lib.rs`
+// delegates to -- directly, rather than actually expanding
+// `#[restricted_signature(...)]` on a struct compiled elsewhere (which
+// would need a real `crush_restricted_lang` dependency at the call site;
+// this crate has none -- see this file's own top doc comment). Calling the
+// function directly sidesteps that entirely, and lets these tests check
+// only what's actually under test here -- did macro expansion accept or
+// reject the input? -- without pinning down any particular wording, since
+// a `Result::Err` here is exactly what becomes a `compile_error!(...)` for
+// a real caller of the macro.
+#[cfg(test)]
+mod tests {
+    use super::restricted_signature_real;
+    use proc_macro2::TokenStream;
+    use std::str::FromStr;
+
+    fn expand(metadata: &str, input: &str) -> Result<TokenStream, TokenStream> {
+        restricted_signature_real(TokenStream::from_str(metadata).unwrap(), TokenStream::from_str(input).unwrap())
+    }
+
+    #[test]
+    fn restricted_signature_rejects_a_struct_typed_stream_column() {
+        let result = expand(
+            "short_help = \"dummy\"",
+            "struct Foo {
+                rows: Table<(String, SomeStruct)>,
+            }",
+        );
+        assert!(
+            result.is_err(),
+            "a stream field with a struct-typed (non-primitive) column should be rejected"
+        );
+    }
+
+    #[test]
+    fn restricted_signature_rejects_a_list_typed_stream_column() {
+        let result = expand(
+            "short_help = \"dummy\"",
+            "struct Foo {
+                rows: Table<(String, Vec<String>)>,
+            }",
+        );
+        assert!(
+            result.is_err(),
+            "a stream field with a list-typed (Vec<...>, non-primitive) column should be rejected"
+        );
+    }
+
+    #[test]
+    fn restricted_signature_rejects_a_dict_typed_stream_column() {
+        let result = expand(
+            "short_help = \"dummy\"",
+            "struct Foo {
+                rows: Table<(String, HashMap<String, String>)>,
+            }",
+        );
+        assert!(
+            result.is_err(),
+            "a stream field with a dict-typed (HashMap<...>, non-primitive) column should be rejected"
+        );
+    }
+
+    #[test]
+    fn restricted_signature_rejects_a_nested_stream_typed_stream_column() {
+        let result = expand(
+            "short_help = \"dummy\"",
+            "struct Foo {
+                rows: Table<(String, Table<String>)>,
+            }",
+        );
+        assert!(
+            result.is_err(),
+            "a stream field with a nested table/stream (non-primitive) column should be rejected"
+        );
+    }
+
+    #[test]
+    fn restricted_signature_accepts_a_primitive_only_stream_column() {
+        let result = expand(
+            "short_help = \"dummy\"",
+            "struct Foo {
+                rows: Table<(String, i64, bool, Duration)>,
+            }",
+        );
+        assert!(
+            result.is_ok(),
+            "a stream field whose columns are all primitive types should be accepted"
+        );
+    }
+
+    #[test]
+    fn restricted_signature_accepts_a_single_primitive_column_without_a_tuple() {
+        let result = expand(
+            "short_help = \"dummy\"",
+            "struct Foo {
+                rows: Table<String>,
+            }",
+        );
+        assert!(
+            result.is_ok(),
+            "a one-column table need not be written as an awkward 1-tuple"
+        );
+    }
 }
