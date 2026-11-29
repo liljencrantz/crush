@@ -82,6 +82,21 @@ message StreamFrame {
 }
 
 /*
+  Sent on the opposite pipe from StreamFrame -- the consumer of a nested stream's
+  data uses this to ask its producer for more rows (pull-based flow control) or
+  to give up on the stream early. Not itself part of the StreamFrame/
+  TableStreamFrame oneofs: a different piece of code reads it (see Tasks 5-7 of
+  the pup pull-based flow control plan).
+*/
+message StreamControl {
+  uint64 stream_id = 1;
+  oneof action {
+    uint64 request_rows = 2; // Ask the producer for this many more rows.
+    bool cancel = 3; // Give up on the stream; no more rows wanted.
+  }
+}
+
+/*
   Reader-internal views of the frames above, never written: wire-compatible
   (a message field and a bytes field are encoded alike), they let the reader keep a
   row it can't hand to anyone yet in its compact encoded form -- decoding it only

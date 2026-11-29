@@ -48,6 +48,9 @@ mod writer_reader_symmetry_tests;
 #[cfg(test)]
 mod stream_mux_tests;
 
+#[cfg(test)]
+mod stream_control_tests;
+
 pub mod model {
     include!(concat!(env!("OUT_DIR"), "/model.rs"));
 }
