@@ -19,3 +19,12 @@ nix = { version = "0.32.0", default-features = false, features = ["user"] }
 
 [dev-dependencies.crush-lang]
 path = "../crush-lang"
+
+# Dev-dependency only, used by tests/restricted_signature_table_compiles.rs
+# to prove -- via a real downstream crate actually compiling, not just
+# signature::restricted_signature_real()'s own Result -- that
+# #[restricted_signature(...)]'s `Table<...>` field-type syntax (see that
+# macro's own `FieldKind::Table` doc comment) is real, reachable syntax,
+# not just something the macro's generated TokenStream claims to accept.
+[dev-dependencies.signature]
+path = "../signature"

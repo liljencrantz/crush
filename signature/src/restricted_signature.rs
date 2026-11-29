@@ -121,11 +121,28 @@ enum FieldKind {
     /// `Binary`'s own bytes must be valid UTF-8 -- neither is silently
     /// lossy-converted).
     Text,
-    /// A table/stream-shaped field, written `Table<(Col1, Col2, ...)>` (or
-    /// `Table<Col>` for a single column -- no tuple required). Each `Col*`
-    /// is itself validated by a recursive `field_kind` call and must come
-    /// back as one of this enum's own *non*-`Table` variants -- i.e. a
-    /// primitive leaf type -- enforcing, at macro-expansion time, the
+    /// A table/stream-shaped field, written
+    /// `crush_restricted_lang::value::Table<(Col1, Col2, ...)>` (or
+    /// `crush_restricted_lang::value::Table<Col>` for a single column -- no
+    /// tuple required) -- the fully-qualified path, the same convention a
+    /// `chrono::Duration` field already uses (see `native-ping/src/args.rs`'s
+    /// own `interval: chrono::Duration` field); `field_kind` matches by last
+    /// path segment only (see the `"Duration"` match arm's own comment
+    /// below), so the bare, unqualified spelling `Table<...>` works too,
+    /// *given* a `use crush_restricted_lang::value::Table;` already in
+    /// scope wherever the struct is declared -- this macro's own generated
+    /// output re-splices the original field type verbatim and injects no
+    /// `use` of its own. `crush_restricted_lang::value::Table<T>` is a real,
+    /// reachable type (a bare `PhantomData<T>` marker -- see its own doc
+    /// comment for why it needs to exist as a real type at all, rather than
+    /// just being a `FieldKind`-internal fiction): a field written with any
+    /// *other* name here is rejected the same as any other unrecognized
+    /// field type, by the same fallthrough every other unmatched type name
+    /// already gets.
+    ///
+    /// Each `Col*` is itself validated by a recursive `field_kind` call and
+    /// must come back as one of this enum's own *non*-`Table` variants --
+    /// i.e. a primitive leaf type -- enforcing, at macro-expansion time, the
     /// invariant the "pup pull-based flow control" design doc's own
     /// "Scope" section calls for: `crush-restricted-lang` must not support
     /// nested streams at all, so a stream's columns may never themselves be
@@ -242,11 +259,21 @@ fn field_kind(ty: &Type) -> NativeSignatureResult<FieldKind> {
                         );
                     }
                     Ok(k) => kinds.push(k),
-                    Err(_) => {
-                        return fail!(
-                            column.span(),
-                            "a stream column type must be primitive (string, integer, bool, duration, ...) -- struct/list/dict column types are not supported by crush-restricted-lang"
-                        );
+                    // `inner` already carries its own, more specific
+                    // `compile_error!(...)` -- e.g. `table_column_types`'s
+                    // own "takes exactly one type argument" message for a
+                    // malformed nested `Table<...>` column, as opposed to
+                    // a genuinely non-primitive column like `Vec<...>` --
+                    // appended after this arm's own general-purpose
+                    // message rather than discarded, so neither one's
+                    // diagnostic is lost. Two `compile_error!` invocations
+                    // in the same output both get reported by rustc.
+                    Err(inner) => {
+                        let mut combined = quote::quote_spanned! { column.span() =>
+                            compile_error!("a stream column type must be primitive (string, integer, bool, duration, ...) -- struct/list/dict column types are not supported by crush-restricted-lang");
+                        };
+                        combined.extend(inner);
+                        return Err(combined);
                     }
                 }
             }
@@ -424,15 +451,23 @@ pub fn restricted_signature_real(metadata: TokenStream, input: TokenStream) -> N
             }
             // `RestrictedValue` has no `Table` variant to extract an actual
             // value out of at all (see `FieldKind::Table`'s own doc
-            // comment) -- `return`, not a placeholder value, since `return
-            // <expr>;` type-checks as any expected type via never-type
-            // coercion, and this really is a hard "not yet supported"
-            // rather than a value this code could ever plausibly produce.
+            // comment) -- `return <expr>` (no trailing `;`: this whole
+            // block is spliced in as `#name: #extraction,`, an *expression*
+            // position, and a trailing `;` here would make it a statement
+            // followed by a stray `;` before the field's own trailing
+            // comma -- a real syntax error a from-scratch downstream
+            // compile caught, since the unit tests below never actually
+            // compile this generated code, only inspect whether expansion
+            // itself returned `Ok`/`Err`), not a placeholder value, since
+            // `return <expr>` type-checks as any expected type via
+            // never-type coercion, and this really is a hard "not yet
+            // supported" rather than a value this code could ever
+            // plausibly produce.
             FieldKind::Table(_) => {
                 let not_yet_supported =
                     format!("argument `{name_str}` is table/stream-typed, which #[restricted_signature(...)]'s own parse() does not yet support binding from a wire argument");
                 quote! {
-                    return crush_restricted_lang::errors::data_error(#not_yet_supported);
+                    return crush_restricted_lang::errors::data_error(#not_yet_supported)
                 }
             }
         };
@@ -498,6 +533,15 @@ pub fn restricted_signature_real(metadata: TokenStream, input: TokenStream) -> N
             /// writing the request (see this module's own top doc
             /// comment) -- every field this struct declares is always
             /// present in `_args` for a well-formed request.
+            // A `Table`-typed field's own generated extraction always
+            // unconditionally `return`s (see `FieldKind::Table`'s own doc
+            // comment) -- if such a field is declared anywhere but last,
+            // every struct-literal field initializer written after it in
+            // this same expression is genuinely unreachable, and rustc's
+            // own lint says so correctly; `#[allow(unreachable_code)]`
+            // here is only ever needed in that case, and is a no-op
+            // otherwise.
+            #[allow(unreachable_code)]
             pub fn parse(_args: &[(String, crush_restricted_lang::value::RestrictedValue)]) -> crush_restricted_lang::errors::RestrictedResult<Self> {
                 Ok(#struct_name { #parse_assignments })
             }
@@ -611,5 +655,22 @@ mod tests {
             result.is_ok(),
             "a one-column table need not be written as an awkward 1-tuple"
         );
+    }
+
+    #[test]
+    fn restricted_signature_accepts_a_zero_column_table() {
+        // `Table<()>` -- the empty tuple -- is intentionally accepted as a
+        // degenerate, zero-column table rather than rejected: there's
+        // nothing non-primitive about having no columns at all, and
+        // rejecting it would need its own special-cased check for no real
+        // safety benefit. Documented here so the behavior is a deliberate,
+        // tested choice rather than an untested accident.
+        let result = expand(
+            "short_help = \"dummy\"",
+            "struct Foo {
+                rows: Table<()>,
+            }",
+        );
+        assert!(result.is_ok(), "a zero-column table should be accepted, not rejected");
     }
 }

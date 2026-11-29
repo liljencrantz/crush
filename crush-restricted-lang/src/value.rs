@@ -181,6 +181,27 @@ impl RestrictedColumnType {
 /// cells, one per column).
 pub type RestrictedRow = Vec<RestrictedValue>;
 
+/// A reachable marker type purely so `#[restricted_signature(...)]`'s own
+/// `Table<(Col1, Col2, ...)>` field-type syntax (see
+/// `signature::restricted_signature`'s own `FieldKind::Table` doc comment)
+/// actually *compiles* in a real downstream crate, not just inside that
+/// macro's own, never-compiled `TokenStream` return value.
+///
+/// Writing `rows: crush_restricted_lang::value::Table<(String, i64)>` (the
+/// same fully-qualified-path convention `chrono::Duration` already uses
+/// for a `#[restricted_signature(...)]` field -- see `native-ping/src/
+/// args.rs`'s own `interval: chrono::Duration` field) needs *some* real
+/// type named `Table` to resolve against; without one, the macro's output
+/// -- which re-splices the original field type verbatim -- fails with a
+/// generic, unrelated-looking `E0425: cannot find type` error instead of
+/// either compiling (primitive-only columns) or a clear `compile_error!`
+/// (non-primitive columns). `PhantomData<T>` is the only member: a value
+/// of this type is never actually constructed by generated code (see
+/// `FieldKind::Table`'s own doc comment for why -- `RestrictedValue` has
+/// no variant to bind a real wire value from yet), so this type only ever
+/// needs to *exist and type-check*, never to hold or produce anything.
+pub struct Table<T>(std::marker::PhantomData<T>);
+
 /// This crate's own log-level enum -- deliberately independent of
 /// `crush_lang::errors::LogLevel` (see this file's own top doc comment for
 /// why this whole crate stays independent of `crush-lang`). Mapped onto

@@ -814,6 +814,7 @@ dependencies = [
  "nix 0.32.0",
  "prost",
  "prost-build",
+ "signature 0.1.0",
 ]
 
 [[package]]
