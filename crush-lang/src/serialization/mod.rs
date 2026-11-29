@@ -1117,7 +1117,7 @@ fn deserialize_value_frame_owned(
     })?;
     if let Some(collector) = collector {
         if stream_mux::declares_streams(&collector) {
-            stream_mux::spawn_reader(source, env, max_len, collector, stream_mux::ReadMode::Value, context)?;
+            stream_mux::spawn_reader(source, env, max_len, collector, stream_mux::ReadMode::Value, context, None)?;
         }
     }
     Ok(value)
@@ -1650,10 +1650,9 @@ impl ResponseContext {
     /// Blocks until this response has been read off its transport to its very end,
     /// making that possible first: every remaining frame of every stream nested in
     /// the response value (or in a streamed response's rows) is taken off the
-    /// transport and queued for its stream -- up to the per-stream caps, past which
-    /// a stream nobody has read yet is failed (see
-    /// `stream_mux::MAX_QUEUED_BYTES_PER_STREAM`). Returns at once if the response
-    /// holds no nested stream, or once its reader has already finished.
+    /// transport and queued for its stream (without bound: see `stream_mux::dispatch`).
+    /// Returns at once if the response holds no nested stream, or once its reader
+    /// has already finished.
     ///
     /// This is what the exit-status backstop must wait for before asking whether
     /// the peer process has exited: a peer still sending nested streams can't exit
@@ -2014,6 +2013,7 @@ fn read_table_stream(
         stream_mux::new_sink_collector(),
         stream_mux::ReadMode::TopTable(top),
         hooks.as_ref().map(|h| &h.context),
+        None,
     )?;
     input.with_producer(move || {
         let result = match result_receiver.recv() {

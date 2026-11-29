@@ -95,7 +95,7 @@ fn an_infinite_stream_in_a_table_cell_arrives_live() {
 }
 
 /// Several infinite streams in one value, read in reverse order, each far beyond
-/// the reading side's prefetch: none starves another.
+/// what the transport holds: none starves another.
 #[test]
 fn several_infinite_streams_are_multiplexed() {
     let list = List::new(
@@ -126,8 +126,8 @@ impl Write for Counting {
     }
 }
 
-/// A value nobody reads costs a bounded prefetch: the writer of its infinite
-/// streams is soon held up by the transport, rather than the reader buffering them.
+/// A value nobody reads holds up its writer: the writer of its infinite streams is
+/// soon held up by the transport, rather than the reader buffering them.
 #[test]
 fn an_unread_infinite_stream_is_not_buffered_without_bound() {
     let (reader, writer) = std::io::pipe().unwrap();
@@ -369,8 +369,8 @@ fn finish_exchange_lets_the_writer_finish_and_keeps_the_stream() {
     });
     let context = test_context();
     let back = read_pup_response(reader, &Scope::create_root(), &context, None).unwrap();
-    // Far more than the transport and prefetch hold: without draining, the writer
-    // can't be done yet.
+    // Far more than the transport holds: without draining, the writer can't be
+    // done yet.
     thread::sleep(Duration::from_millis(200));
     assert!(!writer_thread.is_finished());
     context.finish_exchange();
@@ -396,15 +396,98 @@ fn finish_exchange_without_streams_returns_at_once() {
     context.finish_exchange();
 }
 
-/// A binary stream nobody reads, next to a slow table stream that is read, would
-/// otherwise be queued without bound (the writer sends it whenever the slow one
-/// has nothing): past the cap it's failed and discarded instead.
+// Credited exchanges: the writer only sends what the reader asked for.
+
+/// Writes `value` into a real OS pipe and reads it back from the other end, both
+/// concurrently, like `send` -- but credited: the reader's `StreamControl` messages
+/// are handed straight to the writer's credit (in real use they'd travel on the
+/// pipe going the other way). Returns the value read and a count of the bytes
+/// written so far.
+fn send_credited(value: Value) -> (Value, Arc<std::sync::atomic::AtomicUsize>) {
+    let (reader, writer) = std::io::pipe().unwrap();
+    let written = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let credit = stream_mux::Credit::new();
+    let exchange = stream_mux::Exchange::with_credit(credit.clone());
+    let (sv, declared) = build_serialized_value_with_streams(value, Some(exchange.clone())).unwrap();
+    let mut destination: Box<dyn Write + Send> = Box::new(Counting(writer, written.clone()));
+    write_value_frames(destination.as_mut(), &sv).unwrap();
+    thread::spawn(move || {
+        stream_mux::run_mux(destination, exchange, stream_mux::Mode::Value, stream_mux::Top::None, declared)
+    });
+    let (control, requests) = crossbeam::channel::unbounded::<model::StreamControl>();
+    thread::spawn(move || {
+        for c in requests {
+            match c.action {
+                Some(model::stream_control::Action::RequestRows(n)) => credit.grant_credit(c.stream_id, n),
+                Some(model::stream_control::Action::Cancel(_)) => credit.cancel(c.stream_id),
+                None => {}
+            }
+        }
+    });
+    let mut source: Box<dyn Read + Send> = Box::new(reader);
+    let header = read_length_delimited::<model::StreamHeader>(source.as_mut(), None).unwrap().unwrap();
+    assert!(matches!(header.kind, Some(model::stream_header::Kind::Value(_))));
+    let sv = read_length_delimited::<SerializedValue>(source.as_mut(), None).unwrap().unwrap();
+    let env = Scope::create_root();
+    let (value, collector) = on_pup_stack(|| {
+        let mut state = new_deserialization_state(&env, sv.elements.len());
+        state.streams = Some(stream_mux::new_sink_collector());
+        let value = Value::deserialize(sv.root as usize, &sv.elements, &mut state)?;
+        Ok((value, state.streams.take().unwrap()))
+    })
+    .unwrap();
+    stream_mux::spawn_reader(source, &env, None, collector, stream_mux::ReadMode::Value, None, Some(control)).unwrap();
+    (value, written)
+}
+
+/// Waits for `written` to stop growing, returning where it stopped.
+fn settled(written: &std::sync::atomic::AtomicUsize) -> usize {
+    let start = Instant::now();
+    let mut last = written.load(Ordering::SeqCst);
+    loop {
+        thread::sleep(Duration::from_millis(300));
+        let now = written.load(Ordering::SeqCst);
+        if now == last {
+            return now;
+        }
+        last = now;
+        assert!(start.elapsed() < Duration::from_secs(20), "the writer should come to a stop, {} bytes so far", now);
+    }
+}
+
 #[test]
-fn an_unread_fast_sibling_of_a_read_stream_is_capped() {
+fn a_credited_stream_round_trips_through_many_top_ups() {
+    let value = Value::Struct(Struct::new(vec![("x", finite(1000)), ("n", Value::from(7i128))], None));
+    let (back, _) = send_credited(value);
+    assert!(field(&back, "n") == Value::from(7i128));
+    let x = table_stream(&field(&back, "x"));
+    assert_eq!(take(&x, 1000), (0..1000).collect::<Vec<_>>());
+    assert!(matches!(x.recv(), Err(e) if e.is_disconnected()));
+}
+
+/// Several credited infinite streams, read in reverse order: each one's credit is
+/// its own, and none starves another.
+#[test]
+fn several_credited_infinite_streams_are_multiplexed() {
+    let list = List::new(ValueType::TableInputStream(columns()), [infinite(), infinite(), infinite()]);
+    let (back, _) = send_credited(Value::List(Arc::new(list)));
+    let Value::List(l) = back else { panic!("expected a list") };
+    for i in (0..3).rev() {
+        let s = table_stream(&l.get(i).unwrap());
+        assert_eq!(take(&s, 5000).last(), Some(&4999));
+    }
+    assert_eq!(take(&table_stream(&l.get(2).unwrap()), 1), vec![5000]);
+}
+
+/// What credit is for: an unread infinite sibling of a stream that is read to its
+/// end is never sent past what was asked for -- 32 chunks -- however long the
+/// read one takes. (Uncredited, it's queued without bound.)
+#[test]
+fn an_unread_fast_credited_sibling_of_a_read_stream_stays_bounded() {
     let (output, input) = streams(columns()).unwrap();
     thread::spawn(move || {
         for i in 0..4 {
-            thread::sleep(Duration::from_millis(300));
+            thread::sleep(Duration::from_millis(200));
             let _ = output.send(Row::new(vec![Value::from(i as i128)]));
         }
     });
@@ -418,10 +501,143 @@ fn an_unread_fast_sibling_of_a_read_stream_is_capped() {
         vec![("a", Value::TableInputStream(Arc::new(input))), ("y", Value::BinaryInputStream(bytes_reader))],
         None,
     ));
-    let (back, _) = send(value);
+    let (back, written) = send_credited(value);
     assert_eq!(take(&table_stream(&field(&back, "a")), 4), vec![0, 1, 2, 3]);
+    let total = settled(&written);
+    assert!(total < 3 << 20, "{} bytes written: more than 32 chunks of the unread stream", total);
+    // And the unread one is still all there, and keeps coming once read.
     let Value::BinaryInputStream(mut y) = field(&back, "y") else { panic!("expected a binary stream") };
-    let mut sink = Vec::new();
-    let Err(e) = y.read_to_end(&mut sink) else { panic!("the unread stream should have been failed") };
-    assert!(e.to_string().contains("dropped a nested stream"), "{}", e);
+    let mut got = vec![0u8; 8 << 20];
+    y.read_exact(&mut got).unwrap();
+    assert!(got.iter().all(|b| *b == b'y'));
+}
+
+/// A credited stream its reader drops is cancelled at the writer, whose pump
+/// releases the stream: its producer finds nobody reading any more.
+#[test]
+fn dropping_a_credited_stream_releases_its_producer() {
+    let (output, input) = streams(columns()).unwrap();
+    let (stopped_tx, stopped) = crossbeam::channel::bounded::<()>(1);
+    thread::spawn(move || {
+        let mut i = 0i128;
+        while output.send(Row::new(vec![Value::from(i)])).is_ok() {
+            i += 1;
+        }
+        let _ = stopped_tx.send(());
+    });
+    let value = Value::Struct(Struct::new(vec![("x", Value::TableInputStream(Arc::new(input)))], None));
+    let (back, _) = send_credited(value);
+    let x = table_stream(&field(&back, "x"));
+    assert_eq!(take(&x, 5), vec![0, 1, 2, 3, 4]);
+    drop(x);
+    drop(back);
+    assert!(
+        stopped.recv_timeout(Duration::from_secs(10)).is_ok(),
+        "the producer should be released once its stream is cancelled"
+    );
+}
+
+/// The prior corruption bug: a binary stream referred to twice in one value used
+/// to be sent as two streams whose pumps raced on one shared-cursor reader, tearing
+/// its bytes. Sent through the credit-gated pump it is still one stream: whichever
+/// reference is read gets every byte, in order, and the other then nothing.
+#[test]
+fn shared_stream_dedup_still_prevents_the_prior_corruption_bug() {
+    let bytes: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+    let (writer, reader) = crate::lang::data::binary::binary_channel();
+    {
+        let bytes = bytes.clone();
+        thread::spawn(move || {
+            let mut w = writer;
+            for c in bytes.chunks(10_000) {
+                w.write_all(c).unwrap();
+            }
+        });
+    }
+    let shared = Value::BinaryInputStream(reader);
+    let value = Value::Struct(Struct::new(vec![("a", shared.clone()), ("b", shared)], None));
+    let (back, _) = send_credited(value);
+    let a = read_binary_field(&back, "a").unwrap();
+    assert!(a == bytes, "the first reference read gets every byte, in order");
+    assert!(read_binary_field(&back, "b").unwrap().is_empty(), "and the other nothing");
+}
+
+/// `Log` frames (and the top-level stream's own rows and `error`) aren't counted
+/// against a nested stream's credit: exactly the 32 chunks granted, interleaved with
+/// them, all arrive -- were any of those counted, the last chunks would be a
+/// violation, and the stream failed.
+#[test]
+fn log_and_top_level_frames_never_consume_nested_credit() {
+    let exchange = stream_mux::Exchange::new();
+    let cell = Value::BinaryInputStream(<dyn BinaryReader>::vec(b"unused"));
+    let (sv, _declared) = stream_mux::serialize_row(&Row::new(vec![cell]), &exchange).unwrap();
+    let frame = |body| model::TableStreamFrame { body: Some(body) };
+    let log = || frame(model::table_stream_frame::Body::Log(model::Log { message: "hi".to_string(), level: 0 }));
+    let nested = |body| frame(model::table_stream_frame::Body::Nested(model::StreamFrame { stream_id: 1, body: Some(body) }));
+    let mut buf = Vec::new();
+    write_length_delimited(&mut buf, &frame(model::table_stream_frame::Body::Row(sv))).unwrap();
+    for i in 0..stream_mux::INITIAL_CREDIT {
+        write_length_delimited(&mut buf, &log()).unwrap();
+        write_length_delimited(&mut buf, &nested(model::stream_frame::Body::Chunk(vec![i as u8]))).unwrap();
+    }
+    let top_error = model::table_stream_frame::Body::Error(wire_error(&error::<()>("top broke").unwrap_err()));
+    write_length_delimited(&mut buf, &frame(top_error)).unwrap();
+    write_length_delimited(&mut buf, &log()).unwrap();
+    write_length_delimited(&mut buf, &nested(model::stream_frame::Body::End(true))).unwrap();
+
+    let (output, input) = streams(vec![ColumnType::new("b", ValueType::Any, "")]).unwrap();
+    let (result, result_receiver) = crossbeam::channel::bounded(1);
+    let top = stream_mux::TopTableReader { output: Some(output), result, context: None };
+    let (control, requests) = crossbeam::channel::unbounded();
+    stream_mux::spawn_reader(
+        Box::new(Cursor::new(buf)),
+        &Scope::create_root(),
+        None,
+        stream_mux::new_sink_collector(),
+        stream_mux::ReadMode::TopTable(top),
+        None,
+        Some(control),
+    )
+    .unwrap();
+    let row = input.recv().unwrap();
+    let Value::BinaryInputStream(mut b) = row.cells()[0].clone() else { panic!("expected a binary stream") };
+    let mut got = Vec::new();
+    b.read_to_end(&mut got).unwrap();
+    assert_eq!(got, (0..stream_mux::INITIAL_CREDIT as u8).collect::<Vec<_>>());
+    assert!(result_receiver.recv().unwrap().is_err(), "the top-level stream's own error still arrives");
+    let first = requests.recv().unwrap();
+    assert_eq!(first.stream_id, 1);
+    assert_eq!(first.action, Some(model::stream_control::Action::RequestRows(32)));
+}
+
+/// A credited writer whose reader goes away doesn't leave a pump waiting forever
+/// for credit that will never come: once the multiplexer stops, every pump is
+/// cancelled and releases its stream.
+#[test]
+fn a_credited_writer_whose_reader_is_gone_releases_every_stream() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let (output, input) = streams(columns()).unwrap();
+    let (stopped_tx, stopped) = crossbeam::channel::bounded::<()>(1);
+    thread::spawn(move || {
+        while output.send(Row::new(vec![Value::from(1i128)])).is_ok() {}
+        let _ = stopped_tx.send(());
+    });
+    let value = Value::Struct(Struct::new(
+        vec![("granted", infinite()), ("starved", Value::TableInputStream(Arc::new(input)))],
+        None,
+    ));
+    let credit = stream_mux::Credit::new();
+    let exchange = stream_mux::Exchange::with_credit(credit.clone());
+    let (_sv, declared) = build_serialized_value_with_streams(value, Some(exchange.clone())).unwrap();
+    // Only the first stream gets credit: writing it is what finds the reader gone.
+    credit.grant_credit(declared[0].0, 1000);
+    let mux = thread::spawn(move || {
+        stream_mux::run_mux(Box::new(writer), exchange, stream_mux::Mode::Value, stream_mux::Top::None, declared)
+    });
+    assert!(mux.join().unwrap().is_ok(), "a reader going away isn't an error");
+    assert!(
+        stopped.recv_timeout(Duration::from_secs(10)).is_ok(),
+        "the starved stream's pump should have been released"
+    );
 }

@@ -19,18 +19,35 @@ inside a top-level table stream), ending with exactly one `end`/`error` frame pe
 stream. A row of a stream may itself hold streams: they are declared by that
 row's frame, and their frames follow it.
 
+# Credit: nothing is sent that wasn't asked for
+
+Where the exchange has a way back from reader to writer (`Exchange::with_credit`
+on the writing side, `spawn_reader`'s `control` on the reading side), every nested
+stream is *pulled*: the reader asks for rows with `StreamControl{request_rows}`
+messages, sent on the opposite pipe from the data, and the writer sends a stream's
+rows only as far as it was asked. The reader asks for `INITIAL_CREDIT` (32) rows of
+each stream as soon as it's declared, and `CREDIT_TOP_UP` (16) more each time the
+stream's reader has read 16, so no more than 32 rows of any stream are ever in
+flight or queued; one more is a protocol violation (`PushResult::Violation`). A
+stream nobody can read any more -- its reader dropped it, or the row declaring it
+was dropped undecoded -- is cancelled with `StreamControl{cancel}`; its pump then
+drops the stream, releasing its producer, and ends it. The top-level stream isn't
+credited: it is the only one, so the transport's own backpressure suffices. The
+`credit` bookkeeping on both sides is `Credit`.
+
+Without a way back (every caller, as yet), the writer sends every stream as fast
+as it's read, and nothing bounds how much of a stream that isn't read while its
+sibling is gets queued -- see `dispatch`.
+
 # Writing: one pump per stream, one multiplexing writer
 
-Every stream gets a *pump* thread that reads it and encodes each row/chunk into a
-finished, length-delimited frame, handed over a small bounded channel to the one
-thread that owns the destination, `run_mux`. Of the pumps with a frame ready, it
-writes the one whose stream has had the fewest bytes written so far
-(`next_frame`), blocking on all of them at once when none is ready. So no stream
-with data can be starved by another, however fast or unbounded that other one
-is, and nothing ever waits for one stream to *finish* before another is written.
-When the transport is congested (the reader isn't taking frames as fast as they
-are made) every pump has a frame waiting, and the destination is shared strictly
-fairly by bytes.
+Every stream gets a *pump* thread that -- once it has credit for one, if credited
+-- reads a row/chunk off it and encodes it into a finished, length-delimited
+frame, handed over a small bounded channel to the one thread that owns the
+destination, `run_mux`. Of the pumps with a frame ready, it writes the next one
+round-robin (`next_frame`), blocking on all of them at once when none is ready. So
+no stream with data (and credit) can be starved by another, and nothing ever waits
+for one stream to *finish* before another is written.
 
 A pump never writes to the destination itself, and a stream declared by a row is
 only started (its pump spawned) by `run_mux` right after writing the frame that
@@ -45,41 +62,25 @@ soon as its own frame is read), and two threads then feed them:
 - `pup-stream-reader` owns the source: reads every frame, deserializes rows
   (creating the handles of any streams they declare), validates every stream id,
   and forwards everything, in wire order, to
-- `pup-stream-demux` (`dispatch`), which hands each row/chunk to its stream's
-  reader.
+- `pup-stream-demux` (`dispatch`, `Dispatcher`), which queues each row/chunk for
+  its stream -- encoded, decoded only once read -- and hands it to the stream's
+  reader when that reader asks for it (each nested stream's channel is a
+  rendezvous one, so the dispatcher can see whether a stream's reader is waiting
+  right now), and, credited, asks for more as rows are read.
 
-There is no channel back to the writer, so the writer can't be told to hold one
-stream back while another is read. Multiplexing over one byte stream then forces a
-choice when the frame at the head of the wire is for a stream nobody is reading:
-block on it (and stall every other stream, possibly forever), or queue it. The
-dispatcher queues it, but only takes frames off the wire when they're wanted:
-each nested stream's channel is a rendezvous channel, so the dispatcher can see
-whether a stream's reader is waiting right now, and it reads ahead only a small
-prefetch (`PREFETCH_BYTES`) unless some reader is waiting for
-a frame it doesn't have yet. Hence:
+Multiplexing over one byte stream means the frame at the head of the wire may be
+for a stream nobody is reading; it is queued, so a reader waiting on one stream is
+never blocked behind another. Credited, that queue holds at most what was asked
+for. Uncredited, frames are only taken off the wire when wanted, so a value nobody
+reads holds up its writer; but a stream that isn't read while a sibling is (e.g.
+two struct fields read one after the other) is queued in full meanwhile.
 
-- a value nobody reads costs a bounded prefetch -- the writer is then held up by
-  the transport, as with any pipe;
-- a reader waiting on one stream is never blocked behind another stream that
-  nobody reads; that one's frames are queued meanwhile, still encoded (compact:
-  ~40 bytes for a `seq` row, decoded only once read) -- up to
-  `MAX_QUEUED_BYTES_PER_STREAM` (64 MiB) per stream and `MAX_QUEUED_BYTES`
-  (256 MiB) in all, which is the real memory bound. Note that *any* value whose
-  streams are not read concurrently queues: reading a struct's fields one after
-  the other, the later fields' data arrives (interleaved on the wire) while the
-  earlier one is read. The writer is also work-conserving, so while the stream
-  being read has a slow producer, an unread sibling with a fast one gets all the
-  bandwidth (without the cap: gigabytes within seconds for an unread `$(yes)`).
-  Past the cap the stream is *failed*: its reader, if it ever reads it, gets an
-  error saying why, and the rest of its frames are discarded as they arrive. So
-  a stream that isn't read while its siblings are fails once more than 64 MiB of
-  it (encoded) has arrived meanwhile.
-- the exit-status backstop of a response (`ResponseContext::finish_exchange`)
-  drains the exchange: every remaining frame is taken off the wire, queued up to
-  the same caps, so the peer can finish writing and exit.
+The exit-status backstop of a response (`ResponseContext::finish_exchange`) drains
+the exchange: every remaining frame is taken off the wire and queued, so the peer
+can finish writing and exit.
 
-A reader dropping a stream is noticed (its channel disconnects) and its frames
-are discarded from then on -- the writer still sends them, it can't know.
+A reader dropping a stream is noticed (its channel disconnects) and its frames are
+discarded from then on -- and, credited, the stream is cancelled at the writer.
 */
 
 use crate::lang::data::binary::{BinaryReader, binary_channel_raw};
@@ -94,7 +95,7 @@ use crate::lang::serialization::{
 use crate::lang::state::scope::Scope;
 use crate::lang::value::Value;
 use crossbeam::channel::{Receiver, Select, Sender, TrySendError, bounded};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use prost::Message;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, Read, Write};
@@ -108,33 +109,152 @@ use std::thread;
 /// it, so honest writers never trip the reader's check -- see `Exchange::register`.
 pub(crate) const MAX_OPEN_STREAMS: usize = 1024;
 
-/// How many bytes, in total over all of an exchange's streams, the reading side
-/// reads ahead of what their readers have asked for -- see `dispatch`.
-pub(crate) const PREFETCH_BYTES: usize = 1 << 20;
+/// How many rows (chunks, for a binary stream) of a nested stream the reading side
+/// asks for as soon as the stream is declared -- and so the most of it ever
+/// outstanding (asked for, not yet read) at once: the reader only asks for
+/// `CREDIT_TOP_UP` more each time its reader has read that many, so outstanding
+/// credit oscillates between 16 and 32. Receiving more of a stream than was asked
+/// for is a protocol violation, see `PushResult::Violation`.
+pub(crate) const INITIAL_CREDIT: u64 = 32;
 
-/// The most the reading side queues for one nested stream that isn't being read,
-/// while frames are taken off the transport to reach another stream's (or to
-/// finish the exchange) -- and in total over all of an exchange's streams (the
-/// largest queue is failed first). Counted as the rows/chunks came off the
-/// transport -- queued still encoded, back to back in one buffer per stream, and
-/// decoded only when read (see `Queue`) -- plus `ITEM_OVERHEAD` (a few dozen bytes)
-/// per queued row, so these figures are the real memory bound, give or take
-/// allocator slack. Past either, the stream is failed (its reader, if it ever reads
-/// it, gets an error saying so) and the rest of it discarded as it arrives. Without
-/// a channel back to the writer the alternative is unbounded memory -- e.g. an
-/// unread `$(yes)` next to a slow stream being read.
-///
-/// When it triggers: whenever the streams of one value aren't read concurrently --
-/// e.g. two struct fields read one after the other, the second's data arriving
-/// meanwhile -- and the unread one's data exceeds this. As a guide (debug build,
-/// measured): a `seq` row costs ~40 bytes queued, so ~1.6M such rows fit per
-/// stream; a row of `files` a few hundred.
-pub(crate) const MAX_QUEUED_BYTES_PER_STREAM: usize = 64 << 20;
-pub(crate) const MAX_QUEUED_BYTES: usize = 256 << 20;
+/// How many rows of a nested stream its reader reads before the reading side asks
+/// for that many more -- see `INITIAL_CREDIT`.
+pub(crate) const CREDIT_TOP_UP: u64 = 16;
 
 /// The reader-internal key of a top-level table stream routed through the
 /// dispatcher. Never a wire id: those start at 1, see `Exchange`.
 const TOP: u64 = 0;
+
+// ---------------------------------------------------------------------------
+// Credit
+// ---------------------------------------------------------------------------
+
+/// One stream's credit, see `Credit`.
+#[derive(Default)]
+struct CreditEntry {
+    /// Rows ever granted.
+    granted: u64,
+    /// Rows ever sent (writing side) or received (reading side).
+    used: u64,
+    cancelled: bool,
+}
+
+/// Per-stream credit bookkeeping, the same on both sides of an exchange: how many
+/// rows (chunks) of each stream were ever granted, how many were used, and whether
+/// the stream was cancelled. Outstanding credit is `granted - used`.
+///
+/// - The writing side holds one per exchange (`Exchange::with_credit`), fed by the
+///   `StreamControl` messages its peer sends (`grant_credit`/`cancel`); every
+///   nested stream's pump `acquire`s one row of credit before reading each row.
+/// - The reading side's `Dispatcher` holds one recording what it granted, and
+///   counts every row received against it (`try_consume`), so a peer sending more
+///   than it was granted is caught at once.
+///
+/// A stream is only tracked between `open` and `forget`: credit or a cancel for
+/// any other id -- one that already ended, say -- is ignored.
+#[derive(Default)]
+pub(crate) struct Credit {
+    entries: Mutex<HashMap<u64, CreditEntry>>,
+    changed: Condvar,
+}
+
+impl Credit {
+    pub(crate) fn new() -> Arc<Credit> {
+        Arc::new(Credit::default())
+    }
+
+    /// Starts tracking stream `id`, with no credit.
+    fn open(&self, id: u64) {
+        self.entries.lock().entry(id).or_default();
+    }
+
+    /// Stops tracking stream `id`, waking a pump waiting for its credit.
+    fn forget(&self, id: u64) {
+        self.entries.lock().remove(&id);
+        self.changed.notify_all();
+    }
+
+    /// Adds `rows` rows of credit for stream `id` -- on the writing side, what an
+    /// incoming `StreamControl{request_rows}` does.
+    pub(crate) fn grant_credit(&self, id: u64, rows: u64) {
+        if let Some(e) = self.entries.lock().get_mut(&id) {
+            e.granted = e.granted.saturating_add(rows);
+        }
+        self.changed.notify_all();
+    }
+
+    /// Cancels stream `id` -- on the writing side, what an incoming
+    /// `StreamControl{cancel}` does: its pump stops waiting for credit, drops the
+    /// stream and ends it.
+    #[cfg_attr(not(test), allow(dead_code))] // Not used outside tests yet.
+    pub(crate) fn cancel(&self, id: u64) {
+        if let Some(e) = self.entries.lock().get_mut(&id) {
+            e.cancelled = true;
+        }
+        self.changed.notify_all();
+    }
+
+    /// Cancels every stream: for when the exchange is over -- its writer stopped,
+    /// or the peer is gone -- so that no pump waits for credit that will never come.
+    pub(crate) fn cancel_all(&self) {
+        for e in self.entries.lock().values_mut() {
+            e.cancelled = true;
+        }
+        self.changed.notify_all();
+    }
+
+    fn is_cancelled(&self, id: u64) -> bool {
+        self.entries.lock().get(&id).is_none_or(|e| e.cancelled)
+    }
+
+    /// Granted but not yet used credit for stream `id`, if it's tracked.
+    #[cfg_attr(not(test), allow(dead_code))] // Not used outside tests yet.
+    pub(crate) fn outstanding(&self, id: u64) -> Option<u64> {
+        self.entries.lock().get(&id).map(|e| e.granted - e.used)
+    }
+
+    /// Takes one row of credit for stream `id`, waiting for it if there is none.
+    /// False if the stream is cancelled (or no longer tracked) instead.
+    fn acquire(&self, id: u64) -> bool {
+        let mut entries = self.entries.lock();
+        loop {
+            match entries.get_mut(&id) {
+                None => return false,
+                Some(e) if e.cancelled => return false,
+                Some(e) if e.used < e.granted => {
+                    e.used += 1;
+                    return true;
+                }
+                Some(_) => self.changed.wait(&mut entries),
+            }
+        }
+    }
+
+    /// Takes one row of credit for stream `id` if there is one, without waiting.
+    #[cfg(test)]
+    fn try_acquire(&self, id: u64) -> bool {
+        match self.entries.lock().get_mut(&id) {
+            Some(e) if !e.cancelled && e.used < e.granted => {
+                e.used += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Counts one row received for stream `id` against its credit: `None` if the
+    /// stream isn't tracked, else whether there was credit for it. Never waits.
+    fn try_consume(&self, id: u64) -> Option<bool> {
+        let mut entries = self.entries.lock();
+        let e = entries.get_mut(&id)?;
+        if e.used < e.granted {
+            e.used += 1;
+            Some(true)
+        } else {
+            Some(false)
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Writing side
@@ -155,14 +275,33 @@ pub(crate) struct Exchange {
     sent: Mutex<HashSet<StreamId>>,
     /// Streams registered whose terminal frame `run_mux` hasn't written yet.
     open: AtomicUsize,
+    /// The credit the peer has granted for each nested stream -- `None` when there
+    /// is no peer to ask (yet), and every stream is sent as fast as it's read.
+    credit: Option<Arc<Credit>>,
 }
 
 impl Exchange {
+    /// An exchange whose nested streams are sent without waiting for credit: for a
+    /// destination with nobody on the other end to grant it.
     pub(crate) fn new() -> Arc<Exchange> {
+        Exchange::build(None)
+    }
+
+    /// An exchange whose nested streams are only ever sent as far as `credit` --
+    /// fed by the `StreamControl` messages the reading side sends back -- allows:
+    /// each stream's pump waits for credit before reading each row, and stops (ending
+    /// the stream) once the stream is cancelled.
+    #[cfg_attr(not(test), allow(dead_code))] // Not used outside tests yet.
+    pub(crate) fn with_credit(credit: Arc<Credit>) -> Arc<Exchange> {
+        Exchange::build(Some(credit))
+    }
+
+    fn build(credit: Option<Arc<Credit>>) -> Arc<Exchange> {
         Arc::new(Exchange {
             next_id: AtomicU64::new(1),
             sent: Mutex::new(HashSet::new()),
             open: AtomicUsize::new(0),
+            credit,
         })
     }
 
@@ -191,7 +330,13 @@ impl Exchange {
                 MAX_OPEN_STREAMS
             ));
         }
-        Ok(self.next_id.fetch_add(1, Ordering::SeqCst))
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        // Tracked from before its declaration is written, so no credit the peer
+        // sends for it can arrive before.
+        if let Some(credit) = &self.credit {
+            credit.open(id);
+        }
+        Ok(id)
     }
 
     /// Marks the top-level stream as sent, so that a row holding it is refused.
@@ -201,6 +346,13 @@ impl Exchange {
 
     fn closed(&self, n: usize) {
         self.open.fetch_sub(n, Ordering::SeqCst);
+    }
+
+    /// Forgets the credit of stream `id`, whose pump is done.
+    fn forget(&self, id: u64) {
+        if let Some(credit) = &self.credit {
+            credit.forget(id);
+        }
     }
 }
 
@@ -227,6 +379,9 @@ impl StreamCollector {
     /// so is never written.
     fn abandon(self) {
         self.exchange.closed(self.declared.len());
+        for (id, _) in &self.declared {
+            self.exchange.forget(*id);
+        }
     }
 }
 
@@ -354,10 +509,33 @@ fn nested_frame(stream_id: u64, body: model::stream_frame::Body) -> model::Strea
 }
 
 /// Body of a nested stream's pump thread -- see this module's doc comment.
+///
+/// With credit (`Exchange::with_credit`), every row/chunk is only read off the
+/// stream once the peer has granted credit for it, so nothing is ever sent unasked;
+/// once the stream is cancelled the pump drops it -- releasing its producer -- and
+/// ends it with an `end` frame, so both sides stop counting it as open. (A cancel
+/// arriving while the pump is blocked in the stream's own `recv` is acted on as soon
+/// as that returns.)
 fn pump(stream_id: u64, stream: PendingStream, exchange: Arc<Exchange>, mode: Mode, tx: Sender<PumpMsg>) {
+    /// Forgets the stream's credit however the pump ends.
+    struct Forget<'a>(&'a Exchange, u64);
+    impl Drop for Forget<'_> {
+        fn drop(&mut self) {
+            self.0.forget(self.1);
+        }
+    }
+    let _forget = Forget(&exchange, stream_id);
+    let credit = exchange.credit.as_deref();
+    // Waits for one row of credit; false once the stream is cancelled.
+    let granted = || credit.is_none_or(|c| c.acquire(stream_id));
+    let cancelled = || credit.is_some_and(|c| c.is_cancelled(stream_id));
     let send = |bytes, declare, terminal: Option<CrushResult<()>>| {
         let nested_terminal = terminal.is_some();
         tx.send(PumpMsg { bytes, declare, terminal, nested_terminal }).is_ok()
+    };
+    let end = || {
+        let frame = nested_frame(stream_id, model::stream_frame::Body::End(true));
+        send(encode_nested(mode, frame), Vec::new(), Some(Ok(())));
     };
     let fail = |e: CrushError| {
         let frame = nested_frame(stream_id, model::stream_frame::Body::Error(wire_error(&e)));
@@ -365,15 +543,20 @@ fn pump(stream_id: u64, stream: PendingStream, exchange: Arc<Exchange>, mode: Mo
     };
     match stream {
         PendingStream::Table(stream) => loop {
+            if !granted() {
+                drop(stream);
+                return end();
+            }
             let row = match stream.recv() {
                 Ok(row) => row,
-                Err(e) if e.is_disconnected() => {
-                    let frame = nested_frame(stream_id, model::stream_frame::Body::End(true));
-                    send(encode_nested(mode, frame), Vec::new(), Some(Ok(())));
-                    return;
-                }
+                Err(e) if e.is_disconnected() => return end(),
                 Err(e) => return fail(e),
             };
+            if cancelled() {
+                drop(row);
+                drop(stream);
+                return end();
+            }
             match serialize_row(&row, &exchange) {
                 Ok((sv, declare)) => {
                     let frame = nested_frame(stream_id, model::stream_frame::Body::Row(sv));
@@ -387,11 +570,15 @@ fn pump(stream_id: u64, stream: PendingStream, exchange: Arc<Exchange>, mode: Mo
         PendingStream::Binary(mut reader) => {
             let mut buf = vec![0u8; 64 * 1024];
             loop {
+                if !granted() {
+                    drop(reader);
+                    return end();
+                }
                 match reader.read(&mut buf) {
-                    Ok(0) => {
-                        let frame = nested_frame(stream_id, model::stream_frame::Body::End(true));
-                        send(encode_nested(mode, frame), Vec::new(), Some(Ok(())));
-                        return;
+                    Ok(0) => return end(),
+                    Ok(_) if cancelled() => {
+                        drop(reader);
+                        return end();
                     }
                     Ok(n) => {
                         let frame = nested_frame(stream_id, model::stream_frame::Body::Chunk(buf[..n].to_vec()));
@@ -474,23 +661,18 @@ fn spawn_pump(
 struct Active {
     rx: Receiver<PumpMsg>,
     is_top: bool,
-    /// Bytes written for this stream so far -- see `next_frame`.
-    sent: u64,
 }
 
-/// Picks the next frame to write: of the pumps with a frame ready, the one whose
-/// stream has had the fewest bytes written so far -- so every stream with data
-/// gets an equal share of the destination *in bytes*, not in frames (a binary
-/// stream's 64 KiB chunk would otherwise count the same as a ten-byte row), and the
-/// reading side, buffering streams nobody is reading yet, buffers each about as
-/// many bytes as it delivers of the one being read. If none has a frame ready,
+/// Picks the next frame to write: the first pump with a frame ready, starting
+/// from `start` and going round -- so of several pumps with credit (and data) none
+/// is starved. (No pump ever has a frame without having been asked for it, so
+/// there's no congestion to share out beyond that.) If none has a frame ready,
 /// flushes `destination` (whatever was written so far shouldn't sit in a buffer
 /// while waiting for more) and blocks on all of them at once. `None` for a pump
 /// that disconnected.
-fn next_frame(active: &[Active], destination: &mut dyn Write) -> std::io::Result<(usize, Option<PumpMsg>)> {
-    let mut order: Vec<usize> = (0..active.len()).collect();
-    order.sort_by_key(|&i| active[i].sent);
-    for &i in &order {
+fn next_frame(active: &[Active], start: usize, destination: &mut dyn Write) -> std::io::Result<(usize, Option<PumpMsg>)> {
+    for k in 0..active.len() {
+        let i = (start + k) % active.len();
         match active[i].rx.try_recv() {
             Ok(msg) => return Ok((i, Some(msg))),
             Err(crossbeam::channel::TryRecvError::Disconnected) => return Ok((i, None)),
@@ -530,6 +712,17 @@ pub(crate) fn run_mux(
     top: Top,
     initial: Vec<(u64, PendingStream)>,
 ) -> CrushResult<()> {
+    /// However `run_mux` ends, no pump may be left waiting for credit: it would
+    /// never notice nobody is taking its frames any more.
+    struct CancelAll(Option<Arc<Credit>>);
+    impl Drop for CancelAll {
+        fn drop(&mut self) {
+            if let Some(credit) = &self.0 {
+                credit.cancel_all();
+            }
+        }
+    }
+    let _cancel_all = CancelAll(exchange.credit.clone());
     let mut active: Vec<Active> = Vec::new();
     if let Top::Table(stream) = top {
         let (tx, rx) = bounded(2);
@@ -538,20 +731,22 @@ pub(crate) fn run_mux(
             .name("pup-stream-pump".to_string())
             .stack_size(PUP_STACK_SIZE)
             .spawn(move || top_pump(stream, exchange, tx))?;
-        active.push(Active { rx, is_top: true, sent: 0 });
+        active.push(Active { rx, is_top: true });
     }
     for (id, stream) in initial {
-        active.push(Active { rx: spawn_pump(id, stream, &exchange, mode)?, is_top: false, sent: 0 });
+        active.push(Active { rx: spawn_pump(id, stream, &exchange, mode)?, is_top: false });
     }
     let mut result: CrushResult<()> = Ok(());
     let mut top_failed = false;
+    let mut next = 0;
     while !active.is_empty() {
-        let (i, msg) = match next_frame(&active, destination.as_mut()) {
+        let (i, msg) = match next_frame(&active, next, destination.as_mut()) {
             Ok(next) => next,
             Err(e) if e.kind() == ErrorKind::BrokenPipe => return result,
             Err(e) => return Err(e.into()),
         };
         let is_top = active[i].is_top;
+        next = i + 1;
         let Some(msg) = msg else {
             // A pump that disconnects without a terminal message panicked.
             active.swap_remove(i);
@@ -567,18 +762,12 @@ pub(crate) fn run_mux(
                 }
                 return Err(e.into());
             }
-            active[i].sent += msg.bytes.len() as u64;
         }
         if msg.nested_terminal {
             exchange.closed(1);
         }
-        if !msg.declare.is_empty() {
-            // A new stream starts level with the least-served one, rather than at 0
-            // with a head start over every stream that has been running a while.
-            let sent = active.iter().map(|a| a.sent).min().unwrap_or(0);
-            for (id, stream) in msg.declare {
-                active.push(Active { rx: spawn_pump(id, stream, &exchange, mode)?, is_top: false, sent });
-            }
+        for (id, stream) in msg.declare {
+            active.push(Active { rx: spawn_pump(id, stream, &exchange, mode)?, is_top: false });
         }
         if let Some(end) = msg.terminal {
             if let Err(e) = end {
@@ -700,7 +889,7 @@ pub(crate) fn declares_streams(collector: &SinkCollector) -> bool {
 /// What the source reader hands the dispatcher for one stream. A row is kept as
 /// it came off the wire -- encoded, and compact -- until someone reads it, with the
 /// ids of the streams it declares (see `SourceReader::scan`).
-enum SinkItem {
+pub(crate) enum SinkItem {
     Row(Vec<u8>, Vec<u64>),
     Chunk(Vec<u8>),
     End,
@@ -719,84 +908,15 @@ enum DispatchMsg {
     First(u64, Row),
 }
 
-/// One queued item, its payload (if any) in `Queue::bytes`.
-enum Meta {
-    Row { len: usize, declares: bool },
-    Chunk { len: usize },
-    End,
-    Error(Box<CrushError>),
-}
-
-/// What a queued item costs beyond its payload bytes, for the caps.
-const ITEM_OVERHEAD: usize = std::mem::size_of::<Meta>();
-
-/// A stream's queue: every payload back to back in one buffer, so that what it
-/// costs is close to what was read off the wire -- see `MAX_QUEUED_BYTES_PER_STREAM`.
-#[derive(Default)]
-struct Queue {
-    meta: VecDeque<Meta>,
-    bytes: VecDeque<u8>,
-    /// The declared ids of every queued row that declares any, in order.
-    declares: VecDeque<Vec<u64>>,
-    /// Payload bytes plus `ITEM_OVERHEAD` per item.
-    cost: usize,
-}
-
-impl Queue {
-    fn push(&mut self, item: SinkItem) {
-        let meta = match item {
-            SinkItem::Row(bytes, ids) => {
-                let declares = !ids.is_empty();
-                if declares {
-                    self.declares.push_back(ids);
-                }
-                self.cost += bytes.len();
-                let len = bytes.len();
-                self.bytes.extend(bytes);
-                Meta::Row { len, declares }
-            }
-            SinkItem::Chunk(bytes) => {
-                self.cost += bytes.len();
-                let len = bytes.len();
-                self.bytes.extend(bytes);
-                Meta::Chunk { len }
-            }
-            SinkItem::End => Meta::End,
-            SinkItem::Error(e) => Meta::Error(Box::new(e)),
-        };
-        self.cost += ITEM_OVERHEAD;
-        self.meta.push_back(meta);
-    }
-
-    fn pop(&mut self) -> Option<SinkItem> {
-        let meta = self.meta.pop_front()?;
-        self.cost -= ITEM_OVERHEAD;
-        Some(match meta {
-            Meta::Row { len, declares } => {
-                self.cost -= len;
-                let bytes: Vec<u8> = self.bytes.drain(..len).collect();
-                let ids = if declares { self.declares.pop_front().unwrap_or_default() } else { Vec::new() };
-                SinkItem::Row(bytes, ids)
-            }
-            Meta::Chunk { len } => {
-                self.cost -= len;
-                SinkItem::Chunk(self.bytes.drain(..len).collect())
-            }
-            Meta::End => SinkItem::End,
-            Meta::Error(e) => SinkItem::Error(*e),
-        })
-    }
-
-    fn is_empty(&self) -> bool {
-        self.meta.is_empty()
-    }
-
-    /// Empties the queue, returning the ids of the streams its rows declared.
-    fn clear(&mut self) -> Vec<u64> {
-        let ids = self.declares.drain(..).flatten().collect();
-        *self = Queue::default();
-        ids
-    }
+/// Whether `Dispatcher::push` accepted an item -- see `PushResult::Violation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PushResult {
+    /// Queued (or, for a stream that's gone, discarded).
+    Accepted,
+    /// A row/chunk of a credited stream that no credit was granted for: the peer
+    /// sent more than was ever asked for (more than `INITIAL_CREDIT` outstanding).
+    /// Fatal to the whole exchange, not just this stream: the item was not queued.
+    Violation,
 }
 
 /// A row or chunk taken off a stream's queue (and, for a row, decoded), that its
@@ -810,7 +930,7 @@ enum SinkState {
     /// Declared by a row not decoded yet: no reader can exist yet.
     Waiting,
     Live { tx: SinkTx, slot: ErrorSlot },
-    /// Failed while `Waiting` (see `Dispatcher::overflow`): the handle its row
+    /// Failed while `Waiting` (see `Dispatcher::fail`): the handle its row
     /// creates once decoded is failed with this at once.
     Failed(String),
 }
@@ -818,23 +938,36 @@ enum SinkState {
 /// One stream, as the dispatcher sees it.
 struct Sink {
     state: SinkState,
-    queue: Queue,
+    /// What arrived for the stream that its reader hasn't taken yet, rows still
+    /// encoded. For a credited stream, never more than `INITIAL_CREDIT` rows.
+    queue: VecDeque<SinkItem>,
     front: Option<Ready>,
-    /// What `front` cost when it was queued.
-    front_cost: usize,
+    /// Rows/chunks handed to the reader since credit was last topped up.
+    delivered: u64,
+    /// Whether the stream's terminal frame (`end`/`error`) has arrived: once it has,
+    /// there is nothing left to grant credit for or cancel at the peer.
+    ended: bool,
 }
 
 impl Sink {
     fn new(state: SinkState) -> Sink {
-        Sink { state, queue: Queue::default(), front: None, front_cost: 0 }
-    }
-
-    fn cost(&self) -> usize {
-        self.queue.cost + self.front_cost
+        Sink { state, queue: VecDeque::new(), front: None, delivered: 0, ended: false }
     }
 
     fn has_work(&self) -> bool {
         self.front.is_some() || !self.queue.is_empty()
+    }
+
+    /// Empties the queue, returning the ids of the streams its rows declared.
+    fn clear(&mut self) -> Vec<u64> {
+        self.front = None;
+        self.queue
+            .drain(..)
+            .flat_map(|item| match item {
+                SinkItem::Row(_, ids) => ids,
+                _ => Vec::new(),
+            })
+            .collect()
     }
 }
 
@@ -859,25 +992,28 @@ fn clone_tx(tx: &SinkTx) -> SinkTx {
     }
 }
 
-fn overflow_message() -> String {
-    format!(
-        "pup: dropped a nested stream: more of it arrived, while it wasn't being read, \
-         than pup holds for an unread stream ({} MiB per stream, {} MiB in all, counted \
-         as it came off the transport). Its data had to be read off the transport \
-         anyway: to reach another stream's -- whenever the streams of one value aren't \
-         read concurrently, e.g. one after another -- or to let the sender finish. Read \
-         such streams concurrently, or send them separately.",
-        MAX_QUEUED_BYTES_PER_STREAM >> 20,
-        MAX_QUEUED_BYTES >> 20,
-    )
+fn cancelled_message() -> String {
+    "pup: a nested stream was cancelled before it was read to its end".to_string()
 }
 
 /// The `pup-stream-demux` thread's state -- see `dispatch`.
-struct Dispatcher {
+///
+/// Credited (`control` is `Some`) when the exchange has a channel back to its
+/// writer: then the dispatcher asks for every nested stream's rows itself --
+/// `INITIAL_CREDIT` as soon as the stream is declared, `CREDIT_TOP_UP` more each
+/// time its reader has read that many -- by sending `StreamControl` messages on
+/// `control` (whoever holds the other end writes them to the peer), cancels every
+/// stream nobody can read any more, and refuses (`PushResult::Violation`) any row
+/// it didn't ask for. Uncredited, it asks for and enforces nothing, and the writer
+/// must not wait for credit (`Exchange::new`).
+pub(crate) struct Dispatcher {
     env: Scope,
     sinks: HashMap<u64, Sink>,
-    /// The total of every sink's `cost`.
-    queued: usize,
+    /// What was granted for, and received of, each stream -- see `Credit`.
+    credit: Arc<Credit>,
+    control: Option<Sender<model::StreamControl>>,
+    /// Cancels requested with `cancel`, applied by the dispatcher's own thread.
+    cancels: (Sender<u64>, Receiver<u64>),
     source_done: bool,
     /// Set by `ResponseContext::finish_exchange`: take every frame off the wire,
     /// regardless of demand, so the exchange can finish -- see `ExchangeHandle`.
@@ -885,12 +1021,84 @@ struct Dispatcher {
 }
 
 impl Dispatcher {
-    /// Forgets stream `id`, returning the streams its queued rows declared.
+    fn new(env: Scope, control: Option<Sender<model::StreamControl>>) -> Dispatcher {
+        Dispatcher {
+            env,
+            sinks: HashMap::new(),
+            credit: Credit::new(),
+            control,
+            cancels: crossbeam::channel::unbounded(),
+            source_done: false,
+            draining: false,
+        }
+    }
+
+    fn credited(&self) -> bool {
+        self.control.is_some()
+    }
+
+    fn emit(&self, stream_id: u64, action: model::stream_control::Action) {
+        if let Some(control) = &self.control {
+            // Whoever reads these going away ends the exchange anyway.
+            let _ = control.send(model::StreamControl { stream_id, action: Some(action) });
+        }
+    }
+
+    /// Grants the peer `rows` more rows of stream `id`: records them, so that as
+    /// many more rows of it are accepted (see `push`), and -- credited -- asks the
+    /// peer for them with a `StreamControl{request_rows}`. Ignored for a stream that
+    /// is gone, failed or already ended, and for the top-level stream, which isn't
+    /// credited.
+    pub(crate) fn grant_credit(&self, id: u64, rows: u64) {
+        if id == TOP || !self.sinks.get(&id).is_some_and(|s| !s.ended && !matches!(s.state, SinkState::Failed(_))) {
+            return;
+        }
+        self.credit.open(id);
+        self.credit.grant_credit(id, rows);
+        self.emit(id, model::stream_control::Action::RequestRows(rows));
+    }
+
+    /// Cancels stream `id`: nothing more of it is wanted. Applied by the
+    /// dispatcher's own thread (`apply_cancels`) -- which may be blocked waiting
+    /// right now, so this only queues it, waking that thread. There the stream is
+    /// failed (its reader, if it has one, gets an error saying so; a placeholder's
+    /// handle is failed once created), everything queued for it dropped, and --
+    /// credited, unless it already ended -- the peer is told to stop sending it
+    /// with a `StreamControl{cancel}`, so its pump releases the stream's producer.
+    /// A stream already gone is ignored; whatever of it is still on the wire (sent
+    /// before the peer saw the cancel, up to its `end`) is discarded as it arrives.
+    #[cfg_attr(not(test), allow(dead_code))] // Not used outside tests yet.
+    pub(crate) fn cancel(&self, id: u64) {
+        let _ = self.cancels.0.send(id);
+    }
+
+    /// A handle another thread can `cancel` streams with, see `cancel`.
+    #[cfg_attr(not(test), allow(dead_code))] // Not used outside tests yet.
+    pub(crate) fn canceller(&self) -> Sender<u64> {
+        self.cancels.0.clone()
+    }
+
+    /// Applies every cancel requested so far, see `cancel`.
+    fn apply_cancels(&mut self) {
+        while let Ok(id) = self.cancels.1.try_recv() {
+            if !self.sinks.contains_key(&id) {
+                continue;
+            }
+            self.fail(id, data_error::<()>(cancelled_message()).unwrap_err());
+        }
+    }
+
+    /// Forgets stream `id`, returning the streams its queued rows declared. A
+    /// credited stream forgotten before its end is cancelled at the peer: nobody
+    /// will ever read the rest of it.
     fn drop_sink(&mut self, id: u64) -> Vec<u64> {
         match self.sinks.remove(&id) {
             Some(mut sink) => {
-                self.queued -= sink.cost();
-                sink.queue.clear()
+                self.credit.forget(id);
+                if id != TOP && !sink.ended && !matches!(sink.state, SinkState::Failed(_)) {
+                    self.emit(id, model::stream_control::Action::Cancel(true));
+                }
+                sink.clear()
             }
             None => Vec::new(),
         }
@@ -921,10 +1129,11 @@ impl Dispatcher {
         }
     }
 
-    /// Fails stream `id` because too much of it is queued -- see
-    /// `MAX_QUEUED_BYTES_PER_STREAM`.
-    fn overflow(&mut self, id: u64) {
-        self.fail(id, data_error::<()>(overflow_message()).unwrap_err());
+    /// A stream was just declared: credited, ask for its first rows.
+    fn declared(&mut self, id: u64) {
+        if self.credited() {
+            self.grant_credit(id, INITIAL_CREDIT);
+        }
     }
 
     fn attach(&mut self, id: u64, tx: SinkTx, slot: ErrorSlot) {
@@ -940,6 +1149,7 @@ impl Dispatcher {
             },
             None => {
                 self.sinks.insert(id, Sink::new(SinkState::Live { tx, slot }));
+                self.declared(id);
             }
         }
         self.flush(id);
@@ -968,12 +1178,9 @@ impl Dispatcher {
                 return;
             }
             if sink.front.is_none() {
-                let before = sink.queue.cost;
-                let Some(item) = sink.queue.pop() else { return };
-                let cost = before - sink.queue.cost;
+                let Some(item) = sink.queue.pop_front() else { return };
                 match item {
                     SinkItem::Row(bytes, ids) => {
-                        sink.front_cost = cost;
                         match self.decode(&bytes) {
                             Ok(row) => {
                                 if let Some(sink) = self.sinks.get_mut(&id) {
@@ -989,11 +1196,9 @@ impl Dispatcher {
                         continue;
                     }
                     SinkItem::Chunk(bytes) => {
-                        sink.front_cost = cost;
                         sink.front = Some(Ready::Chunk(bytes.into_boxed_slice()));
                     }
                     SinkItem::End => {
-                        self.queued -= cost;
                         self.abandon(vec![id]);
                         return;
                     }
@@ -1001,12 +1206,12 @@ impl Dispatcher {
                         if let SinkState::Live { slot, .. } = &sink.state {
                             *slot.lock() = Some(e);
                         }
-                        self.queued -= cost;
                         self.abandon(vec![id]);
                         return;
                     }
                 }
             }
+            let credited = self.control.is_some();
             let Some(sink) = self.sinks.get_mut(&id) else { return };
             let front = sink.front.take();
             let SinkState::Live { tx, .. } = &sink.state else { return };
@@ -1026,9 +1231,13 @@ impl Dispatcher {
             };
             match outcome {
                 Ok(()) => {
-                    let delivered = sink.front_cost;
-                    sink.front_cost = 0;
-                    self.queued -= delivered;
+                    if credited && id != TOP {
+                        sink.delivered += 1;
+                        if sink.delivered == CREDIT_TOP_UP {
+                            sink.delivered = 0;
+                            self.grant_credit(id, CREDIT_TOP_UP);
+                        }
+                    }
                 }
                 Err(Some(ready)) => {
                     sink.front = Some(ready);
@@ -1043,36 +1252,40 @@ impl Dispatcher {
         }
     }
 
-    /// Queues `item` for stream `id`, hands over what its reader will take now, and
-    /// enforces the queue caps.
-    fn push(&mut self, id: u64, item: SinkItem) {
+    /// Queues `item` for stream `id` and hands over what its reader will take now.
+    /// A row/chunk of a stream credit was granted for is counted against that
+    /// credit first: one beyond it is a `Violation`, not queued. Terminal frames,
+    /// and the top-level stream's rows, are never counted.
+    pub(crate) fn push(&mut self, id: u64, item: SinkItem) -> PushResult {
+        self.apply_cancels();
         // Nobody will ever decode a row of a stream that is gone or failed, so
         // nobody can ever get a handle to the streams it declares: forget their
         // placeholders, or they'd queue all their data for nothing (they used to be
         // cleaned up implicitly, when rows were decoded on arrival and dropped).
         let wanted = self.sinks.get(&id).is_some_and(|s| !matches!(s.state, SinkState::Failed(_)));
         if !wanted {
-            // A stream already ended, failed (overflowed, or failed while waiting),
-            // abandoned, or dropped by its reader.
+            // A stream already ended, failed or cancelled, abandoned, or dropped by
+            // its reader. Whatever is still on the wire of it was sent before the
+            // peer could know: discarded, not a violation.
             if let SinkItem::Row(_, ids) = item {
                 self.abandon(ids);
             }
-            return;
+            return PushResult::Accepted;
+        }
+        let data = matches!(item, SinkItem::Row(..) | SinkItem::Chunk(_));
+        if data && self.credit.try_consume(id) == Some(false) {
+            if let SinkItem::Row(_, ids) = item {
+                self.abandon(ids);
+            }
+            return PushResult::Violation;
         }
         let sink = self.sinks.get_mut(&id).expect("checked above");
-        let before = sink.queue.cost;
-        sink.queue.push(item);
-        self.queued += sink.queue.cost - before;
+        if !data {
+            sink.ended = true;
+        }
+        sink.queue.push_back(item);
         self.flush(id);
-        if self.sinks.get(&id).is_some_and(|s| s.cost() > MAX_QUEUED_BYTES_PER_STREAM) {
-            self.overflow(id);
-        }
-        while self.queued > MAX_QUEUED_BYTES {
-            let Some(largest) = self.sinks.iter().max_by_key(|(_, s)| s.cost()).map(|(id, _)| *id) else {
-                break;
-            };
-            self.overflow(largest);
-        }
+        PushResult::Accepted
     }
 
     /// Whether some stream's reader is waiting with nothing queued for it.
@@ -1082,6 +1295,21 @@ impl Dispatcher {
             _ => false,
         })
     }
+
+    /// The peer sent stream `id` more than it was granted: the exchange is over.
+    /// Every stream still open is failed with an error saying so.
+    fn violation(&mut self, id: u64) {
+        let message = format!(
+            "pup: protocol violation: the sender sent more of nested stream {} than was asked for",
+            id
+        );
+        for sink in self.sinks.values() {
+            if let SinkState::Live { slot, .. } = &sink.state {
+                *slot.lock() = Some(data_error::<()>(message.clone()).unwrap_err());
+            }
+        }
+        self.sinks.clear();
+    }
 }
 
 /// The `pup-stream-demux` thread's body -- see this module's doc comment.
@@ -1089,22 +1317,28 @@ impl Dispatcher {
 /// Every row/chunk waits, encoded, in its stream's own queue until that stream's
 /// reader asks for it (each nested stream's channel is a rendezvous one, so a send
 /// succeeds only into a waiting reader's hands); a row is decoded only then (one
-/// ahead, at most). Frames are taken off the wire -- from the source reader, which
-/// reads them in wire order -- only while
+/// ahead, at most).
 ///
-/// - less than `PREFETCH_BYTES` is queued in total, or
+/// Credited, what is queued is bounded by what was asked for (`INITIAL_CREDIT` per
+/// stream), so frames are taken off the wire -- from the source reader, which
+/// reads them in wire order -- as soon as they arrive; except that while the
+/// top-level stream (which isn't credited: its writer is held up by the transport
+/// alone) has rows nobody took, only as below. Uncredited, frames are only taken
+/// while
+///
+/// - nothing at all is queued (so at most one frame is read ahead -- and the
+///   messages declaring streams, which come the same way, are always taken), or
 /// - some stream's reader is waiting and nothing is queued for it: it needs
 ///   whatever frames precede its next one, or
-/// - the exchange is being finished (`draining`, see `ExchangeHandle`).
+/// - the exchange is being finished (`draining`, see `ExchangeHandle`),
 ///
-/// So a value nobody reads costs a bounded prefetch; a reader waiting on one stream
-/// is never blocked behind another stream nobody reads -- that one's frames are
-/// queued meanwhile; and what is queued is capped (see `MAX_QUEUED_BYTES_PER_STREAM`):
-/// past that, the stream is failed and its frames discarded, rather than growing
-/// without bound.
-fn dispatch(rx: Receiver<DispatchMsg>, drain: Receiver<()>, env: Scope) {
-    let mut d = Dispatcher { env, sinks: HashMap::new(), queued: 0, source_done: false, draining: false };
+/// so a value nobody reads holds up its writer; but a stream that isn't read while
+/// a sibling is, is queued without bound -- what credit exists to prevent.
+fn dispatch(rx: Receiver<DispatchMsg>, drain: Receiver<()>, env: Scope, control: Option<Sender<model::StreamControl>>) {
+    let mut d = Dispatcher::new(env, control);
+    let cancels = d.cancels.1.clone();
     loop {
+        d.apply_cancels();
         if d.source_done && !d.sinks.values().any(|s| s.has_work() && matches!(s.state, SinkState::Live { .. })) {
             // Every stream still open lost its source thread without a terminal
             // frame -- which only a panic does.
@@ -1115,7 +1349,9 @@ fn dispatch(rx: Receiver<DispatchMsg>, drain: Receiver<()>, env: Scope) {
             }
             return;
         }
-        let take = !d.source_done && (d.draining || d.queued < PREFETCH_BYTES || d.demand());
+        let idle = !d.sinks.values().any(Sink::has_work);
+        let top_backlog = d.sinks.get(&TOP).is_some_and(Sink::has_work);
+        let take = !d.source_done && (d.draining || idle || (d.credited() && !top_backlog) || d.demand());
         // Wait for a frame (if one may be taken), for the reader of a stream with
         // something for it -- and, if no frame may be taken, for a reader turning up
         // on any other stream, which may change that. Clones, since `Select` borrows
@@ -1132,24 +1368,31 @@ fn dispatch(rx: Receiver<DispatchMsg>, drain: Receiver<()>, env: Scope) {
         let mut sel = Select::new();
         let msg_op = if take { Some(sel.recv(&rx)) } else { None };
         let drain_op = if !d.draining { Some(sel.recv(&drain)) } else { None };
-        let first_tx = msg_op.iter().chain(drain_op.iter()).count();
+        if msg_op.is_none() && txs.is_empty() && drain_op.is_none() {
+            return;
+        }
+        let cancel_op = sel.recv(&cancels);
+        let first_tx = msg_op.iter().chain(drain_op.iter()).count() + 1;
         for (_, tx) in &txs {
             match tx {
                 SinkTx::Table(t) => sel.send(t),
                 SinkTx::Binary(b) => sel.send(b),
             };
         }
-        if msg_op.is_none() && txs.is_empty() && drain_op.is_none() {
-            return;
-        }
         let i = sel.ready();
         if Some(i) == msg_op {
             match rx.try_recv() {
                 Ok(DispatchMsg::Declare(id)) => {
                     d.sinks.insert(id, Sink::new(SinkState::Waiting));
+                    d.declared(id);
                 }
                 Ok(DispatchMsg::Attach(id, tx, slot)) => d.attach(id, tx, slot),
-                Ok(DispatchMsg::Item(id, item)) => d.push(id, item),
+                Ok(DispatchMsg::Item(id, item)) => {
+                    if d.push(id, item) == PushResult::Violation {
+                        d.violation(id);
+                        return;
+                    }
+                }
                 Ok(DispatchMsg::First(id, row)) => {
                     if let Some(sink) = d.sinks.get_mut(&id) {
                         if sink.front.is_none() && sink.queue.is_empty() {
@@ -1165,6 +1408,8 @@ fn dispatch(rx: Receiver<DispatchMsg>, drain: Receiver<()>, env: Scope) {
             if !matches!(drain.try_recv(), Err(crossbeam::channel::TryRecvError::Empty)) {
                 d.draining = true;
             }
+        } else if i == cancel_op {
+            // Applied at the top of the loop.
         } else if let Some((id, _)) = txs.get(i - first_tx) {
             // A reader is waiting (or gone): hand it its next row/chunk -- or, if
             // nothing is queued for it, the next round sees it as demand.
@@ -1183,7 +1428,7 @@ fn dispatch(rx: Receiver<DispatchMsg>, drain: Receiver<()>, env: Scope) {
 /// (the exit-status backstop) can't be asked of a response whose nested streams
 /// are still being sent without first making the exchange finish: `drain` (dropped
 /// to signal) makes the dispatcher take every remaining frame off the wire,
-/// queueing each stream's (up to the caps, past which a stream is failed), and
+/// queueing each stream's (without bound -- see `dispatch`), and
 /// `done` disconnects once the reader thread has read the exchange to its end.
 pub(crate) struct ExchangeHandle {
     drain: Sender<()>,
@@ -1230,6 +1475,9 @@ struct SourceReader {
     /// The dispatcher's drain signal, handed to it when it's started -- see
     /// `ExchangeHandle`.
     drain: Option<Receiver<()>>,
+    /// Where the dispatcher sends the `StreamControl` messages for the writer, when
+    /// there is a way back to it -- see `Dispatcher`. Handed to it when it's started.
+    control: Option<Sender<model::StreamControl>>,
 }
 
 impl SourceReader {
@@ -1238,12 +1486,13 @@ impl SourceReader {
             let (tx, rx) = bounded(16);
             let drain = self.drain.take().unwrap_or_else(|| bounded(0).1);
             let env = self.env.clone();
+            let control = self.control.take();
             thread::Builder::new()
                 .name("pup-stream-demux".to_string())
                 // Decodes rows as they're handed over, so needs the same stack as
                 // `on_pup_stack`.
                 .stack_size(PUP_STACK_SIZE)
-                .spawn(move || dispatch(rx, drain, env))?;
+                .spawn(move || dispatch(rx, drain, env, control))?;
             self.dispatch = Some(tx);
         }
         Ok(self.dispatch.as_ref().unwrap())
@@ -1512,6 +1761,12 @@ impl SourceReader {
 /// whose rows haven't been read yet).
 ///
 /// With a `context`, the exchange is registered with it, see `ExchangeHandle`.
+///
+/// With a `control` channel the exchange is credited: every nested stream's rows
+/// are asked for, and cancelled, with `StreamControl` messages sent on it, which
+/// the caller must deliver to the writer -- whose `Exchange` must then be
+/// `Exchange::with_credit`, fed by them. Without one, the writer must not wait for
+/// credit (`Exchange::new`). See `Dispatcher`.
 pub(crate) fn spawn_reader(
     mut source: Box<dyn Read + Send>,
     env: &Scope,
@@ -1519,6 +1774,7 @@ pub(crate) fn spawn_reader(
     initial: SinkCollector,
     mode: ReadMode,
     context: Option<&ResponseContext>,
+    control: Option<Sender<model::StreamControl>>,
 ) -> CrushResult<thread::JoinHandle<()>> {
     let env = env.clone();
     let (drain_sender, drain) = bounded::<()>(0);
@@ -1549,6 +1805,7 @@ pub(crate) fn spawn_reader(
                 open: HashMap::new(),
                 dispatch: None,
                 drain: Some(drain),
+                control,
             };
             if let Err(e) = reader.declare(initial) {
                 reader.fail_all(&e);
@@ -1564,9 +1821,18 @@ pub(crate) fn spawn_reader(
 #[cfg(test)]
 mod dispatcher_tests {
     use super::*;
+    use crossbeam::channel::unbounded;
+    use model::stream_control::Action;
 
+    /// An uncredited dispatcher: grants nothing by itself, emits nothing.
     fn dispatcher() -> Dispatcher {
-        Dispatcher { env: Scope::create_root(), sinks: HashMap::new(), queued: 0, source_done: false, draining: false }
+        Dispatcher::new(Scope::create_root(), None)
+    }
+
+    /// A credited dispatcher, and what it asks its peer for.
+    fn credited() -> (Dispatcher, Receiver<model::StreamControl>) {
+        let (tx, rx) = unbounded();
+        (Dispatcher::new(Scope::create_root(), Some(tx)), rx)
     }
 
     fn row(len: usize, declares: Vec<u64>) -> SinkItem {
@@ -1574,27 +1840,226 @@ mod dispatcher_tests {
         SinkItem::Row(vec![0u8; len], declares)
     }
 
+    fn chunk() -> SinkItem {
+        SinkItem::Chunk(vec![1, 2, 3])
+    }
+
     fn declare(d: &mut Dispatcher, id: u64) {
         d.sinks.insert(id, Sink::new(SinkState::Waiting));
     }
 
+    /// Attaches a live binary reader to stream `id`, whose channel holds `cap`
+    /// chunks: a reader that takes everything handed to it (`cap` large), or one
+    /// that never reads (`cap` 0, nobody receiving).
+    fn live(d: &mut Dispatcher, id: u64, cap: usize) -> (Receiver<Box<[u8]>>, ErrorSlot) {
+        let (tx, rx) = bounded(cap);
+        let slot: ErrorSlot = Arc::new(Mutex::new(None));
+        d.attach(id, SinkTx::Binary(tx), slot.clone());
+        (rx, slot)
+    }
+
+    fn controls(rx: &Receiver<model::StreamControl>) -> Vec<(u64, Action)> {
+        rx.try_iter().map(|c| (c.stream_id, c.action.expect("an action"))).collect()
+    }
+
     #[test]
-    fn a_queue_hands_back_what_it_was_given_and_costs_it() {
-        let mut q = Queue::default();
-        q.push(row(10, vec![7, 8]));
-        q.push(SinkItem::Chunk(vec![1, 2, 3]));
-        q.push(row(5, vec![]));
-        q.push(SinkItem::End);
-        assert_eq!(q.cost, 18 + 4 * ITEM_OVERHEAD);
-        assert!(matches!(q.pop(), Some(SinkItem::Row(b, ids)) if b.len() == 10 && ids == vec![7, 8]));
-        assert!(matches!(q.pop(), Some(SinkItem::Chunk(b)) if b == vec![1, 2, 3]));
-        assert!(matches!(q.pop(), Some(SinkItem::Row(b, ids)) if b.len() == 5 && ids.is_empty()));
-        assert!(matches!(q.pop(), Some(SinkItem::End)));
-        assert!(q.pop().is_none());
-        assert_eq!(q.cost, 0);
-        q.push(row(3, vec![9]));
-        assert_eq!(q.clear(), vec![9]);
-        assert_eq!(q.cost, 0);
+    fn initial_grant_is_thirty_two_and_batches_land_in_sixteens() {
+        let mut d = dispatcher();
+        declare(&mut d, 1);
+        d.grant_credit(1, INITIAL_CREDIT);
+        assert_eq!(INITIAL_CREDIT, 32);
+        assert_eq!(CREDIT_TOP_UP, 16);
+        for i in 0..32 {
+            assert_eq!(d.push(1, row(10, vec![])), PushResult::Accepted, "row {}", i);
+        }
+        assert_eq!(d.credit.outstanding(1), Some(0));
+        assert_eq!(d.push(1, row(10, vec![])), PushResult::Violation, "a 33rd row was never granted");
+
+        // A credited dispatcher grants 32 by itself, as soon as a stream is
+        // declared -- and nothing more until its reader has read 16.
+        let (mut d, rx) = credited();
+        let (_r, _slot) = live(&mut d, 1, 0);
+        assert_eq!(controls(&rx), vec![(1, Action::RequestRows(32))]);
+        for _ in 0..32 {
+            assert_eq!(d.push(1, chunk()), PushResult::Accepted);
+        }
+        assert_eq!(d.push(1, chunk()), PushResult::Violation);
+        assert!(controls(&rx).is_empty(), "nothing was read, so no top-up");
+    }
+
+    #[test]
+    fn consuming_sixteen_rows_signals_a_sixteen_row_top_up() {
+        let (mut d, rx) = credited();
+        // A reader that takes everything at once.
+        let (r, _slot) = live(&mut d, 1, 64);
+        assert_eq!(controls(&rx), vec![(1, Action::RequestRows(32))]);
+        for _ in 0..15 {
+            assert_eq!(d.push(1, chunk()), PushResult::Accepted);
+        }
+        assert_eq!(r.len(), 15, "every chunk was delivered");
+        assert!(controls(&rx).is_empty(), "not before 16");
+        d.push(1, chunk());
+        assert_eq!(controls(&rx), vec![(1, Action::RequestRows(16))], "exactly once, at 16");
+        for _ in 0..15 {
+            d.push(1, chunk());
+        }
+        assert!(controls(&rx).is_empty(), "not twice");
+        d.push(1, chunk());
+        assert_eq!(controls(&rx), vec![(1, Action::RequestRows(16))], "and again at the next 16");
+        // Granted 32 + 16 + 16, received 32: never more than 32 outstanding.
+        assert_eq!(d.credit.outstanding(1), Some(32));
+    }
+
+    #[test]
+    fn rows_pushed_but_not_delivered_signal_nothing() {
+        let (mut d, rx) = credited();
+        let (_r, _slot) = live(&mut d, 1, 0);
+        controls(&rx);
+        for _ in 0..20 {
+            d.push(1, chunk());
+        }
+        assert!(controls(&rx).is_empty(), "queued is not read: no top-up");
+    }
+
+    #[test]
+    fn cancel_releases_the_stream_and_further_pushes_are_rejected_or_ignored() {
+        let (mut d, rx) = credited();
+        let (_r, slot) = live(&mut d, 1, 0);
+        d.push(1, chunk());
+        d.push(1, chunk());
+        controls(&rx);
+        d.cancel(1);
+        d.apply_cancels();
+        assert!(!d.sinks.contains_key(&1), "the sink, and what it had queued, is gone");
+        assert_eq!(d.credit.outstanding(1), None, "and so is its credit");
+        assert_eq!(controls(&rx), vec![(1, Action::Cancel(true))], "the peer is told to stop");
+        let e = slot.lock().take().expect("its reader is told why");
+        assert!(e.message().contains("cancel"), "{}", e.message());
+        // Late frames -- already on the wire when the cancel was sent -- are
+        // discarded, not violations, and don't bring the stream back.
+        for _ in 0..40 {
+            assert_eq!(d.push(1, chunk()), PushResult::Accepted);
+        }
+        assert_eq!(d.push(1, SinkItem::End), PushResult::Accepted);
+        assert!(!d.sinks.contains_key(&1));
+        assert!(controls(&rx).is_empty());
+    }
+
+    /// A placeholder cancelled before its row is decoded: the handle that row
+    /// creates later is failed at once.
+    #[test]
+    fn a_cancelled_placeholder_fails_the_handle_created_for_it_later() {
+        let (mut d, rx) = credited();
+        declare(&mut d, 1);
+        d.grant_credit(1, INITIAL_CREDIT);
+        declare(&mut d, 2);
+        d.grant_credit(2, INITIAL_CREDIT);
+        d.push(1, row(10, vec![2]));
+        controls(&rx);
+        d.cancel(1);
+        d.apply_cancels();
+        assert!(matches!(d.sinks[&1].state, SinkState::Failed(_)));
+        assert!(!d.sinks.contains_key(&2), "what its dropped rows declared is forgotten");
+        let mut sent = controls(&rx);
+        sent.sort_by_key(|(id, _)| *id);
+        assert_eq!(sent, vec![(1, Action::Cancel(true)), (2, Action::Cancel(true))], "both are cancelled at the peer");
+        let (tx, _rx) = bounded::<Row>(0);
+        let slot: ErrorSlot = Arc::new(Mutex::new(None));
+        d.attach(1, SinkTx::Table(tx), slot.clone());
+        assert!(!d.sinks.contains_key(&1));
+        assert!(slot.lock().take().is_some(), "the handle should be failed");
+    }
+
+    #[test]
+    fn log_error_and_outcome_frames_never_consume_credit() {
+        let mut d = dispatcher();
+        declare(&mut d, 1);
+        d.grant_credit(1, 1);
+        declare(&mut d, 2);
+        d.grant_credit(2, 1);
+        // The top-level stream's own rows, and its end (what a top-level `Error`
+        // or outcome frame becomes, see `run_top_table`'s `close_top`), are not
+        // credited at all.
+        let (tx, _rx) = bounded::<Row>(100);
+        d.attach(TOP, SinkTx::Table(tx), Arc::new(Mutex::new(None)));
+        assert_eq!(d.push(TOP, row(10, vec![])), PushResult::Accepted);
+        assert_eq!(d.push(TOP, SinkItem::End), PushResult::Accepted);
+        assert_eq!(d.credit.outstanding(1), Some(1));
+        // A nested stream's terminal frames don't count either.
+        assert_eq!(d.push(2, SinkItem::Error(error::<()>("broke").unwrap_err())), PushResult::Accepted);
+        assert_eq!(d.credit.outstanding(2), Some(1));
+        assert_eq!(d.push(1, SinkItem::End), PushResult::Accepted);
+        assert_eq!(d.credit.outstanding(1), Some(1), "still 1 available for an actual row");
+        // (`Log` frames never reach the dispatcher at all: the source reader
+        // hands them to the response context -- see `stream_mux_tests`.)
+    }
+
+    #[test]
+    fn cancel_racing_with_a_sender_side_end_of_stream_does_not_panic_or_double_count() {
+        // (a) The end arrives first, then a cancel for the stream it ended.
+        let (mut d, rx) = credited();
+        let (r, slot) = live(&mut d, 1, 64);
+        d.push(1, chunk());
+        d.push(1, SinkItem::End);
+        assert!(!d.sinks.contains_key(&1), "ended and fully delivered");
+        controls(&rx);
+        d.cancel(1);
+        d.apply_cancels();
+        assert!(controls(&rx).is_empty(), "nothing to cancel at the peer: it's done");
+        assert!(slot.lock().is_none(), "the clean end isn't turned into an error");
+        assert_eq!(r.len(), 1);
+        // An end queued but not read yet: the cancel drops it locally, still
+        // without asking the peer to cancel a stream it already ended.
+        let (_r2, _slot2) = live(&mut d, 2, 0);
+        d.push(2, chunk());
+        d.push(2, SinkItem::End);
+        controls(&rx);
+        d.cancel(2);
+        d.apply_cancels();
+        assert!(!d.sinks.contains_key(&2));
+        assert!(controls(&rx).is_empty());
+
+        // (b) The cancel goes out first; the end the sender had already started
+        // writing arrives after it -- a legitimate race, not a violation.
+        let (mut d, rx) = credited();
+        let (_r, _slot) = live(&mut d, 1, 0);
+        d.cancel(1);
+        d.apply_cancels();
+        assert_eq!(controls(&rx), vec![(1, Action::RequestRows(32)), (1, Action::Cancel(true))]);
+        assert_eq!(d.push(1, chunk()), PushResult::Accepted);
+        assert_eq!(d.push(1, SinkItem::End), PushResult::Accepted);
+        assert!(controls(&rx).is_empty(), "cancelled once only");
+        d.cancel(1);
+        d.apply_cancels();
+        assert!(controls(&rx).is_empty(), "a second cancel is a no-op");
+    }
+
+    /// The writing side's half: a pump waiting for credit gets it, one row per
+    /// grant, and is released by a cancel.
+    #[test]
+    fn the_send_ledger_blocks_until_granted_and_is_released_by_cancel() {
+        let credit = Credit::new();
+        credit.open(5);
+        assert!(!credit.try_acquire(5));
+        credit.grant_credit(5, 2);
+        assert!(credit.try_acquire(5));
+        assert!(credit.try_acquire(5));
+        assert!(!credit.try_acquire(5));
+        let waiter = {
+            let credit = credit.clone();
+            thread::spawn(move || credit.acquire(5))
+        };
+        thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!waiter.is_finished(), "no credit: the pump waits");
+        credit.cancel(5);
+        assert!(!waiter.join().unwrap(), "cancelled: the pump gives up");
+        // Credit or cancels for a stream that isn't (or is no longer) open are
+        // ignored.
+        credit.forget(5);
+        credit.grant_credit(5, 10);
+        credit.cancel(6);
+        assert_eq!(credit.outstanding(5), None);
+        assert_eq!(credit.outstanding(6), None);
     }
 
     /// The leak review found: a row of a stream that's already gone (its reader
@@ -1606,14 +2071,13 @@ mod dispatcher_tests {
         d.push(2, row(100, vec![]));
         d.push(1, row(10, vec![2]));
         assert!(!d.sinks.contains_key(&2), "the declared stream's placeholder should be forgotten");
-        assert_eq!(d.queued, 0, "and what it had queued with it");
     }
 
     #[test]
     fn a_row_of_a_failed_stream_abandons_the_streams_it_declares() {
         let mut d = dispatcher();
         declare(&mut d, 1);
-        d.overflow(1);
+        d.fail(1, error::<()>("broke").unwrap_err());
         assert!(matches!(d.sinks[&1].state, SinkState::Failed(_)));
         declare(&mut d, 2);
         d.push(1, row(10, vec![2]));
@@ -1630,44 +2094,7 @@ mod dispatcher_tests {
         d.push(2, row(10, vec![3]));
         d.push(3, row(10, vec![4]));
         d.push(4, row(10, vec![]));
-        assert!(d.queued > 0);
         d.abandon(vec![2]);
         assert!(d.sinks.is_empty());
-        assert_eq!(d.queued, 0);
-    }
-
-    /// A placeholder queued past the cap is failed; the handle its row creates
-    /// later gets that failure at once.
-    #[test]
-    fn an_overflowing_placeholder_fails_the_handle_created_for_it_later() {
-        let mut d = dispatcher();
-        declare(&mut d, 1);
-        declare(&mut d, 2);
-        d.push(1, row(MAX_QUEUED_BYTES_PER_STREAM / 2, vec![2]));
-        d.push(1, row(MAX_QUEUED_BYTES_PER_STREAM / 2, vec![]));
-        assert!(matches!(d.sinks[&1].state, SinkState::Failed(_)));
-        assert!(!d.sinks.contains_key(&2), "what its dropped rows declared is forgotten");
-        assert_eq!(d.queued, 0);
-        let (tx, _rx) = bounded::<Row>(0);
-        let slot: ErrorSlot = Arc::new(Mutex::new(None));
-        d.attach(1, SinkTx::Table(tx), slot.clone());
-        assert!(!d.sinks.contains_key(&1));
-        let e = slot.lock().take().expect("the handle should be failed");
-        assert!(e.message().contains("dropped a nested stream"), "{}", e.message());
-    }
-
-    /// The total cap fails the largest queue, and leaked placeholders must not be
-    /// what pushes a wanted stream over it -- they're gone, see above.
-    #[test]
-    fn the_total_cap_fails_the_largest_queue() {
-        let mut d = dispatcher();
-        let n = MAX_QUEUED_BYTES / MAX_QUEUED_BYTES_PER_STREAM + 1;
-        for id in 1..=n as u64 {
-            declare(&mut d, id);
-            d.push(id, row(MAX_QUEUED_BYTES_PER_STREAM - 1024 - id as usize, vec![]));
-        }
-        assert!(d.queued <= MAX_QUEUED_BYTES);
-        assert!(matches!(d.sinks[&1].state, SinkState::Failed(_)), "the largest queue should be failed first");
-        assert!(matches!(d.sinks[&(n as u64)].state, SinkState::Waiting));
     }
 }
