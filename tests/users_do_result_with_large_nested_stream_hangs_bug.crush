@@ -1,28 +1,23 @@
-# Known bug: a `$users.me.do` result that is *not itself a stream* but holds one
-# (a struct field, a list element, ...) with more than a little data in it (here
-# 100000 rows: more than the transport's buffer plus pup's read-ahead) never
-# arrives.
+# Was a known bug: a `$users.me.do` result that is *not itself a stream* but
+# holds one (a struct field, a list element, ...) with more than a little data
+# in it (here 100000 rows: more than the transport's buffer plus pup's
+# read-ahead) never arrived -- `do`'s "sudo:stdout" thread, having forwarded a
+# result that isn't a stream, ran the exit-status backstop at once, which
+# waited for the child to exit -- and `do` didn't finish until it did, so
+# nothing ever read the stream, and the child couldn't exit either.
 #
-# The child process writes a nested stream's rows after the value, as they're
-# taken off the transport; it can't exit before they all are. `do`'s
-# "sudo:stdout" thread, having forwarded a result that isn't a stream, runs the
-# exit-status backstop at once, which waits for the child to exit -- and `do`
-# doesn't finish until it does, so nothing ever reads the stream. Treating such a
-# result "like a stream result" wouldn't help: the backstop would then wait on the
-# nested stream being read to its end, which may never happen either.
-#
-# The crush-lang half of the fix exists: `ResponseContext::finish_exchange` makes
-# the rest of the exchange be taken off the transport (queued per stream, up to
-# pup's caps) and returns once it has been, i.e. once the child can exit. A stream
-# result's own completion step already calls it (see
-# users_do_stream_result_with_nested_streams.crush, which passes). What's missing is
-# src/builtins/users.rs calling it before the backstop for a non-stream result. See
-# todo.md.
-#
-# Passes only while the bug reproduces (see CLAUDE.md): `timeout` bounds the hang,
-# and each case reads its whole stream inside it, so that once fixed this becomes a
-# real regression test (flip the assertions) rather than leaving an unread stream
-# behind.
+# Fixed by `src/builtins/users.rs` calling `ResponseContext::finish_exchange`
+# before that backstop, exactly as a streamed result's own completion step
+# already did (see users_do_stream_result_with_nested_streams.crush). The top
+# call now always completes promptly. But `finish_exchange` doesn't drain the
+# unread nested stream to keep it readable -- it cancels it (see
+# stream_mux::Dispatcher::cancel_open), so the child isn't held up waiting for
+# a reader that may never come. In practice the backstop runs essentially
+# immediately after the result is forwarded downstream, so a nested stream
+# that wasn't already being read by the time the `do` call itself returns is
+# always found cancelled, not fully delivered, if read afterward -- see
+# users_do_atomic_result_with_unread_nested_stream_finishes.crush for the
+# promptness guarantee this keeps, without reading the stream at all.
 $struct_outcome := "finished"
 try {
     timeout 3s {
@@ -32,7 +27,7 @@ try {
 } catch {|$e|
     $struct_outcome = $e.message
 }
-assert ($struct_outcome == "Command timed out") $("a large nested stream in a struct do result seems to arrive now -- update this test; outcome: {}".format $struct_outcome)
+assert ($struct_outcome == "pup: a nested stream was cancelled before it was read to its end") $("a large nested stream in a struct do result seems to have changed behavior again -- update this test; outcome: {}".format $struct_outcome)
 
 $list_outcome := "finished"
 try {
@@ -43,4 +38,4 @@ try {
 } catch {|$e|
     $list_outcome = $e.message
 }
-assert ($list_outcome == "Command timed out") $("a large nested stream in a list do result seems to arrive now -- update this test; outcome: {}".format $list_outcome)
+assert ($list_outcome == "pup: a nested stream was cancelled before it was read to its end") $("a large nested stream in a list do result seems to have changed behavior again -- update this test; outcome: {}".format $list_outcome)

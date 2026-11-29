@@ -1,0 +1,21 @@
+# A `$users.me.do` result that is an atomic (struct) value holding a nested
+# stream (here a struct field) nobody ever reads must still finish promptly:
+# `finish_exchange` cancels the unread stream rather than draining it, so the
+# child doesn't need to be waited on for all of it to arrive -- see
+# users_do_result_with_large_nested_stream_hangs_bug.crush for the bug this
+# guards against (the backstop deadlocking because nothing read the stream),
+# and ResponseContext::finish_exchange / stream_mux::Dispatcher::cancel_open.
+#
+# 400000 rows is the scale the earlier push-based regression was found at --
+# large enough that the old drain-based approach would have taken a while or
+# hung outright before CancelStream existed.
+$outcome := "finished"
+try {
+    timeout 5s {
+        $r := $($users.me.do {$struct.of x=$(seq 400000)})
+        echo "got result"
+    }
+} catch {|$e|
+    $outcome = $e.message
+}
+assert ($outcome == "finished") $("expected the atomic result's unread nested stream not to hang do; outcome: {}".format $outcome)

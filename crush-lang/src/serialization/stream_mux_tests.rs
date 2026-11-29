@@ -358,9 +358,11 @@ fn test_context() -> ResponseContext {
 
 /// `finish_exchange` makes a response whose nested stream nobody has read yet be
 /// taken off the transport to its end -- so the writer (in real use, a child
-/// process that can't exit before) finishes -- and the stream stays readable.
+/// process that can't exit before) finishes -- by cancelling that stream, not by
+/// draining it to keep it readable: a reader that tries it afterward finds it
+/// cancelled, not the data it never asked for.
 #[test]
-fn finish_exchange_lets_the_writer_finish_and_keeps_the_stream() {
+fn finish_exchange_lets_the_writer_finish_and_cancels_the_unread_stream() {
     let (reader, mut writer) = std::io::pipe().unwrap();
     let value = Value::Struct(Struct::new(vec![("x", finite(100000))], None));
     let writer_thread = thread::spawn(move || {
@@ -369,19 +371,23 @@ fn finish_exchange_lets_the_writer_finish_and_keeps_the_stream() {
     });
     let context = test_context();
     let back = read_pup_response(reader, &Scope::create_root(), &context, None).unwrap();
-    // Far more than the transport holds: without draining, the writer can't be
-    // done yet.
+    // Far more than the transport holds: without finishing the exchange, the
+    // writer can't be done yet.
     thread::sleep(Duration::from_millis(200));
     assert!(!writer_thread.is_finished());
     context.finish_exchange();
     let start = Instant::now();
     while !writer_thread.is_finished() {
-        assert!(start.elapsed() < Duration::from_secs(10), "the writer should finish once drained");
+        assert!(start.elapsed() < Duration::from_secs(10), "the writer should finish once cancelled");
         thread::sleep(Duration::from_millis(10));
     }
     assert!(writer_thread.join().unwrap().is_ok());
     let x = table_stream(&field(&back, "x"));
-    assert_eq!(take(&x, 100000).last(), Some(&99999));
+    let e = match x.recv() {
+        Err(e) => e,
+        Ok(_) => panic!("expected the cancelled stream to error, not deliver a row"),
+    };
+    assert!(e.message().contains("cancel"), "{}", e.message());
 }
 
 /// Without any `finish_exchange`, a response with no nested stream returns at

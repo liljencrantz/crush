@@ -282,6 +282,12 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                             // The stream's own completion step runs the backstop.
                             Ok(())
                         } else {
+                            // The value just sent downstream may itself hold a
+                            // nested stream (e.g. a struct field) nobody will ever
+                            // read: the child can't exit until it's taken off the
+                            // transport, which otherwise only happens as fast as
+                            // it's read -- see `ResponseContext::finish_exchange`.
+                            response_context.finish_exchange();
                             // Overrides the value already sent downstream, exactly
                             // like a native command's atomic response.
                             apply_exit_status_backstop(Ok(()), &response_context, || {

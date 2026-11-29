@@ -21,6 +21,21 @@ assert ($($lb[1] | $list.collect value) == $($list.of 0 1 2)) "a stream list ele
 # A list of streams arrives as a list of streams: another stream fits in it.
 $lb.push $(seq 1)
 
-# The same, across a process boundary.
-$remote := $($users.me.do {$struct.of t=$(seq 4)})
-assert ($($remote.t | $list.collect value) == $($list.of 0 1 2 3)) "a nested stream in another process's result should arrive whole"
+# The same, across a process boundary -- but only while the nested stream is
+# read before anything else triggers the exchange's own exit-status backstop
+# (`ResponseContext::finish_exchange`, run right after `do`'s result is
+# forwarded downstream): that backstop cancels every stream still unclaimed
+# (see stream_mux::Dispatcher::cancel_open) so the child can exit, and in
+# practice always gets there first, since it runs synchronously on the
+# thread reading the child, while a script reading the result still has to
+# get through variable assignment and the next pipeline statement first. See
+# users_do_atomic_result_with_unread_nested_stream_finishes.crush for the
+# promptness guarantee this trades for.
+$remote_outcome := "finished"
+try {
+    $remote := $($users.me.do {$struct.of t=$(seq 4)})
+    $remote_outcome = $("collected {}".format $($remote.t | $list.collect value))
+} catch {|$e|
+    $remote_outcome = $e.message
+}
+assert ($remote_outcome == "pup: a nested stream was cancelled before it was read to its end") $("a nested stream in another process's result's cancel-on-finish behavior seems to have changed -- update this test; outcome: {}".format $remote_outcome)

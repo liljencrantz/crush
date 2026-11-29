@@ -1659,11 +1659,16 @@ impl ResponseContext {
     }
 
     /// Blocks until this response has been read off its transport to its very end,
-    /// making that possible first: every remaining frame of every stream nested in
-    /// the response value (or in a streamed response's rows) is taken off the
-    /// transport and queued for its stream (without bound: see `stream_mux::dispatch`).
-    /// Returns at once if the response holds no nested stream, or once its reader
-    /// has already finished.
+    /// making that possible first: every stream nested in the response value (or in
+    /// a streamed response's rows) that is still open is cancelled -- credited, with
+    /// a `StreamControl{cancel}` that makes its writer stop producing it and end it
+    /// right away; either way, whatever of it (or declared after it) still arrives
+    /// on the transport from then on is discarded as it arrives, not decoded or
+    /// queued (see `stream_mux::Dispatcher::cancel_open`/`declared`). A stream
+    /// already read to its own end by the time this is called is left alone -- but
+    /// one that wasn't is not guaranteed to be readable again afterward, even
+    /// partially. Returns at once if the response holds no nested stream, or once
+    /// its reader has already finished.
     ///
     /// This is what the exit-status backstop must wait for before asking whether
     /// the peer process has exited: a peer still sending nested streams can't exit
@@ -1674,13 +1679,13 @@ impl ResponseContext {
     /// non-stream value back (`read_pup_response`'s atomic case) and runs the
     /// backstop itself must call this first.
     ///
-    /// Never returns for a response holding a genuinely unbounded nested stream:
-    /// its writer never finishes. Making such a response complete also needs the
-    /// peer to be stopped, which this doesn't do.
+    /// Uncredited, never returns for a response holding a genuinely unbounded
+    /// nested stream: cancelling it is purely local, so its writer never finishes.
+    /// Credited, cancelling it does make even an unbounded stream's writer stop.
     ///
     /// Must not be called from a thread that a stream of this response is read on
-    /// *and* that is needed to read it to its end -- it doesn't read anything to
-    /// anyone, only queues.
+    /// *and* that is needed to read it to its end -- once this runs, that stream is
+    /// no longer guaranteed to have anything left to read.
     pub fn finish_exchange(&self) {
         let handles: Vec<stream_mux::ExchangeHandle> = std::mem::take(&mut *self.exchanges.lock());
         for handle in handles {

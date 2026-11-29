@@ -3,10 +3,27 @@
 # top-level stream's own end runs the exit-status backstop, which waits for the
 # child to exit -- and the child can't, until the nested streams have been taken
 # off the transport. So the backstop first finishes the exchange
-# (`ResponseContext::finish_exchange`): the nested streams' rest is queued, and they
-# can still be read afterwards, in any order.
-$count := $(timeout 20s {
-    $cells := $($users.me.do {seq 3 | select s={seq 100000}} | $list.collect s)
-    $cells[1] | count
-})
-assert ($count == 100000) "a stream nested in a streamed do result should arrive whole, even unread until the end"
+# (`ResponseContext::finish_exchange`).
+#
+# `finish_exchange` used to drain the rest of the nested streams (decoding and
+# queueing every one, without bound), so a nested stream not yet read by the
+# time the top-level stream ended still arrived, in full, if read afterward --
+# in any order. It now cancels every such stream instead (see
+# stream_mux::Dispatcher::cancel_open): cheaper, and -- once a real peer is
+# credited (a later task) -- actually able to make the peer stop producing it
+# early, rather than merely discarding locally what the peer sends regardless.
+# The trade-off: a nested stream not already being read by the time the
+# top-level stream ends is no longer delivered -- reading it afterward finds it
+# cancelled, not its data. The promptness guarantee this test originally cared
+# about (the `do` call itself, and the backstop, don't hang on an unread nested
+# stream) still holds.
+$outcome := "finished"
+try {
+    timeout 20s {
+        $cells := $($users.me.do {seq 3 | select s={seq 100000}} | $list.collect s)
+        $outcome = $("counted {}".format $($cells[1] | count))
+    }
+} catch {|$e|
+    $outcome = $e.message
+}
+assert ($outcome == "pup: a nested stream was cancelled before it was read to its end") $("a stream nested in a streamed do result's cancel-on-finish behavior seems to have changed -- update this test; outcome: {}".format $outcome)

@@ -75,9 +75,13 @@ for. Uncredited, frames are only taken off the wire when wanted, so a value nobo
 reads holds up its writer; but a stream that isn't read while a sibling is (e.g.
 two struct fields read one after the other) is queued in full meanwhile.
 
-The exit-status backstop of a response (`ResponseContext::finish_exchange`) drains
-the exchange: every remaining frame is taken off the wire and queued, so the peer
-can finish writing and exit.
+The exit-status backstop of a response (`ResponseContext::finish_exchange`) ends
+the exchange: every stream still open is cancelled (`StreamControl{cancel}`,
+credited; a local-only abandonment otherwise), and the source reader keeps taking
+frames off the wire -- discarding whatever arrives for a cancelled stream, without
+decoding it -- until the peer has finished writing and can exit. A stream read to
+completion before `finish_exchange` is called is left alone; one that wasn't is not
+guaranteed to ever be readable again.
 
 A reader dropping a stream is noticed (its channel disconnects) and its frames are
 discarded from then on -- and, credited, the stream is cancelled at the writer.
@@ -1024,9 +1028,14 @@ pub(crate) struct Dispatcher {
     /// Cancels requested with `cancel`, applied by the dispatcher's own thread.
     cancels: (Sender<u64>, Receiver<u64>),
     source_done: bool,
-    /// Set by `ResponseContext::finish_exchange`: take every frame off the wire,
-    /// regardless of demand, so the exchange can finish -- see `ExchangeHandle`.
-    draining: bool,
+    /// Set by `ResponseContext::finish_exchange`, once: every stream open at that
+    /// moment is cancelled right away (`cancel_open`), and every stream declared or
+    /// attached afterward is cancelled the instant it is (see `declared`) -- so the
+    /// exchange is abandoned as a whole, not just as of one snapshot. Frames are
+    /// still taken off the wire regardless of demand (see `take`, below) so the
+    /// source reader notices the peer's `end`/`error` frames and `source_done`
+    /// eventually becomes true -- see `ExchangeHandle`.
+    finishing: bool,
 }
 
 impl Dispatcher {
@@ -1038,7 +1047,7 @@ impl Dispatcher {
             control,
             cancels: crossbeam::channel::unbounded(),
             source_done: false,
-            draining: false,
+            finishing: false,
         }
     }
 
@@ -1138,10 +1147,32 @@ impl Dispatcher {
         }
     }
 
-    /// A stream was just declared: credited, ask for its first rows.
+    /// A stream was just declared: cancel it at once if the exchange is already
+    /// being finished (`finishing`, see `ExchangeHandle`) -- it was never going to
+    /// be read either way -- otherwise, credited, ask for its first rows.
     fn declared(&mut self, id: u64) {
-        if self.credited() {
+        if self.finishing {
+            self.fail(id, data_error::<()>(cancelled_message()).unwrap_err());
+        } else if self.credited() {
             self.grant_credit(id, INITIAL_CREDIT);
+        }
+    }
+
+    /// Cancels every stream still open (declared or attached, not yet at its own
+    /// `end`/`error` frame, not already failed) -- `ExchangeHandle::finish`'s own
+    /// one-time sweep over whatever was already open when it was called; anything
+    /// declared or attached after it runs is instead caught by `declared`, above.
+    /// A stream already at its terminal frame is left alone: nothing is holding its
+    /// writer up any more, and whatever of it already arrived stays readable.
+    fn cancel_open(&mut self) {
+        let ids: Vec<u64> = self
+            .sinks
+            .iter()
+            .filter(|(_, sink)| !sink.ended && !matches!(sink.state, SinkState::Failed(_)))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.fail(id, data_error::<()>(cancelled_message()).unwrap_err());
         }
     }
 
@@ -1344,19 +1375,29 @@ impl Dispatcher {
 ///   messages declaring streams, which come the same way, are always taken), or
 /// - some stream's reader is waiting and nothing is queued for it: it needs
 ///   whatever frames precede its next one, or
-/// - the exchange is being finished (`draining`, see `ExchangeHandle`),
+/// - the exchange is being finished (`finishing`, see `ExchangeHandle`): every
+///   stream still open was just cancelled (or, declared afterward, is cancelled the
+///   instant it is -- see `declared`), so what's taken from here on is discarded as
+///   it arrives, cheaply, rather than decoded and queued,
 ///
 /// so a value nobody reads holds up its writer; but a stream that isn't read while
 /// a sibling is, is queued without bound -- what credit exists to prevent.
 fn dispatch(
     rx: Receiver<DispatchMsg>,
-    drain: Receiver<()>,
+    finish_signal: Receiver<()>,
     env: Scope,
     control: Option<Sender<model::StreamControl>>,
     fatal: FatalSlot,
 ) {
     let mut d = Dispatcher::new(env, control);
     let cancels = d.cancels.1.clone();
+    // Whether `finish_signal` has disconnected without ever delivering a real
+    // message -- the reader thread ending on its own, with nothing registered
+    // with a `ResponseContext` (or the context itself dropped without calling
+    // `finish_exchange`), rather than `ExchangeHandle::finish` actually asking to
+    // finish. Selected on only while false, below, so a disconnect like that is
+    // noticed once and then ignored, not spun on forever.
+    let mut finish_channel_closed = false;
     loop {
         d.apply_cancels();
         if d.source_done && !d.sinks.values().any(|s| s.has_work() && matches!(s.state, SinkState::Live { .. })) {
@@ -1371,7 +1412,7 @@ fn dispatch(
         }
         let idle = !d.sinks.values().any(Sink::has_work);
         let top_backlog = d.sinks.get(&TOP).is_some_and(Sink::has_work);
-        let take = !d.source_done && (d.draining || idle || (d.credited() && !top_backlog) || d.demand());
+        let take = !d.source_done && (d.finishing || idle || (d.credited() && !top_backlog) || d.demand());
         // Wait for a frame (if one may be taken), for the reader of a stream with
         // something for it -- and, if no frame may be taken, for a reader turning up
         // on any other stream, which may change that. Clones, since `Select` borrows
@@ -1387,12 +1428,13 @@ fn dispatch(
             .collect();
         let mut sel = Select::new();
         let msg_op = if take { Some(sel.recv(&rx)) } else { None };
-        let drain_op = if !d.draining { Some(sel.recv(&drain)) } else { None };
-        if msg_op.is_none() && txs.is_empty() && drain_op.is_none() {
+        let finish_op =
+            if !d.finishing && !finish_channel_closed { Some(sel.recv(&finish_signal)) } else { None };
+        if msg_op.is_none() && txs.is_empty() && finish_op.is_none() {
             return;
         }
         let cancel_op = sel.recv(&cancels);
-        let first_tx = msg_op.iter().chain(drain_op.iter()).count() + 1;
+        let first_tx = msg_op.iter().chain(finish_op.iter()).count() + 1;
         for (_, tx) in &txs {
             match tx {
                 SinkTx::Table(t) => sel.send(t),
@@ -1429,9 +1471,15 @@ fn dispatch(
                 Err(crossbeam::channel::TryRecvError::Empty) => {}
                 Err(crossbeam::channel::TryRecvError::Disconnected) => d.source_done = true,
             }
-        } else if Some(i) == drain_op {
-            if !matches!(drain.try_recv(), Err(crossbeam::channel::TryRecvError::Empty)) {
-                d.draining = true;
+        } else if Some(i) == finish_op {
+            match finish_signal.try_recv() {
+                Ok(()) => {
+                    d.finishing = true;
+                    d.cancel_open();
+                }
+                // Not a real request to finish -- see `finish_channel_closed`.
+                Err(crossbeam::channel::TryRecvError::Disconnected) => finish_channel_closed = true,
+                Err(crossbeam::channel::TryRecvError::Empty) => {}
             }
         } else if i == cancel_op {
             // Applied at the top of the loop.
@@ -1451,19 +1499,32 @@ fn dispatch(
 /// the reader takes frames off the transport -- which, by design, it does only as
 /// fast as the streams are read (see `dispatch`). So "has the child exited yet"
 /// (the exit-status backstop) can't be asked of a response whose nested streams
-/// are still being sent without first making the exchange finish: `drain` (dropped
-/// to signal) makes the dispatcher take every remaining frame off the wire,
-/// queueing each stream's (without bound -- see `dispatch`), and
-/// `done` disconnects once the reader thread has read the exchange to its end.
+/// are still being sent without first making the exchange finish: sending on
+/// `cancel` makes the dispatcher cancel every stream still open -- so its own
+/// reader, if any, sees it end early with an error -- and from then on take every
+/// remaining frame off the wire, discarding it as it arrives rather than queueing
+/// or decoding it, until `done` disconnects once the reader thread has read the
+/// exchange to its end. Deliberately a real message, not merely dropping the
+/// sender: the dispatcher also sees `cancel` disconnect whenever the reader thread
+/// ends on its own (nothing registered this handle with a `ResponseContext` to
+/// begin with, or the context itself was dropped without ever calling
+/// `finish_exchange`) -- which must not itself cancel anything still legitimately
+/// in flight, only an explicit send does (see `dispatch`'s `finish_channel_closed`).
 pub(crate) struct ExchangeHandle {
-    drain: Sender<()>,
+    cancel: Sender<()>,
     done: Receiver<()>,
 }
 
 impl ExchangeHandle {
-    /// Drains the exchange and blocks until it has been read to its end.
+    /// Cancels every stream of the exchange still open, and blocks until it has
+    /// been read to its end -- so its writer (a child process, typically) is free
+    /// to exit. A stream already read to completion is unaffected; one that wasn't
+    /// is not guaranteed to be readable again afterward.
     pub(crate) fn finish(self) {
-        drop(self.drain);
+        // Blocks until the dispatcher is ready to receive (`cancel` is a
+        // rendezvous channel) -- or returns at once if it's already gone, e.g. the
+        // exchange had already finished on its own.
+        let _ = self.cancel.send(());
         let _ = self.done.recv();
     }
 }
@@ -1497,9 +1558,9 @@ struct SourceReader {
     declared: HashSet<u64>,
     open: HashMap<u64, Kind>,
     dispatch: Option<Sender<DispatchMsg>>,
-    /// The dispatcher's drain signal, handed to it when it's started -- see
+    /// The dispatcher's finish signal, handed to it when it's started -- see
     /// `ExchangeHandle`.
-    drain: Option<Receiver<()>>,
+    finish_signal: Option<Receiver<()>>,
     /// Where the dispatcher sends the `StreamControl` messages for the writer, when
     /// there is a way back to it -- see `Dispatcher`. Handed to it when it's started.
     control: Option<Sender<model::StreamControl>>,
@@ -1512,7 +1573,7 @@ impl SourceReader {
     fn dispatcher(&mut self) -> CrushResult<&Sender<DispatchMsg>> {
         if self.dispatch.is_none() {
             let (tx, rx) = bounded(16);
-            let drain = self.drain.take().unwrap_or_else(|| bounded(0).1);
+            let finish_signal = self.finish_signal.take().unwrap_or_else(|| bounded(0).1);
             let env = self.env.clone();
             let control = self.control.take();
             let fatal: FatalSlot = Arc::new(Mutex::new(None));
@@ -1522,7 +1583,7 @@ impl SourceReader {
                 // Decodes rows as they're handed over, so needs the same stack as
                 // `on_pup_stack`.
                 .stack_size(PUP_STACK_SIZE)
-                .spawn(move || dispatch(rx, drain, env, control, fatal))?;
+                .spawn(move || dispatch(rx, finish_signal, env, control, fatal))?;
             self.dispatch = Some(tx);
         }
         Ok(self.dispatch.as_ref().unwrap())
@@ -1816,16 +1877,16 @@ pub(crate) fn spawn_reader(
     control: Option<Sender<model::StreamControl>>,
 ) -> CrushResult<thread::JoinHandle<()>> {
     let env = env.clone();
-    let (drain_sender, drain) = bounded::<()>(0);
+    let (cancel_sender, cancel_rx) = bounded::<()>(0);
     let (done, done_receiver) = bounded::<()>(0);
-    // Without a context nobody can ask for a drain: the sender lives as long as the
+    // Without a context nobody can ask to finish: the sender lives as long as the
     // reader thread, so the dispatcher never sees it disconnect.
-    let keep_drain_sender = match context {
+    let keep_cancel_sender = match context {
         Some(context) => {
-            context.register_exchange(ExchangeHandle { drain: drain_sender, done: done_receiver });
+            context.register_exchange(ExchangeHandle { cancel: cancel_sender, done: done_receiver });
             None
         }
-        None => Some(drain_sender),
+        None => Some(cancel_sender),
     };
     Ok(thread::Builder::new()
         .name("pup-stream-reader".to_string())
@@ -1835,7 +1896,7 @@ pub(crate) fn spawn_reader(
             // Dropped when this thread ends, for any reason: what `finish_exchange`
             // waits for.
             let _done = done;
-            let _keep_drain_sender = keep_drain_sender;
+            let _keep_cancel_sender = keep_cancel_sender;
             let mut reader = SourceReader {
                 env,
                 max_len,
@@ -1843,7 +1904,7 @@ pub(crate) fn spawn_reader(
                 declared: HashSet::new(),
                 open: HashMap::new(),
                 dispatch: None,
-                drain: Some(drain),
+                finish_signal: Some(cancel_rx),
                 control,
                 fatal: None,
             };
