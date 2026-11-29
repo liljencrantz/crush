@@ -570,4 +570,30 @@ mod pup_tests {
         let messages: Vec<String> = reader.warnings().iter().map(|w| w.message().to_string()).collect();
         assert_eq!(messages, vec!["from the run".to_string()]);
     }
+
+    /// The end-to-end counterpart to `stream_mux`'s own
+    /// `a_frame_beyond_granted_credit_is_a_violation_detected_before_further_reads`:
+    /// a request side that forwards a nested stream and then oversends it should
+    /// tear the whole exchange down with the same credit-violation error, not be
+    /// quietly tolerated or echoed onward.
+    ///
+    /// `#[ignore]`d: it needs the request-side forwarded-input multiplexed framing
+    /// Task 5/6 add (today, `pup_inner`'s `has_input` path reads the whole
+    /// forwarded value with a single, unbounded `deserialize_reader` call -- there
+    /// is no nested `StreamRef`/per-row credit on the request side yet for a
+    /// peer to violate). Un-ignored by Task 6 once that framing lands, per the
+    /// plan's own Task 6 step list.
+    #[test]
+    #[ignore] // TODO(credit-violation-integration): un-ignore once Task 6 lands the
+    // request-side forwarded-input multiplexed framing this test exercises.
+    fn pup_to_tears_down_the_exchange_when_the_request_side_oversends_a_forwarded_stream() {
+        // Build a synthetic `source` that writes a valid initial command, then
+        // (once Task 5/6's forwarded-input framing exists) a StreamRef
+        // declaring a forwarded-input stream, then more rows of it than any
+        // RequestRows this harness ever grants. Call pup_to with this source
+        // and a Vec<u8>-backed destination; assert it returns the violation
+        // error, and that destination contains no more than the frames
+        // written before the violation (confirming nothing after the
+        // offending frame was processed or echoed).
+    }
 }

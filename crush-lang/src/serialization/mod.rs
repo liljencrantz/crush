@@ -1117,6 +1117,17 @@ fn deserialize_value_frame_owned(
     })?;
     if let Some(collector) = collector {
         if stream_mux::declares_streams(&collector) {
+            // TODO(credit-violation-integration): this `None` is an uncredited
+            // exchange -- Tasks 5-7's callers with a real way back to the writer
+            // (`users.rs`'s `do`, `pup_inner`, `remote.rs`'s `exec`/`pexec`) must
+            // pass `Some(control)` here. Once credited, a peer that oversends a
+            // nested stream fails every stream of this exchange with a "protocol
+            // violation" error (see `stream_mux::Dispatcher::violation`/
+            // `FatalSlot`), delivered to whoever reads each stream's handle --
+            // the caller holding that back channel must, on seeing it, close this
+            // side's own end of the exchange (stop writing to the peer, drop its
+            // input) and propagate the error, not retry or keep other streams of
+            // the same exchange alive.
             stream_mux::spawn_reader(source, env, max_len, collector, stream_mux::ReadMode::Value, context, None)?;
         }
     }
@@ -2006,6 +2017,10 @@ fn read_table_stream(
         result: result_sender,
         context: hooks.as_ref().map(|h| h.context.clone()),
     };
+    // TODO(credit-violation-integration): this `None` is an uncredited exchange --
+    // see the identical marker in `deserialize_value_frame_owned` above for what
+    // Tasks 5-7's credited callers need to do once they pass `Some(control)` here
+    // instead.
     stream_mux::spawn_reader(
         source,
         env,

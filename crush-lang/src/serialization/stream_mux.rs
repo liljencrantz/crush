@@ -794,6 +794,15 @@ pub(crate) fn run_mux(
 /// its reader reaches the end -- see `TableInputStream::with_producer`.
 type ErrorSlot = Arc<Mutex<Option<CrushError>>>;
 
+/// Shared between `SourceReader` and the `dispatch` thread it starts: the specific
+/// error that ended the dispatcher -- today only a credit violation (see
+/// `Dispatcher::violation`) -- set just before the dispatcher drops its message
+/// channel, so `SourceReader::send`'s next (necessarily failing) send can report
+/// this exact error instead of a generic "the dispatcher thread failed", and so the
+/// reader loop tears down (`fail_all`) with it at once instead of retrying or
+/// reading further.
+type FatalSlot = Arc<Mutex<Option<CrushError>>>;
+
 enum SinkTx {
     Table(Sender<Row>),
     Binary(Sender<Box<[u8]>>),
@@ -1297,8 +1306,12 @@ impl Dispatcher {
     }
 
     /// The peer sent stream `id` more than it was granted: the exchange is over.
-    /// Every stream still open is failed with an error saying so.
-    fn violation(&mut self, id: u64) {
+    /// Every stream still open is failed with an error saying so -- not just `id`'s
+    /// own: a credit violation is fatal to the whole exchange, so there is no
+    /// attempt to salvage any sibling stream that happened to still be within its
+    /// own credit. Returns the message, for the caller (`dispatch`) to also record
+    /// as this exchange's fatal error -- see `FatalSlot`.
+    fn violation(&mut self, id: u64) -> String {
         let message = format!(
             "pup: protocol violation: the sender sent more of nested stream {} than was asked for",
             id
@@ -1309,6 +1322,7 @@ impl Dispatcher {
             }
         }
         self.sinks.clear();
+        message
     }
 }
 
@@ -1334,7 +1348,13 @@ impl Dispatcher {
 ///
 /// so a value nobody reads holds up its writer; but a stream that isn't read while
 /// a sibling is, is queued without bound -- what credit exists to prevent.
-fn dispatch(rx: Receiver<DispatchMsg>, drain: Receiver<()>, env: Scope, control: Option<Sender<model::StreamControl>>) {
+fn dispatch(
+    rx: Receiver<DispatchMsg>,
+    drain: Receiver<()>,
+    env: Scope,
+    control: Option<Sender<model::StreamControl>>,
+    fatal: FatalSlot,
+) {
     let mut d = Dispatcher::new(env, control);
     let cancels = d.cancels.1.clone();
     loop {
@@ -1389,7 +1409,12 @@ fn dispatch(rx: Receiver<DispatchMsg>, drain: Receiver<()>, env: Scope, control:
                 Ok(DispatchMsg::Attach(id, tx, slot)) => d.attach(id, tx, slot),
                 Ok(DispatchMsg::Item(id, item)) => {
                     if d.push(id, item) == PushResult::Violation {
-                        d.violation(id);
+                        let message = d.violation(id);
+                        // Set before `rx` is dropped (below, by returning): the next
+                        // frame `SourceReader` tries to hand over sees the channel
+                        // gone and reports this exact error rather than a generic
+                        // "the dispatcher thread failed" -- see `FatalSlot`.
+                        *fatal.lock() = Some(data_error::<()>(message).unwrap_err());
                         return;
                     }
                 }
@@ -1478,6 +1503,9 @@ struct SourceReader {
     /// Where the dispatcher sends the `StreamControl` messages for the writer, when
     /// there is a way back to it -- see `Dispatcher`. Handed to it when it's started.
     control: Option<Sender<model::StreamControl>>,
+    /// The dispatcher's fatal-error slot, shared with it once it's started -- see
+    /// `FatalSlot`. `None` until `dispatcher()` has spawned it.
+    fatal: Option<FatalSlot>,
 }
 
 impl SourceReader {
@@ -1487,20 +1515,31 @@ impl SourceReader {
             let drain = self.drain.take().unwrap_or_else(|| bounded(0).1);
             let env = self.env.clone();
             let control = self.control.take();
+            let fatal: FatalSlot = Arc::new(Mutex::new(None));
+            self.fatal = Some(fatal.clone());
             thread::Builder::new()
                 .name("pup-stream-demux".to_string())
                 // Decodes rows as they're handed over, so needs the same stack as
                 // `on_pup_stack`.
                 .stack_size(PUP_STACK_SIZE)
-                .spawn(move || dispatch(rx, drain, env, control))?;
+                .spawn(move || dispatch(rx, drain, env, control, fatal))?;
             self.dispatch = Some(tx);
         }
         Ok(self.dispatch.as_ref().unwrap())
     }
 
+    /// Hands `msg` to the dispatcher. Its only way to go away before the exchange
+    /// is done is a fatal error (a credit violation, so far -- see `violation`) or a
+    /// panic; on either, the instant this notices (the very next frame this side
+    /// tries to hand over after the dispatcher stopped reading), it reports the
+    /// specific error from `fatal` if one was left, so the reader loop
+    /// (`run_value`/`run_top_table`) tears the whole exchange down with it at once
+    /// instead of reading or buffering anything further.
     fn send(&mut self, msg: DispatchMsg) -> CrushResult<()> {
-        // The dispatcher only goes away by panicking.
         if self.dispatcher()?.send(msg).is_err() {
+            if let Some(e) = self.fatal.as_ref().and_then(|f| f.lock().take()) {
+                return Err(e);
+            }
             return error("pup: stream dispatcher thread failed");
         }
         Ok(())
@@ -1806,6 +1845,7 @@ pub(crate) fn spawn_reader(
                 dispatch: None,
                 drain: Some(drain),
                 control,
+                fatal: None,
             };
             if let Err(e) = reader.declare(initial) {
                 reader.fail_all(&e);
@@ -1885,6 +1925,45 @@ mod dispatcher_tests {
         }
         assert_eq!(d.push(1, chunk()), PushResult::Violation);
         assert!(controls(&rx).is_empty(), "nothing was read, so no top-up");
+    }
+
+    /// Task 3's own repro: a peer that oversends one stream by exactly one row has
+    /// that row (and everything after it) rejected rather than queued, and the
+    /// teardown `dispatch` performs on a `Violation` (`Dispatcher::violation`)
+    /// reaches every open stream, not just the one that misbehaved -- no attempt
+    /// to salvage a well-behaved sibling.
+    #[test]
+    fn a_frame_beyond_granted_credit_is_a_violation_detected_before_further_reads() {
+        let mut d = dispatcher();
+        declare(&mut d, 1);
+        d.grant_credit(1, INITIAL_CREDIT);
+        for i in 0..32 {
+            assert_eq!(d.push(1, row(10, vec![])), PushResult::Accepted, "row {}", i);
+        }
+        assert_eq!(d.sinks[&1].queue.len(), 32, "every granted row was queued");
+
+        // The 33rd row was never granted: a violation, and never queued at all.
+        assert_eq!(d.push(1, row(10, vec![])), PushResult::Violation, "the 33rd row was never granted");
+        assert_eq!(d.sinks[&1].queue.len(), 32, "the violating row itself was never queued");
+
+        // Nothing past it is processed either: further oversends of the same
+        // stream keep being rejected, never queued.
+        for _ in 0..5 {
+            assert_eq!(d.push(1, row(10, vec![])), PushResult::Violation);
+        }
+        assert_eq!(d.sinks[&1].queue.len(), 32, "still just the originally granted rows");
+
+        // A sibling stream, still comfortably within its own credit and with a
+        // live reader, to confirm the teardown `dispatch` performs on `Violation`
+        // is universal, not per-stream.
+        let (_r2, slot2) = live(&mut d, 2, 64);
+        let message = d.violation(1);
+        assert!(message.contains("protocol violation"), "{}", message);
+        assert!(d.sinks.is_empty(), "every open stream is torn down, not just the violating one");
+        assert!(
+            slot2.lock().take().unwrap().message().contains("protocol violation"),
+            "an unrelated, well-behaved sibling is failed too"
+        );
     }
 
     #[test]
