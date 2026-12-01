@@ -356,11 +356,15 @@ fn test_context() -> ResponseContext {
     ResponseContext::new(global_state, None, None)
 }
 
-/// `finish_exchange` makes a response whose nested stream nobody has read yet be
-/// taken off the transport to its end -- so the writer (in real use, a child
-/// process that can't exit before) finishes -- by cancelling that stream, not by
-/// draining it to keep it readable: a reader that tries it afterward finds it
-/// cancelled, not the data it never asked for.
+/// `finish_exchange` itself -- called directly here, standing in for the explicit
+/// job-termination path that will call it in production (Task 5 Step 8b / Task 6
+/// Step 4b; nothing does yet) -- makes a response whose nested stream nobody has
+/// read yet be taken off the transport to its end -- so the writer (in real use,
+/// a child process that can't exit before) finishes -- by cancelling that stream,
+/// not by draining it to keep it readable: a reader that tries it afterward finds
+/// it cancelled, not the data it never asked for. This is deliberately *not* how
+/// ordinary completion behaves any more (see `ResponseContext::finish_exchange`'s
+/// doc comment) -- nothing on that path calls this.
 #[test]
 fn finish_exchange_lets_the_writer_finish_and_cancels_the_unread_stream() {
     let (reader, mut writer) = std::io::pipe().unwrap();

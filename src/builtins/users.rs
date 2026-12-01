@@ -234,17 +234,31 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
         // The child's exit status, for the exit-status backstop (see
         // `apply_exit_status_backstop` for the policy, shared with native commands):
         // sent by the "sudo:stderr" thread below once `child.wait()` returns, and
-        // received by exactly one of two places -- the "sudo:stdout" thread itself for
-        // an atomic value or a failed read, or a streamed value's own completion step
-        // (`stream_exit_check`) once that stream has been drained to its end. Either
-        // way it's only waited on after the child's stdout has been fully read, so the
-        // child can't be blocked on us any more. If the wait fails (or the "sudo:
-        // stderr" thread otherwise never sends), the sender is dropped and the check
-        // sees a disconnect: no status to judge, no override -- same as native.
+        // polled -- never blocked on -- by exactly one of two places: the
+        // "sudo:stdout" thread itself for an atomic value or a failed read, or a
+        // streamed value's own completion step (`stream_exit_check`) once that
+        // stream has been read to its own end. Deliberately a poll
+        // (`try_recv`), not a wait (`recv`): `do`'s reported `$status` must not
+        // depend on the child having already exited, since it may legitimately
+        // still be running -- most commonly because it's still serving a nested
+        // stream the caller hasn't read yet -- in which case there is nothing to
+        // judge yet, and the override is skipped in favor of trusting the result
+        // already in hand. A real `sudo` (or equivalent) failure that happens
+        // after relaying an apparently-ok result, while the caller hasn't yet
+        // polled this, is accepted as uncaught: narrower coverage than blocking
+        // would give, in exchange for never hanging `do` on an unread stream or
+        // force-cancelling one a caller still wants. See
+        // `ResponseContext::finish_exchange`'s doc comment for where
+        // unconditional cancellation (the alternative that was tried and
+        // reverted) actually belongs instead -- explicit job termination, not
+        // this ordinary-completion path.
         let (exit_sender, exit_receiver) = crossbeam::channel::bounded::<process::ExitStatus>(1);
         let exit_check = move |receiver: &crossbeam::channel::Receiver<process::ExitStatus>| {
-            match receiver.recv() {
+            match receiver.try_recv() {
                 Ok(status) => check_exit_status("do", status),
+                // Not yet known (the child may still legitimately be running) or
+                // never will be (the "sudo:stderr" thread failed before sending) --
+                // either way, no status to judge, so no override.
                 Err(_) => Ok(()),
             }
         };
@@ -283,13 +297,15 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                             Ok(())
                         } else {
                             // The value just sent downstream may itself hold a
-                            // nested stream (e.g. a struct field) nobody will ever
-                            // read: the child can't exit until it's taken off the
-                            // transport, which otherwise only happens as fast as
-                            // it's read -- see `ResponseContext::finish_exchange`.
-                            response_context.finish_exchange();
-                            // Overrides the value already sent downstream, exactly
-                            // like a native command's atomic response.
+                            // nested stream (e.g. a struct field) the caller hasn't
+                            // read yet -- or ever will. There is no way to tell
+                            // which from here, so nothing is cancelled: the child
+                            // may legitimately still be running (still serving
+                            // that stream), which is exactly why `exit_check`
+                            // (above) polls rather than blocks. Overrides the
+                            // value already sent downstream, exactly like a
+                            // native command's atomic response, but only if a
+                            // status is already known.
                             apply_exit_status_backstop(Ok(()), &response_context, || {
                                 exit_check(&exit_receiver)
                             })

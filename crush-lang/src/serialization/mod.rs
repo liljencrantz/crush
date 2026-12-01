@@ -1658,26 +1658,34 @@ impl ResponseContext {
         }
     }
 
-    /// Blocks until this response has been read off its transport to its very end,
-    /// making that possible first: every stream nested in the response value (or in
-    /// a streamed response's rows) that is still open is cancelled -- credited, with
-    /// a `StreamControl{cancel}` that makes its writer stop producing it and end it
+    /// Unconditionally cancels every stream nested in this response (or in a
+    /// streamed response's rows) that is still open -- credited, with a
+    /// `StreamControl{cancel}` that makes its writer stop producing it and end it
     /// right away; either way, whatever of it (or declared after it) still arrives
     /// on the transport from then on is discarded as it arrives, not decoded or
-    /// queued (see `stream_mux::Dispatcher::cancel_open`/`declared`). A stream
-    /// already read to its own end by the time this is called is left alone -- but
-    /// one that wasn't is not guaranteed to be readable again afterward, even
-    /// partially. Returns at once if the response holds no nested stream, or once
-    /// its reader has already finished.
+    /// queued (see `stream_mux::Dispatcher::cancel_open`/`declared`) -- then blocks
+    /// until this response has been read off its transport to its very end. A
+    /// stream already read to its own end by the time this is called is left
+    /// alone; one that wasn't is not guaranteed to be readable again afterward,
+    /// even partially. Returns at once if the response holds no nested stream, or
+    /// once its reader has already finished.
     ///
-    /// This is what the exit-status backstop must wait for before asking whether
-    /// the peer process has exited: a peer still sending nested streams can't exit
-    /// until they've been taken off the transport, which otherwise only happens as
-    /// fast as they're read -- so checking any earlier waits for a reader that may
-    /// itself be waiting for the check to return. A streamed response's own
-    /// completion step does this (`finish_stream`); a caller that gets a
-    /// non-stream value back (`read_pup_response`'s atomic case) and runs the
-    /// backstop itself must call this first.
+    /// **Not called on ordinary completion.** By the time a response's result has
+    /// been forwarded to its caller, this has no way to tell a nested stream the
+    /// caller is about to read from one the caller will never touch -- guessing
+    /// wrong would silently break the former. So neither `finish_stream` (the
+    /// streamed-response completion step) nor `do`/`$remote.exec`'s own
+    /// non-stream branch calls this; both instead rely on `exit_check`
+    /// (`apply_exit_status_backstop`) being non-blocking -- it polls whether the
+    /// peer process has *already* exited and skips its override otherwise, rather
+    /// than waiting for an exit that may depend on a stream nobody has read yet.
+    /// This method exists for the one case that *does* need every open stream
+    /// unconditionally cancelled: explicit job termination (`terminate`, Ctrl-C),
+    /// where there is no "the caller might still want this" question left to
+    /// preserve, since the whole job is being torn down regardless -- wired from
+    /// the job-termination path added in Task 5 Step 8b / Task 6 Step 4b (as of
+    /// this writing, nothing in production calls this yet; only this module's own
+    /// tests do, directly).
     ///
     /// Uncredited, never returns for a response holding a genuinely unbounded
     /// nested stream: cancelling it is purely local, so its writer never finishes.
@@ -1912,17 +1920,24 @@ fn read_atomic_response_value(
 /// only writer is that thread, is final by now. A structured error always wins, as
 /// is; otherwise the exit-status backstop (if any) gets the last word, overriding
 /// even a clean end of stream.
+///
+/// Deliberately does *not* call `finish_exchange` here: by this point the
+/// top-level stream has already been forwarded to (and read to its end by) the
+/// caller, but streams nested in its rows may not have been sent yet, and may
+/// still be exactly what the caller wants to read next -- there is no way to tell
+/// "abandoned" from "about to be read" from here, so nothing is cancelled on
+/// ordinary completion. `exit_check` (see `apply_exit_status_backstop`) is written
+/// to tolerate that: a caller passing one (`do`, `$remote.exec`) polls the
+/// process's exit status without blocking, rather than waiting for it, precisely
+/// so this doesn't need to force any nested stream's fate to find out. See
+/// `ResponseContext::finish_exchange`'s own doc comment for where cancellation
+/// actually belongs.
 fn finish_stream(result: CrushResult<()>, hooks: Option<StreamHooks>) -> CrushResult<()> {
     let Some(hooks) = hooks else {
         return result;
     };
     match hooks.exit_check {
-        Some(check) => {
-            // The top-level stream has ended, but streams nested in its rows may not
-            // have been sent yet -- and the peer can't exit until they have.
-            hooks.context.finish_exchange();
-            apply_exit_status_backstop(result, &hooks.context, check)
-        }
+        Some(check) => apply_exit_status_backstop(result, &hooks.context, check),
         None => result,
     }
 }

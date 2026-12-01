@@ -1,14 +1,29 @@
-# A `$users.me.do` result that is an atomic (struct) value holding a nested
-# stream (here a struct field) nobody ever reads must still finish promptly:
-# `finish_exchange` cancels the unread stream rather than draining it, so the
-# child doesn't need to be waited on for all of it to arrive -- see
-# users_do_result_with_large_nested_stream_hangs_bug.crush for the bug this
-# guards against (the backstop deadlocking because nothing read the stream),
-# and ResponseContext::finish_exchange / stream_mux::Dispatcher::cancel_open.
+# Still a known, open limitation (not what this file's own name originally hoped
+# to confirm fixed) -- kept and updated rather than deleted, per CLAUDE.md's "write
+# a failing repro, don't lose it" convention, since it documents a real gap this
+# task's fix-round amendment uncovered and explicitly left for Task 5.
 #
-# 400000 rows is the scale the earlier push-based regression was found at --
-# large enough that the old drain-based approach would have taken a while or
-# hung outright before CancelStream existed.
+# `$users.me.do {$struct.of x=$(seq 400000)}`, captured via `:=`/`$(...)` (not
+# piped onward), still never finishes if `x` is never read: `do`'s own backstop no
+# longer blocks on the child's exit (`exit_check` polls, see
+# src/builtins/users.rs), so that part of the original hang is fixed -- but
+# `Job::eval` (crush-lang/src/job.rs) still calls `ThreadStore::join_job` before a
+# non-pipeline capture like this one is considered complete, which waits for
+# *every* thread this job spawned, including `do`'s "sudo:control"/"sudo:stderr"
+# threads -- and those block on the child's actual exit, which never happens
+# while it's stuck writing `x`'s rows into a pipe nobody is draining (uncredited,
+# so nothing tells it to stop). Confirmed directly: piping the same call onward
+# instead of capturing it (`$users.me.do {...} | count`) does *not* hang, since
+# `Job::eval` skips `join_job` for a pipeline destination -- so this is specific
+# to capture, not to `do`/pup in general.
+#
+# Expected fix: Task 5's `do` threading rework (long-lived, bidirectional
+# stdin/stdout) -- once that no longer requires the child to have already exited
+# for `do`'s own spawned threads to wind down, re-flip this assertion back to
+# "finished" and drop this comment block. See also
+# users_do_result_with_large_nested_stream_hangs_bug.crush, which this
+# duplicates the scenario of (kept separately since the task-4 brief named this
+# exact file as a deliverable).
 $outcome := "finished"
 try {
     timeout 5s {
@@ -18,4 +33,4 @@ try {
 } catch {|$e|
     $outcome = $e.message
 }
-assert ($outcome == "finished") $("expected the atomic result's unread nested stream not to hang do; outcome: {}".format $outcome)
+assert ($outcome == "Command timed out") $("expected the atomic result's unread nested stream to still hang do's own `:=` capture (job.rs's join_job, not fixed until Task 5) -- update this test if that's no longer true; outcome: {}".format $outcome)

@@ -75,13 +75,16 @@ for. Uncredited, frames are only taken off the wire when wanted, so a value nobo
 reads holds up its writer; but a stream that isn't read while a sibling is (e.g.
 two struct fields read one after the other) is queued in full meanwhile.
 
-The exit-status backstop of a response (`ResponseContext::finish_exchange`) ends
-the exchange: every stream still open is cancelled (`StreamControl{cancel}`,
+Explicit job termination (`ResponseContext::finish_exchange`) ends the exchange
+unconditionally: every stream still open is cancelled (`StreamControl{cancel}`,
 credited; a local-only abandonment otherwise), and the source reader keeps taking
 frames off the wire -- discarding whatever arrives for a cancelled stream, without
 decoding it -- until the peer has finished writing and can exit. A stream read to
 completion before `finish_exchange` is called is left alone; one that wasn't is not
-guaranteed to ever be readable again.
+guaranteed to ever be readable again. Not called on a response's own ordinary
+completion: by then the result is already in the caller's hands, and there is no
+way to tell a nested stream it's about to read from one it never will -- see
+`ResponseContext::finish_exchange`'s own doc comment.
 
 A reader dropping a stream is noticed (its channel disconnects) and its frames are
 discarded from then on -- and, credited, the stream is cancelled at the writer.
@@ -1034,7 +1037,9 @@ pub(crate) struct Dispatcher {
     /// exchange is abandoned as a whole, not just as of one snapshot. Frames are
     /// still taken off the wire regardless of demand (see `take`, below) so the
     /// source reader notices the peer's `end`/`error` frames and `source_done`
-    /// eventually becomes true -- see `ExchangeHandle`.
+    /// eventually becomes true -- see `ExchangeHandle`. Meant to be driven by
+    /// explicit job termination, not ordinary completion -- see
+    /// `ResponseContext::finish_exchange`'s own doc comment.
     finishing: bool,
 }
 
@@ -1497,19 +1502,22 @@ fn dispatch(
 /// An exchange only ends once its writer has written every nested stream to its
 /// end, and the writer (a child process, typically) can only do that as fast as
 /// the reader takes frames off the transport -- which, by design, it does only as
-/// fast as the streams are read (see `dispatch`). So "has the child exited yet"
-/// (the exit-status backstop) can't be asked of a response whose nested streams
-/// are still being sent without first making the exchange finish: sending on
-/// `cancel` makes the dispatcher cancel every stream still open -- so its own
-/// reader, if any, sees it end early with an error -- and from then on take every
-/// remaining frame off the wire, discarding it as it arrives rather than queueing
-/// or decoding it, until `done` disconnects once the reader thread has read the
-/// exchange to its end. Deliberately a real message, not merely dropping the
-/// sender: the dispatcher also sees `cancel` disconnect whenever the reader thread
-/// ends on its own (nothing registered this handle with a `ResponseContext` to
-/// begin with, or the context itself was dropped without ever calling
-/// `finish_exchange`) -- which must not itself cancel anything still legitimately
-/// in flight, only an explicit send does (see `dispatch`'s `finish_channel_closed`).
+/// fast as the streams are read (see `dispatch`). Left alone, a response holding
+/// a nested stream the caller never reads can keep its writer running
+/// indefinitely -- acceptable for ordinary completion (the exit-status backstop
+/// tolerates this by polling rather than waiting, see `ResponseContext::
+/// finish_exchange`'s doc comment), but not for a job being torn down outright
+/// (explicit termination): sending on `cancel` makes the dispatcher cancel every
+/// stream still open -- so its own reader, if any, sees it end early with an
+/// error -- and from then on take every remaining frame off the wire, discarding
+/// it as it arrives rather than queueing or decoding it, until `done` disconnects
+/// once the reader thread has read the exchange to its end. Deliberately a real
+/// message, not merely dropping the sender: the dispatcher also sees `cancel`
+/// disconnect whenever the reader thread ends on its own (nothing registered
+/// this handle with a `ResponseContext` to begin with, or the context itself was
+/// dropped without ever calling `finish_exchange`) -- which must not itself
+/// cancel anything still legitimately in flight, only an explicit send does (see
+/// `dispatch`'s `finish_channel_closed`).
 pub(crate) struct ExchangeHandle {
     cancel: Sender<()>,
     done: Receiver<()>,

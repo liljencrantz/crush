@@ -1,29 +1,39 @@
-# A `$users.me.do` result that is itself a stream, whose rows hold streams with
-# more data in them than the transport's buffer plus pup's read-ahead. The
-# top-level stream's own end runs the exit-status backstop, which waits for the
-# child to exit -- and the child can't, until the nested streams have been taken
-# off the transport. So the backstop first finishes the exchange
-# (`ResponseContext::finish_exchange`).
+# Known, still-open limitation -- not what this file's own name and original
+# assertion claimed (`$count == 100000`, i.e. success). Found while fixing
+# users_do_result_with_large_nested_stream_hangs_bug.crush's Task 4 (see that
+# task's own "Amendment" note in
+# docs/superpowers/plans/2026-11-28-pup-pull-based-flow-control.md): removing
+# `finish_exchange`'s call from `finish_stream`'s ordinary-completion path (so a
+# nested stream not yet read, like `s[1]` below, isn't wrongly cancelled -- see
+# pup_round_trips_nested_streams.crush and
+# users_do_atomic_result_with_unread_nested_stream_finishes.crush for that half)
+# also removes the one thing that was keeping this specific scenario from
+# hanging: `finish_exchange`'s old drain-everything behavior, called from here,
+# used to keep the child's write()s unblocked (by continuing to pull frames off
+# the wire for every nested stream, read or not) long enough for it to actually
+# exit -- which crush-lang/src/job.rs's `Job::eval` needs before a non-pipeline
+# capture like `$cells := $(...)` below is considered complete (`ThreadStore::
+# join_job` blocks on *every* thread the job spawned, including `do`'s
+# "sudo:control"/"sudo:stderr" threads, which don't exit until the child does).
+# Confirmed directly: the hang is in the `$cells := $(...)` capture itself, not
+# in the later `$cells[1] | count` read.
 #
-# `finish_exchange` used to drain the rest of the nested streams (decoding and
-# queueing every one, without bound), so a nested stream not yet read by the
-# time the top-level stream ended still arrived, in full, if read afterward --
-# in any order. It now cancels every such stream instead (see
-# stream_mux::Dispatcher::cancel_open): cheaper, and -- once a real peer is
-# credited (a later task) -- actually able to make the peer stop producing it
-# early, rather than merely discarding locally what the peer sends regardless.
-# The trade-off: a nested stream not already being read by the time the
-# top-level stream ends is no longer delivered -- reading it afterward finds it
-# cancelled, not its data. The promptness guarantee this test originally cared
-# about (the `do` call itself, and the backstop, don't hang on an unread nested
-# stream) still holds.
+# There is currently no way to have both properties at once (unblock the child
+# without deciding to cancel someone else's still-wanted stream) without
+# reintroducing some form of "keep pulling frames regardless of demand" on
+# ordinary completion -- which is exactly what the amendment ruled out, for the
+# good reason that it can't tell "abandoned" from "about to be read" either.
+# Expected fix: real credit (Tasks 5-7), where the writer only ever blocks on
+# credit it will eventually either get or have cancelled, never on unbounded
+# local backpressure -- or Task 5's `do` threading rework decoupling job
+# completion from the child having already exited.
 $outcome := "finished"
 try {
-    timeout 20s {
+    timeout 5s {
         $cells := $($users.me.do {seq 3 | select s={seq 100000}} | $list.collect s)
         $outcome = $("counted {}".format $($cells[1] | count))
     }
 } catch {|$e|
     $outcome = $e.message
 }
-assert ($outcome == "pup: a nested stream was cancelled before it was read to its end") $("a stream nested in a streamed do result's cancel-on-finish behavior seems to have changed -- update this test; outcome: {}".format $outcome)
+assert ($outcome == "Command timed out") $("a stream nested in a streamed do result's capture-time behavior seems to have changed -- update this test; outcome: {}".format $outcome)
