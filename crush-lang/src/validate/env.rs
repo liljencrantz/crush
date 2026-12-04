@@ -18,6 +18,7 @@ purposes.
 
 use crate::lang::any_str::AnyStr;
 use crate::lang::value::ValueType;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 /// One lexical frame: `bindings` is everything `lookup` can see there (seeded dynamic
@@ -54,6 +55,38 @@ pub struct TypeEnv {
     /// real `Scope`'s *current* answer for it says nothing about its static type --
     /// see `globals_untrusted`.
     globals_untrusted: bool,
+    /// Memoizes `checks::job_output_type`'s result for a `Job`, keyed by the stable
+    /// address of its `Arc<[CommandInvocation]>`-backed command list (`Job::commands()
+    /// .as_ptr()`) -- not `&Job as *const Job`, since `Job` is cheaply `Clone`d (an Arc
+    /// refcount bump) on every dispatch, which would give two different addresses for
+    /// what is semantically the same job.
+    ///
+    /// This exists because `static_type_of`'s `GetAttr` arm independently re-derives
+    /// its own parent's type via two separate call paths (`member_parent_type`, for
+    /// resolving the method itself, and `value_def_to_argument_value`'s generic
+    /// fallback, for the method's `dynamic_output` receiver) -- and for a left-nested
+    /// chain of method calls (`1+1+1+...`, since `+` desugars to `.__add__`), each
+    /// level's parent *is* the previous level's whole job, so both paths recurse into
+    /// `job_output_type` for it independently. Without memoizing, that is
+    /// `T(n) = 2*T(n-1) + O(1)`, i.e. `Theta(2^n)` -- measured in the tens of seconds
+    /// by 25 terms and effectively unusable well before 30. Caching here only (not a
+    /// broader `static_type_of` cache) is deliberately the smallest fix that still
+    /// collapses the recurrence to `T(n) = T(n-1) + O(1)`, since `job_output_type` is
+    /// the one point both paths' recursion actually passes back through.
+    ///
+    /// Sound to key purely by address, with no `TypeEnv` state included in the key:
+    /// every function `job_output_type` recurses into (`compute_pipe_inputs`,
+    /// `resolve_command_value`, `value_def_to_argument_value`, `static_type_of`,
+    /// `member_parent_type`) takes `&TypeEnv` and never calls `declare`/`undeclare`/
+    /// `enter_*`/`exit_*` on it -- this whole call graph is a pure, read-only
+    /// computation over the AST for whichever `TypeEnv` state was already in effect
+    /// when it started. The *outer* walk (`validate::walk_jobs`) is the only thing that
+    /// ever mutates a `TypeEnv`'s frames, strictly between separate top-level calls
+    /// into this cycle, never during one -- and since a given `Job`/`ValueDefinition`
+    /// node has exactly one position in the AST, every call that ever reaches it again
+    /// (from whichever of the two redundant paths, or a later sibling invocation) does
+    /// so under the identical frame state its first visit saw.
+    job_output_type_cache: RefCell<HashMap<usize, Option<ValueType>>>,
 }
 
 impl TypeEnv {
@@ -62,7 +95,28 @@ impl TypeEnv {
         TypeEnv {
             frames: vec![Frame::default()],
             globals_untrusted: false,
+            job_output_type_cache: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// Returns `key`'s cached `job_output_type` result if there is one, otherwise runs
+    /// `compute` and caches whatever it returns (including `None`) under `key` before
+    /// handing it back. See `job_output_type_cache`'s own doc comment for why keying
+    /// purely by address is sound here, and why only this one function is memoized.
+    /// `compute` is only ever called with no outstanding borrow of the cache held, so a
+    /// recursive call back into this same method (the common case: a nested job's own
+    /// type needs resolving too) can never panic on a double-borrow.
+    pub(super) fn cached_job_output_type(
+        &self,
+        key: usize,
+        compute: impl FnOnce() -> Option<ValueType>,
+    ) -> Option<ValueType> {
+        if let Some(cached) = self.job_output_type_cache.borrow().get(&key) {
+            return cached.clone();
+        }
+        let result = compute();
+        self.job_output_type_cache.borrow_mut().insert(key, result.clone());
+        result
     }
 
     /// See `globals_untrusted`.

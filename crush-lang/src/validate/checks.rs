@@ -649,16 +649,26 @@ pub(super) fn compute_pipe_inputs(
 /// `JobDefinition`/`JobListDefinition` arms) -- this is purely a type lookup, run
 /// again, possibly from a different call site, for `static_type_of`'s own purposes.
 pub(super) fn job_output_type(job: &Job, type_env: &TypeEnv, env: &Scope) -> Option<ValueType> {
-    // A backgrounded job (`cmd &`) is its own independent execution context: it
-    // returns its own job id (an `Integer`) immediately, never whatever its last
-    // stage would otherwise produce -- see `Job::eval`'s own `is_background` arm
-    // (`context.output.send(Value::from(job_id))`). Checked first, since the job's
-    // last stage's own type is simply irrelevant here, not merely unknown.
-    if job.is_background() {
-        return Some(ValueType::Integer);
-    }
-    match compute_pipe_inputs(job, type_env, env, &mut Vec::new()).1 {
-        PipeInputType::Known(t) => Some(t),
-        PipeInputType::None | PipeInputType::Unknown => None,
-    }
+    // Memoized (see `TypeEnv::job_output_type_cache`'s own doc comment): a left-nested
+    // chain of method calls (`1+1+1+...`) makes `static_type_of`'s `GetAttr` arm
+    // recurse into this same `job`'s own type from two independent call paths at every
+    // level, which is exponential, uncached. Keyed by the job's `Arc`-backed command
+    // list's own stable address, not `&Job as *const Job` -- `Job` itself is a cheap
+    // `Clone` (an `Arc` refcount bump) on every dispatch, which would give two
+    // different addresses for what is semantically the same job.
+    let key = job.commands().as_ptr() as usize;
+    type_env.cached_job_output_type(key, || {
+        // A backgrounded job (`cmd &`) is its own independent execution context: it
+        // returns its own job id (an `Integer`) immediately, never whatever its last
+        // stage would otherwise produce -- see `Job::eval`'s own `is_background` arm
+        // (`context.output.send(Value::from(job_id))`). Checked first, since the job's
+        // last stage's own type is simply irrelevant here, not merely unknown.
+        if job.is_background() {
+            return Some(ValueType::Integer);
+        }
+        match compute_pipe_inputs(job, type_env, env, &mut Vec::new()).1 {
+            PipeInputType::Known(t) => Some(t),
+            PipeInputType::None | PipeInputType::Unknown => None,
+        }
+    })
 }

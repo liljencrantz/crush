@@ -276,3 +276,16 @@
   - Credit ledger entries leak for a stream registered but never pumped (low
     severity, bounded by the exchange's own lifetime); `Credit::grant_credit`/`forget`
     wake every waiter via notify_all (a throughput cost, not a correctness issue).
+* A left-nested chain of binary-operator/method calls (`1+1+1+...`, since `+` desugars
+  to repeated `.__add__`) overflows the stack around a couple hundred terms, in the
+  recursive compile/eval of that same left-nested AST shape -- plain, non-tail
+  recursion with no elimination, one stack frame per chain level
+  (`crush-lang/src/value/value_definition.rs`'s `ValueDefinition::GetAttr::eval`,
+  `crush-lang/src/ast/node.rs`'s `JobNode`/`JobListNode::compile`). Separate from, and
+  found while fixing, the exponential-time validation bug in
+  tests/validate_long_operator_chain_does_not_blow_up.crush -- that fix (memoizing
+  `checks::job_output_type` on `TypeEnv`, see its own doc comment) makes a chain long
+  enough to hit this overflow reachable in practice for the first time, where before
+  it would have taken longer than anyone would wait for anyway. No repro test written
+  yet; worth one once a fix direction (an explicit work-stack instead of Rust's own
+  call stack, or just a bounded nesting-depth error) is chosen.

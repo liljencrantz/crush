@@ -1,0 +1,20 @@
+# A long chain of same-precedence binary operators (__add__) must validate
+# and execute in roughly linear time, not exponential -- compute_pipe_inputs
+# (crush-lang/src/validate/checks.rs) independently re-derives a chain's own
+# parent/receiver type via two separate recursive paths
+# (resolve_command_value -> member_parent_type -> static_type_of, and
+# value_def_to_argument_value -> static_type_of), each one recursing into the
+# *entire* rest of the chain again -- T(n) = 2*T(n-1) + O(1), i.e. Theta(2^n).
+#
+# No internal timeout/try/catch here: the blow-up happens during the static
+# validation pass, which runs once over the whole script *before* any
+# statement (including a wrapping `timeout` builtin's own clock) starts
+# running, so crush's own timeout mechanism cannot bound it -- this test
+# relies on the test harness's own 90s per-test timeout (tests/system.rs)
+# to turn the old exponential behavior into a failing/timed-out test. 32
+# terms measured at ~12s for 27 terms and doubling per term puts the old
+# behavior safely past 90s, while staying far below the separate, unrelated
+# stack-overflow threshold in the recursive compile/eval of this same
+# left-nested AST shape (hit well under 200 terms).
+$r := (1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1)
+assert ($r == 32) $("expected the chain to evaluate to 32, got {}".format $r)
