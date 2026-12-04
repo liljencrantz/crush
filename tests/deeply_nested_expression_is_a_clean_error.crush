@@ -1,0 +1,20 @@
+# A pathologically deeply-nested expression must be rejected with a clean,
+# bounded compile-time error instead of crashing the whole process with a
+# stack overflow -- see crush-lang/src/ast/mod.rs's check_nesting_depth,
+# inserted in Parser::parse right after parsing, before compile() (and
+# transitively validate()/eval) ever get a chance to recurse into it.
+#
+# This fires at parse time, before any statement -- including a wrapping
+# try/catch -- ever starts running, so it is deliberately not written as a
+# try/catch-and-assert test: the whole file either compiles or it doesn''t,
+# and ''1'' (not 0) is exactly what an uncaught compile error already
+# produces on its own (see tests/validate_zip_non_streamable_checked.crush
+# for the same convention with a different compile-time error). The actual
+# check is the matching .crush.status file.
+#
+# 150 terms is comfortably past the 64-level limit regardless of exactly
+# how ''one level'' is counted (each ''+'' contributes more than one raw AST
+# nesting edge -- see MAX_NESTING_DEPTH''s own doc comment for the exact
+# mapping) and was confirmed, before this fix existed, to overflow the
+# stack well below this term count.
+(1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1)

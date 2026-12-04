@@ -1,7 +1,7 @@
 use crate::lang::ast::lexer::TokenizerMode::SkipComments;
 use crate::lang::ast::lexer::{LanguageMode, TokenizerMode};
 use crate::lang::ast::source::Source;
-use crate::lang::ast::{JobListNode, NodeContext, lexer::Lexer, token::Token};
+use crate::lang::ast::{JobListNode, NodeContext, check_nesting_depth, lexer::Lexer, token::Token};
 /**
     The API for compiling Crush code into a `Vec<Job>`. Internally, this will tokenize the text,
     turn the token list into an AST, and finally compiling the AST into a list of jobs.
@@ -77,8 +77,12 @@ impl Parser {
             Ok(jobs) => Ok(jobs),
             Err(err) => Err(err.with_source_fallback(source)),
         };
+        let ast = ast?;
+        // Must run before `compile()` (and transitively `validate()`/eval) ever walk
+        // this tree recursively -- see `check_nesting_depth`'s own doc comment.
+        check_nesting_depth(&ast, source)?;
 
-        ast?.compile(&NodeContext::new(env.clone(), source.clone()))
+        ast.compile(&NodeContext::new(env.clone(), source.clone()))
     }
 
     /// Return the abstract syntax tree (AST) for the supplied command. This is used by the

@@ -276,16 +276,31 @@
   - Credit ledger entries leak for a stream registered but never pumped (low
     severity, bounded by the exchange's own lifetime); `Credit::grant_credit`/`forget`
     wake every waiter via notify_all (a throughput cost, not a correctness issue).
-* A left-nested chain of binary-operator/method calls (`1+1+1+...`, since `+` desugars
-  to repeated `.__add__`) overflows the stack around a couple hundred terms, in the
-  recursive compile/eval of that same left-nested AST shape -- plain, non-tail
-  recursion with no elimination, one stack frame per chain level
-  (`crush-lang/src/value/value_definition.rs`'s `ValueDefinition::GetAttr::eval`,
-  `crush-lang/src/ast/node.rs`'s `JobNode`/`JobListNode::compile`). Separate from, and
-  found while fixing, the exponential-time validation bug in
-  tests/validate_long_operator_chain_does_not_blow_up.crush -- that fix (memoizing
-  `checks::job_output_type` on `TypeEnv`, see its own doc comment) makes a chain long
-  enough to hit this overflow reachable in practice for the first time, where before
-  it would have taken longer than anyone would wait for anyway. No repro test written
-  yet; worth one once a fix direction (an explicit work-stack instead of Rust's own
-  call stack, or just a bounded nesting-depth error) is chosen.
+* Fixed (the crash; the underlying stack-depth ceiling itself is not lifted, by
+  design -- see below): a left-nested chain of binary-operator/method calls
+  (`1+1+1+...`, since `+` desugars to repeated `.__add__`) used to overflow the stack
+  around a couple hundred terms, in the recursive compile/eval of that same
+  left-nested AST shape -- plain, non-tail recursion with no elimination, one stack
+  frame per chain level (`crush-lang/src/value/value_definition.rs`'s
+  `ValueDefinition::GetAttr::eval`, `crush-lang/src/ast/node.rs`'s
+  `JobNode`/`JobListNode::compile`). Found while fixing the exponential-time
+  validation bug in tests/validate_long_operator_chain_does_not_blow_up.crush --
+  that fix (memoizing `checks::job_output_type` on `TypeEnv`) made a chain long
+  enough to hit this overflow reachable in practice for the first time, where
+  before it would have taken longer than anyone would wait for anyway.
+  Fixed by rejecting anything nesting deeper than 64 levels with a clean,
+  compile-time error instead of letting compile/validate/eval ever recurse into
+  it -- `crush-lang/src/ast/mod.rs`'s `check_nesting_depth`/`MAX_NESTING_DEPTH`,
+  called once from `Parser::parse` right after parsing, before `.compile()` ever
+  runs (see that function's own doc comment for why checking the raw parse tree
+  once, there, is sufficient to also bound compile/validate/eval downstream, and
+  exactly what "one level" counts as). Deliberately the cheap fix, not the
+  general one: a script that legitimately needs more than ~64 levels of real
+  nesting (not just reachable by scripted generation) still can't run -- rewriting
+  the actual recursive compile/eval functions as iterative, explicit-work-stack
+  algorithms would lift the ceiling entirely, but is a substantially larger,
+  riskier change to code this central, and wasn't judged worth it for a case this
+  unlikely to occur legitimately. Regression test:
+  tests/deeply_nested_expression_is_a_clean_error.crush (+ matching
+  `.crush.status`, since parse-time failure can't be caught by an in-script
+  try/catch).

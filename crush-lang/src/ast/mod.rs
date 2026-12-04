@@ -9,6 +9,7 @@ use crate::util::user_map::get_current_username;
 use crate::util::user_map::home_dir_for_user;
 use location::Location;
 use node::Node;
+use parameter_node::ParameterNode;
 use tracked_string::TrackedString;
 
 pub mod lexer;
@@ -27,6 +28,133 @@ pub struct NodeContext {
 impl NodeContext {
     pub fn new(env: Scope, source: Source) -> NodeContext {
         NodeContext { env, source }
+    }
+}
+
+/// How many `Node`-to-`Node` steps (a `GetAttr`'s parent, a `Substitution`'s own
+/// top-level expressions, a `ParameterNode`'s type/default, ...) a parsed expression
+/// may nest before `check_nesting_depth` refuses it. Deliberately counts only genuine
+/// parent/child steps between `Node`s, not every intermediate `JobListNode`/`JobNode`/
+/// `CommandNode` wrapper layer a `Substitution`/`Closure` is built from -- those are
+/// siblings-of-convenience in the grammar's own desugaring, not something a person
+/// reading the script would call "another level of nesting" (a chain of a given
+/// length -- `1+1+1+...`, since `+` desugars to repeated `.__add__` -- produces
+/// noticeably more raw struct-nesting edges than this number, since each step through
+/// those wrapper layers is itself a real edge in the type graph; only the edges this
+/// walk actually increments on are counted).
+///
+/// This exists because every one of `compile()`'s own mutually-recursive functions
+/// (`Node::compile`, `CommandNode::compile`, `JobNode::compile`, `JobListNode::compile`)
+/// mirrors the raw tree's nesting 1:1 with no tail-call elimination, as does the
+/// `Job`/`ValueDefinition` tree's own eval, and (separately, see
+/// `crate::lang::validate::checks::job_output_type`'s own memoization) the validator's
+/// first descent to the bottom of a chain before anything gets cached -- so a
+/// sufficiently deep input overflows the Rust call stack and aborts the whole process
+/// with no catchable error at all. 64 was measured to leave a large, comfortable
+/// margin below where that overflow was actually observed to happen (a plain `+` chain
+/// crashed somewhere under 200 terms, each contributing several raw nesting edges).
+pub(crate) const MAX_NESTING_DEPTH: usize = 64;
+
+/// Refuses a parsed script with a clean, catchable error the moment any expression in
+/// it nests deeper than `MAX_NESTING_DEPTH` -- see that constant's own doc comment for
+/// why this exists and exactly what "one level" means here. Must run once, on the raw,
+/// freshly-parsed tree, before `JobListNode::compile` (or anything else that walks it
+/// recursively) ever gets a chance to -- see `Parser::parse`, the only call site.
+///
+/// Safe to write as plain recursion, unlike everything it's protecting against: this
+/// function checks the depth limit *before* making its own next recursive call, so its
+/// own stack usage is always bounded by `MAX_NESTING_DEPTH`, never by the input.
+pub(crate) fn check_nesting_depth(jobs: &JobListNode, source: &Source) -> CrushResult<()> {
+    check_job_list_depth(jobs, 0, source)
+}
+
+fn check_job_list_depth(jobs: &JobListNode, depth: usize, source: &Source) -> CrushResult<()> {
+    for job in &jobs.jobs {
+        for command in &job.commands {
+            for expr in &command.expressions {
+                check_node_depth(expr, depth, source)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_node_depth(node: &Node, depth: usize, source: &Source) -> CrushResult<()> {
+    if depth > MAX_NESTING_DEPTH {
+        return compile_error(
+            format!(
+                "Expression is nested more than {} levels deep.",
+                MAX_NESTING_DEPTH
+            ),
+            &source.substring(node.location()),
+        );
+    }
+    match node {
+        Node::Glob(_)
+        | Node::Identifier(_)
+        | Node::Regex(_)
+        | Node::String(_, _)
+        | Node::File(_, _)
+        | Node::Integer(_)
+        | Node::Float(_)
+        | Node::Duration(_) => Ok(()),
+        Node::Assignment { target, value, .. } => {
+            check_node_depth(target, depth + 1, source)?;
+            check_node_depth(value, depth + 1, source)
+        }
+        Node::Unary(_, inner) => check_node_depth(inner, depth + 1, source),
+        Node::GetItem(a, b) => {
+            check_node_depth(a, depth + 1, source)?;
+            check_node_depth(b, depth + 1, source)
+        }
+        Node::GetAttr(parent, _) => check_node_depth(parent, depth + 1, source),
+        Node::Substitution(jobs) => check_job_list_depth(jobs, depth + 1, source),
+        Node::Closure(params, jobs, _) => {
+            if let Some(params) = params {
+                for param in params {
+                    check_parameter_depth(param, depth + 1, source)?;
+                }
+            }
+            check_job_list_depth(jobs, depth + 1, source)
+        }
+        Node::Destructure(nodes, _) => {
+            for n in nodes {
+                check_node_depth(n, depth + 1, source)?;
+            }
+            Ok(())
+        }
+        Node::DictLiteral(pairs, _) => {
+            for (k, v) in pairs {
+                check_node_depth(k, depth + 1, source)?;
+                check_node_depth(v, depth + 1, source)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn check_parameter_depth(param: &ParameterNode, depth: usize, source: &Source) -> CrushResult<()> {
+    match param {
+        ParameterNode::Parameter {
+            parameter_type,
+            default,
+            ..
+        } => {
+            if let Some(t) = parameter_type {
+                check_node_depth(t, depth, source)?;
+            }
+            if let Some(d) = default {
+                check_node_depth(d, depth, source)?;
+            }
+            Ok(())
+        }
+        ParameterNode::Named(_, ty, _) | ParameterNode::Unnamed(_, ty, _) => {
+            if let Some(t) = ty {
+                check_node_depth(t, depth, source)?;
+            }
+            Ok(())
+        }
+        ParameterNode::Meta(_, _) => Ok(()),
     }
 }
 
