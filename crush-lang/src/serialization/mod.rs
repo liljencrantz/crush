@@ -14,6 +14,7 @@ use crate::lang::state::warning::{LogLevel, Warning};
 use crate::lang::pipe::streams;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
+use crossbeam::channel::{Receiver, Sender};
 use model::Element;
 use model::SerializedValue;
 use prost::Message;
@@ -862,6 +863,8 @@ fn serialize_writer_boxed(
                         stream_mux::Mode::TopTable,
                         stream_mux::Top::Table(stream),
                         Vec::new(),
+                        false,
+                        None,
                     )
                 })?;
             Ok(CompletionHandle::spawned(handle))
@@ -884,7 +887,7 @@ fn serialize_writer_boxed(
             let handle = thread::Builder::new()
                 .name("pup-stream-writer".to_string())
                 .spawn(move || {
-                    stream_mux::run_mux(destination, exchange, stream_mux::Mode::Value, stream_mux::Top::None, declared)
+                    stream_mux::run_mux(destination, exchange, stream_mux::Mode::Value, stream_mux::Top::None, declared, false, None)
                 })?;
             Ok(CompletionHandle::spawned(handle))
         }
@@ -1057,7 +1060,29 @@ fn write_binary_stream(
 /// closure instead of a job-join one, since this thread isn't a tracked crush
 /// job at all.
 pub fn deserialize_reader(source: impl Read + Send + 'static, env: &Scope) -> CrushResult<Value> {
-    deserialize_reader_impl(source, env, None)
+    deserialize_reader_impl(source, env, None, None, None)
+}
+
+/// `deserialize_reader`'s credited counterpart, for a caller with a real way
+/// back to the writer of `source` (`execute::pup_inner`'s read of forwarded
+/// pipeline input, once it's a `do`/`$remote.exec` exchange's own long-lived
+/// pipe) -- any nested stream `source` declares is pulled, credited via
+/// `control` (every `StreamControl` the caller's own local reader needs to
+/// emit for it -- see `stream_mux::Dispatcher`), exactly like a response's
+/// own nested streams already are. `on_violation`, if given, is called the
+/// instant a peer is caught sending more of a stream than it was ever
+/// granted (see `stream_mux::PushResult::Violation`) -- for the one caller
+/// that is also a trusted parent watching its own spawned child (`do`), this
+/// is where "additionally kill the child" belongs; everyone else's
+/// "universal: stop participating" half already happens on its own, via the
+/// error every open stream's handle is failed with.
+pub fn deserialize_reader_with_control(
+    source: impl Read + Send + 'static,
+    env: &Scope,
+    control: Sender<model::StreamControl>,
+    on_violation: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> CrushResult<Value> {
+    deserialize_reader_impl(source, env, None, Some(control), on_violation)
 }
 
 /// `max_len`-threading counterpart to `deserialize_reader`, used by
@@ -1069,14 +1094,18 @@ fn deserialize_reader_impl(
     source: impl Read + Send + 'static,
     env: &Scope,
     max_len: Option<usize>,
+    control: Option<Sender<model::StreamControl>>,
+    on_violation: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> CrushResult<Value> {
-    deserialize_reader_boxed(Box::new(source), env, max_len)
+    deserialize_reader_boxed(Box::new(source), env, max_len, control, on_violation)
 }
 
 fn deserialize_reader_boxed(
     mut source: Box<dyn Read + Send>,
     env: &Scope,
     max_len: Option<usize>,
+    control: Option<Sender<model::StreamControl>>,
+    on_violation: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> CrushResult<Value> {
     let Some(header) = read_length_delimited::<model::StreamHeader>(source.as_mut(), max_len)?
     else {
@@ -1084,11 +1113,11 @@ fn deserialize_reader_boxed(
     };
     match header.kind {
         Some(model::stream_header::Kind::Table(table_header)) => {
-            read_table_stream(table_header, source, env, max_len, None)
+            read_table_stream(table_header, source, env, max_len, None, control, on_violation)
         }
         Some(model::stream_header::Kind::Binary(_)) => read_binary_stream(source, max_len, None),
         Some(model::stream_header::Kind::Value(_)) | None => {
-            deserialize_value_frame_owned(source, env, max_len, None)
+            deserialize_value_frame_owned(source, env, max_len, None, control, on_violation)
         }
     }
 }
@@ -1102,6 +1131,8 @@ fn deserialize_value_frame_owned(
     env: &Scope,
     max_len: Option<usize>,
     context: Option<&ResponseContext>,
+    control: Option<Sender<model::StreamControl>>,
+    on_violation: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> CrushResult<Value> {
     let Some(sv) = read_length_delimited::<SerializedValue>(source.as_mut(), max_len)? else {
         return data_error("Truncated pup stream: missing its one value frame");
@@ -1117,18 +1148,28 @@ fn deserialize_value_frame_owned(
     })?;
     if let Some(collector) = collector {
         if stream_mux::declares_streams(&collector) {
-            // TODO(credit-violation-integration): this `None` is an uncredited
-            // exchange -- Tasks 5-7's callers with a real way back to the writer
-            // (`users.rs`'s `do`, `pup_inner`, `remote.rs`'s `exec`/`pexec`) must
-            // pass `Some(control)` here. Once credited, a peer that oversends a
-            // nested stream fails every stream of this exchange with a "protocol
-            // violation" error (see `stream_mux::Dispatcher::violation`/
-            // `FatalSlot`), delivered to whoever reads each stream's handle --
-            // the caller holding that back channel must, on seeing it, close this
-            // side's own end of the exchange (stop writing to the peer, drop its
-            // input) and propagate the error, not retry or keep other streams of
-            // the same exchange alive.
-            stream_mux::spawn_reader(source, env, max_len, collector, stream_mux::ReadMode::Value, context, None)?;
+            // Uncredited (`control: None`) for every caller except `do`/
+            // `pup_inner`/`$remote.exec`'s own bidirectional exchanges, which
+            // pass `Some(control)` -- see `deserialize_reader_with_control`/
+            // `read_pup_response_with_control`. Once credited, a peer that
+            // oversends a nested stream fails every stream of this exchange
+            // with a "protocol violation" error (see
+            // `stream_mux::Dispatcher::violation`/`FatalSlot`), delivered to
+            // whoever reads each stream's handle -- the caller holding that
+            // back channel must, on seeing it, close this side's own end of
+            // the exchange (stop writing to the peer, drop its input) and
+            // propagate the error, not retry or keep other streams of the
+            // same exchange alive.
+            stream_mux::spawn_reader(
+                source,
+                env,
+                max_len,
+                collector,
+                stream_mux::ReadMode::Value,
+                context,
+                control,
+                on_violation,
+            )?;
         }
     }
     Ok(value)
@@ -1244,7 +1285,7 @@ fn read_native_request_impl(
     };
     let arguments = deserialize_reader_sync_impl(&mut source, env, max_len)?;
     let input = if request.has_input {
-        Some(deserialize_reader_impl(source, env, max_len)?)
+        Some(deserialize_reader_impl(source, env, max_len, None, None)?)
     } else {
         None
     };
@@ -1807,9 +1848,15 @@ pub fn read_native_response(
     exit_check: Option<ExitStatusCheck>,
 ) -> CrushResult<Value> {
     read_response_outcome(&mut source, context)?;
-    read_response_value(Box::new(source), env, context, exit_check, |mut source, env, context| {
-        read_atomic_response_value(source.as_mut(), env, context)
-    })
+    read_response_value(
+        Box::new(source),
+        env,
+        context,
+        exit_check,
+        None,
+        None,
+        |mut source, env, context, _control, _on_violation| read_atomic_response_value(source.as_mut(), env, context),
+    )
 }
 
 /// The `crush --pup` counterpart to `read_native_response`, for `users.rs`'s `do` and
@@ -1820,26 +1867,63 @@ pub fn read_native_response(
 /// `SerializedValue`, not `serialize_native_response_value`'s one-row shape. A streamed
 /// value gets the same `Log`/`Error`/`exit_check` handling as a native command's.
 pub fn read_pup_response(
-    mut source: impl Read + Send + 'static,
+    source: impl Read + Send + 'static,
     env: &Scope,
     context: &ResponseContext,
     exit_check: Option<ExitStatusCheck>,
 ) -> CrushResult<Value> {
+    read_pup_response_with_control(source, env, context, exit_check, None, None)
+}
+
+/// `read_pup_response`'s credited counterpart, for `do`'s own long-lived
+/// "sudo:stdout" reader (once it has a real way back to the writer, via
+/// `control`, for the *response*'s own nested streams -- see
+/// `stream_mux::Dispatcher`). `on_violation`, if given, is called the instant
+/// the peer is caught sending more of a stream than it was ever granted --
+/// see `deserialize_reader_with_control`'s identical parameter for the full
+/// reasoning.
+pub fn read_pup_response_with_control(
+    mut source: impl Read + Send + 'static,
+    env: &Scope,
+    context: &ResponseContext,
+    exit_check: Option<ExitStatusCheck>,
+    control: Option<Sender<model::StreamControl>>,
+    on_violation: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> CrushResult<Value> {
     read_response_outcome(&mut source, context)?;
-    read_response_value(Box::new(source), env, context, exit_check, |source, env, context| {
-        deserialize_value_frame_owned(source, env, None, Some(context))
-    })
+    read_response_value(
+        Box::new(source),
+        env,
+        context,
+        exit_check,
+        control,
+        on_violation,
+        |source, env, context, control, on_violation| {
+            deserialize_value_frame_owned(source, env, None, Some(context), control, on_violation)
+        },
+    )
 }
 
 /// The value half shared by `read_native_response`/`read_pup_response`, read after an
 /// `ok` outcome: a streamed value is identical for both; `read_atomic` reads the one
-/// part their wire shapes differ in.
+/// part their wire shapes differ in. `control`/`on_violation` are only ever
+/// `Some` for `read_pup_response_with_control`'s own callers -- `read_atomic`
+/// (a native command's atomic response) never holds a nested stream to credit
+/// at all, so it simply ignores them.
 fn read_response_value(
     mut source: Box<dyn Read + Send>,
     env: &Scope,
     context: &ResponseContext,
     exit_check: Option<ExitStatusCheck>,
-    read_atomic: impl FnOnce(Box<dyn Read + Send>, &Scope, &ResponseContext) -> CrushResult<Value>,
+    control: Option<Sender<model::StreamControl>>,
+    on_violation: Option<Arc<dyn Fn() + Send + Sync>>,
+    read_atomic: impl FnOnce(
+        Box<dyn Read + Send>,
+        &Scope,
+        &ResponseContext,
+        Option<Sender<model::StreamControl>>,
+        Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> CrushResult<Value>,
 ) -> CrushResult<Value> {
     let Some(header) = read_length_delimited::<model::StreamHeader>(source.as_mut(), None)? else {
         return data_error("Response had an ok outcome but no value");
@@ -1850,10 +1934,12 @@ fn read_response_value(
     });
     match header.kind {
         Some(model::stream_header::Kind::Table(table_header)) => {
-            read_table_stream(table_header, source, env, None, hooks)
+            read_table_stream(table_header, source, env, None, hooks, control, on_violation)
         }
         Some(model::stream_header::Kind::Binary(_)) => read_binary_stream(source, None, hooks),
-        Some(model::stream_header::Kind::Value(_)) | None => read_atomic(source, env, context),
+        Some(model::stream_header::Kind::Value(_)) | None => {
+            read_atomic(source, env, context, control, on_violation)
+        }
     }
 }
 
@@ -2006,6 +2092,210 @@ pub fn check_exit_status(name: &str, status: std::process::ExitStatus) -> CrushR
     }
 }
 
+// ---------------------------------------------------------------------------
+// Long-lived, bidirectional exchange support for `do`/`$remote.exec` (Task 5/6
+// of the pup pull-based flow control plan) -- see `PupFrame`'s own doc
+// comment in crush.proto for the wire shape this is built around.
+// ---------------------------------------------------------------------------
+
+/// The write-side credit ledger for a value written via `write_long_lived`:
+/// a thin, fully `pub` handle around `stream_mux::Credit`'s own internals, so
+/// a caller in another crate (`do`'s own "sudo:stdout" reader, reading
+/// incoming `StreamControl` about the forwarded input it's sending) can feed
+/// it every incoming grant/cancel without needing to know anything else
+/// about `stream_mux`.
+#[derive(Clone)]
+pub struct CreditSink(Arc<stream_mux::Credit>);
+
+impl CreditSink {
+    pub fn new() -> CreditSink {
+        CreditSink(stream_mux::Credit::new())
+    }
+
+    /// Applies one incoming `StreamControl` -- a peer's `RequestRows`/`Cancel`
+    /// for one of *this* side's own nested streams -- to this ledger. Safe to
+    /// call for a stream id this ledger never heard of (not tracked yet, or
+    /// already forgotten): a no-op, same as `stream_mux::Credit`'s own methods.
+    pub fn apply(&self, control: &model::StreamControl) {
+        match control.action {
+            Some(model::stream_control::Action::RequestRows(rows)) => {
+                self.0.grant_credit(control.stream_id, rows);
+            }
+            Some(model::stream_control::Action::Cancel(_)) => {
+                self.0.cancel(control.stream_id);
+            }
+            None => {}
+        }
+    }
+}
+
+impl Default for CreditSink {
+    fn default() -> CreditSink {
+        CreditSink::new()
+    }
+}
+
+/// What arrived reading one frame off a `do`/`$remote.exec` exchange's own
+/// tagged pipe -- see `PupFrame`'s doc comment in crush.proto. `Data` is the
+/// opaque bytes of whatever frame this side would otherwise have written
+/// unwrapped, handed to the caller's own, unchanged decode logic;
+/// `StreamControl`/`JobControl` are already fully decoded.
+pub enum TaggedFrame {
+    Data(Vec<u8>),
+    StreamControl(model::StreamControl),
+    JobControl(model::JobControl),
+    /// Clean end of the underlying transport: no bytes at all where the next
+    /// frame's own length prefix was about to start.
+    Eof,
+}
+
+/// Reads one `PupFrame` off `source` -- see `TaggedFrame`/`write_tagged`.
+pub fn read_tagged_frame(source: &mut dyn Read, max_len: Option<usize>) -> CrushResult<TaggedFrame> {
+    let Some(frame) = read_length_delimited::<model::PupFrame>(source, max_len)? else {
+        return Ok(TaggedFrame::Eof);
+    };
+    Ok(match frame.body {
+        Some(model::pup_frame::Body::Data(bytes)) => TaggedFrame::Data(bytes),
+        Some(model::pup_frame::Body::StreamControl(sc)) => TaggedFrame::StreamControl(sc),
+        Some(model::pup_frame::Body::JobControl(jc)) => TaggedFrame::JobControl(jc),
+        None => TaggedFrame::Data(Vec::new()),
+    })
+}
+
+/// Writes `bytes` (an already fully-encoded frame) wrapped as `PupFrame{data}`
+/// -- the write-side counterpart to `read_tagged_frame`/`Detagger`.
+pub fn write_tagged(destination: &mut dyn Write, bytes: &[u8]) -> CrushResult<()> {
+    stream_mux::write_tagged(destination, bytes)
+}
+
+/// Spawns a thread that reads tagged `PupFrame`s off `source` for the life of
+/// the connection, forwarding every `Data` frame's bytes, verbatim, into the
+/// `Read` this returns -- so any existing, unmodified frame-decoding function
+/// (`read_pup_response_with_control`, `deserialize_reader_with_control`,
+/// `read_length_delimited::<M>`, ...) can read it exactly as if it were the
+/// real, untagged source -- and dispatching `StreamControl`/`JobControl`
+/// frames directly via `on_control`/`on_job` as they arrive.
+///
+/// This is what keeps a `do`/`$remote.exec` exchange's control traffic
+/// flowing for the connection's whole life, not just while something else
+/// happens to be reading the returned `Read`: a *single* thread permanently
+/// owns `source` (reading it for as long as the underlying transport stays
+/// open), decoupled from however long the data-plane side of the exchange
+/// needs its own copy -- which may be nothing at all (e.g. forwarded input
+/// with no nested stream, which nothing would otherwise keep reading for
+/// past its own one value frame) or may outlive this call by a long margin
+/// (a nested stream's own background reader, draining the returned `Read`
+/// long after the value it came from was already handed back).
+pub fn spawn_detagging_pump(
+    mut source: impl Read + Send + 'static,
+    max_len: Option<usize>,
+    mut on_control: impl FnMut(model::StreamControl) + Send + 'static,
+    mut on_job: impl FnMut(model::JobControl) + Send + 'static,
+) -> CrushResult<impl Read + Send + 'static> {
+    let (reader, mut writer) = std::io::pipe()?;
+    thread::Builder::new()
+        .name("pup-control-detag".to_string())
+        .spawn(move || loop {
+            match read_tagged_frame(&mut source, max_len) {
+                Ok(TaggedFrame::Data(bytes)) => {
+                    if !bytes.is_empty() && writer.write_all(&bytes).is_err() {
+                        return;
+                    }
+                }
+                Ok(TaggedFrame::StreamControl(sc)) => on_control(sc),
+                Ok(TaggedFrame::JobControl(jc)) => on_job(jc),
+                Ok(TaggedFrame::Eof) | Err(_) => return,
+            }
+        })?;
+    Ok(reader)
+}
+
+/// The long-lived half of writing a value tagged and credited -- see
+/// `begin_long_lived_write`/`write_long_lived`. Split out from the quick,
+/// synchronous part specifically so a caller whose own thread must finish
+/// quickly (`do`'s "sudo:stdin", tagged to its containing job -- see Task 5
+/// Step 4e's own doc comment on why that job's own join must not wait on
+/// anything open-ended) can hand this part off to a *different* thread
+/// (tagged to whichever job defers joining it until the exchange is
+/// actually drained/dropped) instead of running it itself.
+pub struct LongLivedWrite {
+    destination: Box<dyn Write + Send>,
+    exchange: Arc<stream_mux::Exchange>,
+    declared: Vec<(u64, stream_mux::PendingStream)>,
+}
+
+impl LongLivedWrite {
+    /// Runs for the life of the connection -- see `write_long_lived`'s own
+    /// doc comment (this is its second half, in full).
+    pub fn run(self, extra: Receiver<Vec<u8>>) -> CrushResult<()> {
+        stream_mux::run_mux(
+            self.destination,
+            self.exchange,
+            stream_mux::Mode::Value,
+            stream_mux::Top::None,
+            self.declared,
+            true,
+            Some(extra),
+        )
+    }
+}
+
+/// The quick, synchronous half of `write_long_lived`: writes `value` (if
+/// any), tagged (see `PupFrame`), with any stream nested in it -- including
+/// a *bare* top-level `table_input_stream`/`binary_stream` value itself,
+/// written via the same `StreamRef`-plus-multiplexed-framing path as a
+/// nested one rather than the optimized top-level shape `serialize_writer`
+/// uses, so it can share one `run_mux` loop with everything else on this
+/// pipe -- sent credited via a freshly created ledger (`CreditSink`,
+/// returned so the caller's own read-side loop can feed it every incoming
+/// grant/cancel for these streams -- see `CreditSink::apply`). Returns
+/// `value`'s own nested streams (if any), ready for `LongLivedWrite::run` to
+/// take over -- see that method, or `write_long_lived`, for the rest.
+pub fn begin_long_lived_write(
+    value: Option<Value>,
+    destination: impl Write + Send + 'static,
+    credit: &CreditSink,
+) -> CrushResult<LongLivedWrite> {
+    let mut destination: Box<dyn Write + Send> = Box::new(destination);
+    let exchange = stream_mux::Exchange::with_credit(credit.0.clone());
+    let declared = match value {
+        Some(value) => {
+            let (sv, declared) = build_serialized_value_with_streams(value, Some(exchange.clone()))?;
+            let mut buf = Vec::new();
+            write_value_frames(&mut buf, &sv)?;
+            write_tagged(destination.as_mut(), &buf)?;
+            declared
+        }
+        None => Vec::new(),
+    };
+    Ok(LongLivedWrite { destination, exchange, declared })
+}
+
+/// `begin_long_lived_write` followed immediately by `LongLivedWrite::run`,
+/// both on the calling thread -- for a caller with no equivalent "this
+/// thread must finish quickly" constraint of its own (`pup_inner`'s response
+/// writer, already a plain, not-job-tracked thread it joins directly) and so
+/// no reason to split them across two. Then keeps `destination` open for the
+/// life of the connection, interleaving whatever `extra` is given (already
+/// fully-encoded `PupFrame` bytes -- the caller's own `StreamControl`/
+/// `JobControl` traffic for the exchange's *other* direction) with `value`'s
+/// own nested-stream frames.
+///
+/// Never spawns a thread of its own: meant to run directly on the caller's
+/// own single, already-long-lived writer thread, so nothing else ever
+/// writes to `destination` concurrently -- see Task 5 Step 5's own doc
+/// comment on why a single owner is essential. Returns once `destination`
+/// fails (the peer is gone -- not an error, see `stream_mux::run_mux`) or
+/// `extra` disconnects and every nested stream of `value` has ended.
+pub fn write_long_lived(
+    value: Option<Value>,
+    destination: impl Write + Send + 'static,
+    credit: &CreditSink,
+    extra: Receiver<Vec<u8>>,
+) -> CrushResult<()> {
+    begin_long_lived_write(value, destination, credit)?.run(extra)
+}
+
 /// Reads a top-level table stream: hands back a live stream at once, fed by a
 /// `pup-stream-reader` thread reading its `TableStreamFrame`s (and those of any
 /// stream nested in its rows) as they arrive -- see `stream_mux::run_top_table`.
@@ -2021,6 +2311,8 @@ fn read_table_stream(
     env: &Scope,
     max_len: Option<usize>,
     hooks: Option<StreamHooks>,
+    control: Option<Sender<model::StreamControl>>,
+    on_violation: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> CrushResult<Value> {
     let column_types: Vec<ColumnType> = on_pup_stack(|| {
         let mut header_state = new_deserialization_state(env, header.elements.len());
@@ -2037,10 +2329,9 @@ fn read_table_stream(
         result: result_sender,
         context: hooks.as_ref().map(|h| h.context.clone()),
     };
-    // TODO(credit-violation-integration): this `None` is an uncredited exchange --
-    // see the identical marker in `deserialize_value_frame_owned` above for what
-    // Tasks 5-7's credited callers need to do once they pass `Some(control)` here
-    // instead.
+    // Uncredited (`control: None`) for every caller except `do`/`pup_inner`/
+    // `$remote.exec`'s own bidirectional exchanges -- see
+    // `deserialize_value_frame_owned`'s identical comment above.
     stream_mux::spawn_reader(
         source,
         env,
@@ -2048,7 +2339,8 @@ fn read_table_stream(
         stream_mux::new_sink_collector(),
         stream_mux::ReadMode::TopTable(top),
         hooks.as_ref().map(|h| &h.context),
-        None,
+        control,
+        on_violation,
     )?;
     input.with_producer(move || {
         let result = match result_receiver.recv() {

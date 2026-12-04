@@ -1,56 +1,15 @@
-# Known bug, still open (see todo.md for the up-to-date status): a `$users.me.do`
-# result that is *not itself a stream* but holds one (a struct field, a list
-# element, ...) with more than a little data in it (here 100000 rows: more than
-# the transport's buffer plus pup's read-ahead), captured via `:=`/`$(...)`
-# (not piped onward), never arrives.
-#
-# `do`'s own backstop no longer blocks on the child's exit (`exit_check` polls
-# via `try_recv`, see src/builtins/users.rs) -- that part of the originally
-# diagnosed cause is fixed. But the child process still writes a nested stream's
-# rows after the value, as they're taken off the transport, and still can't exit
-# before they all are (uncredited: nothing tells it to stop producing a stream
-# nobody's reading). `crush-lang/src/job.rs`'s `Job::eval` won't consider a
-# non-pipeline capture (this script's `$r :=`/`$l :=`) complete until
-# `ThreadStore::join_job` has joined every thread the job spawned, including
-# `do`'s "sudo:control"/"sudo:stderr" threads -- which don't exit until the
-# child does. So the capture itself hangs, before ever reaching the `.count`
-# read that follows it. Piping instead of capturing does not hang (`Job::eval`
-# skips `join_job` for a pipeline destination) -- confirmed directly, and also
-# demonstrated by users_do_stream_result_with_nested_streams.crush, whose own
-# hang is in its capture, not its later read, for the same reason.
-#
-# `ResponseContext::finish_exchange` (crush-lang/src/serialization/mod.rs) is
-# deliberately *not* the fix here any more: calling it from ordinary completion
-# (tried, then reverted -- see Task 4's "Amendment" note in
-# docs/superpowers/plans/2026-11-28-pup-pull-based-flow-control.md) would cancel
-# this exact stream, which is exactly what `$r.x`/`$l[0]` then wants to read --
-# there is no way to tell "abandoned" from "about to be read" from there, so it's
-# reserved for explicit job termination instead. Expected fix: real credit
-# (Tasks 5-7) or Task 5's `do` threading rework decoupling job completion from
-# the child having already exited.
-#
-# Passes only while the bug reproduces (see CLAUDE.md): `timeout` bounds the hang,
-# and each case reads its whole stream inside it, so that once fixed this becomes a
-# real regression test (flip the assertions) rather than leaving an unread stream
-# behind.
-$struct_outcome := "finished"
-try {
-    timeout 3s {
-        $r := $($users.me.do {$struct.of x=$(seq 100000)})
-        $struct_outcome = $("counted {}".format $($r.x | count))
-    }
-} catch {|$e|
-    $struct_outcome = $e.message
-}
-assert ($struct_outcome == "Command timed out") $("a large nested stream in a struct do result seems to arrive now -- update this test; outcome: {}".format $struct_outcome)
+# A `$users.me.do` result that is *not itself a stream* but holds one (a
+# struct field, a list element) with more than a little data in it, captured
+# via `:=`/`$(...)` (not piped onward), now arrives promptly and in full --
+# see Task 5 of docs/superpowers/plans/2026-11-28-pup-pull-based-flow-control.md
+# ("do's threading rework") for why this file's own name is no longer
+# accurate: real credit (so the remote side never writes more than the
+# local side has asked for) plus retagging `do`'s own slow threads
+# ("sudo:stderr"/"sudo:control") off its containing job id (see
+# `src/builtins/users.rs`'s own `stream_job` doc comment) together fix the
+# hang this used to be a known-bug repro for.
+$r := $($users.me.do {$struct.of x=$(seq 100000)})
+assert (($($r.x | count)) == 100000) "a large nested stream in a struct do result should arrive"
 
-$list_outcome := "finished"
-try {
-    timeout 3s {
-        $l := $($users.me.do {$list.of $(seq 100000)})
-        $list_outcome = $("counted {}".format $($l[0] | count))
-    }
-} catch {|$e|
-    $list_outcome = $e.message
-}
-assert ($list_outcome == "Command timed out") $("a large nested stream in a list do result seems to arrive now -- update this test; outcome: {}".format $list_outcome)
+$l := $($users.me.do {$list.of $(seq 100000)})
+assert (($($l[0] | count)) == 100000) "a large nested stream in a list do result should arrive"

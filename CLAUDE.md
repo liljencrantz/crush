@@ -129,6 +129,19 @@ Only fall back to a Rust assertion in `tests/system.rs` when that's genuinely
 impossible — and even then, prefer testing a structural property (e.g. "stderr is
 non-empty") over coupling to exact error-message wording.
 
+This is a different question from *where* a new test should live at all. When a
+`.crush` golden test and a Rust `#[test]` fn would be comparably easy to write for the
+same behavior, prefer the `.crush` golden test — it exercises the real binary
+end-to-end rather than one crate's internals, and needs no Rust code to add (see
+above). But code that's highly localized to a single module — internal data
+structures, a private helper's edge cases, anything that would otherwise need a
+public/`pub(crate)` escape hatch or a contrived end-to-end setup just so a `.crush`
+script can reach it — is better tested as a plain Rust unit test right next to that
+code, the same way the ~300 existing `crush-lang` unit tests already are. Don't strain
+to reach a module's internals from a `.crush` script just to stay consistent with the
+golden-test preference above; that preference is about *end-to-end, user-visible*
+behavior, not a blanket rule against Rust tests anywhere.
+
 When a bug is found while working on something else, write its `.crush`/`.crush.output`
 repro pair immediately, even before it's fixed — a known-failing test documents the bug
 precisely and won't get lost or need rediscovering later.

@@ -7,20 +7,25 @@ use crate::lang::data::r#struct::Struct;
 use crate::lang::errors::{CrushResult, command_error, terminate};
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::serialization::{
-    ExitStatusCheck, ResponseContext, apply_exit_status_backstop, check_exit_status,
-    read_pup_response, serialize_writer, write_pup_command,
+    CreditSink, ExitStatusCheck, ResponseContext, apply_exit_status_backstop,
+    begin_long_lived_write, check_exit_status, model, read_pup_response_with_control,
+    spawn_detagging_pump, write_pup_command,
 };
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::handles::JobType;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::state::this::This;
-use crate::lang::value::{Value, ValueType};
+use crate::lang::threads::ThreadHandle;
+use crate::lang::value::Value;
+use crate::lang::value::ValueType;
 use crate::lang::{data::table::ColumnType, data::table::Row};
 use crate::util::logins;
 use crate::util::user_map::{get_all_users, get_user};
-use crossbeam::channel::{Receiver, RecvTimeoutError, bounded, select};
+use crossbeam::channel::{Receiver, RecvTimeoutError, Select, Sender, TryRecvError, bounded, select, unbounded};
 use nix::sys::signal;
 use nix::unistd::{Pid, getuid};
+use prost::Message;
 use signature::signature;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -153,8 +158,22 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
         let (control_sender, control_receiver) = bounded(1);
         context
             .command_handle()
-            .register(Arc::from(ChannelBasedController::new(control_sender)));
-        // A terminate that already happened before the line above was broadcast to
+            .register(Arc::from(ChannelBasedController::new(control_sender.clone())));
+        // A *second* registration for the same job: feeds the long-lived write loop
+        // below (via "sudo:relay") instead of `control_child`'s real-signal path.
+        // `do`'s job control must not depend on a real OS signal ever reaching the
+        // target process -- no UID relationship holds for `users["someone-else"].do`
+        // run by a non-root shell, so the kernel's signal-permission check simply
+        // fails there -- so every terminate/pause/resume is *also* sent as a
+        // `JobControl` wire message, multiplexed alongside `StreamControl` on the
+        // same long-lived pipe. Real signal delivery (via `control_sender` above)
+        // remains an incidental, defense-in-depth path for when it happens to work
+        // (root, same-user); `do`'s own correctness does not depend on it.
+        let (wire_control_sender, wire_control_receiver) = bounded(1);
+        context
+            .command_handle()
+            .register(Arc::from(ChannelBasedController::new(wire_control_sender)));
+        // A terminate that already happened before the lines above was broadcast to
         // every controller registered *at that time* and will never be re-sent (see
         // `cmd_internal`'s identical check, and `remote.rs`'s `run_remote`, for the
         // race in full). Checked before spawning, so there is nothing to clean up yet.
@@ -185,27 +204,94 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
 
         let mut child = cmd.spawn()?;
         let child_pid = Pid::from_raw(child.id() as i32);
+
+        // A synthetic job, nested under this `do`'s own containing job, that every
+        // thread legitimately running for as long as an unread nested stream is
+        // still being served -- "sudo:control"/"sudo:stderr"/"sudo:relay"/
+        // "sudo:write-loop", as opposed to "sudo:stdin"/"sudo:stdout", which finish
+        // quickly -- is tagged with instead of `do`'s own containing job.
+        // `crush-lang/src/job.rs`'s `Job::eval` blocks a capturing `:=`/`$(...)` on
+        // *every* thread tagged with the job's own id (`ThreadStore::join_job`);
+        // tagging the slow threads there too (as this used to) means that join
+        // waits for the child to have already exited even for a result that
+        // doesn't hold a stream the caller has read yet -- confirmed directly as a
+        // real hang, not just a theoretical one (see
+        // tests/users_do_atomic_result_with_unread_nested_stream_finishes.crush).
+        // Tagging them here instead means they're only joined lazily, once the
+        // result's own nested stream (found below, in "sudo:stdout", via
+        // `stream_to_own_thread_join`) is actually drained or dropped, via
+        // `with_producer_job`/`set_producer_job` -- the same mechanism an ordinary
+        // streaming command's own producer thread already uses, mirroring how
+        // `$foo := $(files)` already returns promptly today.
+        let backgrounded = context.global_state.is_backgrounded(context.command_handle().job_handle.id());
+        let stream_job = context.global_state.create_nested_job_handle(
+            JobType::Background,
+            context.command_handle().job_handle.id(),
+            backgrounded,
+        );
+        stream_job.set_name(context.source.clone());
+
         // Disconnected (by dropping the sender) by the "sudo:stderr" thread right after
         // `child.wait()` reaps the child, so the "sudo:control" thread stops signaling
         // a pid (and process group) the OS is now free to reuse.
         let (exited_sender, exited_receiver) = bounded::<()>(0);
-        if let Err(err) = context.global_state.threads().spawn(
+        let control_handle = match context.global_state.threads().spawn(
             "sudo:control",
-            &context.next_command_handle(),
+            &stream_job.next_command_handle(),
             move || {
                 control_child(child_pid, own_group, terminal, &control_receiver, &exited_receiver);
                 Ok(())
             },
         ) {
-            // Nothing would ever be able to stop the child otherwise.
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(err);
-        }
+            Ok(handle) => handle,
+            Err(err) => {
+                // Nothing would ever be able to stop the child otherwise.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err);
+            }
+        };
+
+        // Response-side credit: every `StreamControl{request_rows}`/`{cancel}` this
+        // side's own reader (below, "sudo:stdout") needs to emit for the
+        // *response*'s nested streams -- see `stream_mux::Dispatcher`'s own top-up
+        // signal, consumed via `read_pup_response_with_control`'s own `control`
+        // parameter. Relayed onto the wire, on the opposite pipe (`stdin`) from the
+        // response data they govern, by "sudo:relay" below.
+        let (response_credit_sender, response_credit_receiver) = unbounded::<model::StreamControl>();
+        // What "sudo:relay" (below) feeds `stdin`'s own long-lived writer with:
+        // already fully-encoded `PupFrame` bytes, merged from
+        // `response_credit_receiver` and `wire_control_receiver`.
+        let (extra_sender, extra_receiver) = unbounded::<Vec<u8>>();
+        let relay_handle = context.global_state.threads().spawn(
+            "sudo:relay",
+            &stream_job.next_command_handle(),
+            move || {
+                relay_control_to_wire(response_credit_receiver, wire_control_receiver, extra_sender);
+                Ok(())
+            },
+        )?;
+
         let mut stdin = child.stdin.take().ok_or("Expected stdin stream")?;
         let input = context.input.clone();
         let command = cfg.command;
         let stdin_job = context.command_handle().job_handle.clone();
+        // The writer-side credit ledger for *this* side's own forwarded-input
+        // nested streams (if any): fed by "sudo:stdout"'s own incoming
+        // `StreamControl` for them (Step 7), consulted by whichever pump
+        // "sudo:write-loop" (below) ends up driving for them.
+        let credit = CreditSink::new();
+        let write_loop_credit = credit.clone();
+        let stdout_credit = credit;
+        let threads = context.global_state.threads().clone();
+        let write_loop_job = stream_job.clone();
+        // How "sudo:stdout" learns the long-lived write loop's own thread handle,
+        // once "sudo:stdin" has gotten far enough to spawn it (after
+        // `input.recv()`, which must not block `do`'s own synchronous return, so
+        // can't happen any earlier). A disconnect (nothing ever sent, because
+        // `input.recv()`/writing the initial frame itself failed) is handled the
+        // same as never having had a write loop at all.
+        let (write_loop_handle_sender, write_loop_handle_receiver) = bounded::<ThreadHandle>(1);
 
         context.global_state.threads().spawn(
             "sudo:stdin",
@@ -217,11 +303,29 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                 // `context.input.is_pipeline()` the same way it would have
                 // locally (e.g. `schedule`'s own heartbeat-vs-piped check).
                 let has_input = input.is_pipeline();
-                let result = write_pup_command(Value::Command(command), has_input, &mut stdin)
-                    .and_then(|()| match has_input {
-                        true => serialize_writer(input.recv()?, stdin)?.join(),
-                        false => Ok(()),
-                    });
+                let result = write_pup_command(Value::Command(command), has_input, &mut stdin).and_then(|()| {
+                    let input_value = if has_input { Some(input.recv()?) } else { None };
+                    // The forwarded input's own nested streams (if any) are sent
+                    // credited, pulled only as far as the remote side asks (via
+                    // `write_loop_credit`, fed by "sudo:stdout") -- the same
+                    // `StreamRef`-plus-multiplexed-framing path the response
+                    // already uses, just flowing the opposite direction.
+                    // `begin_long_lived_write`'s own quick, synchronous half runs
+                    // right here, so a failure writing it is still reported
+                    // through this thread, tagged to `do`'s own job, exactly as
+                    // before; the long-lived rest -- this value's own
+                    // nested-stream pumps plus every response-credit/job-control
+                    // frame "sudo:relay" hands over -- is handed off to its own
+                    // thread, tagged to `stream_job` instead (see that job's own
+                    // doc comment above), so `do`'s own job finishes as soon as
+                    // this quick part has.
+                    let long_lived = begin_long_lived_write(input_value, stdin, &write_loop_credit)?;
+                    let handle = threads.spawn("sudo:write-loop", &write_loop_job.next_command_handle(), move || {
+                        long_lived.run(extra_receiver)
+                    })?;
+                    let _ = write_loop_handle_sender.send(handle);
+                    Ok(())
+                });
                 // Writing to a child killed by a terminate fails (broken pipe) as
                 // expected, not as an error worth printing -- see "sudo:stdout" below.
                 if result.is_err() && stdin_job.termination_requested() {
@@ -274,23 +378,132 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
             Some(context.source.clone()),
         );
 
+        let mut stderr = child.stderr.take().ok_or("Expected error stream")?;
         let stdout = child.stdout.take().ok_or("Expected output stream")?;
+        let stderr_handle = context.global_state.threads().spawn(
+            "sudo:stderr",
+            &stream_job.next_command_handle(),
+            move || {
+                // Neither a read error nor non-UTF-8 output returns early: the
+                // `child.wait()` below must always run, both to reap the child and to
+                // keep the "sudo:control" thread able to signal it until it has.
+                let mut buff = Vec::new();
+                let read_result = stderr.read_to_end(&mut buff);
+                let errors = String::from_utf8_lossy(&buff);
+                for e in errors.split('\n') {
+                    let err = e.trim();
+                    if !err.is_empty() {
+                        printer.error(err);
+                    }
+                }
+                // `child.wait()`, not awaited on `do`'s own dispatching thread: the
+                // remote process can legitimately keep running long after its own
+                // result has already been sent downstream as a still-live stream
+                // handle -- waiting here instead, on this already-blocks-until-
+                // stderr-closes thread (now tagged to `stream_job`, not `do`'s own
+                // containing job -- see that job's own doc comment above), means
+                // `do` itself returns as soon as that result is in hand, not only
+                // once the whole remote process exits. Confirmed directly: without
+                // this, `$users.me.do {schedule 1s}` -- a command that, like any
+                // heartbeat-mode schedule, never exits on its own -- never let `do`
+                // return at all, even though its own stream was already fully
+                // readable.
+                // Handed to whichever side runs the exit-status backstop (see
+                // `exit_sender` above); fails harmlessly if nothing is left to check,
+                // e.g. a streamed value dropped undrained.
+                let status = child.wait();
+                drop(exited_sender);
+                let _ = exit_sender.send(status?);
+                read_result?;
+                Ok(())
+            },
+        )?;
+
         let env = context.scope.clone();
         let my_context = context.clone();
+        // On detecting a credit violation on the response, the universal "stop
+        // participating" response already happens via the error every open
+        // stream's handle is failed with (see `stream_mux::Dispatcher::violation`);
+        // this is the *additional* "trusted parent also kills the child" half (see
+        // the design doc's "What 'tear down' means" section) -- reusing `do`'s own
+        // established SIGTERM-then-SIGKILL machinery exactly like an explicit
+        // `terminate` would, via the real signal path (`control_sender`). `stdin`
+        // closes naturally once the child is killed (a broken pipe on the write
+        // loop's next write, not an error -- see `run_mux`).
+        let on_violation: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = control_sender.send(StreamControlMessage::Terminate);
+        });
         context.global_state.threads().spawn(
             "sudo:stdout",
             &context.next_command_handle(),
             move || {
+                // Incoming `StreamControl` on this pipe is about streams *this
+                // side* is sending (the forwarded input, if it had any nested
+                // streams) -- the opposite direction from the response data this
+                // thread is itself reading -- so it's routed to the writer-side
+                // credit ledger those pumps consult, not to anything
+                // `read_pup_response_with_control` itself manages (Step 7).
+                // `pup_inner` never sends a `JobControl` message back to `do`;
+                // one arriving anyway is ignored defensively.
+                let piped = spawn_detagging_pump(
+                    stdout,
+                    None,
+                    move |sc: model::StreamControl| stdout_credit.apply(&sc),
+                    move |_jc: model::JobControl| {},
+                )?;
                 // The structured-error flag's writer for the top-level outcome and an
-                // atomic value is this very thread (inside `read_pup_response`), so
-                // reading it below is race-free; a streamed value's own reader thread
-                // writes it for the stream, read only by the stream's completion step.
-                let result = match read_pup_response(stdout, &env, &response_context, Some(stream_exit_check)) {
+                // atomic value is this very thread (inside
+                // `read_pup_response_with_control`), so reading it below is race-free;
+                // a streamed value's own reader thread writes it for the stream, read
+                // only by the stream's completion step.
+                let result = match read_pup_response_with_control(
+                    piped,
+                    &env,
+                    &response_context,
+                    Some(stream_exit_check),
+                    Some(response_credit_sender),
+                    Some(on_violation),
+                ) {
                     Ok(value) => {
                         let is_stream =
                             matches!(value, Value::TableInputStream(_) | Value::BinaryInputStream(_));
+                        // The threads tagged to `stream_job` (see that job's own doc
+                        // comment above) are joined lazily, via the same stream's own
+                        // producer-job tracking, rather than eagerly here -- but only
+                        // if this result actually holds a stream this can find (see
+                        // `stream_to_own_thread_join`'s own doc comment for the
+                        // deliberate scope limit). The write loop's own handle is
+                        // included too, once "sudo:stdin" has gotten far enough to
+                        // produce it -- waiting for it here is never a real delay in
+                        // practice (writing the request is a prerequisite for the
+                        // remote side ever responding at all). If this result is
+                        // itself a bare stream, `GlobalState::recv_job_result`'s own,
+                        // pre-existing deferred-join mechanism (the same one that
+                        // already makes `$foo := $(files)` return promptly) re-tags
+                        // it onto `do`'s own containing job right after this, which
+                        // then wins (last write) -- an accepted, narrow trade for
+                        // that one case: these threads are left for
+                        // `ThreadStore::reap`'s own unscoped sweep to join instead
+                        // (their own errors, if any, print rather than surface as a
+                        // stream-read error), while the stream's own data is
+                        // completely unaffected either way.
+                        let mut handles = vec![control_handle, stderr_handle, relay_handle];
+                        if let Ok(handle) = write_loop_handle_receiver.recv() {
+                            handles.push(handle);
+                        }
+                        match stream_to_own_thread_join(&value) {
+                            Some(Value::TableInputStream(s)) => {
+                                s.with_producer_job(stream_job, my_context.global_state.threads().clone(), handles);
+                            }
+                            Some(Value::BinaryInputStream(mut b)) => {
+                                b.set_producer_job(stream_job, my_context.global_state.threads().clone(), handles);
+                            }
+                            Some(_) => unreachable!("stream_to_own_thread_join only ever returns a stream"),
+                            None => drop(handles),
+                        }
                         // Forwarded immediately, before the child need have exited --
-                        // see the `child.wait()` comment below for why that matters.
+                        // see the `child.wait()` comment on "sudo:stderr" above for
+                        // why that matters.
                         my_context.output.send(value)?;
                         if is_stream {
                             // The stream's own completion step runs the backstop.
@@ -325,48 +538,92 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
             },
         )?;
 
-        let mut stderr = child.stderr.take().ok_or("Expected error stream")?;
-        context.global_state.threads().spawn(
-            "sudo:stderr",
-            &context.next_command_handle(),
-            move || {
-                // Neither a read error nor non-UTF-8 output returns early: the
-                // `child.wait()` below must always run, both to reap the child and to
-                // keep the "sudo:control" thread able to signal it until it has.
-                let mut buff = Vec::new();
-                let read_result = stderr.read_to_end(&mut buff);
-                let errors = String::from_utf8_lossy(&buff);
-                for e in errors.split('\n') {
-                    let err = e.trim();
-                    if !err.is_empty() {
-                        printer.error(err);
-                    }
-                }
-                // `child.wait()`, not awaited on `do`'s own dispatching thread: the
-                // remote process can legitimately keep running long after its own
-                // result has already been sent downstream as a still-live stream
-                // handle (see `serialize_writer`'s own doc comment) -- waiting here
-                // instead, on this already-blocks-until-stderr-closes thread, means
-                // `do` itself returns as soon as that result is in hand, not only
-                // once the whole remote process exits. Confirmed directly: without
-                // this, `$users.me.do {schedule 1s}` -- a command that, like any
-                // heartbeat-mode schedule, never exits on its own -- never let `do`
-                // return at all, even though its own stream was already fully
-                // readable.
-                // Handed to whichever side runs the exit-status backstop (see
-                // `exit_sender` above); fails harmlessly if nothing is left to check,
-                // e.g. a streamed value dropped undrained.
-                let status = child.wait();
-                drop(exited_sender);
-                let _ = exit_sender.send(status?);
-                read_result?;
-                Ok(())
-            },
-        )?;
-
         Ok(())
     } else {
         command_error("Invalid user")
+    }
+}
+
+/// Finds "the" nested stream in a `do` result value that should own joining
+/// "sudo:stderr"/"sudo:control"/"sudo:relay"/"sudo:write-loop" once it's
+/// drained (see `r#do`'s own `stream_job` doc comment): the value itself, if
+/// it's a bare stream, otherwise the first stream-typed *direct* member of a
+/// struct result, in member order -- the common, named-test-covered shape
+/// (`$struct.of x=$(seq ...)`). Deeper nesting (a stream inside a list/dict/
+/// nested struct, or a second stream-typed member) isn't walked: `None`
+/// leaves those four threads to `ThreadStore::reap`'s own unscoped sweep
+/// instead of a deferred join -- still correct (nothing hangs), just not
+/// deferred -- a deliberate, narrow scope limitation, not an oversight.
+fn stream_to_own_thread_join(value: &Value) -> Option<Value> {
+    match value {
+        Value::TableInputStream(_) | Value::BinaryInputStream(_) => Some(value.clone()),
+        Value::Struct(s) => s.local_elements().into_iter().find_map(|(_, v)| match &v {
+            Value::TableInputStream(_) | Value::BinaryInputStream(_) => Some(v),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
+/// "sudo:relay"'s own body: merges `response_credit` (this side's own
+/// `StreamControl` emitted for the response's nested streams) and
+/// `wire_job_control` (job-control messages to forward instead of/in addition
+/// to real signal delivery -- see Task 5 Step 8b) into `extra`, as
+/// already-encoded `PupFrame` bytes -- what the long-lived write loop
+/// ("sudo:write-loop", or "sudo:stdin" itself when there's no forwarded
+/// input) interleaves with whatever it's otherwise writing. Returns once
+/// `response_credit` disconnects -- the response's own dispatcher thread
+/// holds the sending end for exactly as long as any of the response's nested
+/// streams are still open, so this is the right signal that nothing will
+/// ever need relaying again, regardless of whether `wire_job_control` (whose
+/// own sender may be held by this job's control-registration list
+/// indefinitely) has disconnected yet.
+fn relay_control_to_wire(
+    response_credit: Receiver<model::StreamControl>,
+    wire_job_control: Receiver<StreamControlMessage>,
+    extra: Sender<Vec<u8>>,
+) {
+    let mut job_control_open = true;
+    loop {
+        let mut sel = Select::new();
+        let credit_idx = sel.recv(&response_credit);
+        let job_idx = if job_control_open { Some(sel.recv(&wire_job_control)) } else { None };
+        let i = sel.ready();
+        if i == credit_idx {
+            match response_credit.try_recv() {
+                Ok(sc) => {
+                    let frame = model::PupFrame {
+                        body: Some(model::pup_frame::Body::StreamControl(sc)),
+                    };
+                    if extra.send(frame.encode_length_delimited_to_vec()).is_err() {
+                        return;
+                    }
+                }
+                // Nothing left will ever need relaying -- see this function's
+                // own doc comment.
+                Err(TryRecvError::Disconnected) => return,
+                Err(TryRecvError::Empty) => {}
+            }
+        } else if Some(i) == job_idx {
+            match wire_job_control.try_recv() {
+                Ok(msg) => {
+                    let action = match msg {
+                        StreamControlMessage::Terminate => model::job_control::Action::Terminate(true),
+                        StreamControlMessage::Pause => model::job_control::Action::Pause(true),
+                        StreamControlMessage::Resume => model::job_control::Action::Resume(true),
+                        StreamControlMessage::ResumeForeground => model::job_control::Action::ResumeForeground(true),
+                    };
+                    let frame = model::PupFrame {
+                        body: Some(model::pup_frame::Body::JobControl(model::JobControl { action: Some(action) })),
+                    };
+                    if extra.send(frame.encode_length_delimited_to_vec()).is_err() {
+                        return;
+                    }
+                }
+                Err(TryRecvError::Disconnected) => job_control_open = false,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
     }
 }
 

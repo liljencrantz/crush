@@ -1,39 +1,9 @@
-# Known, still-open limitation -- not what this file's own name and original
-# assertion claimed (`$count == 100000`, i.e. success). Found while fixing
-# users_do_result_with_large_nested_stream_hangs_bug.crush's Task 4 (see that
-# task's own "Amendment" note in
-# docs/superpowers/plans/2026-11-28-pup-pull-based-flow-control.md): removing
-# `finish_exchange`'s call from `finish_stream`'s ordinary-completion path (so a
-# nested stream not yet read, like `s[1]` below, isn't wrongly cancelled -- see
-# pup_round_trips_nested_streams.crush and
-# users_do_atomic_result_with_unread_nested_stream_finishes.crush for that half)
-# also removes the one thing that was keeping this specific scenario from
-# hanging: `finish_exchange`'s old drain-everything behavior, called from here,
-# used to keep the child's write()s unblocked (by continuing to pull frames off
-# the wire for every nested stream, read or not) long enough for it to actually
-# exit -- which crush-lang/src/job.rs's `Job::eval` needs before a non-pipeline
-# capture like `$cells := $(...)` below is considered complete (`ThreadStore::
-# join_job` blocks on *every* thread the job spawned, including `do`'s
-# "sudo:control"/"sudo:stderr" threads, which don't exit until the child does).
-# Confirmed directly: the hang is in the `$cells := $(...)` capture itself, not
-# in the later `$cells[1] | count` read.
-#
-# There is currently no way to have both properties at once (unblock the child
-# without deciding to cancel someone else's still-wanted stream) without
-# reintroducing some form of "keep pulling frames regardless of demand" on
-# ordinary completion -- which is exactly what the amendment ruled out, for the
-# good reason that it can't tell "abandoned" from "about to be read" either.
-# Expected fix: real credit (Tasks 5-7), where the writer only ever blocks on
-# credit it will eventually either get or have cancelled, never on unbounded
-# local backpressure -- or Task 5's `do` threading rework decoupling job
-# completion from the child having already exited.
-$outcome := "finished"
-try {
-    timeout 5s {
-        $cells := $($users.me.do {seq 3 | select s={seq 100000}} | $list.collect s)
-        $outcome = $("counted {}".format $($cells[1] | count))
-    }
-} catch {|$e|
-    $outcome = $e.message
-}
-assert ($outcome == "Command timed out") $("a stream nested in a streamed do result's capture-time behavior seems to have changed -- update this test; outcome: {}".format $outcome)
+# A stream nested in a streamed `do` result's own rows survives being
+# captured via `:=`/`$(...)` (not piped onward) -- see Task 5 of
+# docs/superpowers/plans/2026-11-28-pup-pull-based-flow-control.md for why
+# this is no longer a known-limitation repro (see that task's own
+# `src/builtins/users.rs` changes: real credit plus retagging `do`'s own
+# slow threads off its containing job id together fix the capture-time hang
+# this used to document).
+$cells := $($($users.me.do {seq 3 | select s={seq 100000}}) | $list.collect s)
+assert (($($cells[1] | count)) == 100000) "a stream nested in a streamed do result's row should arrive whole"

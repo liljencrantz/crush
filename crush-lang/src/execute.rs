@@ -8,11 +8,10 @@ use crate::lang::job::Job;
 use crate::lang::pipe::{ValueSender, empty_channel, immediate_pipeline_value, pipe};
 use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::serialization::{
-    deserialize_reader, deserialize_reader_sync, model, read_native_request,
-    read_native_request_restricted, serialize_native_response_value, serialize_writer,
-    write_length_delimited,
-    write_native_response, write_response_error, write_response_log, write_table_row_frame,
-    write_table_stream_header,
+    CreditSink, deserialize_reader_sync, deserialize_reader_with_control, model, read_native_request,
+    read_native_request_restricted, serialize_native_response_value, spawn_detagging_pump,
+    write_length_delimited, write_long_lived, write_native_response, write_response_error,
+    write_response_log, write_table_row_frame, write_table_stream_header, write_tagged,
 };
 use crate::lang::state::contexts::JobContext;
 use crate::lang::state::global_state::GlobalState;
@@ -20,6 +19,8 @@ use crate::lang::state::handles::JobType;
 use crate::lang::state::handles::JobType::Background;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueDefinition, ValueType};
+use crossbeam::channel::unbounded;
+use prost::Message;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
@@ -85,6 +86,35 @@ fn flush_pup_warnings(
         write_response_log(destination, warning)?;
     }
     Ok(warnings.len().max(already_sent))
+}
+
+/// Applies an incoming `JobControl` wire message (see Task 5 Step 8b / Task 6
+/// Step 4b of the pup pull-based flow control plan) to every job this
+/// process is currently running -- the same, direct `GlobalState` calls
+/// `main.rs`'s own `terminate_pup_jobs` (run from the SIGTERM/SIGHUP handler)
+/// makes, just triggered by the wire message instead of a caught signal.
+/// Real signal delivery stays as an incidental, defense-in-depth fallback;
+/// this is what makes job control actually work in the general (cross-user)
+/// case, where a signal sent from outside this process can't reach it at all.
+fn apply_job_control(jc: model::JobControl, global_state: &GlobalState) {
+    let Some(action) = jc.action else { return };
+    match action {
+        model::job_control::Action::Terminate(_) => {
+            for job in global_state.jobs() {
+                let _ = global_state.terminate(job.id);
+            }
+        }
+        model::job_control::Action::Pause(_) => {
+            for job in global_state.jobs() {
+                let _ = global_state.pause(job.id);
+            }
+        }
+        model::job_control::Action::Resume(_) | model::job_control::Action::ResumeForeground(_) => {
+            for job in global_state.jobs() {
+                let _ = global_state.resume(job.id);
+            }
+        }
+    }
 }
 
 /// `pup`'s real body, writing to an arbitrary `destination` (so tests can capture it).
@@ -159,11 +189,65 @@ fn pup_inner<W: Write + Clone + Send + 'static>(
     source.read_exact(&mut marker)?;
     let has_input = marker[0] != 0;
     let cmd = deserialize_reader_sync(&mut source, &env)?;
+
+    // From here on `source` carries tagged `PupFrame`s (see crush.proto):
+    // the forwarded input's own value (if `has_input`), interleaved with
+    // `StreamControl` for the *response*'s nested streams -- this process is
+    // their sender, so an incoming one is a grant/cancel, routed to
+    // `response_credit`, the response's own writer-side ledger -- and
+    // `JobControl` (Task 5 Step 8b / Task 6 Step 4b): routed to this
+    // process's own job-termination/pause/resume logic directly, the same
+    // logic its SIGTERM/SIGHUP handler already calls (`install_pup_shutdown`
+    // in main.rs), since `do`/`$remote.exec` cannot rely on a signal
+    // reaching this process in the general, cross-user case. A single
+    // thread permanently owns reading `source` from here on (see
+    // `spawn_detagging_pump`'s own doc comment), so this keeps working for
+    // the whole connection's life even once there's nothing left for the
+    // data plane itself to read (e.g. forwarded input with no nested stream
+    // at all).
+    let response_credit = CreditSink::new();
+    let apply_response_credit = response_credit.clone();
+    let job_control_state = global_state.clone();
+    let piped = spawn_detagging_pump(
+        source,
+        None,
+        move |sc: model::StreamControl| apply_response_credit.apply(&sc),
+        move |jc: model::JobControl| apply_job_control(jc, &job_control_state),
+    )?;
+
+    // The forwarded input's own nested streams (if any) are read credited:
+    // every `StreamControl` this process's own reader needs to emit for them
+    // travels the *opposite* pipe (`destination`, the response's own pipe),
+    // merged with the response's own data by the relay thread below.
+    let (input_credit_sender, input_credit_receiver) = unbounded::<model::StreamControl>();
     let input = if has_input {
-        immediate_pipeline_value(deserialize_reader(source, &env)?)
+        // No child of its own to kill on a credit violation here (see the
+        // design doc's "What 'tear down' means" section) -- the universal
+        // "stop participating" response already happens via the error every
+        // open stream's handle is failed with; nothing further to do.
+        immediate_pipeline_value(deserialize_reader_with_control(piped, &env, input_credit_sender, None)?)
     } else {
+        drop(input_credit_sender);
         empty_channel()
     };
+    // Relays this process's own emitted grants for the forwarded input's
+    // nested streams onto `extra` -- what the response's own long-lived
+    // writer (below) interleaves with the response data it's otherwise
+    // writing. Ends on its own once every sender of `input_credit_receiver`
+    // is gone (every forwarded-input stream this process reads has ended or
+    // was never credited at all).
+    let (extra_sender, extra_receiver) = unbounded::<Vec<u8>>();
+    thread::Builder::new().name("pup-relay".to_string()).spawn(move || {
+        for sc in input_credit_receiver.iter() {
+            let frame = model::PupFrame {
+                body: Some(model::pup_frame::Body::StreamControl(sc)),
+            };
+            if extra_sender.send(frame.encode_length_delimited_to_vec()).is_err() {
+                return;
+            }
+        }
+    })?;
+
     match cmd {
         Value::Command(cmd) => {
             let (snd, recv) = pipe();
@@ -180,12 +264,29 @@ fn pup_inner<W: Write + Clone + Send + 'static>(
                         return Ok(false);
                     };
                     let mut destination = destination;
-                    flush_pup_warnings(&serializer_state, warnings_before, &mut destination)?;
+                    // The outcome (zero or more `log` frames, then the `ok`
+                    // marker) is built into an in-memory buffer first, then
+                    // written as a single tagged frame -- the response's own
+                    // framing is tagged from its very first byte, exactly
+                    // like the request's is on the other end (see
+                    // `write_pup_command`'s own marker byte there), since
+                    // `do`'s own reader expects tagged `PupFrame`s for the
+                    // whole connection, not just from some point onward.
+                    let mut buf = Vec::new();
+                    flush_pup_warnings(&serializer_state, warnings_before, &mut buf)?;
                     outcome_written.store(true, Ordering::SeqCst);
-                    write_native_response(Ok(Value::Empty), &mut destination)?;
-                    let mut flush_handle = destination.clone();
-                    serialize_writer(val, destination)?.join()?;
-                    flush_handle.flush()?;
+                    write_native_response(Ok(Value::Empty), &mut buf)?;
+                    write_tagged(&mut destination, &buf)?;
+                    // The closure's own result value, tagged and credited --
+                    // any nested stream in it is sent only as far as `do`
+                    // asks (its own grants routed here via `response_credit`)
+                    // -- then keeps `destination` open for the life of the
+                    // connection, interleaving `extra` (the forwarded
+                    // input's own credit, relayed above) with the value's
+                    // own nested-stream frames. `run_mux`'s own internal
+                    // flushing covers what the old, separate `flush_handle`
+                    // used to.
+                    write_long_lived(Some(val), destination, &response_credit, extra_receiver)?;
                     Ok(true)
                 })?;
 

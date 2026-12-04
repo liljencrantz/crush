@@ -1,29 +1,17 @@
-# Still a known, open limitation (not what this file's own name originally hoped
-# to confirm fixed) -- kept and updated rather than deleted, per CLAUDE.md's "write
-# a failing repro, don't lose it" convention, since it documents a real gap this
-# task's fix-round amendment uncovered and explicitly left for Task 5.
-#
-# `$users.me.do {$struct.of x=$(seq 400000)}`, captured via `:=`/`$(...)` (not
-# piped onward), still never finishes if `x` is never read: `do`'s own backstop no
-# longer blocks on the child's exit (`exit_check` polls, see
-# src/builtins/users.rs), so that part of the original hang is fixed -- but
-# `Job::eval` (crush-lang/src/job.rs) still calls `ThreadStore::join_job` before a
-# non-pipeline capture like this one is considered complete, which waits for
-# *every* thread this job spawned, including `do`'s "sudo:control"/"sudo:stderr"
-# threads -- and those block on the child's actual exit, which never happens
-# while it's stuck writing `x`'s rows into a pipe nobody is draining (uncredited,
-# so nothing tells it to stop). Confirmed directly: piping the same call onward
-# instead of capturing it (`$users.me.do {...} | count`) does *not* hang, since
-# `Job::eval` skips `join_job` for a pipeline destination -- so this is specific
-# to capture, not to `do`/pup in general.
-#
-# Expected fix: Task 5's `do` threading rework (long-lived, bidirectional
-# stdin/stdout) -- once that no longer requires the child to have already exited
-# for `do`'s own spawned threads to wind down, re-flip this assertion back to
-# "finished" and drop this comment block. See also
-# users_do_result_with_large_nested_stream_hangs_bug.crush, which this
-# duplicates the scenario of (kept separately since the task-4 brief named this
-# exact file as a deliverable).
+# An atomic (struct/list) `do` result holding a large, unread nested stream
+# still finishes promptly when captured via `:=`/`$(...)` -- the known
+# limitation documented here during Task 4's fix round (see
+# docs/superpowers/plans/2026-11-28-pup-pull-based-flow-control.md, Task 4's
+# "Amendment" note, and Task 5 Step 4c-4f) is fixed: `do`'s own
+# "sudo:stderr"/"sudo:control" threads (the ones that only exit once the
+# remote `sudo`/`crush --pup` process has, which it can't while still
+# serving a nested stream nobody's draining) are no longer tagged with `do`'s
+# own containing job id, so `crush-lang/src/job.rs`'s `Job::eval` (which
+# blocks a capturing `:=`/`$(...)` on *every* thread tagged with the job's
+# own id) no longer waits on them -- they're joined lazily instead, via the
+# same stream's own producer-job tracking an ordinary streaming command's
+# producer thread already uses (see `src/builtins/users.rs`'s own
+# `stream_job` doc comment).
 $outcome := "finished"
 try {
     timeout 5s {
@@ -33,4 +21,4 @@ try {
 } catch {|$e|
     $outcome = $e.message
 }
-assert ($outcome == "Command timed out") $("expected the atomic result's unread nested stream to still hang do's own `:=` capture (job.rs's join_job, not fixed until Task 5) -- update this test if that's no longer true; outcome: {}".format $outcome)
+assert ($outcome == "finished") $("expected the atomic result's unread nested stream not to hang do; outcome: {}".format $outcome)

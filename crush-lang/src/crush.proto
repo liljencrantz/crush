@@ -97,6 +97,54 @@ message StreamControl {
 }
 
 /*
+  Job control (pause/resume/terminate) for a `do`/`$remote.exec` exchange,
+  multiplexed over the same connection as `StreamControl` -- see PupFrame.
+  Added because `do`/`$remote.exec` cannot rely on a real OS signal reaching
+  the controlled process in the general case (no UID relationship holds for
+  `users["someone-else"].do` run by a non-root shell): this travels as a real
+  wire message instead, read by the same long-lived loop that reads
+  `StreamControl`, and acted on directly rather than via a caught signal. Real
+  signal delivery remains an incidental, defense-in-depth fallback where it
+  happens to work (root, same-user) -- see Task 5 Step 8b / Task 6 Step 4b of
+  the pup pull-based flow control plan.
+*/
+message JobControl {
+  oneof action {
+    bool terminate = 1;
+    bool pause = 2;
+    bool resume = 3;
+    bool resume_foreground = 4;
+  }
+}
+
+/*
+  One frame on the wire of a `do`/`$remote.exec` exchange, from the moment
+  that exchange's pipe becomes long-lived and bidirectional (Task 5/6 of the
+  pup pull-based flow control plan) onward: either `data` -- the raw,
+  length-delimited bytes of whatever frame this side would otherwise have
+  written unwrapped (a StreamHeader, SerializedValue, TableStreamFrame,
+  StreamFrame, NativeCommandResponse, ... -- opaque here, decoded by the
+  exact same logic as before once unwrapped) for the value *this* side is
+  actively writing to this pipe (the initial command+input on stdin, or the
+  response on stdout) -- or a `StreamControl`/`JobControl` frame governing
+  the stream flowing the *opposite* direction. Needed because, once both
+  directions are long-lived, the same pipe multiplexes this side's own
+  value-framing with out-of-band control about the exchange in the other
+  direction, and the two would otherwise be indistinguishable length-
+  delimited protobuf messages with no shared envelope. Every other pup
+  consumer ($pup.to/$pup.from, native commands, the top-level stream) keeps
+  reading/writing the unwrapped frames exactly as before -- this envelope is
+  only ever used for a `do`/`$remote.exec` exchange's own pipe(s).
+*/
+message PupFrame {
+  oneof body {
+    bytes data = 1;
+    StreamControl stream_control = 2;
+    JobControl job_control = 3;
+  }
+}
+
+/*
   Reader-internal views of the frames above, never written: wire-compatible
   (a message field and a bytes field are encoded alike), they let the reader keep a
   row it can't hand to anyone yet in its compact encoded form -- decoding it only

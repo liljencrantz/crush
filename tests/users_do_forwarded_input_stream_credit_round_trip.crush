@@ -1,0 +1,14 @@
+# Forwarded pipeline input containing a stream round-trips correctly under
+# real credit exchange (Task 5 of
+# docs/superpowers/plans/2026-11-28-pup-pull-based-flow-control.md): `do`'s
+# own forwarded-input value is now serialized through the same
+# `StreamRef`-plus-multiplexed-framing path the response already uses,
+# pulled only as far as the remote side (`count`, run inside the closure)
+# actually asks for.
+#
+# A closure only ever sees its own job's piped input via its own body's
+# first, bare top-level statement (crush has no general `$input` binding) --
+# `count` here is exactly that: `do` forwards `seq 50`'s own stream into the
+# closure it runs remotely, and `count` consumes it there.
+$r := $(seq 50 | $users.me.do {count})
+assert ($r == 50) "expected the forwarded input's nested stream to be readable remotely"

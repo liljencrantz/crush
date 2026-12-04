@@ -1,0 +1,5 @@
+# A `do` response's nested stream round-trips correctly under real credit
+# exchange (Task 5 of docs/superpowers/plans/2026-11-28-pup-pull-based-flow-control.md),
+# not just "doesn't hang".
+$r := $($users.me.do {$struct.of x=$(seq 50)})
+assert (($($r.x | count)) == 50) "expected all 50 rows of the nested response stream to arrive"

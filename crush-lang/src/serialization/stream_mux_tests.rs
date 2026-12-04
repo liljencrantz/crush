@@ -422,7 +422,7 @@ fn send_credited(value: Value) -> (Value, Arc<std::sync::atomic::AtomicUsize>) {
     let mut destination: Box<dyn Write + Send> = Box::new(Counting(writer, written.clone()));
     write_value_frames(destination.as_mut(), &sv).unwrap();
     thread::spawn(move || {
-        stream_mux::run_mux(destination, exchange, stream_mux::Mode::Value, stream_mux::Top::None, declared)
+        stream_mux::run_mux(destination, exchange, stream_mux::Mode::Value, stream_mux::Top::None, declared, false, None)
     });
     let (control, requests) = crossbeam::channel::unbounded::<model::StreamControl>();
     thread::spawn(move || {
@@ -446,7 +446,7 @@ fn send_credited(value: Value) -> (Value, Arc<std::sync::atomic::AtomicUsize>) {
         Ok((value, state.streams.take().unwrap()))
     })
     .unwrap();
-    stream_mux::spawn_reader(source, &env, None, collector, stream_mux::ReadMode::Value, None, Some(control)).unwrap();
+    stream_mux::spawn_reader(source, &env, None, collector, stream_mux::ReadMode::Value, None, Some(control), None).unwrap();
     (value, written)
 }
 
@@ -607,6 +607,7 @@ fn log_and_top_level_frames_never_consume_nested_credit() {
         stream_mux::ReadMode::TopTable(top),
         None,
         Some(control),
+        None,
     )
     .unwrap();
     let row = input.recv().unwrap();
@@ -643,11 +644,58 @@ fn a_credited_writer_whose_reader_is_gone_releases_every_stream() {
     // Only the first stream gets credit: writing it is what finds the reader gone.
     credit.grant_credit(declared[0].0, 1000);
     let mux = thread::spawn(move || {
-        stream_mux::run_mux(Box::new(writer), exchange, stream_mux::Mode::Value, stream_mux::Top::None, declared)
+        stream_mux::run_mux(Box::new(writer), exchange, stream_mux::Mode::Value, stream_mux::Top::None, declared, false, None)
     });
     assert!(mux.join().unwrap().is_ok(), "a reader going away isn't an error");
     assert!(
         stopped.recv_timeout(Duration::from_secs(10)).is_ok(),
         "the starved stream's pump should have been released"
     );
+}
+
+/// Task 5's own `write_long_lived`/`spawn_detagging_pump`/`CreditSink` plumbing,
+/// round-tripped over a real pipe end to end: a struct holding a nested stream,
+/// written tagged and credited, with the reading side's own emitted
+/// `StreamControl` grants relayed back (simulating the "opposite pipe" a real
+/// `do`/`pup_inner` exchange carries them on) into the writer's `CreditSink` --
+/// every row must still arrive, and the write loop must still finish once its
+/// own `extra` channel is dropped and the stream ends.
+#[test]
+fn write_long_lived_and_spawn_detagging_pump_round_trip_a_credited_nested_stream() {
+    let value = Value::Struct(Struct::new(vec![("x", finite(50))], None));
+    let (reader, writer) = std::io::pipe().unwrap();
+
+    let write_credit = CreditSink::new();
+    let relay_credit = write_credit.clone();
+    let (control_tx, control_rx) = crossbeam::channel::unbounded::<model::StreamControl>();
+    // Relays the reading side's own emitted grants straight back into the
+    // writer's ledger -- standing in for the real "opposite pipe" a `do`/
+    // `pup_inner` exchange would carry them over.
+    let relay = thread::spawn(move || {
+        for sc in control_rx.iter() {
+            relay_credit.apply(&sc);
+        }
+    });
+
+    let (extra_tx, extra_rx) = crossbeam::channel::unbounded::<Vec<u8>>();
+    // Nothing of our own to interleave in this test -- dropped immediately so
+    // the write loop ends once the stream itself does, not before (the loop
+    // keeps running as long as `extra` is still connected, even with no
+    // pumps left -- see `run_mux`'s own doc comment).
+    drop(extra_tx);
+    let write_handle = thread::spawn(move || write_long_lived(Some(value), writer, &write_credit, extra_rx));
+
+    let env = Scope::create_root();
+    let piped = spawn_detagging_pump(reader, None, |_sc| {}, |_jc| {}).unwrap();
+    let decoded = deserialize_reader_with_control(piped, &env, control_tx, None).unwrap();
+    let Value::Struct(s) = decoded else { panic!("expected a struct") };
+    let stream = table_stream(&s.get("x").unwrap());
+    let mut count = 0;
+    while stream.recv().is_ok() {
+        count += 1;
+    }
+    assert_eq!(count, 50, "every row of the credited nested stream should have arrived");
+
+    write_handle.join().unwrap().unwrap();
+    relay.join().unwrap();
 }

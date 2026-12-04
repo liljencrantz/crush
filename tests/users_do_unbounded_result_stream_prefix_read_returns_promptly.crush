@@ -1,0 +1,17 @@
+# Reading only a prefix of an unbounded nested result stream returns
+# promptly -- the pull-based credit model (Task 5 of
+# docs/superpowers/plans/2026-11-28-pup-pull-based-flow-control.md) only ever
+# asks the remote side for as many rows as are actually wanted, so `head 5`
+# on an infinite nested stream must not force the whole exchange (or `do`
+# itself) to wait for more than that.
+$outcome := "finished"
+try {
+    timeout 5s {
+        $r := $($users.me.do {$struct.of x=$(seq)})
+        $first_five := $($r.x | head 5 | $list.collect value)
+        assert (($($first_five | count)) == 5) "expected exactly 5 rows"
+    }
+} catch {|$e|
+    $outcome = $e.message
+}
+assert ($outcome == "finished") $("expected a bounded prefix read of an unbounded nested stream to return promptly; outcome: {}".format $outcome)

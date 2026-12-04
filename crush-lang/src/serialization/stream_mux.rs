@@ -98,6 +98,7 @@ use crate::lang::serialization::model::{self, Element, SerializedValue};
 use crate::lang::serialization::{
     DeserializationState, PUP_STACK_SIZE, ResponseContext, Serializable, SerializationState,
     error_from_wire, new_deserialization_state, read_length_delimited, wire_error,
+    write_length_delimited,
 };
 use crate::lang::state::scope::Scope;
 use crate::lang::value::Value;
@@ -670,19 +671,41 @@ struct Active {
     is_top: bool,
 }
 
+/// What `next_frame` picked: either one of `active`'s own pumps (as before --
+/// `None` once it's disconnected), or a frame off `run_mux`'s own `extra`
+/// channel (see that function's own doc comment) -- already fully encoded,
+/// to be written to the destination verbatim; `None` once `extra` itself has
+/// disconnected (nothing more will ever come from it).
+enum Picked {
+    Pump(usize, Option<PumpMsg>),
+    Extra(Option<Vec<u8>>),
+}
+
 /// Picks the next frame to write: the first pump with a frame ready, starting
 /// from `start` and going round -- so of several pumps with credit (and data) none
-/// is starved. (No pump ever has a frame without having been asked for it, so
-/// there's no congestion to share out beyond that.) If none has a frame ready,
-/// flushes `destination` (whatever was written so far shouldn't sit in a buffer
-/// while waiting for more) and blocks on all of them at once. `None` for a pump
-/// that disconnected.
-fn next_frame(active: &[Active], start: usize, destination: &mut dyn Write) -> std::io::Result<(usize, Option<PumpMsg>)> {
+/// is starved -- then, if none has one, `extra` (see `run_mux`'s own doc comment).
+/// (No pump ever has a frame without having been asked for it, so there's no
+/// congestion to share out beyond that.) If nothing is ready at all, flushes
+/// `destination` (whatever was written so far shouldn't sit in a buffer while
+/// waiting for more) and blocks on everything at once.
+fn next_frame(
+    active: &[Active],
+    start: usize,
+    extra: Option<&Receiver<Vec<u8>>>,
+    destination: &mut dyn Write,
+) -> std::io::Result<Picked> {
     for k in 0..active.len() {
         let i = (start + k) % active.len();
         match active[i].rx.try_recv() {
-            Ok(msg) => return Ok((i, Some(msg))),
-            Err(crossbeam::channel::TryRecvError::Disconnected) => return Ok((i, None)),
+            Ok(msg) => return Ok(Picked::Pump(i, Some(msg))),
+            Err(crossbeam::channel::TryRecvError::Disconnected) => return Ok(Picked::Pump(i, None)),
+            Err(crossbeam::channel::TryRecvError::Empty) => {}
+        }
+    }
+    if let Some(extra) = extra {
+        match extra.try_recv() {
+            Ok(bytes) => return Ok(Picked::Extra(Some(bytes))),
+            Err(crossbeam::channel::TryRecvError::Disconnected) => return Ok(Picked::Extra(None)),
             Err(crossbeam::channel::TryRecvError::Empty) => {}
         }
     }
@@ -691,9 +714,28 @@ fn next_frame(active: &[Active], start: usize, destination: &mut dyn Write) -> s
     for a in active {
         sel.recv(&a.rx);
     }
+    if let Some(extra) = extra {
+        sel.recv(extra);
+    }
     let op = sel.select();
     let i = op.index();
-    Ok((i, op.recv(&active[i].rx).ok()))
+    if i < active.len() {
+        Ok(Picked::Pump(i, op.recv(&active[i].rx).ok()))
+    } else {
+        Ok(Picked::Extra(op.recv(extra.expect("selected")).ok()))
+    }
+}
+
+/// Wraps `bytes` (an already fully-encoded frame) as a `PupFrame{data}` frame
+/// and writes it -- see `PupFrame`'s own doc comment in crush.proto. Used by
+/// `run_mux` for every frame it writes when `tag` is set, and by whoever
+/// writes a `do`/`$remote.exec` exchange's own initial frame(s) (built,
+/// unwrapped, into an in-memory buffer first) before `run_mux` ever starts.
+pub(crate) fn write_tagged(destination: &mut dyn Write, bytes: &[u8]) -> CrushResult<()> {
+    let frame = model::PupFrame {
+        body: Some(model::pup_frame::Body::Data(bytes.to_vec())),
+    };
+    write_length_delimited(destination, &frame)
 }
 
 /// What `run_mux` sends, besides the nested streams in `initial`.
@@ -712,12 +754,31 @@ pub(crate) enum Top {
 /// The reader going away (`BrokenPipe`) isn't an error: a stream, possibly
 /// unbounded, can only ever end early that way, and whatever the far side made of
 /// it is its own process's result to report.
+///
+/// `tag`, when set, wraps every frame this writes (not `extra`'s own bytes,
+/// already fully formed -- see below) as a `PupFrame{data}` frame instead of
+/// writing it raw -- for a `do`/`$remote.exec` exchange's own pipe, so a
+/// `StreamControl`/`JobControl` frame for the exchange's *other* direction
+/// can be told apart from this value's own framing (see `write_tagged`).
+///
+/// `extra`, when given, is interleaved with the pumps' own frames exactly
+/// like one more of them, except its bytes are written verbatim (never
+/// wrapped by `tag`: they're already a complete, final frame -- the
+/// caller's own `StreamControl`/`JobControl` traffic for the exchange's
+/// *other* direction) and its presence alone keeps this loop running even
+/// once every real pump has finished (`active` empty) -- precisely so a
+/// `do`/`$remote.exec` exchange's control traffic keeps flowing for the
+/// whole connection's life, not just while this value's own nested streams
+/// are still open. Ends only once `extra` itself disconnects (and, by then,
+/// `active` is empty too) or the destination fails.
 pub(crate) fn run_mux(
     mut destination: Box<dyn Write + Send>,
     exchange: Arc<Exchange>,
     mode: Mode,
     top: Top,
     initial: Vec<(u64, PendingStream)>,
+    tag: bool,
+    mut extra: Option<Receiver<Vec<u8>>>,
 ) -> CrushResult<()> {
     /// However `run_mux` ends, no pump may be left waiting for credit: it would
     /// never notice nobody is taking its frames any more.
@@ -746,11 +807,29 @@ pub(crate) fn run_mux(
     let mut result: CrushResult<()> = Ok(());
     let mut top_failed = false;
     let mut next = 0;
-    while !active.is_empty() {
-        let (i, msg) = match next_frame(&active, next, destination.as_mut()) {
-            Ok(next) => next,
+    while !active.is_empty() || extra.is_some() {
+        let picked = match next_frame(&active, next, extra.as_ref(), destination.as_mut()) {
+            Ok(picked) => picked,
             Err(e) if e.kind() == ErrorKind::BrokenPipe => return result,
             Err(e) => return Err(e.into()),
+        };
+        let (i, msg) = match picked {
+            Picked::Extra(Some(bytes)) => {
+                if let Err(e) = destination.write_all(&bytes) {
+                    if e.kind() == ErrorKind::BrokenPipe {
+                        return result;
+                    }
+                    return Err(e.into());
+                }
+                continue;
+            }
+            // Nothing more will ever arrive on `extra`: stop selecting on it,
+            // and keep going on whatever real pumps (if any) are still open.
+            Picked::Extra(None) => {
+                extra = None;
+                continue;
+            }
+            Picked::Pump(i, msg) => (i, msg),
         };
         let is_top = active[i].is_top;
         next = i + 1;
@@ -763,7 +842,14 @@ pub(crate) fn run_mux(
             continue;
         };
         if !msg.bytes.is_empty() {
-            if let Err(e) = destination.write_all(&msg.bytes) {
+            if tag {
+                if let Err(e) = write_tagged(destination.as_mut(), &msg.bytes) {
+                    if e.is_broken_pipe() {
+                        return result;
+                    }
+                    return Err(e);
+                }
+            } else if let Err(e) = destination.write_all(&msg.bytes) {
                 if e.kind() == ErrorKind::BrokenPipe {
                     return result;
                 }
@@ -1393,6 +1479,7 @@ fn dispatch(
     env: Scope,
     control: Option<Sender<model::StreamControl>>,
     fatal: FatalSlot,
+    on_violation: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
     let mut d = Dispatcher::new(env, control);
     let cancels = d.cancels.1.clone();
@@ -1462,6 +1549,19 @@ fn dispatch(
                         // gone and reports this exact error rather than a generic
                         // "the dispatcher thread failed" -- see `FatalSlot`.
                         *fatal.lock() = Some(data_error::<()>(message).unwrap_err());
+                        // The universal "stop participating" response already
+                        // happens via `fatal`/every open stream's error slot
+                        // above; this is the *additional* "trusted parent also
+                        // kills the child" half (see the design doc's "What
+                        // 'tear down' means" section) -- e.g. `do`'s own
+                        // SIGTERM-then-SIGKILL machinery against the `sudo`
+                        // child it spawned, triggered here the instant the
+                        // violation is detected rather than only once (if
+                        // ever) something downstream happens to read the
+                        // failed stream's handle.
+                        if let Some(on_violation) = &on_violation {
+                            on_violation();
+                        }
                         return;
                     }
                 }
@@ -1575,6 +1675,9 @@ struct SourceReader {
     /// The dispatcher's fatal-error slot, shared with it once it's started -- see
     /// `FatalSlot`. `None` until `dispatcher()` has spawned it.
     fatal: Option<FatalSlot>,
+    /// Called, at most once, the instant a credit violation is detected -- see
+    /// `dispatch`'s own `on_violation` parameter. Handed to it when it's started.
+    on_violation: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl SourceReader {
@@ -1586,12 +1689,13 @@ impl SourceReader {
             let control = self.control.take();
             let fatal: FatalSlot = Arc::new(Mutex::new(None));
             self.fatal = Some(fatal.clone());
+            let on_violation = self.on_violation.clone();
             thread::Builder::new()
                 .name("pup-stream-demux".to_string())
                 // Decodes rows as they're handed over, so needs the same stack as
                 // `on_pup_stack`.
                 .stack_size(PUP_STACK_SIZE)
-                .spawn(move || dispatch(rx, finish_signal, env, control, fatal))?;
+                .spawn(move || dispatch(rx, finish_signal, env, control, fatal, on_violation))?;
             self.dispatch = Some(tx);
         }
         Ok(self.dispatch.as_ref().unwrap())
@@ -1883,6 +1987,7 @@ pub(crate) fn spawn_reader(
     mode: ReadMode,
     context: Option<&ResponseContext>,
     control: Option<Sender<model::StreamControl>>,
+    on_violation: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> CrushResult<thread::JoinHandle<()>> {
     let env = env.clone();
     let (cancel_sender, cancel_rx) = bounded::<()>(0);
@@ -1915,6 +2020,7 @@ pub(crate) fn spawn_reader(
                 finish_signal: Some(cancel_rx),
                 control,
                 fatal: None,
+                on_violation,
             };
             if let Err(e) = reader.declare(initial) {
                 reader.fail_all(&e);

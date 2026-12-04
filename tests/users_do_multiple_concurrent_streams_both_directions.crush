@@ -1,0 +1,17 @@
+# Multiple concurrent streams don't cross-contaminate credit (Task 5 of
+# docs/superpowers/plans/2026-11-28-pup-pull-based-flow-control.md): two
+# response streams, open at once, with deliberately different row counts,
+# so a bug that reads the wrong stream's credit or confuses one stream_id
+# with another is likely to produce a wrong count rather than silently
+# passing.
+#
+# The forwarded-input direction is exercised separately, in
+# users_do_forwarded_input_stream_credit_round_trip.crush: a closure only
+# ever sees its own job's piped input via its own body's single, bare,
+# top-level statement (crush has no general `$input` binding, and a `$(...)`
+# substitution -- needed to capture a value into a variable -- runs as its
+# own, separate job with empty input of its own, so it can't be combined with
+# building a second, independent struct field in the same closure body).
+$r := $($users.me.do {$struct.of m=$(seq 300) n=$(seq 900)})
+assert (($($r.m | count)) == 300) "expected response stream m's full count"
+assert (($($r.n | count)) == 900) "expected response stream n's full count"
