@@ -1821,6 +1821,9 @@ mod tests {
     }
 
     #[signature(sort_like, dynamic_output = sort_like_dynamic_output)]
+    // `field` only exists for `#[signature(...)]`'s own argument-binding to exercise;
+    // this test never reads it back afterward.
+    #[allow(dead_code)]
     struct SortLikeSignature {
         #[unnamed()]
         field: Vec<String>,
@@ -1850,6 +1853,9 @@ mod tests {
     }
 
     #[signature(takes_args, dynamic_output = takes_args_dynamic_output)]
+    // `field` only exists for `#[signature(...)]`'s own argument-binding to exercise;
+    // this test never reads it back afterward.
+    #[allow(dead_code)]
     struct TakesArgsSignature {
         #[unnamed()]
         field: Vec<String>,
@@ -1900,6 +1906,10 @@ mod tests {
     }
 
     #[signature(checks_arg_type, dynamic_output = checks_arg_type_dynamic_output)]
+    // `x` only exists for `#[signature(...)]`'s own argument-binding to exercise;
+    // `checks_arg_type_dynamic_output` inspects the raw `ValidationArgument` it's
+    // given directly, never this field.
+    #[allow(dead_code)]
     struct ChecksArgTypeSignature {
         x: Option<Value>,
     }
@@ -1935,6 +1945,10 @@ mod tests {
     }
 
     #[signature(closure_arg_like, dynamic_output = closure_arg_like_dynamic_output)]
+    // `x` only exists for `#[signature(...)]`'s own argument-binding to exercise;
+    // `closure_arg_like_dynamic_output` inspects the raw `ValidationArgument` it's
+    // given directly, never this field.
+    #[allow(dead_code)]
     struct ClosureArgLikeSignature {
         x: Option<Command>,
     }
@@ -1969,6 +1983,10 @@ mod tests {
     }
 
     #[signature(two_args_like, dynamic_output = two_args_like_dynamic_output)]
+    // `x`/`y` only exist for `#[signature(...)]`'s own argument-binding to exercise;
+    // `two_args_like_dynamic_output` inspects the raw `ValidationArgument`s it's
+    // given directly, never these fields.
+    #[allow(dead_code)]
     struct TwoArgsLikeSignature {
         x: Option<Value>,
         y: Option<Value>,

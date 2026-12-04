@@ -74,7 +74,7 @@ members = [
 # they should be included is a separate question.
 default-members = [".", "crush-lang"]
 
-[dependencies.test_finder]
+[dev-dependencies.test_finder]
 path = "test_finder"
 
 [dependencies.signature]

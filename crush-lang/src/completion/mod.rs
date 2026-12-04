@@ -763,18 +763,23 @@ mod tests {
         Ok(())
     }
 
+    // Every field below only exists for `#[signature(...)]`'s own argument-binding/
+    // completion machinery to exercise; these tests never read one back afterward.
     #[signature(my_cmd)]
+    #[allow(dead_code)]
     struct MyCmdSignature {
         super_fancy_argument: ValueType,
     }
 
     #[signature(allowed_cmd)]
+    #[allow(dead_code)]
     struct AllowedCmdSignature {
         #[values("foo", "bar", "baz")]
         argument: String,
     }
 
     #[signature(multi_argument_cmd)]
+    #[allow(dead_code)]
     struct MultiArgumentCmdSignature {
         #[values("foo")]
         argument1: String,
@@ -785,6 +790,7 @@ mod tests {
     }
 
     #[signature(dirs_only_cmd)]
+    #[allow(dead_code)]
     struct DirsOnlyCmdSignature {
         #[directories_only]
         destination: PathBuf,
@@ -912,6 +918,9 @@ mod tests {
     }
 
     #[signature(fake_echo_cmd)]
+    // Only exists for `#[signature(...)]`'s own argument-binding to exercise; this
+    // test never reads it back afterward.
+    #[allow(dead_code)]
     struct FakeEchoSignature {
         #[unnamed()]
         values: Vec<Value>,

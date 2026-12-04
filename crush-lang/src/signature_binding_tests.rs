@@ -28,6 +28,11 @@ use crate::lang::value::Value;
 use signature::signature;
 use std::sync::Arc;
 
+// Never actually invoked: every `#[signature(dummy)]` struct below exists only for
+// the macro's own argument-binding to exercise, and none of those `create_command()`s
+// are themselves called either -- a chain the dead-code lint is right to flag, but
+// deliberate.
+#[allow(dead_code)]
 fn dummy(_context: CommandContext) -> CrushResult<()> {
     Ok(())
 }

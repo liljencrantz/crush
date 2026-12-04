@@ -391,6 +391,9 @@ mod tests {
     }
 
     #[signature(x, dynamic_output = dynamic_output_probe)]
+    // `foo` only exists for `#[signature(...)]`'s own argument-binding to exercise;
+    // this test never reads it back afterward.
+    #[allow(dead_code)]
     struct DynamicOutputSignature {
         #[unnamed()]
         foo: String,

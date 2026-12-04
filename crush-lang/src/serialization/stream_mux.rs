@@ -1219,7 +1219,7 @@ impl Dispatcher {
     }
 
     /// A handle another thread can `cancel` streams with, see `cancel`.
-    #[cfg_attr(not(test), allow(dead_code))] // Not used outside tests yet.
+    #[allow(dead_code)] // Test-support API; not every test run exercises it.
     pub(crate) fn canceller(&self) -> Sender<u64> {
         self.cancels.0.clone()
     }
