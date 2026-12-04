@@ -102,9 +102,9 @@ would be redundant. **Only *nested* streams get the new pull mechanism**:
 an ordinary top-level table response still carries no credit of its own,
 and is never itself subject to `RequestRows`/cancellation.
 
-That said, "streams exactly as it does today" turned out not to be true
-inside `do`/`$remote.exec` specifically, once their write side became
-long-lived and credited (Task 5/6): `begin_long_lived_write` serializes
+That said, "no credit of its own" turned out not to mean "wire-shaped the
+same as before" inside `do`/`$remote.exec` specifically, once their write
+side became long-lived and credited (Task 5/6): `begin_long_lived_write` serializes
 *every* response through the same generic `StreamRef`-based nested-stream
 framing, even a bare top-level stream, specifically so it can share one
 `run_mux` loop with the control traffic this document introduces (job

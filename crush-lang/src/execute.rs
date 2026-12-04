@@ -931,6 +931,18 @@ mod pup_tests {
     /// never return. The assertion that matters here is the bound itself, not
     /// `pup_to`'s own particular `Ok`/`Err`: either outcome is fine, as long as
     /// it comes back promptly.
+    ///
+    /// The connection stays open (via `BlockAfter`) until this test releases
+    /// it, deliberately *not* reaching a clean `Eof` on its own: fix round 2's
+    /// own first version of this test ended `source` right after the
+    /// `Terminate` frame, which meant `spawn_detagging_pump`'s own
+    /// `on_disconnect` (unconditional on *any* pump exit, not just an
+    /// explicit `Terminate`) could independently call
+    /// `response_credit.cancel_all()` on that same, immediately-following
+    /// `Eof` -- papering over `on_job`'s own `Terminate` handling entirely.
+    /// Confirmed directly: that version still passed with `on_job`'s own
+    /// `cancel_all()` call removed outright. Blocking here instead isolates
+    /// what this test is actually named for.
     #[test]
     fn pup_to_releases_a_blocked_response_pump_on_wire_terminate() {
         let state = global_state();
@@ -952,10 +964,7 @@ mod pup_tests {
 
         // No forwarded input (marker byte 0), then the command, then a tagged
         // wire `JobControl{terminate}` frame -- exactly what `do`'s own
-        // "sudo:relay" sends -- and a clean EOF right after (the reviewer's
-        // own repro closed the peer's stdin after waiting a few seconds;
-        // this test's `source` just ends immediately, which is the harder,
-        // not easier, case: nothing further ever arrives to prompt anything).
+        // "sudo:relay" sends.
         let mut source = vec![0u8];
         serialize_writer_sync(Value::Command(cmd), &mut source).unwrap();
         let terminate = model::PupFrame {
@@ -974,21 +983,32 @@ mod pup_tests {
         // one it's named for).
         source.extend_from_slice(&terminate.encode_length_delimited_to_vec());
 
+        let (release_tx, release_rx) = crossbeam::channel::bounded::<()>(0);
+        let source = BlockAfter {
+            inner: Cursor::new(source),
+            inner_exhausted: false,
+            release: release_rx,
+        };
+
         let out = SharedBuf::new();
         let (result_tx, result_rx) = crossbeam::channel::bounded(1);
         thread::spawn(move || {
-            let _ = result_tx.send(pup_to(env, Cursor::new(source), out, &state));
+            let _ = result_tx.send(pup_to(env, source, out, &state));
         });
         // Comfortably above what this should actually take (low milliseconds:
         // decoding one frame, cancelling one pump) and comfortably below "this
         // looks like it might just be a slow machine, not a real hang".
-        if result_rx.recv_timeout(Duration::from_secs(5)).is_err() {
-            panic!(
-                "pup_to did not return within 5s after an explicit wire Terminate -- \
-                 a pump is still blocked waiting for credit that will never come, \
-                 orphaning the process (see Finding A)"
-            );
-        }
+        let returned = result_rx.recv_timeout(Duration::from_secs(5)).is_ok();
+        // Let the still-blocked connection (and whatever thread is waiting on
+        // it) wind down before asserting.
+        drop(release_tx);
+        assert!(
+            returned,
+            "pup_to did not return within 5s after an explicit wire Terminate, with \
+             the connection itself still open (no Eof to fall back on) -- a pump is \
+             still blocked waiting for credit that will never come, orphaning the \
+             process (see Finding A)"
+        );
     }
 
     /// Reads everything from `first`, then (once, the first time `first` runs
@@ -1039,6 +1059,49 @@ mod pup_tests {
         }
     }
 
+    /// Wraps `inner`, deferring its own clean `Eof` until `release` is
+    /// signaled (sent to, or simply dropped) -- i.e. `inner` can run dry
+    /// (return `Ok(0)`) without that `Eof` actually reaching whatever reads
+    /// this `Read` until the test says so.
+    ///
+    /// This is what makes `pup_to_returns_promptly_on_wire_terminate_with_an_open_forwarded_stream`
+    /// below actually lock the behavior that matters most: fix round 2's
+    /// own version of this test (and the pre-existing Finding-A test) both
+    /// still passed if `on_job`'s `cancel_all`/`request_finish_exchange`
+    /// calls were removed outright (leaving only `apply_job_control`) --
+    /// because both tests' sources hit a clean `Eof` right after the
+    /// `Terminate` frame, and `spawn_detagging_pump`'s own `on_disconnect`
+    /// (which runs unconditionally, on *any* pump exit, clean or not) papers
+    /// over the gap by itself. That's not the shape of the real,
+    /// cross-user `do` case this fix matters for: `do`'s own stdin stays
+    /// open after sending `Terminate` (controlled by a process this one
+    /// can't assume is even still listening, let alone about to disconnect)
+    /// -- there is no `Eof` to fall back on at all. Blocking here, instead
+    /// of letting `inner` run dry reach the pump immediately, reproduces
+    /// exactly that: nothing closes this connection until the test itself
+    /// decides to, well after whatever needed to happen already has.
+    struct BlockAfter<R> {
+        inner: R,
+        inner_exhausted: bool,
+        release: crossbeam::channel::Receiver<()>,
+    }
+    impl<R: std::io::Read> std::io::Read for BlockAfter<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if !self.inner_exhausted {
+                let n = self.inner.read(buf)?;
+                if n > 0 {
+                    return Ok(n);
+                }
+                self.inner_exhausted = true;
+            }
+            // Blocks until the test sends (or simply drops its sender) --
+            // either way `recv()` returns, since a disconnect is itself a
+            // valid "go ahead".
+            let _ = self.release.recv();
+            Ok(0)
+        }
+    }
+
     /// Bug 1 (fix round 2's own review), reproduced and fixed: `pup_inner`'s
     /// `on_job` closure runs on `spawn_detagging_pump`'s own thread -- the
     /// one thread that both feeds `piped` (the forwarded input's own source)
@@ -1058,9 +1121,15 @@ mod pup_tests {
     /// how to consume (it loops on `stream.recv()` until that errors or
     /// ends). An explicit wire `JobControl{terminate}` (via `DelayedRead`,
     /// well after the stream's own declaration should have been decoded and
-    /// registered) follows, then a clean EOF. `pup_to` must still return
-    /// promptly -- via `request_finish_exchange`'s non-blocking cancellation,
-    /// see that method's own doc comment -- not hang.
+    /// registered) follows -- then, via `BlockAfter`, nothing: the
+    /// connection itself stays open, deliberately not handing this process a
+    /// clean `Eof` to fall back on, exactly like `do`'s own stdin after it
+    /// sends `Terminate` to a peer this process can't assume is still
+    /// listening. `pup_to` must still return promptly -- via
+    /// `request_finish_exchange`'s non-blocking cancellation reaching the
+    /// forwarded-input exchange's own dispatcher directly, see that
+    /// method's own doc comment -- not depend on the connection ever
+    /// closing, and not hang.
     #[test]
     fn pup_to_returns_promptly_on_wire_terminate_with_an_open_forwarded_stream() {
         let state = global_state();
@@ -1150,11 +1219,16 @@ mod pup_tests {
         let second = terminate.encode_length_delimited_to_vec();
 
         let reached_eof = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let source = DelayedRead {
-            first: Cursor::new(first),
-            delay: Some(Duration::from_millis(500)),
-            second: Cursor::new(second),
-            reached_eof: reached_eof.clone(),
+        let (release_tx, release_rx) = crossbeam::channel::bounded::<()>(0);
+        let source = BlockAfter {
+            inner: DelayedRead {
+                first: Cursor::new(first),
+                delay: Some(Duration::from_millis(500)),
+                second: Cursor::new(second),
+                reached_eof: reached_eof.clone(),
+            },
+            inner_exhausted: false,
+            release: release_rx,
         };
 
         let out = SharedBuf::new();
@@ -1162,34 +1236,34 @@ mod pup_tests {
         thread::spawn(move || {
             let _ = result_tx.send(pup_to(env, source, out, &state));
         });
-        // `pup_to` itself can return promptly even while the pump thread is
-        // permanently stuck inside a blocking finish -- `apply_job_control`
-        // (which runs first, unconditionally) can independently unblock
-        // `drain_forwarded_input`'s own job via ordinary job termination,
-        // whether or not the pump thread ever makes further progress. So
-        // this waits for `pup_to` to return *and* separately checks that the
-        // pump thread itself actually reached this source's own `Eof` --
-        // i.e. that it got past `on_job` and kept reading, rather than
-        // leaking forever, blocked inside a `finish_exchange`-style call
-        // that depends on this same thread to ever resolve.
-        if result_rx.recv_timeout(Duration::from_secs(5)).is_err() {
-            panic!(
-                "pup_to did not return within 5s after an explicit wire Terminate \
-                 with a forwarded stream left open -- the detagging-pump thread is \
-                 deadlocked inside a blocking finish (see Bug 1, fix round 2)"
-            );
-        }
+        // The connection itself never closes (`BlockAfter` holds it open
+        // until `release_tx` is used, below) -- so, unlike fix round 2's
+        // own first version of this test, `pup_to` returning here cannot be
+        // explained by a clean `Eof` ever reaching `spawn_detagging_pump`'s
+        // `on_disconnect`: the *only* way the forwarded-input exchange's
+        // "x" stream ever gets unblocked is `on_job`'s own
+        // `request_finish_exchange` reaching the dispatcher directly and
+        // failing it. This is the assertion that actually locks the
+        // behavior this round's fix added, not the connection's own EOF
+        // handling (already covered by `pup_to_releases_a_blocked_response_pump_on_wire_terminate`).
+        let returned = result_rx.recv_timeout(Duration::from_secs(5)).is_ok();
+        // Let the pump thread (and whatever else is still waiting on this
+        // connection) wind down cleanly before asserting -- a panic further
+        // down must not leave a thread blocked on `release_rx` forever.
+        drop(release_tx);
+        assert!(
+            returned,
+            "pup_to did not return within 5s after an explicit wire Terminate \
+             with a forwarded stream left open and the connection itself still \
+             open (no Eof to fall back on) -- on_job's own cancellation never \
+             reached the forwarded-input exchange (see Bug 1, fix round 2)"
+        );
+        // Not the main assertion (see above) -- just confirms the pump
+        // thread, now released, actually exits rather than leaking.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !reached_eof.load(std::sync::atomic::Ordering::SeqCst) {
             if std::time::Instant::now() > deadline {
-                panic!(
-                    "the detagging-pump thread never reached Eof after the wire \
-                     Terminate -- it is leaked forever, blocked inside a \
-                     finish_exchange-style call that depends on this same thread \
-                     to ever resolve (see Bug 1, fix round 2), even though pup_to \
-                     itself returned (via apply_job_control's own, independent \
-                     job-termination effect)"
-                );
+                panic!("the detagging-pump thread never reached Eof even after being released");
             }
             std::thread::sleep(Duration::from_millis(10));
         }

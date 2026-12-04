@@ -627,14 +627,17 @@ impl Read for ChannelIo {
 /// `Terminate` -- the read-side counterpart to `channel.close()`: stop
 /// requesting more of the response's own nested streams before forcibly
 /// dropping the connection, the same way `do`'s own `relay_control_to_wire`
-/// does (see `users.rs`). The non-blocking variant, specifically: this same
-/// thread also owns relaying `response_credit`'s own emitted
-/// `StreamControl{cancel}` messages onto `extra`, so blocking it on the
-/// ordinary `finish_exchange`'s own wait-for-reader-to-finish would both
-/// deadlock (those very cancel messages could never be relayed) and leave
-/// `channel.close()` below unreachable against an unresponsive or
-/// unpatched peer. Unlike `do`, there's no separate write-side `CreditSink`
-/// to release here: `$remote.exec` doesn't forward pipeline input at all (see
+/// does (see `users.rs`). The non-blocking variant, specifically: this
+/// function returns (dropping `extra`, closing `channel`) right after, with
+/// no further relaying of its own left to do either way -- so, unlike
+/// `do`'s "sudo:relay" (which keeps looping afterward and does need the
+/// non-blocking variant to go on relaying `response_credit`'s own emitted
+/// cancel messages), what matters here is narrower: the ordinary, blocking
+/// `finish_exchange` would make `channel.close()` below wait, unbounded, for
+/// the exchange's own reader to finish -- unreachable in good time against
+/// an unresponsive or unpatched peer. Unlike `do`, there's no separate
+/// write-side `CreditSink` to release here: `$remote.exec` doesn't forward
+/// pipeline input at all (see
 /// `write_pup_command`'s own doc comment in `crush-lang/src/serialization/mod.rs`),
 /// so this side never has a pump of its own blocked waiting for credit in the
 /// first place.
@@ -676,15 +679,16 @@ fn relay_remote_control(
                         }),
                     );
                     // `request_finish_exchange`, never the blocking
-                    // `finish_exchange`: this thread also owns relaying
-                    // `response_credit`'s own emitted cancel messages (which
-                    // `finish_exchange`'s own `cancel_open` is about to
-                    // produce) onto `extra`, and is what makes `channel.close()`
-                    // below actually run promptly rather than only after an
-                    // unbounded wait for a peer that may be unresponsive or
-                    // simply never finishes reading -- see
-                    // `ExchangeHandle::finish`'s own doc comment for the
-                    // general hazard this avoids.
+                    // `finish_exchange`: this function returns right after
+                    // `channel.close()` below regardless, with nothing left
+                    // of its own to relay either way -- what the non-blocking
+                    // variant buys here is narrower than in `do`'s own
+                    // "sudo:relay" (see `users.rs`): just making sure
+                    // `channel.close()` itself actually runs promptly,
+                    // rather than only after an unbounded wait for a peer
+                    // that may be unresponsive or simply never finishes
+                    // reading -- see `ExchangeHandle::finish`'s own doc
+                    // comment for the general hazard this avoids.
                     response_context.request_finish_exchange();
                     let _ = channel.close();
                     return;
