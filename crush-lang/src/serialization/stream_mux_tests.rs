@@ -686,8 +686,8 @@ fn write_long_lived_and_spawn_detagging_pump_round_trip_a_credited_nested_stream
     let write_handle = thread::spawn(move || write_long_lived(Some(value), writer, &write_credit, extra_rx));
 
     let env = Scope::create_root();
-    let piped = spawn_detagging_pump(reader, None, |_sc| {}, |_jc| {}).unwrap();
-    let decoded = deserialize_reader_with_control(piped, &env, control_tx, None).unwrap();
+    let piped = spawn_detagging_pump(reader, None, |_sc| {}, |_jc| {}, Box::new(|| {})).unwrap();
+    let decoded = deserialize_reader_with_control(piped, &env, None, control_tx, None).unwrap();
     let Value::Struct(s) = decoded else { panic!("expected a struct") };
     let stream = table_stream(&s.get("x").unwrap());
     let mut count = 0;
@@ -712,7 +712,7 @@ fn spawn_detagging_pump_reports_a_real_error_distinctly_from_a_clean_eof() {
     // varint bytes to come, then nothing does -- a truncated frame length,
     // not a clean "no bytes at all where the next frame was about to start".
     let source = Cursor::new(vec![0xffu8]);
-    let mut piped = spawn_detagging_pump(source, None, |_sc: model::StreamControl| {}, |_jc: model::JobControl| {}).unwrap();
+    let mut piped = spawn_detagging_pump(source, None, |_sc: model::StreamControl| {}, |_jc: model::JobControl| {}, Box::new(|| {})).unwrap();
     let mut buf = [0u8; 16];
     let err = piped
         .read(&mut buf)
@@ -731,7 +731,7 @@ fn spawn_detagging_pump_reports_a_real_error_distinctly_from_a_clean_eof() {
 #[test]
 fn spawn_detagging_pump_reports_a_clean_eof_as_a_plain_eof() {
     let source = Cursor::new(Vec::new());
-    let mut piped = spawn_detagging_pump(source, None, |_sc: model::StreamControl| {}, |_jc: model::JobControl| {}).unwrap();
+    let mut piped = spawn_detagging_pump(source, None, |_sc: model::StreamControl| {}, |_jc: model::JobControl| {}, Box::new(|| {})).unwrap();
     let mut buf = [0u8; 16];
     assert_eq!(piped.read(&mut buf).unwrap(), 0, "expected a clean, ordinary EOF");
 }

@@ -35,9 +35,18 @@ drops the stream, releasing its producer, and ends it. The top-level stream isn'
 credited: it is the only one, so the transport's own backpressure suffices. The
 `credit` bookkeeping on both sides is `Credit`.
 
-Without a way back (every caller, as yet), the writer sends every stream as fast
-as it's read, and nothing bounds how much of a stream that isn't read while its
-sibling is gets queued -- see `dispatch`.
+Without a way back -- `$pup.to`/`$pup.from` writing to or reading from a file, or
+a bare `binary_stream` pipe, the only remaining uncredited callers (`do`,
+`pup_inner`, and `$remote.exec` are all credited) -- the writer sends every
+stream as fast as it's read, and nothing bounds how much of a stream that isn't
+read while its sibling is gets queued -- see `dispatch`.
+
+A credited pump that's blocked waiting for credit that will now never come --
+because its peer disappeared, or because this side's own job was explicitly
+torn down -- is released by `Credit::cancel_all`, called from the caller's own
+disconnect/termination handling (not from this module itself, which has no way
+to know when either has happened): without it, such a pump waits forever,
+orphaning whatever process is running it.
 
 # Writing: one pump per stream, one multiplexing writer
 
@@ -75,16 +84,23 @@ for. Uncredited, frames are only taken off the wire when wanted, so a value nobo
 reads holds up its writer; but a stream that isn't read while a sibling is (e.g.
 two struct fields read one after the other) is queued in full meanwhile.
 
-Explicit job termination (`ResponseContext::finish_exchange`) ends the exchange
-unconditionally: every stream still open is cancelled (`StreamControl{cancel}`,
-credited; a local-only abandonment otherwise), and the source reader keeps taking
-frames off the wire -- discarding whatever arrives for a cancelled stream, without
-decoding it -- until the peer has finished writing and can exit. A stream read to
-completion before `finish_exchange` is called is left alone; one that wasn't is not
-guaranteed to ever be readable again. Not called on a response's own ordinary
-completion: by then the result is already in the caller's hands, and there is no
-way to tell a nested stream it's about to read from one it never will -- see
-`ResponseContext::finish_exchange`'s own doc comment.
+Explicit job termination (`ResponseContext::finish_exchange`) ends the *reading*
+side of an exchange unconditionally: every stream still open is cancelled
+(`StreamControl{cancel}`, credited; a local-only abandonment otherwise), and the
+source reader keeps taking frames off the wire -- discarding whatever arrives
+for a cancelled stream, without decoding it -- until the peer has finished
+writing and can exit. A stream read to completion before `finish_exchange` is
+called is left alone; one that wasn't is not guaranteed to ever be readable
+again. Not called on a response's own ordinary completion: by then the result
+is already in the caller's hands, and there is no way to tell a nested stream
+it's about to read from one it never will -- see
+`ResponseContext::finish_exchange`'s own doc comment. `Credit::cancel_all` (see
+above) is the *writing* side's own counterpart, wired into the same explicit-
+termination (and peer-gone) callers -- `do`'s "sudo:relay", `pup_inner`'s wire-
+`JobControl{terminate}` handling, `$remote.exec`'s `relay_remote_control` -- so
+both halves of an exchange stop on the same trigger: one tells the peer to stop
+sending what this side was reading, the other releases what this side was
+itself blocked sending.
 
 A reader dropping a stream is noticed (its channel disconnects) and its frames are
 discarded from then on -- and, credited, the stream is cancelled at the writer.
@@ -108,7 +124,7 @@ use prost::Message;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::thread;
 
 /// The most nested streams one exchange may have open (declared, not yet ended) at
@@ -164,6 +180,17 @@ struct CreditEntry {
 pub(crate) struct Credit {
     entries: Mutex<HashMap<u64, CreditEntry>>,
     changed: Condvar,
+    /// Set, once, by `cancel_all` -- never cleared. Closes a real race
+    /// between "the peer is gone, or this side's own job is being
+    /// explicitly torn down, so every *currently* open stream is cancelled"
+    /// and "a stream is declared concurrently, just after that sweep ran,
+    /// which would otherwise start out *not* cancelled and wait forever for
+    /// credit that will now never come" -- confirmed as a real gap, not
+    /// just a theoretical one, while testing `cancel_all`'s own termination
+    /// callers: `open` consults this so a stream opened after termination
+    /// was ever requested is cancelled from the moment it exists, with no
+    /// window where it could wait on `acquire` uncancelled.
+    terminated: AtomicBool,
 }
 
 impl Credit {
@@ -171,9 +198,15 @@ impl Credit {
         Arc::new(Credit::default())
     }
 
-    /// Starts tracking stream `id`, with no credit.
+    /// Starts tracking stream `id`, with no credit -- already cancelled if
+    /// `cancel_all` has ever run for this ledger (see `terminated`'s own doc
+    /// comment).
     fn open(&self, id: u64) {
-        self.entries.lock().entry(id).or_default();
+        let mut entries = self.entries.lock();
+        let entry = entries.entry(id).or_default();
+        if self.terminated.load(Ordering::SeqCst) {
+            entry.cancelled = true;
+        }
     }
 
     /// Stops tracking stream `id`, waking a pump waiting for its credit.
@@ -193,8 +226,7 @@ impl Credit {
 
     /// Cancels stream `id` -- on the writing side, what an incoming
     /// `StreamControl{cancel}` does: its pump stops waiting for credit, drops the
-    /// stream and ends it.
-    #[cfg_attr(not(test), allow(dead_code))] // Not used outside tests yet.
+    /// stream and ends it. Used in production via `CreditSink::apply`.
     pub(crate) fn cancel(&self, id: u64) {
         if let Some(e) = self.entries.lock().get_mut(&id) {
             e.cancelled = true;
@@ -204,7 +236,11 @@ impl Credit {
 
     /// Cancels every stream: for when the exchange is over -- its writer stopped,
     /// or the peer is gone -- so that no pump waits for credit that will never come.
+    /// Also marks this ledger `terminated` (see that field's own doc comment), so
+    /// a stream declared *after* this call is cancelled immediately too, not just
+    /// the ones already open right now.
     pub(crate) fn cancel_all(&self) {
+        self.terminated.store(true, Ordering::SeqCst);
         for e in self.entries.lock().values_mut() {
             e.cancelled = true;
         }
@@ -298,8 +334,9 @@ impl Exchange {
     /// An exchange whose nested streams are only ever sent as far as `credit` --
     /// fed by the `StreamControl` messages the reading side sends back -- allows:
     /// each stream's pump waits for credit before reading each row, and stops (ending
-    /// the stream) once the stream is cancelled.
-    #[cfg_attr(not(test), allow(dead_code))] // Not used outside tests yet.
+    /// the stream) once the stream is cancelled. Used in production by
+    /// `begin_long_lived_write` (`do`'s/`$remote.exec`'s/`pup_inner`'s own
+    /// credited write side), not just by this module's own tests.
     pub(crate) fn with_credit(credit: Arc<Credit>) -> Arc<Exchange> {
         Exchange::build(Some(credit))
     }

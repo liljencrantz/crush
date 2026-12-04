@@ -8,10 +8,11 @@ use crate::lang::job::Job;
 use crate::lang::pipe::{ValueSender, empty_channel, immediate_pipeline_value, pipe};
 use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::serialization::{
-    CreditSink, deserialize_reader_sync, deserialize_reader_with_control, model, read_native_request,
-    read_native_request_restricted, serialize_native_response_value, spawn_detagging_pump,
-    write_length_delimited, write_long_lived, write_native_response, write_response_error,
-    write_response_log, write_table_row_frame, write_table_stream_header, write_tagged,
+    CreditSink, ResponseContext, deserialize_reader_sync, deserialize_reader_with_control, model,
+    read_native_request, read_native_request_restricted, serialize_native_response_value,
+    spawn_detagging_pump, write_length_delimited, write_long_lived, write_native_response,
+    write_response_error, write_response_log, write_table_row_frame, write_table_stream_header,
+    write_tagged,
 };
 use crate::lang::state::contexts::JobContext;
 use crate::lang::state::global_state::GlobalState;
@@ -229,11 +230,37 @@ fn pup_inner<W: Write + Clone + Send + 'static>(
     let response_credit = CreditSink::new();
     let apply_response_credit = response_credit.clone();
     let job_control_state = global_state.clone();
+    // Registered so explicit termination (the wire `JobControl{terminate}`
+    // message this process's long-lived read loop recognizes -- Task 5 Step
+    // 8b/Task 6 Step 4b) can also stop requesting more of any nested stream
+    // *this* process is still reading as part of the forwarded input -- the
+    // read-side counterpart to `response_credit`'s own `cancel_all` below
+    // (see `deserialize_reader_with_control`'s own doc comment for why
+    // these two are complementary, not redundant: one is about streams this
+    // process reads, the other about streams it sends).
+    let input_context = ResponseContext::new(global_state.clone(), None, None);
+    let terminate_response_credit = response_credit.clone();
+    let terminate_input_context = input_context.clone();
+    // Released -- `response_credit.cancel_all()` -- the moment this process
+    // knows it will never read another frame off `source` again, whether
+    // that's a clean `Eof` (the peer closed its own end) or a real error:
+    // without this, a pump still blocked in `Credit::acquire`, waiting for a
+    // grant the peer can now never send, orphans this whole process forever
+    // (confirmed live: a request for an uncredited stream, followed by
+    // closing the peer's own stdin, left the process running indefinitely).
+    let disconnect_response_credit = response_credit.clone();
     let piped = spawn_detagging_pump(
         source,
         None,
         move |sc: model::StreamControl| apply_response_credit.apply(&sc),
-        move |jc: model::JobControl| apply_job_control(jc, &job_control_state),
+        move |jc: model::JobControl| {
+            if matches!(jc.action, Some(model::job_control::Action::Terminate(_))) {
+                terminate_response_credit.cancel_all();
+                terminate_input_context.finish_exchange();
+            }
+            apply_job_control(jc, &job_control_state);
+        },
+        Box::new(move || disconnect_response_credit.cancel_all()),
     )?;
 
     // The forwarded input's own nested streams (if any) are read credited:
@@ -246,7 +273,13 @@ fn pup_inner<W: Write + Clone + Send + 'static>(
         // design doc's "What 'tear down' means" section) -- the universal
         // "stop participating" response already happens via the error every
         // open stream's handle is failed with; nothing further to do.
-        immediate_pipeline_value(deserialize_reader_with_control(piped, &env, input_credit_sender, None)?)
+        immediate_pipeline_value(deserialize_reader_with_control(
+            piped,
+            &env,
+            Some(&input_context),
+            input_credit_sender,
+            None,
+        )?)
     } else {
         drop(input_credit_sender);
         empty_channel()
@@ -626,6 +659,7 @@ mod pup_tests {
     use crate::lang::state::global_state::RunMode;
     use crate::lang::state::warning::Warning;
     use std::io::Cursor;
+    use std::time::Duration;
 
     /// A native command, built directly (no parser, and so no dependency on
     /// any builtin being declared in a bare `Scope::create_root()` -- see
@@ -842,5 +876,93 @@ mod pup_tests {
             "expected the credit-violation error specifically, got: {}",
             err.message()
         );
+    }
+
+    /// A native command, built the same way `drain_forwarded_input` above is:
+    /// returns a struct holding an *unbounded*, entirely uncredited nested
+    /// stream (nothing in `pup_to_releases_a_blocked_response_pump_on_wire_terminate`
+    /// below ever grants it any credit at all) -- the exact shape that, before
+    /// Finding A's fix, orphaned `crush --pup` forever: its own pump blocks in
+    /// `Credit::acquire`, waiting for a grant that was never coming, with
+    /// nothing to ever release it.
+    fn return_unbounded_stream(context: CommandContext) -> CrushResult<()> {
+        let (output, input_stream) = streams(vec![ColumnType::new("value", ValueType::Integer, "")]).unwrap();
+        thread::spawn(move || {
+            let mut i = 0i128;
+            loop {
+                if output.send(Row::new(vec![Value::from(i)])).is_err() {
+                    return;
+                }
+                i += 1;
+            }
+        });
+        context.output.send(Value::Struct(crate::lang::data::r#struct::Struct::new(
+            vec![("x", Value::TableInputStream(Arc::new(input_stream)))],
+            None,
+        )))
+    }
+
+    /// Finding A, reproduced and fixed: a pump blocked waiting for credit that
+    /// will never come must be released -- not orphan the process forever --
+    /// once this side learns (via an explicit wire `JobControl{terminate}`,
+    /// here, mirroring the reviewer's own live repro) that no one will ever
+    /// grant it any. `write_long_lived`'s own "x" pump, serializing
+    /// `return_unbounded_stream`'s result, blocks in `Credit::acquire`
+    /// immediately -- this test's `source` never sends a single
+    /// `StreamControl{request_rows}` -- so if `response_credit.cancel_all()`
+    /// (wired to the wire-terminate path, and to a clean/erroring disconnect of
+    /// the control pump, in `pup_inner`) didn't run, `pup_to` would simply
+    /// never return. The assertion that matters here is the bound itself, not
+    /// `pup_to`'s own particular `Ok`/`Err`: either outcome is fine, as long as
+    /// it comes back promptly.
+    #[test]
+    fn pup_to_releases_a_blocked_response_pump_on_wire_terminate() {
+        let state = global_state();
+        let env = Scope::create_root();
+
+        let cmd: Command = <dyn CrushCommand>::command(
+            return_unbounded_stream,
+            true,
+            AnySequence::Borrowed(&[AnyStr::Borrowed("global"), AnyStr::Borrowed("test")]),
+            "test",
+            "returns a struct with an unbounded, uncredited nested stream",
+            None::<&str>,
+            Unknown,
+            AnySequence::Borrowed(&[]),
+            None,
+            None,
+        );
+        env.declare("test", Value::Command(cmd.clone())).unwrap();
+
+        // No forwarded input (marker byte 0), then the command, then a tagged
+        // wire `JobControl{terminate}` frame -- exactly what `do`'s own
+        // "sudo:relay" sends -- and a clean EOF right after (the reviewer's
+        // own repro closed the peer's stdin after waiting a few seconds;
+        // this test's `source` just ends immediately, which is the harder,
+        // not easier, case: nothing further ever arrives to prompt anything).
+        let mut source = vec![0u8];
+        serialize_writer_sync(Value::Command(cmd), &mut source).unwrap();
+        let terminate = model::PupFrame {
+            body: Some(model::pup_frame::Body::JobControl(model::JobControl {
+                action: Some(model::job_control::Action::Terminate(true)),
+            })),
+        };
+        write_tagged(&mut source, &terminate.encode_length_delimited_to_vec()).unwrap();
+
+        let out = SharedBuf::new();
+        let (result_tx, result_rx) = crossbeam::channel::bounded(1);
+        thread::spawn(move || {
+            let _ = result_tx.send(pup_to(env, Cursor::new(source), out, &state));
+        });
+        // Comfortably above what this should actually take (low milliseconds:
+        // decoding one frame, cancelling one pump) and comfortably below "this
+        // looks like it might just be a slow machine, not a real hang".
+        if result_rx.recv_timeout(Duration::from_secs(5)).is_err() {
+            panic!(
+                "pup_to did not return within 5s after an explicit wire Terminate -- \
+                 a pump is still blocked waiting for credit that will never come, \
+                 orphaning the process (see Finding A)"
+            );
+        }
     }
 }

@@ -252,6 +252,29 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
             }
         };
 
+        // Warnings the closure reported remotely (`log` frames) are attributed to this
+        // call site, and the shared flag records whether a structured `Error` frame
+        // arrived anywhere in the response. Also registers the response's own
+        // nested-stream exchanges (see `read_pup_response_with_control` below), so
+        // that explicit termination (below, in "sudo:relay") can stop requesting
+        // more of them via `finish_exchange` -- the read-side counterpart to
+        // `credit`'s own `cancel_all`, just below: one is about streams `do` reads,
+        // the other about streams it sends.
+        let response_context = ResponseContext::new(
+            context.global_state.clone(),
+            Some("do".to_string()),
+            Some(context.source.clone()),
+        );
+        // The writer-side credit ledger for *this* side's own forwarded-input
+        // nested streams (if any): fed by "sudo:stdout"'s own incoming
+        // `StreamControl` for them (Step 7), consulted by whichever pump
+        // "sudo:write-loop" (below) ends up driving for them. Also released --
+        // `cancel_all` -- on explicit termination or on learning the remote side
+        // is gone (see "sudo:relay"/"sudo:stdout" below): without this, a pump
+        // still blocked in `Credit::acquire`, waiting for a grant that can now
+        // never come, orphans the whole exchange forever.
+        let credit = CreditSink::new();
+
         // Response-side credit: every `StreamControl{request_rows}`/`{cancel}` this
         // side's own reader (below, "sudo:stdout") needs to emit for the
         // *response*'s nested streams -- see `stream_mux::Dispatcher`'s own top-up
@@ -263,11 +286,19 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
         // already fully-encoded `PupFrame` bytes, merged from
         // `response_credit_receiver` and `wire_control_receiver`.
         let (extra_sender, extra_receiver) = unbounded::<Vec<u8>>();
+        let relay_credit = credit.clone();
+        let relay_response_context = response_context.clone();
         let relay_handle = context.global_state.threads().spawn(
             "sudo:relay",
             &stream_job.next_command_handle(),
             move || {
-                relay_control_to_wire(response_credit_receiver, wire_control_receiver, extra_sender);
+                relay_control_to_wire(
+                    response_credit_receiver,
+                    wire_control_receiver,
+                    extra_sender,
+                    relay_credit,
+                    relay_response_context,
+                );
                 Ok(())
             },
         )?;
@@ -276,11 +307,6 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
         let input = context.input.clone();
         let command = cfg.command;
         let stdin_job = context.command_handle().job_handle.clone();
-        // The writer-side credit ledger for *this* side's own forwarded-input
-        // nested streams (if any): fed by "sudo:stdout"'s own incoming
-        // `StreamControl` for them (Step 7), consulted by whichever pump
-        // "sudo:write-loop" (below) ends up driving for them.
-        let credit = CreditSink::new();
         let write_loop_credit = credit.clone();
         let stdout_credit = credit;
         let threads = context.global_state.threads().clone();
@@ -369,15 +395,6 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
         let stream_receiver = exit_receiver.clone();
         let stream_exit_check: ExitStatusCheck = Box::new(move || exit_check(&stream_receiver));
 
-        // Warnings the closure reported remotely (`log` frames) are attributed to this
-        // call site, and the shared flag records whether a structured `Error` frame
-        // arrived anywhere in the response.
-        let response_context = ResponseContext::new(
-            context.global_state.clone(),
-            Some("do".to_string()),
-            Some(context.source.clone()),
-        );
-
         let mut stderr = child.stderr.take().ok_or("Expected error stream")?;
         let stdout = child.stdout.take().ok_or("Expected output stream")?;
         let stderr_handle = context.global_state.threads().spawn(
@@ -444,12 +461,19 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                 // credit ledger those pumps consult, not to anything
                 // `read_pup_response_with_control` itself manages (Step 7).
                 // `pup_inner` never sends a `JobControl` message back to `do`;
-                // one arriving anyway is ignored defensively.
+                // one arriving anyway is ignored defensively. On learning the
+                // remote side is gone (clean EOF or a real read error -- either
+                // way, nothing will ever grant credit again), releases any pump
+                // of the forwarded input still blocked waiting for it -- without
+                // this, such a pump orphans the whole exchange forever (confirmed
+                // live, see `CreditSink::cancel_all`'s own doc comment).
+                let disconnect_credit = stdout_credit.clone();
                 let piped = spawn_detagging_pump(
                     stdout,
                     None,
                     move |sc: model::StreamControl| stdout_credit.apply(&sc),
                     move |_jc: model::JobControl| {},
+                    Box::new(move || disconnect_credit.cancel_all()),
                 )?;
                 // The structured-error flag's writer for the top-level outcome and an
                 // atomic value is this very thread (inside
@@ -465,8 +489,6 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                     Some(on_violation),
                 ) {
                     Ok(value) => {
-                        let is_stream =
-                            matches!(value, Value::TableInputStream(_) | Value::BinaryInputStream(_));
                         // The threads tagged to `stream_job` (see that job's own doc
                         // comment above) are joined lazily, via the same stream's own
                         // producer-job tracking, rather than eagerly here -- but only
@@ -505,24 +527,33 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                         // see the `child.wait()` comment on "sudo:stderr" above for
                         // why that matters.
                         my_context.output.send(value)?;
-                        if is_stream {
-                            // The stream's own completion step runs the backstop.
-                            Ok(())
-                        } else {
-                            // The value just sent downstream may itself hold a
-                            // nested stream (e.g. a struct field) the caller hasn't
-                            // read yet -- or ever will. There is no way to tell
-                            // which from here, so nothing is cancelled: the child
-                            // may legitimately still be running (still serving
-                            // that stream), which is exactly why `exit_check`
-                            // (above) polls rather than blocks. Overrides the
-                            // value already sent downstream, exactly like a
-                            // native command's atomic response, but only if a
-                            // status is already known.
-                            apply_exit_status_backstop(Ok(()), &response_context, || {
-                                exit_check(&exit_receiver)
-                            })
-                        }
+                        // The value just sent downstream -- a bare stream or not --
+                        // may itself still be running, or hold a nested stream (e.g.
+                        // a struct field) the caller hasn't read yet -- or ever will.
+                        // There is no way to tell which from here, so nothing is
+                        // cancelled: the child may legitimately still be running
+                        // (still serving that stream), which is exactly why
+                        // `exit_check` (above) polls rather than blocks. Overrides
+                        // `do`'s own reported status, not the value already sent
+                        // downstream, and only if a status is already known.
+                        //
+                        // Deliberately *not* deferred until a bare-stream result is
+                        // itself fully drained: `stream_exit_check`, passed into
+                        // `read_pup_response_with_control` above, was meant to run
+                        // then, via the stream's own producer-resolution hook -- but
+                        // that hook only ever gets wired for the now-unused
+                        // `StreamHeader::Table`/`Binary` wire shapes
+                        // (`read_table_stream`/`read_binary_stream`); every response
+                        // now travels as `StreamHeader::Value` (even a bare top-level
+                        // stream -- see `begin_long_lived_write`'s own doc comment),
+                        // so that deferred hook silently never ran. Checking
+                        // immediately here instead, non-blockingly, is the same
+                        // trade this project already accepts for an atomic result
+                        // (a `sudo` failure *after* the stream's own clean end is
+                        // narrower coverage than blocking would give) -- it just
+                        // now actually runs, for every shape of result, instead of
+                        // being dead code for one of them.
+                        apply_exit_status_backstop(Ok(()), &response_context, || exit_check(&exit_receiver))
                     }
                     Err(err) => apply_exit_status_backstop(Err(err), &response_context, || {
                         exit_check(&exit_receiver)
@@ -584,10 +615,20 @@ pub(crate) fn stream_to_own_thread_join(value: &Value) -> Option<Value> {
 /// ever need relaying again, regardless of whether `wire_job_control` (whose
 /// own sender may be held by this job's control-registration list
 /// indefinitely) has disconnected yet.
+///
+/// On an explicit `Terminate` (the same broadcast "sudo:control" also acts
+/// on, via real signals), also releases `write_credit` -- any pump of the
+/// forwarded input still blocked waiting for a grant that `do`'s own job
+/// being torn down means will now never come -- and calls
+/// `response_context.finish_exchange()`, so `do`'s own reading side stops
+/// requesting more of the response too. Complementary, not redundant: one
+/// is about streams `do` sends, the other about streams it reads.
 fn relay_control_to_wire(
     response_credit: Receiver<model::StreamControl>,
     wire_job_control: Receiver<StreamControlMessage>,
     extra: Sender<Vec<u8>>,
+    write_credit: CreditSink,
+    response_context: ResponseContext,
 ) {
     let mut job_control_open = true;
     loop {
@@ -613,6 +654,10 @@ fn relay_control_to_wire(
         } else if Some(i) == job_idx {
             match wire_job_control.try_recv() {
                 Ok(msg) => {
+                    if matches!(msg, StreamControlMessage::Terminate) {
+                        write_credit.cancel_all();
+                        response_context.finish_exchange();
+                    }
                     let action = match msg {
                         StreamControlMessage::Terminate => model::job_control::Action::Terminate(true),
                         StreamControlMessage::Pause => model::job_control::Action::Pause(true),

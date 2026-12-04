@@ -1060,7 +1060,7 @@ fn write_binary_stream(
 /// closure instead of a job-join one, since this thread isn't a tracked crush
 /// job at all.
 pub fn deserialize_reader(source: impl Read + Send + 'static, env: &Scope) -> CrushResult<Value> {
-    deserialize_reader_impl(source, env, None, None, None)
+    deserialize_reader_impl(source, env, None, None, None, None)
 }
 
 /// `deserialize_reader`'s credited counterpart, for a caller with a real way
@@ -1076,13 +1076,22 @@ pub fn deserialize_reader(source: impl Read + Send + 'static, env: &Scope) -> Cr
 /// is where "additionally kill the child" belongs; everyone else's
 /// "universal: stop participating" half already happens on its own, via the
 /// error every open stream's handle is failed with.
+///
+/// `context`, if given, registers any nested stream `source` declares with
+/// it (see `ResponseContext::register_exchange`), so the caller can later
+/// call `ResponseContext::finish_exchange` to stop requesting more of them
+/// -- the read-side counterpart to a writer's blocked pumps being released
+/// via `CreditSink::cancel_all` on the same trigger (explicit termination,
+/// or the peer going away): one is about streams *this side reads*, the
+/// other about streams *this side sends*.
 pub fn deserialize_reader_with_control(
     source: impl Read + Send + 'static,
     env: &Scope,
+    context: Option<&ResponseContext>,
     control: Sender<model::StreamControl>,
     on_violation: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> CrushResult<Value> {
-    deserialize_reader_impl(source, env, None, Some(control), on_violation)
+    deserialize_reader_impl(source, env, None, context, Some(control), on_violation)
 }
 
 /// `max_len`-threading counterpart to `deserialize_reader`, used by
@@ -1094,16 +1103,18 @@ fn deserialize_reader_impl(
     source: impl Read + Send + 'static,
     env: &Scope,
     max_len: Option<usize>,
+    context: Option<&ResponseContext>,
     control: Option<Sender<model::StreamControl>>,
     on_violation: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> CrushResult<Value> {
-    deserialize_reader_boxed(Box::new(source), env, max_len, control, on_violation)
+    deserialize_reader_boxed(Box::new(source), env, max_len, context, control, on_violation)
 }
 
 fn deserialize_reader_boxed(
     mut source: Box<dyn Read + Send>,
     env: &Scope,
     max_len: Option<usize>,
+    context: Option<&ResponseContext>,
     control: Option<Sender<model::StreamControl>>,
     on_violation: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> CrushResult<Value> {
@@ -1113,11 +1124,12 @@ fn deserialize_reader_boxed(
     };
     match header.kind {
         Some(model::stream_header::Kind::Table(table_header)) => {
-            read_table_stream(table_header, source, env, max_len, None, control, on_violation)
+            let hooks = context.map(|c| StreamHooks { context: c.clone(), exit_check: None });
+            read_table_stream(table_header, source, env, max_len, hooks, control, on_violation)
         }
         Some(model::stream_header::Kind::Binary(_)) => read_binary_stream(source, max_len, None),
         Some(model::stream_header::Kind::Value(_)) | None => {
-            deserialize_value_frame_owned(source, env, max_len, None, control, on_violation)
+            deserialize_value_frame_owned(source, env, max_len, context, control, on_violation)
         }
     }
 }
@@ -1285,7 +1297,7 @@ fn read_native_request_impl(
     };
     let arguments = deserialize_reader_sync_impl(&mut source, env, max_len)?;
     let input = if request.has_input {
-        Some(deserialize_reader_impl(source, env, max_len, None, None)?)
+        Some(deserialize_reader_impl(source, env, max_len, None, None, None)?)
     } else {
         None
     };
@@ -2127,6 +2139,17 @@ impl CreditSink {
             None => {}
         }
     }
+
+    /// Cancels every stream this ledger governs -- for when the peer is
+    /// gone (nothing will ever grant credit again) or this side's own job is
+    /// being torn down explicitly: releases any pump currently blocked in
+    /// `Credit::acquire`, waiting for a grant that will now never come, so
+    /// `run_mux`'s own write loop can finally end instead of hanging --
+    /// otherwise orphaning the process forever (see `OnDisconnect`'s own doc
+    /// comment on `spawn_detagging_pump`).
+    pub fn cancel_all(&self) {
+        self.0.cancel_all();
+    }
 }
 
 impl Default for CreditSink {
@@ -2214,37 +2237,72 @@ impl<R: Read> Read for DetaggedReader<R> {
     }
 }
 
+/// Called exactly once, whenever `spawn_detagging_pump`'s own loop ends for
+/// any reason -- a clean `Eof`, a real decode/IO error, or the local
+/// consumer of its returned `Read` going away -- i.e. the instant this side
+/// knows it will never read another tagged frame off the peer again.
+///
+/// This is the fix for a real, previously-shipped bug (confirmed live: a
+/// pump blocked in `Credit::acquire`, waiting for a grant that will now
+/// never come because the peer is gone, orphaned `crush --pup` forever):
+/// nothing else ever notices "the peer disappeared" from the *write* side's
+/// own perspective, since the blocked pump thread itself has nothing to do
+/// but wait. Every caller passes a closure that calls
+/// `CreditSink::cancel_all` on whichever ledger governs *this side's own*
+/// outgoing nested streams (the opposite direction from whatever
+/// `spawn_detagging_pump` itself is reading), releasing any pump stuck in
+/// `Credit::acquire` so `run_mux`'s own loop can finally end and the process
+/// can exit, instead of hanging on a grant that was never coming.
+pub type OnDisconnect = Box<dyn FnOnce() + Send>;
+
 pub fn spawn_detagging_pump(
     mut source: impl Read + Send + 'static,
     max_len: Option<usize>,
     mut on_control: impl FnMut(model::StreamControl) + Send + 'static,
     mut on_job: impl FnMut(model::JobControl) + Send + 'static,
+    on_disconnect: OnDisconnect,
 ) -> CrushResult<impl Read + Send + 'static> {
     let (reader, mut writer) = std::io::pipe()?;
     let error: Arc<parking_lot::Mutex<Option<CrushError>>> = Arc::new(parking_lot::Mutex::new(None));
     let pump_error = error.clone();
     thread::Builder::new()
         .name("pup-control-detag".to_string())
-        .spawn(move || loop {
-            match read_tagged_frame(&mut source, max_len) {
-                Ok(TaggedFrame::Data(bytes)) => {
-                    if !bytes.is_empty() && writer.write_all(&bytes).is_err() {
-                        return;
+        .spawn(move || {
+            // Runs on every exit from the loop below, via this guard rather
+            // than at each individual `return`: a panic partway through
+            // `on_control`/`on_job` must still release any blocked pump
+            // instead of leaving it stuck forever with no one left to
+            // report the panic's own error either.
+            struct RunOnDrop(Option<OnDisconnect>);
+            impl Drop for RunOnDrop {
+                fn drop(&mut self) {
+                    if let Some(f) = self.0.take() {
+                        f();
                     }
                 }
-                Ok(TaggedFrame::StreamControl(sc)) => on_control(sc),
-                Ok(TaggedFrame::JobControl(jc)) => on_job(jc),
-                // A clean, expected end of the underlying transport: nothing
-                // further to report.
-                Ok(TaggedFrame::Eof) => return,
-                // A real failure reading/decoding `source` -- a truncated or
-                // corrupt frame, a genuine I/O error -- as opposed to the
-                // `Eof` case above: recorded before this thread's own write
-                // end of the pipe is dropped, so `DetaggedReader` can report
-                // it instead of a silently-truncated-but-"successful" read.
-                Err(e) => {
-                    *pump_error.lock() = Some(e);
-                    return;
+            }
+            let _on_disconnect = RunOnDrop(Some(on_disconnect));
+            loop {
+                match read_tagged_frame(&mut source, max_len) {
+                    Ok(TaggedFrame::Data(bytes)) => {
+                        if !bytes.is_empty() && writer.write_all(&bytes).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(TaggedFrame::StreamControl(sc)) => on_control(sc),
+                    Ok(TaggedFrame::JobControl(jc)) => on_job(jc),
+                    // A clean, expected end of the underlying transport: nothing
+                    // further to report.
+                    Ok(TaggedFrame::Eof) => return,
+                    // A real failure reading/decoding `source` -- a truncated or
+                    // corrupt frame, a genuine I/O error -- as opposed to the
+                    // `Eof` case above: recorded before this thread's own write
+                    // end of the pipe is dropped, so `DetaggedReader` can report
+                    // it instead of a silently-truncated-but-"successful" read.
+                    Err(e) => {
+                        *pump_error.lock() = Some(e);
+                        return;
+                    }
                 }
             }
         })?;

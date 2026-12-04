@@ -358,15 +358,23 @@ fn run_remote(
             // sender out from under the dispatcher while a caller may still be
             // legitimately, actively reading `x`. Confirmed directly as the root
             // cause of a flaky, silent under-count (34/35/46/0 of 50 rows, never
-            // erroring) before this clone was added. `relay_remote_control` itself
-            // never needs to look at this -- it exists here purely to be kept alive
-            // for exactly as long as this thread runs, which is itself tied to
-            // `response_credit`'s own sender (the dispatcher's), so the two lifetimes
-            // now reinforce each other correctly instead of racing.
-            let _keep_response_context_alive = response_context.clone();
+            // erroring) before this clone was added -- a different bug from (if a
+            // similar-looking symptom to) the one `ChannelIo`'s own doc comment
+            // describes below: that one is libssh2-level corruption from two
+            // threads sharing one channel, this one is a premature-drop race with
+            // nothing to do with libssh2 at all. `relay_remote_control` *does* now
+            // also use this clone directly, to call `finish_exchange` on an
+            // explicit `Terminate` -- see its own doc comment -- not just to be
+            // kept alive for exactly as long as this thread runs.
+            let response_context_clone = response_context.clone();
             move || {
-                let _keep_response_context_alive = _keep_response_context_alive;
-                relay_remote_control(response_credit_receiver, control_receiver, extra_sender, relay_channel);
+                relay_remote_control(
+                    response_credit_receiver,
+                    control_receiver,
+                    extra_sender,
+                    relay_channel,
+                    response_context_clone,
+                );
                 Ok(())
             }
         },
@@ -452,12 +460,19 @@ fn run_remote(
     // a `StreamControl`/`JobControl` back on this pipe -- this side sends nothing of its
     // own that could ever need crediting, and nothing here ever issues a `JobControl` the
     // remote side would need to answer -- so both are ignored defensively if one somehow
-    // arrived.
+    // arrived. The disconnect callback is a no-op for the same reason: unlike `do`,
+    // `$remote.exec` doesn't forward pipeline input at all (a separate feature, not
+    // built for this caller -- see `write_pup_command`'s own doc comment), so there
+    // is no write-side `CreditSink` of its own that a pump could ever be blocked on
+    // here -- see `relay_remote_control`'s own doc comment for where the read-side
+    // half of this (`finish_exchange` on an explicit `Terminate`) actually lives
+    // instead.
     let piped = match spawn_detagging_pump(
         ChannelIo { channel: channel.clone(), extra: extra_receiver },
         None,
         |_sc: model::StreamControl| {},
         |_jc: model::JobControl| {},
+        Box::new(|| {}),
     ) {
         Ok(piped) => piped,
         Err(err) => {
@@ -481,7 +496,6 @@ fn run_remote(
     );
     let result = match outcome {
         Ok(value) => {
-            let is_stream = matches!(value, Value::TableInputStream(_) | Value::BinaryInputStream(_));
             let handles = vec![relay_handle, wait_exit_handle];
             match stream_to_own_thread_join(&value) {
                 Some(Value::TableInputStream(s)) => {
@@ -493,21 +507,30 @@ fn run_remote(
                 Some(_) => unreachable!("stream_to_own_thread_join only ever returns a stream"),
                 None => drop(handles),
             }
-            if is_stream {
-                // The stream's own completion step runs the backstop (`stream_exit_check`,
-                // passed in above).
-                Ok(value)
-            } else {
-                // The value just sent downstream may itself hold a nested stream (e.g. a
-                // struct field) the caller hasn't read yet -- or ever will. There is no
-                // way to tell which from here, so nothing is cancelled: the remote
-                // process may legitimately still be running (still serving that stream),
-                // which is exactly why `remote_exit_check` (above) polls rather than
-                // blocks.
-                apply_exit_status_backstop(Ok(value), response_context, || {
-                    remote_exit_check(&exit_receiver, name)
-                })
-            }
+            // The value -- a bare stream or not -- may itself still be running, or
+            // hold a nested stream (e.g. a struct field) the caller hasn't read yet
+            // -- or ever will. There is no way to tell which from here, so nothing
+            // is cancelled: the remote process may legitimately still be running
+            // (still serving that stream), which is exactly why `remote_exit_check`
+            // (above) polls rather than blocks.
+            //
+            // Deliberately *not* deferred until a bare-stream result is itself
+            // fully drained: `stream_exit_check`, passed into
+            // `read_pup_response_with_control` above, was meant to run then, via
+            // the stream's own producer-resolution hook -- but that hook only ever
+            // gets wired for the now-unused `StreamHeader::Table`/`Binary` wire
+            // shapes (`read_table_stream`/`read_binary_stream`); every response now
+            // travels as `StreamHeader::Value` (even a bare top-level stream -- see
+            // `begin_long_lived_write`'s own doc comment), so that deferred hook
+            // silently never ran. Checking immediately here instead,
+            // non-blockingly, is the same trade this project already accepts for
+            // an atomic result (a remote-process failure *after* the stream's own
+            // clean end is narrower coverage than blocking would give) -- it just
+            // now actually runs, for every shape of result, instead of being dead
+            // code for one of them.
+            apply_exit_status_backstop(Ok(value), response_context, || {
+                remote_exit_check(&exit_receiver, name)
+            })
         }
         Err(err) => apply_exit_status_backstop(Err(err), response_context, || {
             remote_exit_check(&exit_receiver, name)
@@ -592,11 +615,22 @@ impl Read for ChannelIo {
 /// bonus layer the design doc describes; then this function returns, dropping its own
 /// end of `extra` -- `ChannelIo` itself doesn't care (it only ever drains `extra`
 /// non-blockingly), but this is also what lets `extra_receiver` ever disconnect at all.
+///
+/// Also calls `response_context.finish_exchange()` on that same `Terminate` --
+/// the read-side counterpart to `channel.close()`: stop requesting more of the
+/// response's own nested streams before forcibly dropping the connection, the
+/// same way `do`'s own `relay_control_to_wire` does (see `users.rs`). Unlike
+/// `do`, there's no separate write-side `CreditSink` to release here:
+/// `$remote.exec` doesn't forward pipeline input at all (see
+/// `write_pup_command`'s own doc comment in `crush-lang/src/serialization/mod.rs`),
+/// so this side never has a pump of its own blocked waiting for credit in the
+/// first place.
 fn relay_remote_control(
     response_credit: Receiver<model::StreamControl>,
     control: Receiver<StreamControlMessage>,
     extra: Sender<Vec<u8>>,
     mut channel: Channel,
+    response_context: ResponseContext,
 ) {
     let mut control_open = true;
     loop {
@@ -628,6 +662,7 @@ fn relay_remote_control(
                             action: Some(model::job_control::Action::Terminate(true)),
                         }),
                     );
+                    response_context.finish_exchange();
                     let _ = channel.close();
                     return;
                 }
@@ -679,7 +714,7 @@ fn send_frame(extra: &Sender<Vec<u8>>, body: model::pup_frame::Body) -> bool {
 }
 
 /// Blocks (via a timeout-retrying loop around `channel.wait_close()` -- see
-/// `PollingChannelReader`'s identical reasoning) until the remote `crush --pup` has
+/// `ChannelIo::read`'s identical reasoning) until the remote `crush --pup` has
 /// actually exited, then reports whether it exited cleanly: `Some(true)` for exit code
 /// 0 and no signal, `Some(false)` for anything else, `None` if the exit status itself
 /// couldn't be determined (a non-timeout error from `wait_close`/`exit_status`/
