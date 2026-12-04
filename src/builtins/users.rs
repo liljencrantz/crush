@@ -1,8 +1,5 @@
-use crate::lang::any_sequence::AnySequence;
-use crate::lang::any_str::AnyStr;
 use crate::lang::command::OutputType::Known;
-use crate::lang::command::OutputType::Unknown;
-use crate::lang::command::{Command, CrushCommand};
+use crate::lang::command::Command;
 use crate::lang::data::r#struct::Struct;
 use crate::lang::errors::{CrushResult, command_error, terminate};
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
@@ -92,38 +89,24 @@ static LIST_OUTPUT_TYPE: [ColumnType; 6] = [
 
 pub fn user_struct() -> &'static Struct {
     static CELL: OnceLock<Struct> = OnceLock::new();
-    CELL.get_or_init(|| {
-        let do_cmd = <dyn CrushCommand>::command(
-            r#do,
-            true,
-            AnySequence::Borrowed(&[
-                AnyStr::Borrowed("global"),
-                AnyStr::Borrowed("user"),
-            ]),
-            "users[USERNAME].do command=command",
-            "Run specified closure or command as another user.",
-            Some("Runs `command` as the given user by shelling out to `sudo`, which \
-    spawns a separate crush process running as that user. `command` -- the closure \
-    itself, along with whatever values it captures -- is serialized and sent to that \
-    process; it runs there, and its result (including any value it returns) is \
-    serialized back to this process. This is usually used to perform some action as \
-    root, e.g. `users[root].do {...}`, though it works for any user `sudo` on this \
-    system can switch to.\n\
-    \n\
-    # Example\n\n        # Calculate what root thinks 1+1 is\n        users[root].do {(1+1)}"),
-            Unknown,
-            AnySequence::Borrowed(&[]),
-            None,
-            None,
-        );
-        Struct::new(vec![("do", Value::Command(do_cmd))], None)
-    })
+    CELL.get_or_init(|| Struct::new(vec![("do", Value::Command(Do::create_command()))], None))
 }
 
 #[signature(
     users.r#do,
     can_block = true,
-    short = "Execute a lambda as another user.",
+    short = "Run specified closure or command as another user.",
+    long = "Runs `command` as the given user by shelling out to `sudo`, which spawns a \
+    separate crush process running as that user. `command` -- the closure itself, along \
+    with whatever values it captures -- is serialized and sent to that process; it runs \
+    there, and its result (including any value it returns) is serialized back to this \
+    process. This is usually used to perform some action as root, e.g. \
+    `users[root].do {...}`, though it works for any user `sudo` on this system can \
+    switch to. In practice this is reached as `users.me.do`/`users[USERNAME].do`, not \
+    `users.do` directly -- see `user_struct()`, which attaches this as a field on each \
+    user's own struct, not through this command's own namespace path.",
+    example = "# Calculate what root thinks 1+1 is",
+    example = "users[root].do {(1+1)}",
 )]
 pub struct Do {
     #[description("the command to run as another user.")]
