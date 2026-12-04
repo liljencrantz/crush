@@ -237,3 +237,29 @@
   reproduces). Fix direction (2) of the `$remote.exec`/OpenSSH entry above fixes this
   too: pup mode treating stdin EOF/hangup as "parent gone, terminate my own jobs and
   exit". Alternatively, crush could terminate its own jobs on SIGHUP before dying.
+* The pup pull-based flow control plan (crush.proto's StreamControl/JobControl,
+  stream_mux.rs's Dispatcher/Credit, do/pup_inner/$remote.exec's long-lived credited
+  pipes) was fully implemented and reviewed across 8 tasks plus 3 final-review fix
+  rounds, but every do/sudo-dependent test (Tasks 4-6, and do's own wire-only job
+  control path) was only ever verified by code reading or Rust-level unit tests in
+  this session's own sandbox, never by a real end-to-end run: this sandbox's own uid
+  has no NSS passwd entry at all, so `sudo` refuses to run for any target.
+  **Run `cargo build && cargo test --no-fail-fast` in an environment with working
+  sudo/NSS before trusting any `users_do_*.crush`/`pty_users_do_*.crush` test's
+  result.** `$remote.exec`'s ssh-service-fixture tests don't have this limitation and
+  were genuinely run throughout.
+* Smaller items deferred out of that same plan, not yet acted on:
+  - A credited reader still accepts a top-level Table/Binary header (instead of the
+    Value header do/$remote.exec always send) and would queue it unbounded -- cheap
+    hardening would reject a Table/Binary header while credited.
+  - No dedicated test exercises a credit violation specifically through $remote.exec
+    (the underlying mechanisms are each tested elsewhere).
+  - A wire JobControl{terminate} arriving at pup_inner before the job it targets
+    exists could be lost -- there's a sticky flag for credit (Credit::terminated) but
+    none for jobs.
+  - TopTable's lazily-started dispatcher means `request_finish` can briefly wait on
+    the reader thread until the first nested stream appears -- unreachable with
+    same-version peers, only a concern for a non-conforming/older $remote.exec peer.
+  - Credit ledger entries leak for a stream registered but never pumped (low
+    severity, bounded by the exchange's own lifetime); `Credit::grant_credit`/`forget`
+    wake every waiter via notify_all (a throughput cost, not a correctness issue).
