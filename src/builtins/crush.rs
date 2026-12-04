@@ -122,7 +122,12 @@ static THREADS_OUTPUT_TYPE: [ColumnType; 4] = [
 #[signature(
     crush.threads,
     output = Known(ValueType::table_input_stream(&THREADS_OUTPUT_TYPE)),
-    short = "All the subthreads crush is currently running."
+    short = "All the subthreads crush is currently running.",
+    long = "Only lists threads tied to a specific job/command invocation. Crush also \
+            runs a shared thread pool for can_block commands, which may be sitting on \
+            additional idle threads this doesn't show, and a small number of other \
+            static threads not tied to any job (e.g. the one that handles printing) \
+            that this doesn't show either."
 )]
 struct Threads {}
 
