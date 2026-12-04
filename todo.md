@@ -237,6 +237,19 @@
   reproduces). Fix direction (2) of the `$remote.exec`/OpenSSH entry above fixes this
   too: pup mode treating stdin EOF/hangup as "parent gone, terminate my own jobs and
   exit". Alternatively, crush could terminate its own jobs on SIGHUP before dying.
+* `$users.me.do`/`users[...].do` has no safe way to be tested in a sandbox with no
+  resolvable user account (no NSS/Directory Services entry for the running uid, so
+  even `sudo -u "$(whoami)"` fails with "you do not exist in the passwd database"
+  before `do` ever gets a chance to run) -- this blocked real end-to-end verification
+  of several `do`-specific fixes during the pup pull-based flow control work (see the
+  entry below). `$remote.exec` shares all the same pup-level flow-control code and
+  already has a safe, hermetic test path (the local `ssh-service` fixture, no real
+  system account needed), which covers most of the shared logic -- but `do`'s own
+  sudo-spawning/signal/thread-tagging code still has no equivalent. Worth figuring
+  out: a fake `sudo` on `PATH` for tests (execs the command directly, or relays
+  signals, without real privilege escalation) would let this run in any sandbox,
+  the same spirit as the existing `CRUSH_TEST_DISABLE_DO_SIGNALS` test-only escape
+  hatch.
 * The pup pull-based flow control plan (crush.proto's StreamControl/JobControl,
   stream_mux.rs's Dispatcher/Credit, do/pup_inner/$remote.exec's long-lived credited
   pipes) was fully implemented and reviewed across 8 tasks plus 3 final-review fix
