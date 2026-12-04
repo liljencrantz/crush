@@ -1,0 +1,60 @@
+# Confirms Task 5 Step 8b's wire-only `JobControl` message path (multiplexed
+# alongside `StreamControl` on `do`'s own long-lived pipe -- see
+# "sudo:relay" in src/builtins/users.rs and `apply_job_control` in
+# crush-lang/src/execute.rs) is, by itself, sufficient to terminate a remote
+# `do` closure -- not just incidentally riding along on a same-user OS
+# signal that happens to also reach it.
+#
+# There is no real fixture in this project for the actual target scenario
+# (`users["someone-else"].do` from a non-root shell, where signal delivery
+# genuinely can't reach the process at all: no UID relationship for the
+# kernel's signal-permission check to rely on). So this test instead runs
+# same-user (`$users.me.do`, where a real signal would otherwise also work)
+# with `do`'s own real-signal path deliberately disabled for this one
+# process -- `CRUSH_TEST_DISABLE_DO_SIGNALS`, set only for this file by
+# tests/system.rs's own `test_needs_do_signals_disabled`, read by
+# `control_child`'s `send_signal`/`signals_disabled_for_test` in
+# src/builtins/users.rs -- so a regression isolated to the wire path alone
+# can't hide behind the signal path picking up the slack. The rest of this
+# test is otherwise identical in shape to
+# tests/users_do_terminate_kills_child.crush's own first scenario.
+$pid_file := $(convert $file $("/tmp/.users_do_terminate_wire_only_{}".format $($random.integer 1000000000)))
+
+# The remote pid, once the remote closure has written it -- bounded retry,
+# since the sudo + remote crush startup takes a moment.
+$read_pid := {
+    $deadline := ($($time.now) + 20s)
+    $found := $false
+    while {((!$found) and ($($time.now) < $deadline))} {
+        if ($pid_file.exists()) {
+            $found = ($($lines.from $pid_file | count) > 0)
+        }
+        if (!$found) {
+            sleep 50ms
+        }
+    }
+    assert $found "expected do's remote crush --pup to start and report its pid"
+    $l := $($lines.from $pid_file | $list.collect line)
+    rm $pid_file
+    convert $integer $l[0]
+}
+$is_alive := {|$p| ($($host.procs | where {($pid == $p)} | count) > 0)}
+# A 10s deadline (not a poll count: each `$host.procs` call itself takes a
+# while): comfortably past `do`'s own SIGKILL fallback (TERMINATE_GRACE,
+# 2s) -- which, with signals disabled, never actually fires a real signal,
+# but the deadline still bounds how long this waits for the wire path alone.
+$assert_gone := {|$p $what|
+    $deadline := ($($time.now) + 10s)
+    $alive := $($is_alive $p)
+    while {($alive and ($($time.now) < $deadline))} {
+        sleep 50ms
+        $alive = $($is_alive $p)
+    }
+    assert (!$alive) $("{} should have been killed, not left running orphaned".format $what)
+}
+
+$job_id := $($users.me.do {$bin.from $("{}".format $($crush.pid)) | $bin.to $pid_file; sleep 100s} &)
+$remote_pid := $($read_pid)
+assert $($is_alive $remote_pid) "the remote crush --pup should be running before terminate"
+terminate $job_id
+$assert_gone $remote_pid "terminate (real signal delivery disabled -- wire path only): the remote crush --pup"

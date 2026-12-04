@@ -683,6 +683,29 @@ fn sudo_needs_no_password(username: &str) -> bool {
 /// is no terminal
 /// handoff for `ResumeForeground` (it is just a Resume here): `do`'s child always has
 /// piped stdin/stdout/stderr and never takes over crush's terminal for its output.
+/// Test-only escape hatch, read fresh each time (cheap; not cached, so a
+/// single test process could in principle vary it across jobs): when set
+/// (to anything), `control_child` never actually sends a real OS signal --
+/// see `send_signal`'s own doc comment for why this exists at all.
+fn signals_disabled_for_test() -> bool {
+    std::env::var_os("CRUSH_TEST_DISABLE_DO_SIGNALS").is_some()
+}
+
+/// `control_child`'s own `signal::kill`, routed through
+/// `signals_disabled_for_test` first. Exists so a termination test can prove
+/// the wire-only `JobControl` message path (Task 5 Step 8b) is sufficient
+/// *by itself* -- without this, a same-user test can't tell "the real OS
+/// signal did it" apart from "the wire message did it", since both fire
+/// together and this project has no real fixture for the actual target
+/// scenario (a different, non-root target user) that would let signal
+/// delivery fail on its own. Set only by that one test
+/// (`CRUSH_TEST_DISABLE_DO_SIGNALS`); never in ordinary operation.
+fn send_signal(target: Pid, signal: signal::Signal) {
+    if !signals_disabled_for_test() {
+        let _ = signal::kill(target, signal);
+    }
+}
+
 fn control_child(
     pid: Pid,
     own_group: bool,
@@ -696,10 +719,10 @@ fn control_child(
             recv(exited) -> _ => return,
             recv(control) -> message => match message {
                 Ok(StreamControlMessage::Terminate) => {
-                    let _ = signal::kill(target, signal::Signal::SIGCONT);
+                    send_signal(target, signal::Signal::SIGCONT);
                     let deadline = Instant::now() + TERMINATE_GRACE;
                     loop {
-                        let _ = signal::kill(pid, signal::Signal::SIGTERM);
+                        send_signal(pid, signal::Signal::SIGTERM);
                         let now = Instant::now();
                         if now >= deadline {
                             break;
@@ -709,17 +732,15 @@ fn control_child(
                             _ => return,
                         }
                     }
-                    let _ = signal::kill(target, signal::Signal::SIGKILL);
+                    send_signal(target, signal::Signal::SIGKILL);
                     return;
                 }
-                Ok(StreamControlMessage::Pause) if own_group => {
-                    let _ = match terminal {
-                        true => signal::kill(pid, signal::Signal::SIGTSTP),
-                        false => signal::kill(target, signal::Signal::SIGSTOP),
-                    };
-                }
+                Ok(StreamControlMessage::Pause) if own_group => match terminal {
+                    true => send_signal(pid, signal::Signal::SIGTSTP),
+                    false => send_signal(target, signal::Signal::SIGSTOP),
+                },
                 Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) if own_group => {
-                    let _ = signal::kill(target, signal::Signal::SIGCONT);
+                    send_signal(target, signal::Signal::SIGCONT);
                 }
                 Ok(StreamControlMessage::Pause)
                 | Ok(StreamControlMessage::Resume)

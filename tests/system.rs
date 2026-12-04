@@ -95,6 +95,20 @@ fn test_needs_host_native_xdg_config(path: &Path) -> bool {
     }
 }
 
+/// Whether `name` needs `do`'s own real-OS-signal path disabled for its
+/// process (see `src/builtins/users.rs`'s `send_signal`/
+/// `signals_disabled_for_test`) -- set for exactly one test,
+/// tests/users_do_terminate_wire_only_without_signal_delivery.crush, which
+/// exists to prove the wire-only `JobControl` message path (Task 5 Step 8b
+/// of the pup pull-based flow control plan) is sufficient *by itself* to
+/// terminate a remote `do` closure. Without this, that test (same-user,
+/// since this project has no real fixture for the actual cross-user target
+/// scenario) couldn't tell "the real OS signal did it" apart from "the wire
+/// message did it", since both would otherwise fire together.
+fn test_needs_do_signals_disabled(path: &Path) -> bool {
+    path.file_name().and_then(|f| f.to_str()) == Some("users_do_terminate_wire_only_without_signal_delivery.crush")
+}
+
 fn run_system_test(name: &Path) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_crush"));
     command.args(&[name.to_str().unwrap()]);
@@ -102,6 +116,9 @@ fn run_system_test(name: &Path) {
         let xdg = std::env::var("HOST_NATIVE_XDG_CONFIG_HOME")
             .expect("HOST_NATIVE_XDG_CONFIG_HOME should have been set by start_test_servers");
         command.env("XDG_CONFIG_HOME", xdg);
+    }
+    if test_needs_do_signals_disabled(name) {
+        command.env("CRUSH_TEST_DISABLE_DO_SIGNALS", "1");
     }
     let mut child = command
         .stdout(Stdio::piped())

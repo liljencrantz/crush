@@ -2186,6 +2186,34 @@ pub fn write_tagged(destination: &mut dyn Write, bytes: &[u8]) -> CrushResult<()
 /// past its own one value frame) or may outlive this call by a long margin
 /// (a nested stream's own background reader, draining the returned `Read`
 /// long after the value it came from was already handed back).
+/// Wraps the real end of `spawn_detagging_pump`'s own internal pipe so a
+/// genuine error the pump hit reading `source` (a truncated/corrupt frame,
+/// a real I/O failure -- anything `read_tagged_frame` reports as `Err`, as
+/// opposed to a clean `Eof`) survives to whoever reads this, instead of
+/// silently looking like an ordinary, successful end of stream. The pump
+/// sets `error` (its last act, strictly before dropping its own write end,
+/// which is what lets this ever observe `Ok(0)` from `inner` at all) only on
+/// a real error, never on a clean `Eof`; this surfaces it, once, the first
+/// time a caller's read of `inner` actually reaches that `Ok(0)` -- not
+/// before, since a genuine data frame already in flight must still be
+/// delivered first.
+struct DetaggedReader<R> {
+    inner: R,
+    error: Arc<parking_lot::Mutex<Option<CrushError>>>,
+}
+
+impl<R: Read> Read for DetaggedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n == 0 {
+            if let Some(e) = self.error.lock().take() {
+                return Err(std::io::Error::other(e));
+            }
+        }
+        Ok(n)
+    }
+}
+
 pub fn spawn_detagging_pump(
     mut source: impl Read + Send + 'static,
     max_len: Option<usize>,
@@ -2193,6 +2221,8 @@ pub fn spawn_detagging_pump(
     mut on_job: impl FnMut(model::JobControl) + Send + 'static,
 ) -> CrushResult<impl Read + Send + 'static> {
     let (reader, mut writer) = std::io::pipe()?;
+    let error: Arc<parking_lot::Mutex<Option<CrushError>>> = Arc::new(parking_lot::Mutex::new(None));
+    let pump_error = error.clone();
     thread::Builder::new()
         .name("pup-control-detag".to_string())
         .spawn(move || loop {
@@ -2204,10 +2234,21 @@ pub fn spawn_detagging_pump(
                 }
                 Ok(TaggedFrame::StreamControl(sc)) => on_control(sc),
                 Ok(TaggedFrame::JobControl(jc)) => on_job(jc),
-                Ok(TaggedFrame::Eof) | Err(_) => return,
+                // A clean, expected end of the underlying transport: nothing
+                // further to report.
+                Ok(TaggedFrame::Eof) => return,
+                // A real failure reading/decoding `source` -- a truncated or
+                // corrupt frame, a genuine I/O error -- as opposed to the
+                // `Eof` case above: recorded before this thread's own write
+                // end of the pipe is dropped, so `DetaggedReader` can report
+                // it instead of a silently-truncated-but-"successful" read.
+                Err(e) => {
+                    *pump_error.lock() = Some(e);
+                    return;
+                }
             }
         })?;
-    Ok(reader)
+    Ok(DetaggedReader { inner: reader, error })
 }
 
 /// The long-lived half of writing a value tagged and credited -- see

@@ -593,10 +593,53 @@ fn source(
 #[cfg(test)]
 mod pup_tests {
     use super::*;
-    use crate::lang::serialization::{ResponseContext, SharedBuf, read_pup_response, serialize_writer_sync};
+    use crate::lang::any_sequence::AnySequence;
+    use crate::lang::any_str::AnyStr;
+    use crate::lang::command::OutputType::Unknown;
+    use crate::lang::command::{Command, CrushCommand};
+    use crate::lang::pipe::streams;
+    use crate::lang::serialization::{
+        ResponseContext, SharedBuf, read_pup_response, serialize_writer, serialize_writer_sync,
+    };
+    use crate::lang::state::contexts::CommandContext;
     use crate::lang::state::global_state::RunMode;
     use crate::lang::state::warning::Warning;
     use std::io::Cursor;
+
+    /// A native command, built directly (no parser, and so no dependency on
+    /// any builtin being declared in a bare `Scope::create_root()` -- see
+    /// `pup_to_tears_down_the_exchange_when_the_request_side_oversends_a_forwarded_stream`'s
+    /// own doc comment): drains its own forwarded pipeline input the same
+    /// way `count`/`schedule` would, propagating whatever error ends the
+    /// stream (a real credit violation, in that test) as its own failure.
+    fn drain_forwarded_input(context: CommandContext) -> CrushResult<()> {
+        // Deliberately delayed: the dispatcher's own per-stream credit ledger
+        // tops up by `CREDIT_TOP_UP` every time a *reader* has actually
+        // consumed that many rows (the pull model's own, legitimate
+        // mechanism -- see `stream_mux::Dispatcher::flush`), regardless of
+        // whether a real peer ever sees the resulting `RequestRows` message.
+        // If this reads concurrently with the background dispatcher thread
+        // decoding the test's own deliberately-oversized, pre-buffered flood,
+        // the two race: a reader keeping pace with decoding can keep topping
+        // up credit indefinitely, so no finite oversend is guaranteed to
+        // violate. Waiting here first gives the dispatcher thread -- pure,
+        // fast CPU work, no I/O to block on -- plenty of time to decode the
+        // whole flood (and so hit the violation) before this ever calls
+        // `recv()` and could grant it any more.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        // The stream to drain is nested in a one-field struct, not the whole
+        // input itself -- see the test's own comment on why a *nested*
+        // stream is what actually gets credited.
+        match context.input.recv()? {
+            Value::Struct(s) => match s.get("x") {
+                Some(Value::TableInputStream(stream)) => loop {
+                    stream.recv()?;
+                },
+                other => error(format!("expected a nested table stream, got {:?}", other.map(|v| v.value_type()))),
+            },
+            other => context.output.send(other),
+        }
+    }
 
     fn global_state() -> GlobalState {
         let (printer, _handle) = crate::lang::printer::noop();
@@ -678,23 +721,84 @@ mod pup_tests {
     /// tear the whole exchange down with the same credit-violation error, not be
     /// quietly tolerated or echoed onward.
     ///
-    /// `#[ignore]`d: it needs the request-side forwarded-input multiplexed framing
-    /// Task 5/6 add (today, `pup_inner`'s `has_input` path reads the whole
-    /// forwarded value with a single, unbounded `deserialize_reader` call -- there
-    /// is no nested `StreamRef`/per-row credit on the request side yet for a
-    /// peer to violate). Un-ignored by Task 6 once that framing lands, per the
-    /// plan's own Task 6 step list.
+    /// The forwarded input's own frames are built with the ordinary, *uncredited*
+    /// `serialize_writer` (a real `table_input_stream`, 64 rows -- more than
+    /// `stream_mux::INITIAL_CREDIT`, 32) and handed over as a single tagged
+    /// `PupFrame{data}` blob: `Dispatcher::push`'s own per-row credit check
+    /// doesn't care how many bytes physically arrived in one read versus many,
+    /// only how many rows have been *decoded* so far, so this still trips the
+    /// same violation a real, adversarially-credited sender would, without this
+    /// test needing its own from-scratch credit-respecting (or -violating) pump.
+    /// The remote closure (`{count}`) has to actually read the forwarded stream
+    /// for `pup_to` to observe the violation as its own failure at all: the
+    /// background dispatcher thread fails the stream's handle the instant it
+    /// decodes the 33rd row, well before the closure's own job even starts, and
+    /// that failure only surfaces once something reads from it.
     #[test]
-    #[ignore] // TODO(credit-violation-integration): un-ignore once Task 6 lands the
-    // request-side forwarded-input multiplexed framing this test exercises.
     fn pup_to_tears_down_the_exchange_when_the_request_side_oversends_a_forwarded_stream() {
-        // Build a synthetic `source` that writes a valid initial command, then
-        // (once Task 5/6's forwarded-input framing exists) a StreamRef
-        // declaring a forwarded-input stream, then more rows of it than any
-        // RequestRows this harness ever grants. Call pup_to with this source
-        // and a Vec<u8>-backed destination; assert it returns the violation
-        // error, and that destination contains no more than the frames
-        // written before the violation (confirming nothing after the
-        // offending frame was processed or echoed).
+        let state = global_state();
+        let env = Scope::create_root();
+
+        // `Scope::create_root()` here is crush-lang's own bare root -- no
+        // builtin is declared in it at all (those all live in `crush`'s own
+        // `src/builtins`), so the remote "closure" is built directly as a
+        // native command instead of parsed from script text that would
+        // otherwise need one (`count`, say) to actually read its own
+        // forwarded pipeline input.
+        let cmd: Command = <dyn CrushCommand>::command(
+            drain_forwarded_input,
+            true,
+            AnySequence::Borrowed(&[AnyStr::Borrowed("global"), AnyStr::Borrowed("test")]),
+            "test",
+            "drains its own forwarded input",
+            None::<&str>,
+            Unknown,
+            AnySequence::Borrowed(&[]),
+            None,
+            None,
+        );
+        env.declare("test", Value::Command(cmd.clone())).unwrap();
+
+        // Nested in a one-field struct, not the whole forwarded value itself:
+        // only a *nested* stream is ever credited -- a bare top-level stream
+        // isn't (there's only ever one, so the transport's own backpressure
+        // already suffices, see the design doc's "Scope" section) -- and
+        // `do`'s own real `write_long_lived`/`begin_long_lived_write` always
+        // sends *even* a bare top-level stream value through this same
+        // nested-`StreamRef` path rather than `serialize_writer`'s optimized
+        // top-level shape, for exactly this reason (see that function's own
+        // doc comment) -- so this test's own hand-built frames have to match
+        // that shape to exercise the same credit this task's real callers do.
+        let (output, input_stream) = streams(vec![ColumnType::new("value", ValueType::Integer, "")]).unwrap();
+        thread::spawn(move || {
+            for i in 0..64i128 {
+                let _ = output.send(Row::new(vec![Value::from(i)]));
+            }
+        });
+        let raw = SharedBuf::new();
+        let forwarded = Value::Struct(crate::lang::data::r#struct::Struct::new(
+            vec![("x", Value::TableInputStream(Arc::new(input_stream)))],
+            None,
+        ));
+        serialize_writer(forwarded, raw.clone()).unwrap().join().unwrap();
+        let raw_bytes = raw.take();
+
+        // Assembled exactly as `write_pup_command` + the tagged, long-lived
+        // phase would: the marker byte, the command, then the forwarded
+        // input's own declaration and every one of its rows as a single
+        // tagged `PupFrame{data}` frame -- more of it than the sender was
+        // ever granted.
+        let mut source = vec![1u8];
+        serialize_writer_sync(Value::Command(cmd), &mut source).unwrap();
+        write_tagged(&mut source, &raw_bytes).unwrap();
+
+        let out = SharedBuf::new();
+        let result = pup_to(env, Cursor::new(source), out.clone(), &state);
+        let err = result.expect_err("pup_to should report the credit violation as its own failure");
+        assert!(
+            err.message().contains("protocol violation"),
+            "expected the credit-violation error specifically, got: {}",
+            err.message()
+        );
     }
 }

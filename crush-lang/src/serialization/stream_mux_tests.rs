@@ -699,3 +699,39 @@ fn write_long_lived_and_spawn_detagging_pump_round_trip_a_credited_nested_stream
     write_handle.join().unwrap().unwrap();
     relay.join().unwrap();
 }
+
+/// A genuine failure reading/decoding the tagged source (here: a truncated
+/// frame length, the same error `read_length_delimited` itself already
+/// reports for that case) must not look like an ordinary, successful end of
+/// stream to whoever reads `spawn_detagging_pump`'s own returned `Read` --
+/// see `DetaggedReader`'s own doc comment for why collapsing the two would
+/// otherwise be an easy mistake (both end the pump's loop the same way).
+#[test]
+fn spawn_detagging_pump_reports_a_real_error_distinctly_from_a_clean_eof() {
+    // A single byte whose continuation bit is set (0xff) promises more
+    // varint bytes to come, then nothing does -- a truncated frame length,
+    // not a clean "no bytes at all where the next frame was about to start".
+    let source = Cursor::new(vec![0xffu8]);
+    let mut piped = spawn_detagging_pump(source, None, |_sc: model::StreamControl| {}, |_jc: model::JobControl| {}).unwrap();
+    let mut buf = [0u8; 16];
+    let err = piped
+        .read(&mut buf)
+        .expect_err("a genuine decode failure must not look like a clean, successful EOF");
+    assert!(
+        err.get_ref().is_some_and(|inner| inner.is::<CrushError>()),
+        "expected the smuggled CrushError (see CrushError's own From<io::Error> impl), got: {}",
+        err
+    );
+}
+
+/// The companion case: a source that ends *cleanly* (no bytes at all where
+/// the next frame's length prefix was about to start) must still look like
+/// an ordinary, successful EOF -- confirms the fix for the case above didn't
+/// overcorrect into treating every end of stream as an error.
+#[test]
+fn spawn_detagging_pump_reports_a_clean_eof_as_a_plain_eof() {
+    let source = Cursor::new(Vec::new());
+    let mut piped = spawn_detagging_pump(source, None, |_sc: model::StreamControl| {}, |_jc: model::JobControl| {}).unwrap();
+    let mut buf = [0u8; 16];
+    assert_eq!(piped.read(&mut buf).unwrap(), 0, "expected a clean, ordinary EOF");
+}
