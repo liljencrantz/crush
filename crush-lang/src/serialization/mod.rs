@@ -1744,13 +1744,35 @@ impl ResponseContext {
     /// nested stream: cancelling it is purely local, so its writer never finishes.
     /// Credited, cancelling it does make even an unbounded stream's writer stop.
     ///
-    /// Must not be called from a thread that a stream of this response is read on
-    /// *and* that is needed to read it to its end -- once this runs, that stream is
-    /// no longer guaranteed to have anything left to read.
+    /// **Must never be called from a thread this response's own exchange
+    /// depends on to keep running** -- see `stream_mux::ExchangeHandle::finish`'s
+    /// own doc comment for the precise reasoning and a real, confirmed deadlock
+    /// this caused (not just a theoretical risk): a thread that feeds the
+    /// exchange's own reader its raw bytes (e.g. `spawn_detagging_pump`'s own
+    /// thread), or that must itself keep relaying this exchange's outgoing
+    /// control traffic onto the wire (`do`'s "sudo:relay",
+    /// `$remote.exec`'s `relay_remote_control`), blocks here forever: this
+    /// call can't finish until that same thread goes back to doing the thing
+    /// it's now blocked instead of doing. `request_finish_exchange` is the
+    /// non-blocking alternative for exactly those callers -- use it instead.
     pub fn finish_exchange(&self) {
         let handles: Vec<stream_mux::ExchangeHandle> = std::mem::take(&mut *self.exchanges.lock());
         for handle in handles {
             handle.finish();
+        }
+    }
+
+    /// `finish_exchange`'s non-blocking half, for a caller that is itself the
+    /// (or a) thread this response's own exchange depends on to keep running --
+    /// see `finish_exchange`'s and `stream_mux::ExchangeHandle::request_finish`'s
+    /// own doc comments. Starts the same unconditional cancellation (every
+    /// stream still open gets a credited `StreamControl{cancel}`) but doesn't
+    /// wait for the reader to actually finish reading the exchange to its end;
+    /// the caller must not assume that's happened by the time this returns.
+    pub fn request_finish_exchange(&self) {
+        let handles: Vec<stream_mux::ExchangeHandle> = std::mem::take(&mut *self.exchanges.lock());
+        for handle in handles {
+            handle.request_finish();
         }
     }
 

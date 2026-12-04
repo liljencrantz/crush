@@ -257,9 +257,11 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
         // arrived anywhere in the response. Also registers the response's own
         // nested-stream exchanges (see `read_pup_response_with_control` below), so
         // that explicit termination (below, in "sudo:relay") can stop requesting
-        // more of them via `finish_exchange` -- the read-side counterpart to
-        // `credit`'s own `cancel_all`, just below: one is about streams `do` reads,
-        // the other about streams it sends.
+        // more of them via `request_finish_exchange` -- the read-side counterpart
+        // to `credit`'s own `cancel_all`, just below: one is about streams `do`
+        // reads, the other about streams it sends. The non-blocking variant,
+        // specifically -- see `ResponseContext::finish_exchange`'s own doc
+        // comment for why "sudo:relay" must never use the blocking one.
         let response_context = ResponseContext::new(
             context.global_state.clone(),
             Some("do".to_string()),
@@ -547,12 +549,20 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                         // now travels as `StreamHeader::Value` (even a bare top-level
                         // stream -- see `begin_long_lived_write`'s own doc comment),
                         // so that deferred hook silently never ran. Checking
-                        // immediately here instead, non-blockingly, is the same
-                        // trade this project already accepts for an atomic result
-                        // (a `sudo` failure *after* the stream's own clean end is
-                        // narrower coverage than blocking would give) -- it just
-                        // now actually runs, for every shape of result, instead of
-                        // being dead code for one of them.
+                        // immediately here instead, non-blockingly, makes this at
+                        // least not dead code -- but for a genuinely streamed
+                        // result it is still, in practice, close to no coverage
+                        // at all: this runs the instant the value is sent
+                        // downstream, before the caller has had any chance to even
+                        // start reading the stream, so `exit_check`'s poll will
+                        // almost always see "child still running" and skip the
+                        // override -- an accepted, inherent limitation of
+                        // credited streams (the child legitimately *is* still
+                        // running, serving a stream nobody has read yet), not
+                        // something this call fixes. It is not the same coverage
+                        // the atomic branch below gets (there, sending and exiting
+                        // are much more likely to have already raced to
+                        // completion by the time this runs).
                         apply_exit_status_backstop(Ok(()), &response_context, || exit_check(&exit_receiver))
                     }
                     Err(err) => apply_exit_status_backstop(Err(err), &response_context, || {
@@ -620,9 +630,14 @@ pub(crate) fn stream_to_own_thread_join(value: &Value) -> Option<Value> {
 /// on, via real signals), also releases `write_credit` -- any pump of the
 /// forwarded input still blocked waiting for a grant that `do`'s own job
 /// being torn down means will now never come -- and calls
-/// `response_context.finish_exchange()`, so `do`'s own reading side stops
+/// `response_context.request_finish_exchange()` (the non-blocking variant;
+/// this very thread is the one that must keep relaying `response_credit`'s
+/// own emitted cancel messages, so it must never block here -- see
+/// `ExchangeHandle::finish`'s doc comment), so `do`'s own reading side stops
 /// requesting more of the response too. Complementary, not redundant: one
-/// is about streams `do` sends, the other about streams it reads.
+/// is about streams `do` sends, the other about streams it reads. The wire
+/// `Terminate` frame is always sent first, before either of these -- see the
+/// comment at that call site.
 fn relay_control_to_wire(
     response_credit: Receiver<model::StreamControl>,
     wire_job_control: Receiver<StreamControlMessage>,
@@ -654,10 +669,6 @@ fn relay_control_to_wire(
         } else if Some(i) == job_idx {
             match wire_job_control.try_recv() {
                 Ok(msg) => {
-                    if matches!(msg, StreamControlMessage::Terminate) {
-                        write_credit.cancel_all();
-                        response_context.finish_exchange();
-                    }
                     let action = match msg {
                         StreamControlMessage::Terminate => model::job_control::Action::Terminate(true),
                         StreamControlMessage::Pause => model::job_control::Action::Pause(true),
@@ -667,8 +678,32 @@ fn relay_control_to_wire(
                     let frame = model::PupFrame {
                         body: Some(model::pup_frame::Body::JobControl(model::JobControl { action: Some(action) })),
                     };
+                    // The wire message itself goes out first, and
+                    // unconditionally, before anything below that could ever
+                    // block or take any time at all: it's what actually gets
+                    // the remote side to stop, and nothing here should be
+                    // able to delay it.
                     if extra.send(frame.encode_length_delimited_to_vec()).is_err() {
                         return;
+                    }
+                    if matches!(msg, StreamControlMessage::Terminate) {
+                        write_credit.cancel_all();
+                        // `request_finish_exchange`, never the blocking
+                        // `finish_exchange`: this thread (`relay_control_to_wire`,
+                        // "sudo:relay") is the one that must keep relaying
+                        // `response_credit`'s own emitted cancel messages (which
+                        // `finish_exchange`'s own `cancel_open` is about to
+                        // produce) onto `extra` -- blocking it here on
+                        // `finish_exchange`'s own `done.recv()` would deadlock:
+                        // that can only resolve once those cancel messages
+                        // actually reach the peer, which can't happen while this
+                        // thread is blocked instead of relaying them. Confirmed
+                        // directly as a real hang (by sound reasoning: the exact
+                        // same shape already reproduced live in `pup_inner`'s own
+                        // equivalent, this project's own `sudo` being broken in
+                        // the environment that found it), not just a theoretical
+                        // risk.
+                        response_context.request_finish_exchange();
                     }
                 }
                 Err(TryRecvError::Disconnected) => job_control_open = false,

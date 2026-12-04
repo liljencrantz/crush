@@ -494,6 +494,21 @@ impl CrushCommand for NativeCommand {
             // `stream_exit_check` above); checking here instead would race the reader
             // thread that may yet see a structured `Error` frame. Fails harmlessly if
             // the stream was already dropped undrained (nothing left to check for).
+            //
+            // Checked (during the pup pull-based flow control plan's own final
+            // review) that this is genuinely unaffected by that plan's
+            // discovery of the equivalent hook going dead in `do`/`$remote.exec`
+            // (see `apply_exit_status_backstop`'s callers in `users.rs`/
+            // `remote.rs`): that happened because their long-lived write path
+            // (`begin_long_lived_write`) always serializes its response as
+            // `StreamHeader::Value`, which `read_response_value` routes to the
+            // atomic branch, never the `Table`/`Binary` one whose completion
+            // step actually wires this hook. Native commands are untouched by
+            // that plan -- their wire protocol still produces a genuine
+            // `StreamHeader::Table`/`Binary` for a streamed response (see
+            // `read_response_value`/`read_table_stream`/`read_binary_stream`),
+            // so `stream_exit_check` really does run, via `with_producer`/
+            // `set_producer`, when the stream reaches its own end.
             let _ = exit_status_sender.send(status);
         } else {
             // An atomic response is already fully resolved -- any structured error

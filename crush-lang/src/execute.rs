@@ -254,11 +254,27 @@ fn pup_inner<W: Write + Clone + Send + 'static>(
         None,
         move |sc: model::StreamControl| apply_response_credit.apply(&sc),
         move |jc: model::JobControl| {
+            // `apply_job_control` first, unconditionally: this closure runs on
+            // `spawn_detagging_pump`'s own thread, the one thread that both
+            // feeds `piped` (the forwarded-input reader's own source) and
+            // would otherwise be needed to keep this exchange's own control
+            // traffic flowing -- terminating the job itself never depends on
+            // that thread doing anything further, so it's safe (and, for the
+            // job to actually stop promptly, important) to do first.
+            apply_job_control(jc, &job_control_state);
             if matches!(jc.action, Some(model::job_control::Action::Terminate(_))) {
                 terminate_response_credit.cancel_all();
-                terminate_input_context.finish_exchange();
+                // `request_finish_exchange`, never the blocking
+                // `finish_exchange`: this *is* the thread that feeds
+                // `input_context`'s own exchange its bytes (via `piped`) --
+                // blocking it on `finish_exchange`'s own `done.recv()` would
+                // deadlock, since that can only resolve once this thread goes
+                // back to reading `source` and feeding `piped`, which it
+                // can't do while blocked here. Confirmed directly as a real
+                // hang during this plan's own final review, not just a
+                // theoretical risk.
+                terminate_input_context.request_finish_exchange();
             }
-            apply_job_control(jc, &job_control_state);
         },
         Box::new(move || disconnect_response_credit.cancel_all()),
     )?;
@@ -947,7 +963,16 @@ mod pup_tests {
                 action: Some(model::job_control::Action::Terminate(true)),
             })),
         };
-        write_tagged(&mut source, &terminate.encode_length_delimited_to_vec()).unwrap();
+        // Already a complete, self-delimited `PupFrame` -- must not also go
+        // through `write_tagged`, which would wrap it a second time as
+        // `PupFrame{data: ...}` and so never actually reach `on_job` as a
+        // `JobControl` frame at all (see the analogous, more consequential
+        // comment on `pup_to_returns_promptly_on_wire_terminate_with_an_open_forwarded_stream`
+        // below, where this exact mistake -- caught while writing that test
+        // -- silently made this one pass for the wrong reason, via the
+        // clean-EOF-triggered `cancel_all` path rather than the wire-Terminate
+        // one it's named for).
+        source.extend_from_slice(&terminate.encode_length_delimited_to_vec());
 
         let out = SharedBuf::new();
         let (result_tx, result_rx) = crossbeam::channel::bounded(1);
@@ -963,6 +988,210 @@ mod pup_tests {
                  a pump is still blocked waiting for credit that will never come, \
                  orphaning the process (see Finding A)"
             );
+        }
+    }
+
+    /// Reads everything from `first`, then (once, the first time `first` runs
+    /// dry) sleeps `delay` before switching to `second` -- a real-world pause
+    /// between two parts of one `Read`, folded into whichever single `read`
+    /// call happens to straddle them, exactly like a real blocking socket
+    /// pausing between two sends. Used below to guarantee the forwarded
+    /// stream's own declaration has had time to be decoded (and its exchange
+    /// registered with `ResponseContext`) well before the wire `Terminate`
+    /// frame is even read, let alone acted on -- without this, both are
+    /// sitting in one in-memory buffer from the start, and `spawn_detagging_pump`'s
+    /// own thread (which races ahead of whatever is reading `piped`, since
+    /// writing to `piped` -- an OS pipe with a real kernel buffer -- doesn't
+    /// block on a reader for a payload this small) could reach and act on the
+    /// `Terminate` before this process's own decode of `piped` has even
+    /// started, let alone gotten far enough to register the exchange
+    /// `request_finish_exchange` is supposed to act on.
+    struct DelayedRead {
+        first: Cursor<Vec<u8>>,
+        delay: Option<Duration>,
+        second: Cursor<Vec<u8>>,
+        // Set once `second` has been read to its own end -- i.e. once the
+        // pump thread reading this `Read` has gotten *past* whatever
+        // happened for the frame(s) in `second` (here, the wire `Terminate`)
+        // and reached the clean `Eof` right after. `pup_to` itself can
+        // return promptly for reasons unrelated to this pump thread ever
+        // making further progress (its own job-termination broadcast can
+        // independently unblock a stuck consumer) -- so this is the signal
+        // that actually distinguishes "the pump thread is fine" from "the
+        // pump thread is deadlocked, forever, inside `on_job`", which
+        // `pup_to`'s own return value alone can't.
+        reached_eof: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl std::io::Read for DelayedRead {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.first.read(buf)?;
+            if n > 0 {
+                return Ok(n);
+            }
+            if let Some(delay) = self.delay.take() {
+                std::thread::sleep(delay);
+            }
+            let n = self.second.read(buf)?;
+            if n == 0 {
+                self.reached_eof.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            Ok(n)
+        }
+    }
+
+    /// Bug 1 (fix round 2's own review), reproduced and fixed: `pup_inner`'s
+    /// `on_job` closure runs on `spawn_detagging_pump`'s own thread -- the
+    /// one thread that both feeds `piped` (the forwarded input's own source)
+    /// and, before this fix, was made to call the *blocking*
+    /// `ResponseContext::finish_exchange` on an explicit wire `Terminate`.
+    /// That deadlocks: `finish_exchange`'s own `done.recv()` can't return
+    /// until the forwarded-input exchange's `pup-stream-reader` thread
+    /// reaches the end of `piped` -- which can't happen while the one thread
+    /// that could ever write more to (or close) `piped` is itself blocked
+    /// inside `finish_exchange`, waiting on exactly that.
+    ///
+    /// Reproduced here with a forwarded nested stream left genuinely open: a
+    /// small, ordinarily well-formed stream is serialized to completion and
+    /// then truncated well before its own `End` frame, simulating a peer
+    /// that was cut off mid-stream -- declared, partially filled, never
+    /// closed -- the same shape `drain_forwarded_input` above already knows
+    /// how to consume (it loops on `stream.recv()` until that errors or
+    /// ends). An explicit wire `JobControl{terminate}` (via `DelayedRead`,
+    /// well after the stream's own declaration should have been decoded and
+    /// registered) follows, then a clean EOF. `pup_to` must still return
+    /// promptly -- via `request_finish_exchange`'s non-blocking cancellation,
+    /// see that method's own doc comment -- not hang.
+    #[test]
+    fn pup_to_returns_promptly_on_wire_terminate_with_an_open_forwarded_stream() {
+        let state = global_state();
+        let env = Scope::create_root();
+
+        let cmd: Command = <dyn CrushCommand>::command(
+            drain_forwarded_input,
+            true,
+            AnySequence::Borrowed(&[AnyStr::Borrowed("global"), AnyStr::Borrowed("test")]),
+            "test",
+            "drains its own forwarded input",
+            None::<&str>,
+            Unknown,
+            AnySequence::Borrowed(&[]),
+            None,
+            None,
+        );
+        env.declare("test", Value::Command(cmd.clone())).unwrap();
+
+        // A small, ordinarily well-behaved forwarded stream -- serialized to
+        // completion, `End` frame included -- then truncated at a real frame
+        // boundary (found by decoding it the same way the real reader does,
+        // not guessed by byte offset) to drop just that trailing `End`
+        // frame: every row is still intact and decodes cleanly, but the
+        // stream itself is left exactly as open as one whose peer was cut
+        // off mid-stream, with nothing further ever arriving on it.
+        let (output, input_stream) = streams(vec![ColumnType::new("value", ValueType::Integer, "")]).unwrap();
+        thread::spawn(move || {
+            for i in 0..5i128 {
+                let _ = output.send(Row::new(vec![Value::from(i)]));
+            }
+        });
+        let raw = SharedBuf::new();
+        let forwarded = Value::Struct(crate::lang::data::r#struct::Struct::new(
+            vec![("x", Value::TableInputStream(Arc::new(input_stream)))],
+            None,
+        ));
+        serialize_writer(forwarded, raw.clone()).unwrap().join().unwrap();
+        let raw_bytes = raw.take();
+        let truncated = {
+            let mut cursor = Cursor::new(raw_bytes.as_slice());
+            // The leading `StreamHeader` + `SerializedValue` pair
+            // (`write_value_frames`'s own output) that declares the struct
+            // and its nested stream -- always kept whole.
+            crate::lang::serialization::read_length_delimited::<model::StreamHeader>(&mut cursor, None)
+                .unwrap()
+                .expect("a StreamHeader frame");
+            crate::lang::serialization::read_length_delimited::<model::SerializedValue>(&mut cursor, None)
+                .unwrap()
+                .expect("a SerializedValue frame");
+            // Then every `StreamFrameRaw` frame after that (`run_value`'s own
+            // framing for a nested stream) -- row frames, then a trailing
+            // `End` -- recording each frame's own starting offset so the
+            // very last one (the `End`) can be dropped by truncating right
+            // before it, leaving every row frame before it untouched.
+            let mut last_frame_start = cursor.position();
+            loop {
+                let start = cursor.position();
+                match crate::lang::serialization::read_length_delimited::<model::StreamFrameRaw>(&mut cursor, None)
+                    .unwrap()
+                {
+                    Some(_) => last_frame_start = start,
+                    None => break,
+                }
+            }
+            raw_bytes[..last_frame_start as usize].to_vec()
+        };
+
+        let mut first = vec![1u8];
+        serialize_writer_sync(Value::Command(cmd), &mut first).unwrap();
+        write_tagged(&mut first, &truncated).unwrap();
+
+        // A wire `JobControl{terminate}` frame is *already* a complete,
+        // self-delimited `PupFrame` once `encode_length_delimited_to_vec`
+        // encodes it -- unlike `truncated` above, this must not also go
+        // through `write_tagged` (which would wrap it a second time, as
+        // `PupFrame{data: <these already-complete bytes>}`, so the peer's
+        // own `read_tagged_frame` would see a `Data` frame holding garbage
+        // instead of ever seeing `JobControl` at all -- see `extra`'s own
+        // handling in `run_mux`, which writes exactly these bytes verbatim
+        // for the identical reason).
+        let terminate = model::PupFrame {
+            body: Some(model::pup_frame::Body::JobControl(model::JobControl {
+                action: Some(model::job_control::Action::Terminate(true)),
+            })),
+        };
+        let second = terminate.encode_length_delimited_to_vec();
+
+        let reached_eof = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let source = DelayedRead {
+            first: Cursor::new(first),
+            delay: Some(Duration::from_millis(500)),
+            second: Cursor::new(second),
+            reached_eof: reached_eof.clone(),
+        };
+
+        let out = SharedBuf::new();
+        let (result_tx, result_rx) = crossbeam::channel::bounded(1);
+        thread::spawn(move || {
+            let _ = result_tx.send(pup_to(env, source, out, &state));
+        });
+        // `pup_to` itself can return promptly even while the pump thread is
+        // permanently stuck inside a blocking finish -- `apply_job_control`
+        // (which runs first, unconditionally) can independently unblock
+        // `drain_forwarded_input`'s own job via ordinary job termination,
+        // whether or not the pump thread ever makes further progress. So
+        // this waits for `pup_to` to return *and* separately checks that the
+        // pump thread itself actually reached this source's own `Eof` --
+        // i.e. that it got past `on_job` and kept reading, rather than
+        // leaking forever, blocked inside a `finish_exchange`-style call
+        // that depends on this same thread to ever resolve.
+        if result_rx.recv_timeout(Duration::from_secs(5)).is_err() {
+            panic!(
+                "pup_to did not return within 5s after an explicit wire Terminate \
+                 with a forwarded stream left open -- the detagging-pump thread is \
+                 deadlocked inside a blocking finish (see Bug 1, fix round 2)"
+            );
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !reached_eof.load(std::sync::atomic::Ordering::SeqCst) {
+            if std::time::Instant::now() > deadline {
+                panic!(
+                    "the detagging-pump thread never reached Eof after the wire \
+                     Terminate -- it is leaked forever, blocked inside a \
+                     finish_exchange-style call that depends on this same thread \
+                     to ever resolve (see Bug 1, fix round 2), even though pup_to \
+                     itself returned (via apply_job_control's own, independent \
+                     job-termination effect)"
+                );
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }

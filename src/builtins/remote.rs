@@ -523,11 +523,18 @@ fn run_remote(
             // travels as `StreamHeader::Value` (even a bare top-level stream -- see
             // `begin_long_lived_write`'s own doc comment), so that deferred hook
             // silently never ran. Checking immediately here instead,
-            // non-blockingly, is the same trade this project already accepts for
-            // an atomic result (a remote-process failure *after* the stream's own
-            // clean end is narrower coverage than blocking would give) -- it just
-            // now actually runs, for every shape of result, instead of being dead
-            // code for one of them.
+            // non-blockingly, makes this at least not dead code -- but for a
+            // genuinely streamed result it is still, in practice, close to no
+            // coverage at all: this runs the instant the value is sent
+            // downstream, before the caller has had any chance to even start
+            // reading the stream, so `remote_exit_check`'s poll will almost
+            // always see "remote process still running" and skip the override
+            // -- an accepted, inherent limitation of credited streams (the
+            // remote process legitimately *is* still running, serving a stream
+            // nobody has read yet), not something this call fixes. It is not
+            // the same coverage the atomic branch below gets (there, sending
+            // and exiting are much more likely to have already raced to
+            // completion by the time this runs).
             apply_exit_status_backstop(Ok(value), response_context, || {
                 remote_exit_check(&exit_receiver, name)
             })
@@ -616,12 +623,18 @@ impl Read for ChannelIo {
 /// end of `extra` -- `ChannelIo` itself doesn't care (it only ever drains `extra`
 /// non-blockingly), but this is also what lets `extra_receiver` ever disconnect at all.
 ///
-/// Also calls `response_context.finish_exchange()` on that same `Terminate` --
-/// the read-side counterpart to `channel.close()`: stop requesting more of the
-/// response's own nested streams before forcibly dropping the connection, the
-/// same way `do`'s own `relay_control_to_wire` does (see `users.rs`). Unlike
-/// `do`, there's no separate write-side `CreditSink` to release here:
-/// `$remote.exec` doesn't forward pipeline input at all (see
+/// Also calls `response_context.request_finish_exchange()` on that same
+/// `Terminate` -- the read-side counterpart to `channel.close()`: stop
+/// requesting more of the response's own nested streams before forcibly
+/// dropping the connection, the same way `do`'s own `relay_control_to_wire`
+/// does (see `users.rs`). The non-blocking variant, specifically: this same
+/// thread also owns relaying `response_credit`'s own emitted
+/// `StreamControl{cancel}` messages onto `extra`, so blocking it on the
+/// ordinary `finish_exchange`'s own wait-for-reader-to-finish would both
+/// deadlock (those very cancel messages could never be relayed) and leave
+/// `channel.close()` below unreachable against an unresponsive or
+/// unpatched peer. Unlike `do`, there's no separate write-side `CreditSink`
+/// to release here: `$remote.exec` doesn't forward pipeline input at all (see
 /// `write_pup_command`'s own doc comment in `crush-lang/src/serialization/mod.rs`),
 /// so this side never has a pump of its own blocked waiting for credit in the
 /// first place.
@@ -662,7 +675,17 @@ fn relay_remote_control(
                             action: Some(model::job_control::Action::Terminate(true)),
                         }),
                     );
-                    response_context.finish_exchange();
+                    // `request_finish_exchange`, never the blocking
+                    // `finish_exchange`: this thread also owns relaying
+                    // `response_credit`'s own emitted cancel messages (which
+                    // `finish_exchange`'s own `cancel_open` is about to
+                    // produce) onto `extra`, and is what makes `channel.close()`
+                    // below actually run promptly rather than only after an
+                    // unbounded wait for a peer that may be unresponsive or
+                    // simply never finishes reading -- see
+                    // `ExchangeHandle::finish`'s own doc comment for the
+                    // general hazard this avoids.
+                    response_context.request_finish_exchange();
                     let _ = channel.close();
                     return;
                 }

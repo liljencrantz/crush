@@ -1665,12 +1665,38 @@ impl ExchangeHandle {
     /// been read to its end -- so its writer (a child process, typically) is free
     /// to exit. A stream already read to completion is unaffected; one that wasn't
     /// is not guaranteed to be readable again afterward.
+    ///
+    /// **Must never be called from a thread this same exchange's own reader
+    /// depends on to keep running** -- e.g. the thread reading the control
+    /// pipe's own raw bytes and feeding them to the reader (`spawn_detagging_pump`'s
+    /// own thread), or a thread that must itself keep relaying the cancel
+    /// messages this call's own `cancel_open` is about to emit onto the wire
+    /// (`do`'s "sudo:relay", `$remote.exec`'s `relay_remote_control`). Blocking
+    /// such a thread on `done.recv()` here deadlocks: `done` only resolves once
+    /// the reader thread finishes, which (for the cases above) can only happen
+    /// once *this* call returns and lets the blocked thread go back to doing
+    /// the very thing `done` is waiting on. Confirmed directly as a real
+    /// deadlock, not a theoretical one, during this plan's own final review.
+    /// `request_finish` is the non-blocking alternative for exactly those
+    /// callers.
     pub(crate) fn finish(self) {
         // Blocks until the dispatcher is ready to receive (`cancel` is a
         // rendezvous channel) -- or returns at once if it's already gone, e.g. the
         // exchange had already finished on its own.
         let _ = self.cancel.send(());
         let _ = self.done.recv();
+    }
+
+    /// `finish`'s non-blocking half: sends the same `cancel` signal (still a
+    /// short, safe wait for the dispatcher thread to be ready to receive it --
+    /// that thread never depends on the caller to make progress, unlike the
+    /// reader thread `finish`'s own `done.recv()` would wait on), then returns
+    /// immediately, dropping `done` unread. Use this -- never `finish` -- from
+    /// any thread that also owns relaying this exchange's own control traffic
+    /// onto the wire, or that feeds the exchange's own reader its bytes; see
+    /// `finish`'s own doc comment for why.
+    pub(crate) fn request_finish(self) {
+        let _ = self.cancel.send(());
     }
 }
 
