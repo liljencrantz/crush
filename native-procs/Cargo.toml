@@ -27,7 +27,7 @@ namespace = "host"
 setuid = true
 
 [dependencies]
-chrono = "0.4.45"
+chrono = "0.4"
 
 [dependencies.crush-restricted-lang]
 path = "../crush-restricted-lang"
@@ -38,7 +38,7 @@ path = "../crush-restricted-lang"
 # `write_restricted_response_minimal` write back out -- the real (non-dev)
 # dependency on prost lives in crush-restricted-lang itself; this binary's
 # own non-test code never names it directly.
-prost = "0.14.4"
+prost = "0.14"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libproc = "0.14.10"

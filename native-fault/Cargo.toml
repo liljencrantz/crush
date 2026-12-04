@@ -17,7 +17,7 @@ description = "A deliberately test-only, NEVER-installed native-command fixture 
 # (validating a signal number) are used -- `nix::libc` rather than a
 # separate `libc` dependency, the same re-export native-ping and
 # `crush-restricted-lang::hardening` already use.
-nix = { version = "0.32.0", default-features = false, features = ["signal"] }
+nix = { version = "0.32", default-features = false, features = ["signal"] }
 
 [dependencies.crush-restricted-lang]
 path = "../crush-restricted-lang"
@@ -28,7 +28,7 @@ path = "../signature"
 [dev-dependencies]
 # Only used by this crate's own tests -- see native-procs/Cargo.toml's own
 # identical comment.
-prost = "0.14.4"
+prost = "0.14"
 
 # See native-ping/Cargo.toml's own comment on this section: build.rs
 # `include!`s `src/args.rs` a second time, so it needs the same two crates

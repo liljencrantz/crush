@@ -16,7 +16,7 @@ namespace = "io"
 setuid = true
 
 [dependencies]
-chrono = "0.4.45"
+chrono = "0.4"
 
 # "net"/"socket" for the raw socket itself (AddressFamily::Inet,
 # SockType::Raw, SockProtocol::Icmp, sendto/recvfrom/SockaddrIn) and the
@@ -30,7 +30,7 @@ chrono = "0.4.45"
 # target_os split anywhere else. `nix::libc` (not a separate `libc`
 # dependency) is the same re-export `crush-restricted-lang::hardening` already
 # uses for the same reason.
-nix = { version = "0.32.0", default-features = false, features = ["net", "socket"] }
+nix = { version = "0.32", default-features = false, features = ["net", "socket"] }
 
 [dependencies.crush-restricted-lang]
 path = "../crush-restricted-lang"
@@ -41,7 +41,7 @@ path = "../signature"
 [dev-dependencies]
 # Only used by this crate's own tests -- see native-procs/Cargo.toml's own
 # identical comment for why this binary's non-test code never names it.
-prost = "0.14.4"
+prost = "0.14"
 
 # build.rs needs the exact same two dependencies as `[dependencies]` above
 # (minus `nix`, which the included struct in `src/args.rs` never
@@ -53,7 +53,7 @@ prost = "0.14.4"
 # the generated `parse()` method (never actually called from `build.rs`,
 # but still compiled and type-checked there) to resolve.
 [build-dependencies]
-chrono = "0.4.45"
+chrono = "0.4"
 
 [build-dependencies.signature]
 path = "../signature"

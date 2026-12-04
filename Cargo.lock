@@ -722,7 +722,6 @@ dependencies = [
  "http",
  "itertools 0.14.0",
  "maplit",
- "markdown",
  "mountpoints",
  "netstat2",
  "nix 0.32.0",

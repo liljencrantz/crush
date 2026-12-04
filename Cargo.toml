@@ -93,46 +93,46 @@ path = "crush-lang"
 path = "crush-interactive"
 
 [dependencies]
-parking_lot = "0.12.5"
-chrono = "0.4.45"
-regex = "1.13.1"
-reedline = "0.53.0"
-serde_json = { version = "1.0.151", features = ["preserve_order"] }
-serde_yaml_ng = { version = "0.10.0" }
-toml = "0.8.23"
-reqwest = { version = "0.13.5", features = ["blocking"] }
-crossbeam = "0.8.4"
-notify = "8.2.0"
-prost = "0.14.4"
-float-ord = "0.3.2"
-maplit = "1.0.2"
-ssh2 = "0.9.6"
-rand = "0.10.2"
-battery = "0.7.8"
-nix = { version = "0.32.0", features = ["process", "user", "signal", "fs", "hostname", "term", "poll", "resource"] }
-sysinfo = "0.39.6"
-num-format = { version = "0.4.4", features = ["with-system-locale"] }
+parking_lot = "0.12"
+chrono = "0.4"
+regex = "1.13"
+reedline = "0.53"
+serde_json = { version = "1.0", features = ["preserve_order"] }
+serde_yaml_ng = { version = "0.10" }
+toml = "0.8"
+reqwest = { version = "0.13", features = ["blocking"] }
+crossbeam = "0.8"
+notify = "8.2"
+prost = "0.14"
+float-ord = "0.3"
+maplit = "1.0"
+ssh2 = "0.9"
+rand = "0.10"
+battery = "0.7"
+nix = { version = "0.32", features = ["process", "user", "signal", "fs", "hostname", "term", "poll", "resource"] }
+sysinfo = "0.39"
+num-format = { version = "0.4", features = ["with-system-locale"] }
 vt100 = "0.16"
-os_pipe = "1.2.3"
+os_pipe = "1.2"
 trust-dns-client = "0.23.2"
-resolv-conf = "0.7.6"
-itertools = "0.14.0"
-mountpoints = "0.2.1"
-hex = "0.4.3"
-base64 = "0.23.1"
-percent-encoding = "2.3.2"
-signal-hook = "0.3.18"
-tonic = { version = "0.14.6", features = ["tls-ring", "tls-native-roots"] }
-tonic-reflection = "0.14.6"
-tokio = { version = "1.53.1", features = ["rt"] }
-tokio-stream = "0.1.19"
-prost-types = "0.14.4"
-prost-reflect = { version = "0.16.5", features = ["serde"] }
-bytes = "1.12.1"
-http = "1.5.0"
-netstat2 = "0.11.2"
-arcstr = { version = "1.2.0", features = ["std"] }
-phf = { version = "0.14.0", features = ["macros"] }
+resolv-conf = "0.7"
+itertools = "0.14"
+mountpoints = "0.2"
+hex = "0.4"
+base64 = "0.23"
+percent-encoding = "2.3"
+signal-hook = "0.3"
+tonic = { version = "0.14", features = ["tls-ring", "tls-native-roots"] }
+tonic-reflection = "0.14"
+tokio = { version = "1.53", features = ["rt"] }
+tokio-stream = "0.1"
+prost-types = "0.14"
+prost-reflect = { version = "0.16", features = ["serde"] }
+bytes = "1.12"
+http = "1.5"
+netstat2 = "0.11"
+arcstr = { version = "1.2", features = ["std"] }
+phf = { version = "0.14", features = ["macros"] }
 ctor = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]

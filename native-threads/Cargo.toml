@@ -23,7 +23,7 @@ setuid = true
 # file only after building it, not before.
 
 [dependencies]
-chrono = "0.4.45"
+chrono = "0.4"
 
 [dependencies.crush-restricted-lang]
 path = "../crush-restricted-lang"
@@ -31,7 +31,7 @@ path = "../crush-restricted-lang"
 [dev-dependencies]
 # Only used by this crate's own tests -- see native-procs/Cargo.toml's own
 # identical comment for why this binary's non-test code never names it.
-prost = "0.14.4"
+prost = "0.14"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libproc = "0.14.10"
