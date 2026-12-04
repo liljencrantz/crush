@@ -102,9 +102,15 @@ pub fn user_struct() -> &'static Struct {
             ]),
             "users[USERNAME].do command=command",
             "Run specified closure or command as another user.",
-            Some("# Example\
-    # Calculate what root thinks 1+1 is
-    users[root].do {(1+1)}"),
+            Some("Runs `command` as the given user by shelling out to `sudo`, which \
+    spawns a separate crush process running as that user. `command` -- the closure \
+    itself, along with whatever values it captures -- is serialized and sent to that \
+    process; it runs there, and its result (including any value it returns) is \
+    serialized back to this process. This is usually used to perform some action as \
+    root, e.g. `users[root].do {...}`, though it works for any user `sudo` on this \
+    system can switch to.\n\
+    \n\
+    # Example\n\n        # Calculate what root thinks 1+1 is\n        users[root].do {(1+1)}"),
             Unknown,
             AnySequence::Borrowed(&[]),
             None,
@@ -125,15 +131,16 @@ pub struct Do {
 }
 
 /**
-Current implementation is crude and grossly inefficient.
-
-Firstly, it just shells out to the sudo command - which leads to potential visual problems with
-the terminal.
-
-Secondly, it creates 3 separate subthreads just to deal with stdin, stdout and stderr without
-blocking while the main thread waits for the command to exit. It is easy to do this much more
-efficiently, but this was the most straight forward implementation and the sudo command should
-never be run in a loop regardless.
+Shells out to `sudo`, which spawns `current_exe()` (a fresh `crush --pup` process) as
+the target user; the closure and its captured values are serialized onto that
+process's stdin, run there, and the result (including any nested streams) is
+serialized back. Several long-lived threads ("sudo:stdin"/"sudo:stdout"/
+"sudo:control"/"sudo:relay", see each one's own doc comment) handle the credited,
+bidirectional pipe protocol this needs -- response-stream credit, forwarded-input
+credit, and job control (pause/resume/terminate) all multiplexed over the same two
+pipes, since OS signals can't reach the target process in the general cross-user
+case. See `docs/superpowers/specs/2026-11-28-pup-pull-based-flow-control-design.md`
+for the full design.
  */
 fn r#do(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Do = Do::parse(context.remove_arguments(), &context.global_state.printer())?;
