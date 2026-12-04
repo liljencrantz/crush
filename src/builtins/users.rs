@@ -544,17 +544,23 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
     }
 }
 
-/// Finds "the" nested stream in a `do` result value that should own joining
-/// "sudo:stderr"/"sudo:control"/"sudo:relay"/"sudo:write-loop" once it's
-/// drained (see `r#do`'s own `stream_job` doc comment): the value itself, if
-/// it's a bare stream, otherwise the first stream-typed *direct* member of a
-/// struct result, in member order -- the common, named-test-covered shape
+/// Finds "the" nested stream in a `do`/`$remote.exec` result value that should
+/// own joining that exchange's own long-lived background threads (`do`'s
+/// "sudo:stderr"/"sudo:control"/"sudo:relay"/"sudo:write-loop", or
+/// `remote.rs`'s "remote:control"/"remote:wait-exit")
+/// once it's drained (see `r#do`'s own `stream_job` doc comment, and
+/// `run_remote`'s identical use): the value itself, if it's a bare stream,
+/// otherwise the first stream-typed *direct* member of a struct result, in
+/// member order -- the common, named-test-covered shape
 /// (`$struct.of x=$(seq ...)`). Deeper nesting (a stream inside a list/dict/
 /// nested struct, or a second stream-typed member) isn't walked: `None`
-/// leaves those four threads to `ThreadStore::reap`'s own unscoped sweep
-/// instead of a deferred join -- still correct (nothing hangs), just not
-/// deferred -- a deliberate, narrow scope limitation, not an oversight.
-fn stream_to_own_thread_join(value: &Value) -> Option<Value> {
+/// leaves those threads to `ThreadStore::reap`'s own unscoped sweep instead
+/// of a deferred join -- still correct (nothing hangs), just not deferred --
+/// a deliberate, narrow scope limitation, not an oversight. Shared between
+/// `do` and `$remote.exec` (`pub(crate)`) since both exchanges have the exact
+/// same "pick the one stream to defer these threads' join to" problem -- see
+/// the pup pull-based flow control plan's Task 7.
+pub(crate) fn stream_to_own_thread_join(value: &Value) -> Option<Value> {
     match value {
         Value::TableInputStream(_) | Value::BinaryInputStream(_) => Some(value.clone()),
         Value::Struct(s) => s.local_elements().into_iter().find_map(|(_, v)| match &v {

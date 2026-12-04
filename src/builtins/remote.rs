@@ -1,20 +1,23 @@
+use crate::lang::ast::source::Source;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
 use crate::lang::completion::Completion;
 use crate::lang::completion::parse::{LastArgument, PartialCommandResult};
 use crate::lang::data::table::{ColumnType, Row};
 use crate::builtins::external_error::ToCrushError;
+use crate::builtins::users::stream_to_own_thread_join;
 use crate::lang::errors::{CrushError, CrushResult, CrushResultExtra, error, terminate};
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::serialization::{
-    ResponseContext, apply_exit_status_backstop, read_pup_response, unexpected_exit_status,
-    write_pup_command,
+    ExitStatusCheck, ResponseContext, apply_exit_status_backstop, model, read_pup_response_with_control,
+    spawn_detagging_pump, unexpected_exit_status, write_pup_command,
 };
 use crate::lang::signature::files::Files;
 use crate::lang::signature::patterns::Patterns;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::handles::CommandHandle;
+use crate::lang::state::handles::JobType;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::Value;
@@ -22,10 +25,11 @@ use crate::lang::value::ValueType;
 use crate::util::escape::{escape, escape_without_quotes};
 use crate::util::file::home;
 use crate::util::user_map::get_current_username;
-use crossbeam::channel::{bounded, unbounded};
+use crossbeam::channel::{Receiver, Sender, bounded, select, unbounded};
+use prost::Message;
 use signature::signature;
 use ssh2::KnownHostFileKind;
-use ssh2::{CheckResult, KnownHostKeyFormat, Session};
+use ssh2::{CheckResult, Channel, KnownHostKeyFormat, Session};
 use std::cmp::min;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv6Addr, SocketAddr, TcpStream};
@@ -52,9 +56,21 @@ fn parse(
         username = tmp.next().unwrap().to_string();
         host = tmp.next().unwrap().to_string();
     } else {
-        username = default_username
-            .clone()
-            .unwrap_or(get_current_username()?.to_string());
+        // `unwrap_or_else`, not `unwrap_or`: the latter evaluates its argument
+        // eagerly, regardless of whether `default_username` is actually `None` --
+        // which meant `get_current_username()?` ran (and could fail) even when an
+        // explicit `username=...` was given, as long as `host` itself had no
+        // "user@" prefix. Found while trying to run this project's own
+        // `$remote.exec` system tests (e.g. tests/ssh_exec.crush) in a sandbox with
+        // no NSS passwd entry for its own uid: every one of them passes
+        // `username=...` explicitly, yet still failed with "Unknown user" -- from
+        // this eager call, not from anything the test itself exercises. Lazy
+        // (`unwrap_or_else`) only calls `get_current_username()` when it's
+        // actually needed (no explicit username, and no "user@" prefix either).
+        username = match default_username.clone() {
+            Some(username) => username,
+            None => get_current_username()?.to_string(),
+        };
     }
 
     // An IPv6 address is itself full of colons, so naively splitting `host` on ':' to
@@ -199,6 +215,8 @@ fn run_remote(
     ignore_host_file: bool,
     allow_not_found: bool,
     command_handle: &CommandHandle,
+    global_state: &GlobalState,
+    source: &Source,
 ) -> CrushResult<Value> {
     let (host, username, port) = parse(host, &default_username)?;
 
@@ -244,8 +262,16 @@ fn run_remote(
 
     let mut channel = sess.channel_session().to_crush("SSH2Error")?;
     channel.exec("crush --pup").to_crush("SSH2Error")?;
-    channel.write(cmd)?;
-    channel.send_eof().to_crush("SSH2Error")?;
+    // No `send_eof()` here any more: the old architecture wrote the whole command,
+    // declared the channel done sending, then read the whole response into a buffer
+    // before parsing any of it (see `channel.wait_close()` below, in the old code).
+    // That can't support a response whose own nested streams are pulled incrementally
+    // (Task 7 of the pup pull-based flow control plan) -- this side still needs to
+    // *write* to the channel for the rest of the exchange's life, to emit
+    // `RequestRows`/`CancelStream` for the response's nested streams and job-control
+    // messages (see below), exactly like `do`'s "sudo:stdin" staying open rather than
+    // closing right after its own initial write.
+    channel.write_all(cmd)?;
 
     // A plain channel.read_to_end() here would be uninterruptible, exactly like a plain
     // std::thread::sleep() would be in `sleep` (see the comment there) -- so register a
@@ -254,7 +280,11 @@ fn run_remote(
     // own blocking wait for data (returning io::ErrorKind::TimedOut, not real failure,
     // once it elapses with nothing read) -- simpler than flipping the session
     // non-blocking and handling WouldBlock ourselves, since libssh2 still does the
-    // actual waiting.
+    // actual waiting. Still needed now that reading/writing happen on separate threads
+    // (see below): `ssh2::Session` serializes every blocking call on any `Channel`
+    // cloned from it behind one internal mutex (see `Session`'s own doc comment), so an
+    // uninterruptible, unbounded read on one thread would starve a concurrent write (or
+    // `close()`) on another for just as long.
     const POLL_INTERVAL_MS: u32 = 50;
     let (control_sender, control_receiver) = bounded(1);
     command_handle.register(Arc::from(ChannelBasedController::new(control_sender)));
@@ -267,91 +297,426 @@ fn run_remote(
     // `JobControlData::termination_requested`'s own doc comment: once true, always
     // true). Exactly the same race `cmd.rs`'s own `wait_for_child_inner` guards against
     // right after its own `register` call. `channel.close()` here for the same reason
-    // as the main loop's own terminate handling below -- the remote `crush --pup` has
-    // already been exec'd by this point (see `channel.exec` above), so simply returning
-    // would abandon it running, orphaned, exactly like the bug this whole function's
-    // close-on-terminate handling exists to fix.
+    // as `relay_remote_control`'s own terminate handling below -- the remote `crush
+    // --pup` has already been exec'd by this point (see `channel.exec` above), so simply
+    // returning would abandon it running, orphaned, exactly like the bug this whole
+    // function's close-on-terminate handling exists to fix.
     if command_handle.job_handle.termination_requested() {
         let _ = channel.close();
         return terminate();
     }
     sess.set_timeout(POLL_INTERVAL_MS);
-    let mut out_buf = Vec::new();
-    let mut chunk = [0u8; 16384];
-    loop {
-        match channel.read(&mut chunk) {
-            Ok(0) => {
-                if channel.eof() {
-                    break;
-                }
-            }
-            Ok(n) => out_buf.extend_from_slice(&chunk[..n]),
-            Err(e) if e.kind() == ErrorKind::TimedOut => {}
-            Err(e) => return Err(e.into()),
-        }
-        match control_receiver.try_recv() {
-            // channel.close() sends SSH_MSG_CHANNEL_CLOSE, which is what tells the
-            // remote end (see ssh-service's own channel_close handler, the test
-            // fixture standing in for a real sshd here) to actually kill the `crush
-            // --pup` child it's running on our behalf. Without this, dropping the
-            // local Channel/Session on the way out just closes our end of the TCP
-            // connection -- the remote process, having produced no output since (e.g.
-            // mid-`sleep`), never notices and keeps running orphaned until it finishes
-            // on its own.
-            Ok(StreamControlMessage::Terminate) => {
-                let _ = channel.close();
-                return terminate();
-            }
-            Ok(StreamControlMessage::Pause) => loop {
-                match control_receiver.recv() {
-                    Ok(StreamControlMessage::Terminate) => {
-                        let _ = channel.close();
-                        return terminate();
-                    }
-                    Ok(StreamControlMessage::Resume)
-                    | Ok(StreamControlMessage::ResumeForeground) => break,
-                    Ok(StreamControlMessage::Pause) => {}
-                    Err(_) => {
-                        let _ = channel.close();
-                        return terminate();
-                    }
-                }
-            },
-            Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) | Err(_) => {}
-        }
-    }
-    sess.set_timeout(0);
 
-    // The remote `crush --pup` has closed its end by now (that's what ended the loop
-    // above), so waiting for the channel to close can't block on anything this side
-    // still owes it -- and only once it has is the remote exit status known.
-    channel.wait_close().to_crush("SSH2Error")?;
-    let exit_ok = channel.exit_status().to_crush("SSH2Error")? == 0
-        && channel.exit_signal().to_crush("SSH2Error")?.exit_signal.is_none();
-    let exit_check = move || if exit_ok { Ok(()) } else { unexpected_exit_status(name) };
+    // A synthetic job, nested under this exec/pexec call's own containing job, that
+    // every thread legitimately running for as long as an unread nested stream is still
+    // being served ("remote:control"/"remote:wait-exit") is tagged with instead of this
+    // call's own containing job -- exactly mirroring `do`'s own
+    // `stream_job` (see `users.rs`'s `r#do`): without this, `$r := $remote.exec ...`
+    // capturing an atomic result holding an unread nested stream (e.g.
+    // `$struct.of x=$(seq 50)`) would block on joining these threads too, even though
+    // they have nothing to do with *this* call's own synchronous result and only
+    // finish once that stream is actually drained or dropped.
+    let backgrounded = global_state.is_backgrounded(command_handle.job_handle.id());
+    let stream_job =
+        global_state.create_nested_job_handle(JobType::Background, command_handle.job_handle.id(), backgrounded);
+    stream_job.set_name(source.clone());
+
+    // Response-side credit: every `StreamControl{request_rows}`/`{cancel}` this side's
+    // own reader needs to emit for the *response*'s nested streams -- see
+    // `stream_mux::Dispatcher`'s own top-up signal, consumed via
+    // `read_pup_response_with_control`'s own `control` parameter below. Relayed onto the
+    // channel's write side by `relay_remote_control`.
+    let (response_credit_sender, response_credit_receiver) = unbounded::<model::StreamControl>();
+    // What `relay_remote_control` feeds `ChannelIo` (below) with, to actually write onto
+    // the channel: already fully-encoded `PupFrame` bytes, merged from
+    // `response_credit_receiver` and `control_receiver` (job control, converted to the
+    // wire `JobControl` message --
+    // see `relay_remote_control`'s own doc comment for why this is the *only* path job
+    // control has here, unlike `do`'s same-user/root real-signal option).
+    let (extra_sender, extra_receiver) = unbounded::<Vec<u8>>();
+    let relay_handle = match global_state.threads().spawn(
+        "remote:control",
+        &stream_job.next_command_handle(),
+        {
+            let relay_channel = channel.clone();
+            // `response_context` itself (not just this one clone) owns the `Arc`
+            // backing `ResponseContext::exchanges` -- the `Vec<ExchangeHandle>` that
+            // `stream_mux::spawn_reader` (inside `read_pup_response_with_control`,
+            // below) registers `x`'s own `ExchangeHandle` into, whose `cancel: Sender<()>`
+            // field is what `dispatch`'s own `finish_signal` select arm depends on
+            // staying open for the exchange's whole life (see `dispatch`'s own
+            // `finish_channel_closed` handling: once that sender's gone, the dispatcher
+            // treats a later idle moment -- credit exhausted, nothing queued yet -- as
+            // "nothing can ever ask this to finish, so there's nothing left to do" and
+            // returns, permanently ending the exchange, mid-stream, with no error at
+            // all). `response_context` passed into `run_remote` is only ever a
+            // *borrow*, owned by `exec`'s/`pexec`'s own short-lived stack frame --
+            // without keeping a clone of it alive somewhere that itself lives for the
+            // exchange's whole duration, that frame returning (right after this
+            // function call, having already forwarded the result downstream) would
+            // drop the last owner of that `Arc`, pulling the registered `cancel`
+            // sender out from under the dispatcher while a caller may still be
+            // legitimately, actively reading `x`. Confirmed directly as the root
+            // cause of a flaky, silent under-count (34/35/46/0 of 50 rows, never
+            // erroring) before this clone was added. `relay_remote_control` itself
+            // never needs to look at this -- it exists here purely to be kept alive
+            // for exactly as long as this thread runs, which is itself tied to
+            // `response_credit`'s own sender (the dispatcher's), so the two lifetimes
+            // now reinforce each other correctly instead of racing.
+            let _keep_response_context_alive = response_context.clone();
+            move || {
+                let _keep_response_context_alive = _keep_response_context_alive;
+                relay_remote_control(response_credit_receiver, control_receiver, extra_sender, relay_channel);
+                Ok(())
+            }
+        },
+    ) {
+        Ok(handle) => handle,
+        Err(err) => {
+            let _ = channel.close();
+            return Err(err);
+        }
+    };
+
+    // The remote exit status, for the exit-status backstop (see
+    // `apply_exit_status_backstop`): sent, once, by `wait_remote_exit`'s own thread --
+    // polled, never blocked on, by `remote_exit_check` below, for the same reason as
+    // `do`'s identical `exit_check`: the remote process may legitimately still be
+    // running, most commonly because it's still serving a nested stream the caller
+    // hasn't read yet, in which case there is nothing to judge yet and the override is
+    // skipped in favor of trusting the result already in hand.
+    let (exit_sender, exit_receiver) = bounded::<bool>(1);
+    let wait_exit_handle = match global_state.threads().spawn(
+        "remote:wait-exit",
+        &stream_job.next_command_handle(),
+        {
+            let wait_exit_channel = channel.clone();
+            move || {
+                if let Some(exit_ok) = wait_remote_exit(wait_exit_channel) {
+                    let _ = exit_sender.send(exit_ok);
+                }
+                Ok(())
+            }
+        },
+    ) {
+        Ok(handle) => handle,
+        Err(err) => {
+            let _ = channel.close();
+            return Err(err);
+        }
+    };
+    let stream_receiver = exit_receiver.clone();
     let stream_name = name.to_string();
-    let stream_exit_check = Box::new(move || {
-        if exit_ok { Ok(()) } else { unexpected_exit_status(&stream_name) }
-    });
+    let stream_exit_check: ExitStatusCheck =
+        Box::new(move || remote_exit_check(&stream_receiver, &stream_name));
+
+    // On detecting a credit violation on the response, the universal "stop
+    // participating" response already happens via the error every open stream's handle
+    // is failed with (see `stream_mux::Dispatcher::violation`); this is the *additional*
+    // "trusted parent also kills the child" half (see the design doc's "What 'tear
+    // down' means" section) -- the same `channel.close()` remote-process-termination
+    // behavior used above, reused here as the channel-level equivalent of `do`'s own
+    // SIGTERM-then-SIGKILL cascade, since there is no process on this side to signal.
+    let on_violation: Arc<dyn Fn() + Send + Sync> = {
+        let violation_channel = channel.clone();
+        Arc::new(move || {
+            let _ = violation_channel.clone().close();
+        })
+    };
+
+    // The read+write side: a single thread (spawned inside `spawn_detagging_pump`) owns
+    // this one channel clone *exclusively* for the rest of this exchange's life --
+    // reading tagged `PupFrame`s as they arrive, forwarding `Data` frames' bytes
+    // verbatim into the plain `Read` this hands back (so `read_pup_response_with_control`
+    // below can read it exactly as if it were the real, untagged channel), and -- via
+    // `ChannelIo`, see its own doc comment -- also writing whatever `relay_remote_control`
+    // hands over on `extra_receiver`, on this exact same thread, interleaved with its own
+    // reads rather than from a second, concurrent thread.
+    //
+    // This is deliberately *not* split into separate reader/writer threads each holding
+    // their own channel clone (an earlier version of this function did exactly that,
+    // mirroring `do`'s split "sudo:stdout"/"sudo:write-loop" pipes): `ssh2::Session`'s own
+    // internal mutex only serializes *Rust-level* access to libssh2 -- it does not, in
+    // practice, make interleaved reads and writes from two different OS threads safe for
+    // libssh2's own internal transport state. Confirmed directly as the cause of a real,
+    // reproducible data-corruption bug (flaky, silent under-counts of a nested stream's
+    // rows -- 34/35/46/0 of 50 -- and, on one run, an outright "Corrupt pup frame:
+    // invalid wire type" decode error) while this function still had a separate
+    // "remote:write-loop" thread sharing this channel with the read thread: removing
+    // that split (folding the writing into this same thread, via `ChannelIo`) made the
+    // same test pass repeatedly with no corruption. `do`'s own "sudo:stdout"/
+    // "sudo:write-loop" split is unaffected by this -- its two pipes are genuinely
+    // separate OS file descriptors, not clones of one shared `ssh2::Channel`/`Session`.
+    //
+    // `pup_inner` (the remote side, shared code for `do` and `$remote.exec`) never sends
+    // a `StreamControl`/`JobControl` back on this pipe -- this side sends nothing of its
+    // own that could ever need crediting, and nothing here ever issues a `JobControl` the
+    // remote side would need to answer -- so both are ignored defensively if one somehow
+    // arrived.
+    let piped = match spawn_detagging_pump(
+        ChannelIo { channel: channel.clone(), extra: extra_receiver },
+        None,
+        |_sc: model::StreamControl| {},
+        |_jc: model::JobControl| {},
+    ) {
+        Ok(piped) => piped,
+        Err(err) => {
+            let _ = channel.close();
+            return Err(err);
+        }
+    };
 
     // The remote process's top-level outcome frame first (a structured error, or any
-    // warnings it reported, surface here), then -- only on `ok` -- its value; see
-    // `read_pup_response`. `out_buf` is already fully buffered by the polling loop
-    // above, so this doesn't make the read itself incremental, just correct against
-    // the framing. `Cursor` over an owned `Vec<u8>` satisfies its `Read + Send +
-    // 'static` bound. Then the exit-status backstop, with the same policy as a native
-    // command or `do` (see `apply_exit_status_backstop`): a structured error always
-    // wins; otherwise a nonzero remote exit overrides even a successfully read value.
-    // A streamed value runs the same check itself, once drained to its end -- the
-    // structured-error flag for its mid-stream frames isn't final until then.
-    match read_pup_response(
-        std::io::Cursor::new(out_buf),
+    // warnings it reported, surface here), then -- only on `ok` -- its value. A
+    // streamed value hands back a live stream at once, fed by its own background reader
+    // (see `read_table_stream`/`read_binary_stream`); this call no longer needs
+    // `channel.wait_close()` to have already happened before any of this can start.
+    let outcome = read_pup_response_with_control(
+        piped,
         env,
         response_context,
         Some(stream_exit_check),
-    ) {
-        Ok(value @ (Value::TableInputStream(_) | Value::BinaryInputStream(_))) => Ok(value),
-        result => apply_exit_status_backstop(result, response_context, exit_check),
+        Some(response_credit_sender),
+        Some(on_violation),
+    );
+    let result = match outcome {
+        Ok(value) => {
+            let is_stream = matches!(value, Value::TableInputStream(_) | Value::BinaryInputStream(_));
+            let handles = vec![relay_handle, wait_exit_handle];
+            match stream_to_own_thread_join(&value) {
+                Some(Value::TableInputStream(s)) => {
+                    s.with_producer_job(stream_job, global_state.threads().clone(), handles);
+                }
+                Some(Value::BinaryInputStream(mut b)) => {
+                    b.set_producer_job(stream_job, global_state.threads().clone(), handles);
+                }
+                Some(_) => unreachable!("stream_to_own_thread_join only ever returns a stream"),
+                None => drop(handles),
+            }
+            if is_stream {
+                // The stream's own completion step runs the backstop (`stream_exit_check`,
+                // passed in above).
+                Ok(value)
+            } else {
+                // The value just sent downstream may itself hold a nested stream (e.g. a
+                // struct field) the caller hasn't read yet -- or ever will. There is no
+                // way to tell which from here, so nothing is cancelled: the remote
+                // process may legitimately still be running (still serving that stream),
+                // which is exactly why `remote_exit_check` (above) polls rather than
+                // blocks.
+                apply_exit_status_backstop(Ok(value), response_context, || {
+                    remote_exit_check(&exit_receiver, name)
+                })
+            }
+        }
+        Err(err) => apply_exit_status_backstop(Err(err), response_context, || {
+            remote_exit_check(&exit_receiver, name)
+        }),
+    };
+    // A terminated job's channel was closed on purpose (see `relay_remote_control`): the
+    // truncated response that follows is the expected consequence, not an error worth
+    // propagating as one -- `terminate()` is what makes a terminated job actually show
+    // up as "Terminated" rather than merely failed (see `pty_assert_job_status`'s use in
+    // this plan's own termination tests).
+    if command_handle.job_handle.termination_requested() {
+        let _ = channel.close();
+        return terminate();
+    }
+    result
+}
+
+/// Owns one `Channel` clone exclusively, presenting a plain blocking `Read` that also
+/// writes -- on the very same thread, between read attempts -- whatever
+/// `relay_remote_control` (a *different* thread, touching only the plain crossbeam
+/// channel `extra`, never the real ssh2 channel) hands it via `extra`. See
+/// `run_remote`'s own comment, right where this is constructed, for why reading and
+/// writing a cloned `ssh2::Channel` must not happen from two different threads at all,
+/// even serialized through `Session`'s own internal mutex: this is what keeps every
+/// actual libssh2 call on this channel on one thread, for this exchange's whole life.
+///
+/// A single `channel.read()` call returning `io::ErrorKind::TimedOut` -- expected
+/// periodically, since `Session::set_timeout` bounds every blocking call on this
+/// channel's underlying session -- is retried internally here rather than surfacing as
+/// a real I/O error; any other `Err`, or a genuine `Ok(0)` (which `ssh2::Channel::read`
+/// only ever returns once `eof()` is actually true), passes through unchanged. This is
+/// what lets an ordinary `Read` consumer (`spawn_detagging_pump`) sit directly on top of
+/// a polling-with-timeout channel without knowing anything about the polling.
+struct ChannelIo {
+    channel: Channel,
+    extra: Receiver<Vec<u8>>,
+}
+
+impl Read for ChannelIo {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            // Drain and write everything currently queued, non-blockingly, before
+            // this thread's own next (possibly up-to-`POLL_INTERVAL_MS`-long) read
+            // attempt -- `try_recv`, never `recv`: this function must still return to
+            // its caller (and so come back around to drain again soon) even when
+            // `extra` has nothing queued right now. `TryRecvError::Disconnected`
+            // (`relay_remote_control` has permanently ended, e.g. after a `Terminate`)
+            // just means nothing will ever need writing again -- not a reason to stop
+            // reading.
+            loop {
+                match self.extra.try_recv() {
+                    Ok(bytes) => self.channel.write_all(&bytes)?,
+                    Err(_) => break,
+                }
+            }
+            match self.channel.read(buf) {
+                Err(e) if e.kind() == ErrorKind::TimedOut => continue,
+                other => return other,
+            }
+        }
+    }
+}
+
+/// Merges this side's own emitted `StreamControl` for the response's nested streams
+/// (`response_credit`, fed by `stream_mux::Dispatcher` via
+/// `read_pup_response_with_control`'s own `control` parameter -- see `run_remote`) and
+/// local job-control events for this call's own job (`control`, fed by the one
+/// `ChannelBasedController` `run_remote` registers) into `extra` -- what `ChannelIo`
+/// (owning the channel exclusively, on its own thread) writes onto the channel's write
+/// side, tagged.
+///
+/// `$remote.exec`'s target process runs on a different machine, so unlike `do`'s
+/// "sudo:control" (which also has a same-user/root real-signal option as an incidental,
+/// defense-in-depth fallback) there is no real OS-signal path here at all: every
+/// terminate/pause/resume is carried *only* as a wire `JobControl` message, multiplexed
+/// over this same channel -- see the design doc's "do and $remote.exec cannot rely on
+/// OS signals" section. `execute::apply_job_control` is the remote side's own dispatch
+/// for it (shared code with `do`, already built). A `Terminate` also gets the
+/// channel-level kill directly, via `channel` -- the same `channel.close()`
+/// remote-process-termination behavior already confirmed correct (see `run_remote`'s
+/// own pre-loop check) -- reused here as the "trusted parent also kills the child"
+/// bonus layer the design doc describes; then this function returns, dropping its own
+/// end of `extra` -- `ChannelIo` itself doesn't care (it only ever drains `extra`
+/// non-blockingly), but this is also what lets `extra_receiver` ever disconnect at all.
+fn relay_remote_control(
+    response_credit: Receiver<model::StreamControl>,
+    control: Receiver<StreamControlMessage>,
+    extra: Sender<Vec<u8>>,
+    mut channel: Channel,
+) {
+    let mut control_open = true;
+    loop {
+        if !control_open {
+            match response_credit.recv() {
+                Ok(sc) => {
+                    if !send_frame(&extra, model::pup_frame::Body::StreamControl(sc)) {
+                        return;
+                    }
+                }
+                Err(_) => return,
+            }
+            continue;
+        }
+        select! {
+            recv(response_credit) -> msg => match msg {
+                Ok(sc) => {
+                    if !send_frame(&extra, model::pup_frame::Body::StreamControl(sc)) {
+                        return;
+                    }
+                }
+                Err(_) => return,
+            },
+            recv(control) -> msg => match msg {
+                Ok(StreamControlMessage::Terminate) => {
+                    let _ = send_frame(
+                        &extra,
+                        model::pup_frame::Body::JobControl(model::JobControl {
+                            action: Some(model::job_control::Action::Terminate(true)),
+                        }),
+                    );
+                    let _ = channel.close();
+                    return;
+                }
+                Ok(StreamControlMessage::Pause) => {
+                    if !send_frame(
+                        &extra,
+                        model::pup_frame::Body::JobControl(model::JobControl {
+                            action: Some(model::job_control::Action::Pause(true)),
+                        }),
+                    ) {
+                        return;
+                    }
+                }
+                Ok(StreamControlMessage::Resume) => {
+                    if !send_frame(
+                        &extra,
+                        model::pup_frame::Body::JobControl(model::JobControl {
+                            action: Some(model::job_control::Action::Resume(true)),
+                        }),
+                    ) {
+                        return;
+                    }
+                }
+                Ok(StreamControlMessage::ResumeForeground) => {
+                    if !send_frame(
+                        &extra,
+                        model::pup_frame::Body::JobControl(model::JobControl {
+                            action: Some(model::job_control::Action::ResumeForeground(true)),
+                        }),
+                    ) {
+                        return;
+                    }
+                }
+                // Every controller handle dropped: nothing can ask for anything any
+                // more, but `response_credit` may still have something to relay (a
+                // nested stream the caller is still reading) -- fall through to just
+                // that, above.
+                Err(_) => control_open = false,
+            },
+        }
+    }
+}
+
+/// Encodes `body` as a tagged `PupFrame` and sends it on `extra` -- `true` on success,
+/// `false` once nothing reads `extra` any more (`ChannelIo`'s own thread has ended).
+fn send_frame(extra: &Sender<Vec<u8>>, body: model::pup_frame::Body) -> bool {
+    let frame = model::PupFrame { body: Some(body) };
+    extra.send(frame.encode_length_delimited_to_vec()).is_ok()
+}
+
+/// Blocks (via a timeout-retrying loop around `channel.wait_close()` -- see
+/// `PollingChannelReader`'s identical reasoning) until the remote `crush --pup` has
+/// actually exited, then reports whether it exited cleanly: `Some(true)` for exit code
+/// 0 and no signal, `Some(false)` for anything else, `None` if the exit status itself
+/// couldn't be determined (a non-timeout error from `wait_close`/`exit_status`/
+/// `exit_signal`) -- treated by `remote_exit_check`'s caller the same as "not yet
+/// known": no backstop override either way. Run on its own long-lived thread (see
+/// `run_remote`'s own `stream_job`), since a response holding an unread nested stream
+/// may legitimately keep the remote process running for an arbitrarily long time --
+/// this must never be awaited synchronously.
+fn wait_remote_exit(mut channel: Channel) -> Option<bool> {
+    loop {
+        match channel.wait_close() {
+            Ok(()) => break,
+            Err(e) => {
+                let io_err: std::io::Error = e.into();
+                if io_err.kind() == ErrorKind::TimedOut {
+                    continue;
+                }
+                return None;
+            }
+        }
+    }
+    let status_ok = channel.exit_status().ok() == Some(0);
+    let signal_ok = channel.exit_signal().ok().is_some_and(|s| s.exit_signal.is_none());
+    Some(status_ok && signal_ok)
+}
+
+/// The exit-status backstop's own check, run non-blocking (`try_recv`, never `recv`)
+/// against `receiver` -- fed, once, by `wait_remote_exit`'s own thread. Not yet known
+/// (the remote process may legitimately still be running) or never will be (that thread
+/// hasn't sent yet, or won't -- `wait_remote_exit` returned `None`) both mean no status
+/// to judge, so no override -- mirroring `do`'s own `exit_check` (see the design doc's
+/// "do's reported $status is decoupled..." section) for `$remote.exec`.
+fn remote_exit_check(receiver: &Receiver<bool>, name: &str) -> CrushResult<()> {
+    match receiver.try_recv() {
+        Ok(true) => Ok(()),
+        Ok(false) => unexpected_exit_status(name),
+        Err(_) => Ok(()),
     }
 }
 
@@ -472,6 +837,8 @@ fn exec(mut context: CommandContext) -> CrushResult<()> {
         cfg.ignore_host_file,
         cfg.allow_not_found,
         context.command_handle(),
+        &context.global_state,
+        &context.source,
     )?)
 }
 
@@ -592,6 +959,8 @@ fn pexec(mut context: CommandContext) -> CrushResult<()> {
                         my_ignore_host_file,
                         my_allow_not_found,
                         &my_command_handle,
+                        &my_global_state,
+                        &my_source,
                     ) {
                         Ok(res) => my_send.send((host, res))?,
                         Err(err) => warn_connect_failure(&my_global_state, &host, err),

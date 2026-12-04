@@ -161,8 +161,29 @@ pub fn pup_to<W: Write + Clone + Send + 'static>(
     if let Err(err) = &result {
         if !outcome_written.load(Ordering::SeqCst) {
             let mut destination = destination;
-            flush_pup_warnings(global_state, warnings_before, &mut destination)?;
-            write_response_error(&mut destination, err)?;
+            // Tagged (`write_tagged`), not written straight to `destination`: once
+            // `pup_inner`'s read of `source` has gotten past the initial marker+command
+            // (see that function's own doc comment), *every* byte this process writes
+            // back is expected to be a tagged `PupFrame`, from the very first one --
+            // the long-lived "serializer" thread's own success path already does this
+            // (building its whole outcome into an in-memory buffer first, then writing
+            // it as a single tagged frame). This fallback path -- taken when the
+            // closure fails *before ever producing a value*, so that thread never gets
+            // this far itself -- used to write these two frames straight through,
+            // untagged: harmless for a plain native-command response (which is never
+            // tagged at all), but wrong here, where the reading side (`do`'s
+            // "sudo:stdout", `$remote.exec`'s `run_remote`) always runs everything
+            // through `spawn_detagging_pump` expecting tagged bytes from byte one.
+            // Confirmed directly: `$remote.exec { throw ... }` (closure fails with no
+            // value ever produced) decoded as "Corrupt pup frame: invalid wire type"
+            // before this fix, once `$remote.exec`'s own read side was ever actually
+            // tagged-aware (Task 7 of the pup pull-based flow control plan) -- not a
+            // new bug this task introduced, just the first scenario to actually
+            // exercise this already-broken fallback path end-to-end.
+            let mut buf = Vec::new();
+            flush_pup_warnings(global_state, warnings_before, &mut buf)?;
+            write_response_error(&mut buf, err)?;
+            write_tagged(&mut destination, &buf)?;
             destination.flush()?;
         }
     }
@@ -653,8 +674,29 @@ mod pup_tests {
         Cursor::new(bytes)
     }
 
-    fn first_frame(bytes: &[u8]) -> model::NativeCommandResponse {
+    /// Unwraps `pup_to`'s own tagged framing (see that function's fallback-path
+    /// doc comment for why it's tagged at all, from its very first byte, exactly
+    /// like its success path): `bytes` is expected to be exactly one tagged
+    /// `PupFrame{data}` frame, whose own `data` is what callers below actually
+    /// want to decode further.
+    fn untagged(bytes: &[u8]) -> Vec<u8> {
         let mut source = Cursor::new(bytes.to_vec());
+        match crate::lang::serialization::read_tagged_frame(&mut source, None).unwrap() {
+            crate::lang::serialization::TaggedFrame::Data(data) => data,
+            crate::lang::serialization::TaggedFrame::StreamControl(_) => {
+                panic!("expected a tagged Data frame, got a StreamControl frame")
+            }
+            crate::lang::serialization::TaggedFrame::JobControl(_) => {
+                panic!("expected a tagged Data frame, got a JobControl frame")
+            }
+            crate::lang::serialization::TaggedFrame::Eof => {
+                panic!("expected a tagged Data frame, got a clean EOF")
+            }
+        }
+    }
+
+    fn first_frame(bytes: &[u8]) -> model::NativeCommandResponse {
+        let mut source = Cursor::new(untagged(bytes));
         crate::lang::serialization::read_length_delimited::<model::NativeCommandResponse>(&mut source, None)
             .unwrap()
             .expect("pup should have written a top-level frame")
@@ -709,7 +751,7 @@ mod pup_tests {
         let source = WarnOnRead(state.clone(), request(Value::from(7i128)), false);
         assert!(pup_to(Scope::create_root(), source, out.clone(), &state).is_err());
         let context = ResponseContext::new(reader.clone(), None, None);
-        assert!(read_pup_response(Cursor::new(out.take()), &Scope::create_root(), &context, None).is_err());
+        assert!(read_pup_response(Cursor::new(untagged(&out.take())), &Scope::create_root(), &context, None).is_err());
         assert!(context.saw_structured_error());
         let messages: Vec<String> = reader.warnings().iter().map(|w| w.message().to_string()).collect();
         assert_eq!(messages, vec!["from the run".to_string()]);

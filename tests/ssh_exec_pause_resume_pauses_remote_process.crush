@@ -1,0 +1,123 @@
+# Task 7 Step 5b of the pup pull-based flow control plan: confirms `$remote.exec`'s
+# pause/resume actually suspends the remote `crush --pup` process's own CPU-bound
+# work, not just this side's local channel reads.
+#
+# Before this task, a Pause/Resume `StreamControlMessage` reaching `run_remote`'s old
+# polling loop had no effect on the remote side at all: it only stopped this side's
+# own `channel.read()` calls, which merely lets the SSH flow-control window back up
+# (if the remote happens to be blocked writing) rather than actually suspending the
+# remote's own CPU-bound work -- not signal-based (there was never a signal option to
+# begin with; `$remote.exec`'s target runs on a different machine), but also not
+# actually effective for a remote job that isn't blocked on writing output (e.g. a
+# tight, non-streaming loop, or -- as exercised here -- a stream whose own rows
+# aren't being read, so there's no write-side blocking to coincidentally benefit
+# from). Now routed as a real wire `JobControl` message (see `relay_remote_control`
+# in src/builtins/remote.rs), dispatched by the remote side's own
+# `execute::apply_job_control` (shared code with `do`, already built for Task 5/6)
+# directly to `GlobalState::pause`/`resume` -- the same cooperative mechanism that
+# already makes `$random.integer_stream`'s own job pause correctly locally (see
+# tests/pty_random_integer_stream_job_control.crush, which this test's CPU-based
+# check mirrors). Confirmed here via the CPU usage of the remote `crush --pup`
+# child itself, tracked through `$host.procs`, which must stay flat while paused
+# and keep growing once resumed.
+$host_file := $(convert $file $("/tmp/.ssh_known_hosts_exec_pause_resume_{}".format $($random.integer 1000000000)))
+$bin.from "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPABgyOJckbS7f/mCs1K+zm7WApZ5fxPvES1xyrKWqef\n" | $bin.to $host_file
+
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$addr := $("127.0.0.1:{}".format $($crush.env["SSHD_PORT"]))
+$user := "crushtest"
+$pass := "crushtest-password"
+
+$ssh_service_pids := $($host.procs | where {$name.ends_with "ssh-service"} | select pid | $list.collect pid)
+assert (($($ssh_service_pids | count)) == 1) $("expected exactly one running ssh-service fixture, found {}".format $($ssh_service_pids | count))
+$ssh_service_pid := $ssh_service_pids[0]
+$before_pids := $($host.procs | where {(($name == $crush_bin) and ($ppid == $ssh_service_pid))} | select pid | $list.collect pid)
+$before_seen := $($(dict $integer $bool).new)
+for p=$before_pids {
+    $before_seen[$p] = $true
+}
+$new_pids := {$host.procs | where {(($name == $crush_bin) and ($ppid == $ssh_service_pid) and (!($before_seen.contains($pid))))} | sort pid | select pid | $list.collect pid}
+
+# `$(seq)` (no bound) keeps the remote side actively, continuously producing rows
+# for as long as this side keeps asking for more -- `| count` is an active,
+# indefinite drain (it never finishes on its own), so the remote's own pump stays
+# genuinely busy (not blocked waiting for credit) right up until paused.
+$job_id := $($remote.exec {$(seq)} $addr username=$user password=$pass host_file=$host_file | count &)
+
+# Waits for a new, still-alive `crush --pup` child of the ssh-service fixture to
+# appear and remain so for a sustained period -- same reasoning (and the same
+# accumulate-then-check-by-iteration idiom, dict indexing by a non-literal key
+# needs an explicit integer conversion crush doesn't infer here) as the
+# pid-tracking in tests/pty_remote_exec_terminate_kills_remote_process.crush: other
+# tests sharing this fixture concurrently spawn their own, short-lived children
+# too, so this retries until a candidate has stayed a candidate for several
+# consecutive polls, not just "any new pid at all".
+$min_duration := 3
+$candidate_since := $($(dict $integer $integer).new)
+$tries := 0
+$stable := $false
+$qualified := $($(list $integer).new)
+while {(($tries < 200) and (!$stable))} {
+    $current_pids := $($new_pids)
+    $current_seen := $($(dict $integer $bool).new)
+    for p=$current_pids {
+        $current_seen[$p] = $true
+        if (!($candidate_since.contains($p))) {
+            $candidate_since[$p] = $tries
+        }
+    }
+    $qualified = $($(list $integer).new)
+    for entry=$candidate_since {
+        # `($tries - $entry.value)`, not `(($tries) - ($entry.value))`: confirmed
+        # directly, as its own separate, unrelated, pre-existing bug, that wrapping
+        # a bare member-access like `$entry.value` in its own redundant parentheses
+        # loses its real type (becomes `$any`) where leaving it unwrapped keeps it
+        # properly typed as `$integer` -- out of scope here, not touched by this
+        # change, but avoided below so this test doesn't fail for a reason having
+        # nothing to do with what it's meant to check.
+        if ((($current_seen.contains($entry.key)) and (($tries - $entry.value) >= $min_duration))) {
+            $qualified.push($entry.key)
+        }
+    }
+    if ((($($qualified.len)) >= 1)) {
+        $stable = $true
+    }
+    if (!$stable) {
+        sleep 100ms
+        $tries = ($tries + 1)
+    }
+}
+assert $stable "expected the remote exec's own crush --pup child to appear as a child of the ssh-service fixture while running, and remain so for a sustained period"
+$remote_pid := $qualified[0]
+
+# Confirm it's actually burning CPU before pausing (otherwise a flat CPU reading
+# afterward wouldn't prove anything -- it'd be flat either way).
+$cpu_before_pause := $($host.procs | where {($pid == $remote_pid)} | select cpu)[0].cpu
+sleep 300ms
+$cpu_running := $($host.procs | where {($pid == $remote_pid)} | select cpu)[0].cpu
+assert ($cpu_running > $cpu_before_pause) $("expected the remote crush --pup child to be actively using CPU before pausing (before={} after={})".format $cpu_before_pause $cpu_running)
+
+pause $job_id
+# A moment for the wire `JobControl{pause}` message to actually reach and be
+# applied by the remote process.
+sleep 300ms
+$cpu_a := $($host.procs | where {($pid == $remote_pid)} | select cpu)[0].cpu
+sleep 500ms
+$cpu_b := $($host.procs | where {($pid == $remote_pid)} | select cpu)[0].cpu
+assert ($cpu_b <= ($cpu_a + 50ms)) $("expected no measurable CPU growth on the remote crush --pup child while paused, got {} -> {} (was actively growing before pause: {} -> {})".format $cpu_a $cpu_b $cpu_before_pause $cpu_running)
+
+resume $job_id
+sleep 300ms
+$cpu_c := $($host.procs | where {($pid == $remote_pid)} | select cpu)[0].cpu
+assert ($cpu_c > $cpu_b) $("expected the remote crush --pup child to resume using CPU once resumed, got {} -> {}".format $cpu_b $cpu_c)
+
+terminate $job_id
+
+$tries = 0
+while {(($tries < 100) and (($($host.procs | where {($pid == $remote_pid)} | count)) > 0))} {
+    sleep 100ms
+    $tries = ($tries + 1)
+}
+assert (($($host.procs | where {($pid == $remote_pid)} | count)) == 0) "terminate should kill the remote crush --pup process, not leave it running orphaned"
+
+rm $host_file

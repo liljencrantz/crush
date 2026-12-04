@@ -1,0 +1,50 @@
+# Task 7 of the pup pull-based flow control plan: $remote.exec's response reading
+# is now incremental and credit-aware, instead of the old architecture (write the
+# command, send_eof(), channel.wait_close(), then parse only the fully-buffered
+# response) -- which can't support a nested stream's request/credit protocol at
+# all, since nothing can be parsed (let alone a `RequestRows` emitted for it)
+# until the whole response, and the remote process's own exit, have already
+# happened.
+#
+# `$struct.of x=$(seq 50)` forces a genuine nested stream in the response (`x`),
+# with more rows (50) than the Dispatcher's own initial grant (32 -- see
+# crush-lang/src/serialization/stream_mux.rs's INITIAL_CREDIT), so reading it to
+# completion exercises a real mid-stream top-up (`CREDIT_TOP_UP`), not just the
+# first batch.
+#
+# Wrapped in `timeout`/`try`/`catch` rather than a bare `assert` on the row count:
+# this also guards the companion bug `run_remote`'s own long-lived background
+# threads ("remote:control"/"remote:wait-exit") would reintroduce if they were
+# tagged to this call's own containing job instead of a nested one -- `$r := ...`
+# would then block joining them *before* `$r.x` is ever read, since they only
+# finish once `x` is actually drained, hanging forever instead of just failing a
+# count. See tests/users_do_atomic_result_with_unread_nested_stream_finishes.crush
+# for the identical class of bug, already fixed for `do`.
+#
+# `$c := $($r.x | count)` as its own statement, not inlined as `assert
+# (($r.x | count) == 50) ...`: confirmed directly (reproduces even for a purely
+# local `assert (($(seq 50) | count) == 50) ...`, with no `$remote.exec`/pup
+# involved at all) that inlining a piped job substitution directly inside
+# `assert`'s own parenthesized expression is its own, unrelated, pre-existing bug
+# -- out of scope here, not touched by this change -- that would otherwise make
+# this test fail for a reason having nothing to do with what it's meant to check.
+$host_file := $(convert $file $("/tmp/.ssh_known_hosts_exec_nested_stream_credit_{}".format $($random.integer 1000000000)))
+$bin.from "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPABgyOJckbS7f/mCs1K+zm7WApZ5fxPvES1xyrKWqef\n" | $bin.to $host_file
+
+$addr := $("127.0.0.1:{}".format $($crush.env["SSHD_PORT"]))
+$user := "crushtest"
+$pass := "crushtest-password"
+
+$outcome := "finished"
+try {
+    timeout 5s {
+        $r := $($remote.exec {$struct.of x=$(seq 50)} $addr username=$user password=$pass host_file=$host_file)
+        $row_count := $($r.x | count)
+        assert ($row_count == 50) "expected all 50 rows of the remote nested response stream to arrive"
+    }
+} catch {|$e|
+    $outcome = $e.message
+}
+assert ($outcome == "finished") $("expected run_remote's new incremental, pull-based response reading to round-trip a nested stream without hanging or losing rows; outcome: {}".format $outcome)
+
+rm $host_file
