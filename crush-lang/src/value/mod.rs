@@ -1008,6 +1008,23 @@ fn integer_decode(val: f64) -> (u64, i16, i8) {
     (mantissa, exponent, sign)
 }
 
+/// Hashes `v` via its own `integer_decode`-based bit representation -- shared by
+/// `Hash for Value`'s `Integer` and `Float` arms, since `PartialEq`'s one
+/// deliberate cross-type numeric exception (`Integer(n) == Float(f)` whenever
+/// `(n as f64) == f`) requires both to hash identically whenever that holds.
+/// Canonicalizes -0.0 to 0.0 first: they're `==` per IEEE 754 (and per this
+/// type's `PartialEq`, which just delegates to `f64`'s `==`), but
+/// `integer_decode` distinguishes the sign bit even for zero, which would
+/// otherwise violate the Hash/Eq contract (`a == b` must imply `hash(a) ==
+/// hash(b)`).
+fn hash_canonical_float<H: Hasher>(v: f64, state: &mut H) {
+    let v = if v == 0.0 { 0.0 } else { v };
+    let (m, x, s) = integer_decode(v);
+    m.hash(state);
+    x.hash(state);
+    s.hash(state);
+}
+
 impl Hash for Value {
     fn hash<H: Hasher>(&self, state: &mut H) {
         if !self.value_type().is_hashable() {
@@ -1015,7 +1032,6 @@ impl Hash for Value {
         }
         match self {
             Value::String(v) => v.hash(state),
-            Value::Integer(v) => v.hash(state),
             Value::Time(v) => v.hash(state),
             Value::Glob(v) => v.hash(state),
             Value::Regex(v) => v.0.hash(state),
@@ -1032,18 +1048,15 @@ impl Hash for Value {
             | Value::TableInputStream(_)
             | Value::TableOutputStream(_)
             | Value::BinaryInputStream(_) => panic!("Can't hash output"),
-            Value::Float(v) => {
-                // Canonicalize -0.0 to 0.0 first: they're `==` per IEEE 754 (and per
-                // this type's PartialEq, which just delegates to f64's `==`), but
-                // integer_decode distinguishes the sign bit even for zero, which would
-                // otherwise violate the Hash/Eq contract (`a == b` must imply
-                // `hash(a) == hash(b)`).
-                let v = if *v == 0.0 { 0.0 } else { *v };
-                let (m, x, s) = integer_decode(v);
-                m.hash(state);
-                x.hash(state);
-                s.hash(state);
-            }
+            // Integer and Float hash through the exact same canonical-float path:
+            // `eq` treats `Integer(n) == Float(f)` whenever `(n as f64) == f` (see
+            // `PartialEq`'s own `(Integer, Float)` arm), so both variants must hash
+            // identically whenever that holds, per the Hash/Eq contract (`a == b`
+            // must imply `hash(a) == hash(b)`). Converting the integer to `f64`
+            // first, then hashing it exactly the way a `Float` already does, is what
+            // guarantees that.
+            Value::Integer(v) => hash_canonical_float(*v as f64, state),
+            Value::Float(v) => hash_canonical_float(*v, state),
             Value::Empty => {}
             Value::Type(v) => v.to_string().hash(state),
         }
@@ -1062,11 +1075,22 @@ impl PartialEq for Value {
         match (self, other) {
             (Value::String(val1), Value::String(val2)) => val1 == val2,
             (Value::Integer(val1), Value::Integer(val2)) => val1 == val2,
+            // The one deliberate cross-type numeric exception -- see
+            // `param_partial_cmp`'s own doc comment, which already treats this pair
+            // as numerically comparable. Without this arm, `eq` fell through to the
+            // trailing `_ => false`, while `PartialOrd`/`param_partial_cmp` already
+            // said `5 >= 5.0` and `5 <= 5.0` are both true -- a value simultaneously
+            // "not equal, not less, not greater" than another. `Hash`'s own
+            // `Integer`/`Float` arms hash through the same canonical-float path for
+            // exactly this reason: this arm being true must imply equal hashes.
+            (Value::Integer(i), Value::Float(f)) | (Value::Float(f), Value::Integer(i)) => {
+                (*i as f64) == *f
+            }
             (Value::Time(val1), Value::Time(val2)) => val1 == val2,
             (Value::Duration(val1), Value::Duration(val2)) => val1 == val2,
             (Value::Glob(val1), Value::Glob(val2)) => val1 == val2,
             (Value::Regex(val1), Value::Regex(val2)) => val1.0 == val2.0,
-            (Value::File(val1), Value::String(val2)) => {
+            (Value::File(val1), Value::String(val2)) | (Value::String(val2), Value::File(val1)) => {
                 file_result_compare(&Path::new(&val2.to_string()), val1.as_ref())
             }
             (Value::File(val1), Value::File(val2)) => file_result_compare(val1, val2),

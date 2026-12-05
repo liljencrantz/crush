@@ -1,0 +1,14 @@
+# Integer and Float must compare equal whenever they represent the same
+# number, consistent with param_partial_cmp's own documented "Float/Integer
+# is the one cross-type numeric exception" rule -- PartialEq previously had
+# no (Integer, Float) arm at all, falling through to the catch-all `false`,
+# while PartialOrd/param_partial_cmp already treated them as numerically
+# comparable. That meant 5 == 5.0 was false while 5 >= 5.0 and 5 <= 5.0 were
+# both true -- a value simultaneously "not equal, not less, not greater"
+# than another, violating PartialEq/PartialOrd's own consistency contract.
+assert ((5) == (5.0)) "expected an integer to equal a float representing the same number"
+assert ((5.0) == (5)) "expected equality to be symmetric regardless of which side is the integer"
+assert (!((5) == (5.1))) "expected an integer to NOT equal a float representing a different number"
+assert ((5) >= (5.0)) "expected >= to agree with =="
+assert ((5) <= (5.0)) "expected <= to agree with =="
+assert (!((5) == (6.0))) "expected inequality for different numbers to still hold"
