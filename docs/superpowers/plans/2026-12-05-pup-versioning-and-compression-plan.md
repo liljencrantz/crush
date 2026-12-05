@@ -244,17 +244,34 @@ git commit -m "feat: add pup version-negotiation and format-header primitives"
 
 **Files:**
 - Modify: `crush-lang/Cargo.toml` (add `zstd` dependency)
-- Modify: `crush-lang/src/serialization/mod.rs` (`serialize_writer`/
-  `deserialize_reader` and their `_sync` siblings used by the file path)
-- Modify: `src/builtins/io/pup.rs` (doc-comment note on compression/buffering)
+- Modify: `crush-lang/src/serialization/mod.rs` (two new small wrapper
+  functions only — see Interfaces/Step 3 below; **do not modify
+  `serialize_writer`/`deserialize_reader`/`serialize_writer_sync` themselves,
+  their bodies, or their call sites outside `src/builtins/io/pup.rs`** —
+  `write_pup_command` (shared by `do` and `$remote.exec`, wired in Tasks 4/5)
+  calls `serialize_writer_sync` internally, so any change to that function's own
+  behavior would silently reach the live exchanges before Tasks 4/5 ever touch
+  them)
+- Modify: `src/builtins/io/pup.rs` (`to()`/`from()` themselves gain the
+  preamble/header/compression wrapping; plus the doc-comment note on
+  compression/buffering)
 - Modify: `CLAUDE.md` (version-bump-policy note)
 - Test: `tests/pup_file_round_trip_is_versioned_and_compressed.crush` (new)
 
 **Interfaces:**
 - Consumes: Task 1's `write_file_preamble`/`read_file_preamble`,
   `write_format_header`/`read_format_header`, `PUP_FILE_FORMAT_VERSION`.
-- Produces: `serialize_writer`/`deserialize_reader`'s own observable behavior
-  changes (every later task's file-adjacent tests build on this working).
+- Produces (new, in `crush-lang/src/serialization/mod.rs`, additions alongside
+  Task 1's functions — not modifications to any existing one):
+  - `pub fn wrap_compressed_writer(dest: Box<dyn Write>, compression: Compression) -> Box<dyn Write>`
+    — `NONE` returns `dest` unchanged; `Zstd` wraps it in a streaming
+    `zstd::stream::Encoder`.
+  - `pub fn wrap_compressed_reader(src: Box<dyn Read>, compression: Compression) -> CrushResult<Box<dyn Read>>`
+    — the read-side counterpart (`Zstd` wraps in a streaming `zstd::stream::Decoder`,
+    which can fail on a malformed/corrupt stream — hence the `CrushResult`,
+    unlike the writer side).
+  - `src/builtins/io/pup.rs`'s `to()`/`from()` own observable behavior changes
+    (every later task's file-adjacent tests build on this working).
 
 - [ ] **Step 1: Write the failing golden test**
 
@@ -281,19 +298,26 @@ assert $old_format_errored "a stream with no pup preamble should fail cleanly, n
 - [ ] **Step 2: Run to verify it fails** (compression doesn't exist; old file
   currently round-trips successfully as text rather than erroring)
 
-- [ ] **Step 3: Wire `write_file_preamble` + `write_format_header` into the file
-  write path, and the zstd wrap when `compression == Zstd`**
+- [ ] **Step 3: Wire the preamble, `FormatHeader`, and compression into
+  `src/builtins/io/pup.rs`'s `to()`/`from()` themselves — not into
+  `serialize_writer`/`deserialize_reader`**
 
-One line on the approach: `serialize_writer`'s file-destination call sites write
-the preamble and `FormatHeader{compression: Zstd}` first (unconditionally for
-`$pup.to`'s own destination — see `src/builtins/io/pup.rs`'s `to()`), then wrap
-`destination` in a `zstd::stream::Encoder` before any of the existing frame-writing
-logic runs; the encoder is finished (flushing its trailer) when the existing
-`CompletionHandle`'s background write completes. Symmetric on the read side:
-`deserialize_reader` reads the preamble + `FormatHeader`, and wraps `source` in a
-`zstd::stream::Decoder` when `compression == Zstd` before any existing frame-reading
-logic runs. `NONE` is the identity case on both sides — nothing wraps anything, same
-bytes as before modulo the new preamble/header.
+One line on the approach: in `to()`, after `files::writer` resolves the real
+destination (a file or a fresh `binary_stream` writer) and before calling
+`serialize_writer`, write `write_file_preamble(dest, PUP_FILE_FORMAT_VERSION)`,
+then `write_format_header(dest, Compression::Zstd)`, then rebind `dest` to
+`wrap_compressed_writer(dest, Compression::Zstd)` — only *then* call the
+existing, untouched `serialize_writer(value, dest)`. The zstd encoder's trailer
+is flushed when the existing `CompletionHandle`'s background write completes
+(check whether `wrap_compressed_writer`'s `Box<dyn Write>` needs an explicit
+`finish()`/`flush()` call threaded through `CompletionHandle::join`, or whether
+dropping it at the end of the write is sufficient — zstd's own `Encoder` writes
+its trailer on `Drop` if `finish()` wasn't called explicitly, but relying on
+`Drop` alone for correctness here is worth confirming against the `zstd` crate's
+own docs rather than assuming). Symmetric in `from()`: read the preamble +
+`FormatHeader` off the resolved source, rebind it through
+`wrap_compressed_reader`, *then* call the existing, untouched
+`deserialize_reader(source, &context.scope)`.
 
 - [ ] **Step 4: Run to verify the round-trip and old-format-fails-cleanly
   assertions pass**
@@ -549,10 +573,15 @@ git commit -m "feat: negotiate pup protocol version in \$remote.exec/\$remote.pe
     or the refusal accordingly, returns the version or a clean "no shared
     version" `RestrictedError`.
 
-- [ ] **Step 1: Add the same 3 proto messages to `crush_restricted.proto`**
-  (`ProtocolSupported`, `ProtocolNegotiationResult`, and reuse `FormatHeader` if
-  this crate already has an equivalent `compression`-free header — otherwise add
-  it too, `NONE`/`ZSTD` enum values matching Task 1's exactly, byte-for-byte)
+- [ ] **Step 1: Add the same 3 proto messages to `crush_restricted.proto`, with
+  identical field numbers and types to Task 1's `crush.proto` versions in all
+  three** (`ProtocolSupported.versions = 1`, `VersionRange.start_inclusive = 1`/
+  `end_exclusive = 2`, `ProtocolNegotiationResult`'s oneof
+  `selected_version = 1`/`refused = 2`, `FormatHeader.compression = 1` with
+  `NONE = 0`/`ZSTD = 1`) — protobuf wire compatibility is about field numbers and
+  types, not message/field names, but it still requires the numbers to match
+  exactly; reuse `FormatHeader` if this crate already has an equivalent
+  `compression`-free header, otherwise add it fresh with these exact numbers
 
 - [ ] **Step 2: Extend `wire_compatibility.rs` with a failing test proving
   `crush-lang`'s `write_protocol_supported`/`read_protocol_selected` and this
