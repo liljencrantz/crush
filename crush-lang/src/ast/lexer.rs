@@ -82,33 +82,11 @@ impl<'input> Lexer<'input> {
             match cc {
                 Some((i, '{')) => return Some(Token::BlockStart(Location::from(i)).into()),
                 Some((i, '}')) => return Some(Token::BlockEnd(Location::from(i)).into()),
-                Some((i, ':')) => {
-                    let cc2 = self.chars.peek();
-                    match cc2 {
-                        Some((_, '=')) => {
-                            self.chars.next();
-                            return Some(Token::Declare(Location::new(i, i + 2)).into());
-                        }
-                        // `:` is no longer the member-access operator (`.` is) -- its
-                        // only remaining job is a closure parameter's type annotation
-                        // (`|x: integer|`), a distinct token so removing `.`'s dual
-                        // role here doesn't take that unrelated use of `:` away too.
-                        _ => return Some(Token::TypeAnnotationColon(Location::from(i)).into()),
-                    }
-                }
+                Some((i, ':')) => return Some(self.scan_colon(i)),
 
-                Some((i, '(')) => {
-                    self.mode.push(LanguageMode::Expression);
-                    return Some(Token::ExprModeStart(Location::from(i)).into());
-                }
+                Some((i, '(')) => return Some(self.scan_expr_mode_start(i)),
 
-                Some((i, ')')) => {
-                    if self.mode.len() == 1 {
-                        return Some(Err(LexicalError::MismatchedSubEnd));
-                    }
-                    self.mode.pop();
-                    return Some(Token::SubEnd(Location::from(i)).into());
-                }
+                Some((i, ')')) => return Some(self.scan_sub_end(i)),
 
                 Some((i, '[')) => return Some(Token::GetItemStart(Location::from(i)).into()),
                 Some((i, '&')) => return Some(Token::Background(Location::from(i)).into()),
@@ -138,16 +116,7 @@ impl<'input> Lexer<'input> {
 
                 Some((_, '!')) => return Some(Err(LexicalError::UnexpectedCharacter('!'))),
 
-                Some((i, '@')) => {
-                    let cc2 = self.chars.peek();
-                    match cc2 {
-                        Some((_, '@')) => {
-                            self.chars.next();
-                            return Some(Token::Named(Location::new(i, i + 2)).into());
-                        }
-                        _ => return Some(Token::Unnamed(Location::from(i)).into()),
-                    }
-                }
+                Some((i, '@')) => return Some(self.scan_at(i)),
 
                 Some((i, '=')) => return Some(Token::Equals(Location::from(i)).into()),
 
@@ -176,76 +145,7 @@ impl<'input> Lexer<'input> {
                 }
 
                 Some((i, ch)) if number_char(ch) => {
-                    let mut end_idx = i;
-                    let mut had_period = false;
-                    loop {
-                        let cc2 = self.chars.peek().copied();
-                        match cc2 {
-                            // Only consume the `.` as the start of a fractional part
-                            // if a digit actually follows -- `5.3` is a real float,
-                            // but `5.__neg__`/`5.len` is a number followed by member
-                            // access, not a malformed float glued onto an identifier.
-                            // `Peekable` only looks one character ahead directly, so
-                            // check the one after that via a cloned iterator instead
-                            // of consuming the `.` before knowing which case this is.
-                            Some((_, '.'))
-                                if !had_period && {
-                                    let mut lookahead = self.chars.clone();
-                                    lookahead.next();
-                                    matches!(lookahead.peek(), Some((_, ch3)) if number_char(*ch3))
-                                } =>
-                            {
-                                had_period = true;
-                                end_idx = self.chars.next().unwrap().0;
-                            }
-                            Some((_, ch2)) if number_or_underscore_char(ch2) => {
-                                end_idx = self.chars.next().unwrap().0;
-                            }
-                            _ => break,
-                        }
-                    }
-
-                    if !had_period {
-                        if let Some((n_chars, suffix_end)) =
-                            match_duration_suffix(&self.chars, string_or_file_or_glob_char)
-                        {
-                            for _ in 0..n_chars {
-                                self.chars.next();
-                            }
-                            let loc = Location::new(i, suffix_end + 1);
-                            return Some(Token::Duration(self.text_at(loc), loc).into());
-                        }
-                    }
-
-                    // A letter/digit/underscore glued directly onto the end of a
-                    // number, with no recognized duration suffix to explain it (e.g.
-                    // `123abc`), is one malformed token, not a number immediately
-                    // followed by an unrelated word -- consume the rest of it too, so
-                    // the error names the whole thing rather than just its leading
-                    // digits.
-                    if let Some((_, ch2)) = self.chars.peek() {
-                        if identifier_first_char(*ch2) {
-                            let mut err_end = end_idx;
-                            loop {
-                                match self.chars.peek() {
-                                    Some((_, ch3)) if identifier_char(*ch3) => {
-                                        err_end = self.chars.next().unwrap().0;
-                                    }
-                                    _ => break,
-                                }
-                            }
-                            return Some(Err(LexicalError::InvalidNumericLiteral(
-                                self.full_str[i..err_end + 1].to_string(),
-                            )));
-                        }
-                    }
-
-                    let loc = Location::new(i, end_idx + 1);
-                    if had_period {
-                        return Some(Token::Float(self.text_at(loc), loc).into());
-                    } else {
-                        return Some(Token::Integer(self.text_at(loc), loc).into());
-                    }
+                    return Some(self.scan_number(i, string_or_file_or_glob_char));
                 }
 
                 Some((i, '$')) => {
@@ -270,52 +170,7 @@ impl<'input> Lexer<'input> {
                     return Some(Token::Identifier(self.text_at(loc), loc).into());
                 }
 
-                Some((i, '^')) => match self.chars.peek() {
-                    Some((_, '(')) => {
-                        self.chars.next();
-                        let mut was_backslash = false;
-                        let mut paren_count = 1;
-                        let end;
-                        loop {
-                            if was_backslash {
-                                match self.chars.next() {
-                                    Some(_) => was_backslash = false,
-                                    None => {
-                                        return Some(Err(
-                                            LexicalError::UnexpectedEOFWithSuggestion(')'),
-                                        ));
-                                    }
-                                }
-                            } else {
-                                match self.chars.next() {
-                                    Some((_, '/')) => was_backslash = true,
-                                    Some((i2, ')')) => {
-                                        paren_count -= 1;
-                                        if paren_count == 0 {
-                                            end = i2;
-                                            break;
-                                        }
-                                    }
-                                    Some((_, '(')) => paren_count += 1,
-                                    Some((_, _)) => {}
-                                    None => {
-                                        return Some(Err(
-                                            LexicalError::UnexpectedEOFWithSuggestion(')'),
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                        let text = self.text_at(Location::new(i + 2, end));
-                        return Some(Token::Regex(text, Location::new(i, end + 1)).into());
-                    }
-                    Some((_, ch2)) => {
-                        return Some(Err(LexicalError::UnexpectedCharacterWithSuggestion(
-                            *ch2, '(',
-                        )));
-                    }
-                    _ => return Some(Err(LexicalError::UnexpectedEOFWithSuggestion('('))),
-                },
+                Some((i, '^')) => return Some(self.scan_regex(i)),
 
                 Some((i, '-')) => {
                     let mut end_idx = i;
@@ -377,59 +232,224 @@ impl<'input> Lexer<'input> {
                     return self.scan_string_or_file_or_glob(i, i);
                 }
 
-                Some((i, '"')) => {
-                    let end_idx;
-                    loop {
-                        let cc2 = self.chars.next();
-                        match cc2 {
-                            Some((i2, '"')) => {
-                                end_idx = i2;
-                                break;
-                            }
+                Some((i, '"')) => return Some(self.scan_quoted_string(i)),
 
-                            Some((_, '\\')) => {
-                                self.chars.next();
-                            }
-
-                            None => return Some(Err(LexicalError::MismatchedDoubleQuote)),
-
-                            _ => {}
-                        }
-                    }
-
-                    let loc = Location::new(i, end_idx + 1);
-                    return Some(Token::QuotedString(self.text_at(loc), loc).into());
-                }
-
-                Some((i, '\'')) => {
-                    let end_idx;
-                    loop {
-                        let cc2 = self.chars.next();
-                        match cc2 {
-                            Some((i2, '\'')) => {
-                                end_idx = i2;
-                                break;
-                            }
-
-                            Some((_, '\\')) => {
-                                self.chars.next();
-                            }
-
-                            None => return Some(Err(LexicalError::MismatchedSingleQuote)),
-
-                            _ => {}
-                        }
-                    }
-
-                    let loc = Location::new(i, end_idx + 1);
-                    return Some(Token::QuotedFile(self.text_at(loc), loc).into());
-                }
+                Some((i, '\'')) => return Some(self.scan_quoted_file(i)),
 
                 Some((_, ch)) if whitespace_char(ch) => continue,
                 Some((_, ch)) => return Some(Err(LexicalError::UnexpectedCharacter(ch))),
                 None => return None, // End of file
             }
         }
+    }
+
+    fn scan_colon(&mut self, i: usize) -> Spanned {
+        match self.chars.peek() {
+            Some((_, '=')) => {
+                self.chars.next();
+                Token::Declare(Location::new(i, i + 2)).into()
+            }
+            // `:` is no longer the member-access operator (`.` is) -- its
+            // only remaining job is a closure parameter's type annotation
+            // (`|x: integer|`), a distinct token so removing `.`'s dual
+            // role here doesn't take that unrelated use of `:` away too.
+            _ => Token::TypeAnnotationColon(Location::from(i)).into(),
+        }
+    }
+
+    fn scan_expr_mode_start(&mut self, i: usize) -> Spanned {
+        self.mode.push(LanguageMode::Expression);
+        Token::ExprModeStart(Location::from(i)).into()
+    }
+
+    fn scan_sub_end(&mut self, i: usize) -> Spanned {
+        if self.mode.len() == 1 {
+            return Err(LexicalError::MismatchedSubEnd);
+        }
+        self.mode.pop();
+        Token::SubEnd(Location::from(i)).into()
+    }
+
+    fn scan_at(&mut self, i: usize) -> Spanned {
+        match self.chars.peek() {
+            Some((_, '@')) => {
+                self.chars.next();
+                Token::Named(Location::new(i, i + 2)).into()
+            }
+            _ => Token::Unnamed(Location::from(i)).into(),
+        }
+    }
+
+    /// Scans a `^(...)` regex literal, given that the `^` has already been consumed
+    /// from `self.chars` at byte offset `i`. Shared verbatim between `next_command`
+    /// and `next_expr` -- regex literals have exactly one shape regardless of mode.
+    fn scan_regex(&mut self, i: usize) -> Spanned {
+        match self.chars.peek() {
+            Some((_, '(')) => {
+                self.chars.next();
+                let mut was_backslash = false;
+                let mut paren_count = 1;
+                let end;
+                loop {
+                    if was_backslash {
+                        match self.chars.next() {
+                            Some(_) => was_backslash = false,
+                            None => {
+                                return Err(LexicalError::UnexpectedEOFWithSuggestion(')'));
+                            }
+                        }
+                    } else {
+                        match self.chars.next() {
+                            Some((_, '/')) => was_backslash = true,
+                            Some((i2, ')')) => {
+                                paren_count -= 1;
+                                if paren_count == 0 {
+                                    end = i2;
+                                    break;
+                                }
+                            }
+                            Some((_, '(')) => paren_count += 1,
+                            Some((_, _)) => {}
+                            None => {
+                                return Err(LexicalError::UnexpectedEOFWithSuggestion(')'));
+                            }
+                        }
+                    }
+                }
+                let text = self.text_at(Location::new(i + 2, end));
+                Token::Regex(text, Location::new(i, end + 1)).into()
+            }
+            Some((_, ch2)) => Err(LexicalError::UnexpectedCharacterWithSuggestion(*ch2, '(')),
+            _ => Err(LexicalError::UnexpectedEOFWithSuggestion('(')),
+        }
+    }
+
+    /// Scans a numeric literal (integer, float, or duration), given that its first
+    /// digit has already been consumed from `self.chars` at byte offset `i`.
+    /// `duration_word_char` is the continuation-character predicate
+    /// `match_duration_suffix` uses to confirm a recognized duration suffix (`5s`,
+    /// `3h`, ...) isn't itself the start of a longer word -- `next_command` passes
+    /// `string_or_file_or_glob_char` (a bareword/file/glob may follow), `next_expr`
+    /// passes `identifier_char` (only an identifier may).
+    fn scan_number(&mut self, i: usize, duration_word_char: fn(char) -> bool) -> Spanned {
+        let mut end_idx = i;
+        let mut had_period = false;
+        loop {
+            let cc2 = self.chars.peek().copied();
+            match cc2 {
+                // Only consume the `.` as the start of a fractional part
+                // if a digit actually follows -- `5.3` is a real float,
+                // but `5.__neg__`/`5.len` is a number followed by member
+                // access, not a malformed float glued onto an identifier.
+                // `Peekable` only looks one character ahead directly, so
+                // check the one after that via a cloned iterator instead
+                // of consuming the `.` before knowing which case this is.
+                Some((_, '.'))
+                    if !had_period && {
+                        let mut lookahead = self.chars.clone();
+                        lookahead.next();
+                        matches!(lookahead.peek(), Some((_, ch3)) if number_char(*ch3))
+                    } =>
+                {
+                    had_period = true;
+                    end_idx = self.chars.next().unwrap().0;
+                }
+                Some((_, ch2)) if number_or_underscore_char(ch2) => {
+                    end_idx = self.chars.next().unwrap().0;
+                }
+                _ => break,
+            }
+        }
+
+        if !had_period {
+            if let Some((n_chars, suffix_end)) =
+                match_duration_suffix(&self.chars, duration_word_char)
+            {
+                for _ in 0..n_chars {
+                    self.chars.next();
+                }
+                let loc = Location::new(i, suffix_end + 1);
+                return Token::Duration(self.text_at(loc), loc).into();
+            }
+        }
+
+        // A letter/digit/underscore glued directly onto the end of a
+        // number, with no recognized duration suffix to explain it (e.g.
+        // `123abc`), is one malformed token, not a number immediately
+        // followed by an unrelated word -- consume the rest of it too, so
+        // the error names the whole thing rather than just its leading
+        // digits.
+        if let Some((_, ch2)) = self.chars.peek() {
+            if identifier_first_char(*ch2) {
+                let mut err_end = end_idx;
+                loop {
+                    match self.chars.peek() {
+                        Some((_, ch3)) if identifier_char(*ch3) => {
+                            err_end = self.chars.next().unwrap().0;
+                        }
+                        _ => break,
+                    }
+                }
+                return Err(LexicalError::InvalidNumericLiteral(
+                    self.full_str[i..err_end + 1].to_string(),
+                ));
+            }
+        }
+
+        let loc = Location::new(i, end_idx + 1);
+        if had_period {
+            Token::Float(self.text_at(loc), loc).into()
+        } else {
+            Token::Integer(self.text_at(loc), loc).into()
+        }
+    }
+
+    fn scan_quoted_string(&mut self, i: usize) -> Spanned {
+        let end_idx;
+        loop {
+            let cc2 = self.chars.next();
+            match cc2 {
+                Some((i2, '"')) => {
+                    end_idx = i2;
+                    break;
+                }
+
+                Some((_, '\\')) => {
+                    self.chars.next();
+                }
+
+                None => return Err(LexicalError::MismatchedDoubleQuote),
+
+                _ => {}
+            }
+        }
+
+        let loc = Location::new(i, end_idx + 1);
+        Token::QuotedString(self.text_at(loc), loc).into()
+    }
+
+    fn scan_quoted_file(&mut self, i: usize) -> Spanned {
+        let end_idx;
+        loop {
+            let cc2 = self.chars.next();
+            match cc2 {
+                Some((i2, '\'')) => {
+                    end_idx = i2;
+                    break;
+                }
+
+                Some((_, '\\')) => {
+                    self.chars.next();
+                }
+
+                None => return Err(LexicalError::MismatchedSingleQuote),
+
+                _ => {}
+            }
+        }
+
+        let loc = Location::new(i, end_idx + 1);
+        Token::QuotedFile(self.text_at(loc), loc).into()
     }
 
     /// Scans the rest of a bareword/glob/file literal in command mode, given that
@@ -495,25 +515,9 @@ impl<'input> Lexer<'input> {
                 Some((i, '{')) => return Some(Token::BlockStart(Location::from(i)).into()),
                 Some((i, '}')) => return Some(Token::BlockEnd(Location::from(i)).into()),
                 Some((i, '.')) => return Some(Token::MemberOperator(Location::from(i)).into()),
-                Some((i, ':')) => {
-                    let cc2 = self.chars.peek();
-                    match cc2 {
-                        Some((_, '=')) => {
-                            self.chars.next();
-                            return Some(Token::Declare(Location::new(i, i + 2)).into());
-                        }
-                        // `:` is no longer the member-access operator (`.` is) -- its
-                        // only remaining job is a closure parameter's type annotation
-                        // (`|x: integer|`), a distinct token so removing `.`'s dual
-                        // role here doesn't take that unrelated use of `:` away too.
-                        _ => return Some(Token::TypeAnnotationColon(Location::from(i)).into()),
-                    }
-                }
+                Some((i, ':')) => return Some(self.scan_colon(i)),
 
-                Some((i, '(')) => {
-                    self.mode.push(LanguageMode::Expression);
-                    return Some(Token::ExprModeStart(Location::from(i)).into());
-                }
+                Some((i, '(')) => return Some(self.scan_expr_mode_start(i)),
 
                 Some((i, '$')) => match self.chars.peek() {
                     Some((_, '(')) => {
@@ -544,60 +548,9 @@ impl<'input> Lexer<'input> {
                     _ => return Some(Err(LexicalError::UnexpectedEOF)),
                 },
 
-                Some((i, '^')) => match self.chars.peek() {
-                    Some((_, '(')) => {
-                        self.chars.next();
-                        let mut was_backslash = false;
-                        let mut paren_count = 1;
-                        let end;
-                        loop {
-                            if was_backslash {
-                                match self.chars.next() {
-                                    Some(_) => was_backslash = false,
-                                    None => {
-                                        return Some(Err(
-                                            LexicalError::UnexpectedEOFWithSuggestion(')'),
-                                        ));
-                                    }
-                                }
-                            } else {
-                                match self.chars.next() {
-                                    Some((_, '/')) => was_backslash = true,
-                                    Some((i2, ')')) => {
-                                        paren_count -= 1;
-                                        if paren_count == 0 {
-                                            end = i2;
-                                            break;
-                                        }
-                                    }
-                                    Some((_, '(')) => paren_count += 1,
-                                    Some((_, _)) => {}
-                                    None => {
-                                        return Some(Err(
-                                            LexicalError::UnexpectedEOFWithSuggestion(')'),
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                        let text = self.text_at(Location::new(i + 2, end));
-                        return Some(Token::Regex(text, Location::new(i, end + 1)).into());
-                    }
-                    Some((_, ch2)) => {
-                        return Some(Err(LexicalError::UnexpectedCharacterWithSuggestion(
-                            *ch2, '(',
-                        )));
-                    }
-                    _ => return Some(Err(LexicalError::UnexpectedEOFWithSuggestion('('))),
-                },
+                Some((i, '^')) => return Some(self.scan_regex(i)),
 
-                Some((i, ')')) => {
-                    if self.mode.len() == 1 {
-                        return Some(Err(LexicalError::MismatchedSubEnd));
-                    }
-                    self.mode.pop();
-                    return Some(Token::SubEnd(Location::from(i)).into());
-                }
+                Some((i, ')')) => return Some(self.scan_sub_end(i)),
 
                 Some((i, '[')) => return Some(Token::GetItemStart(Location::from(i)).into()),
                 Some((i, ']')) => return Some(Token::GetItemEnd(Location::from(i)).into()),
@@ -649,16 +602,7 @@ impl<'input> Lexer<'input> {
                     }
                     _ => return Some(Token::Bang(Location::from(i)).into()),
                 },
-                Some((i, '@')) => {
-                    let cc2 = self.chars.peek();
-                    match cc2 {
-                        Some((_, '@')) => {
-                            self.chars.next();
-                            return Some(Token::Named(Location::new(i, i + 2)).into());
-                        }
-                        _ => return Some(Token::Unnamed(Location::from(i)).into()),
-                    }
-                }
+                Some((i, '@')) => return Some(self.scan_at(i)),
                 Some((i, '+')) => return Some(Token::Plus(Location::from(i)).into()),
                 Some((i, '-')) => return Some(Token::Minus(Location::from(i)).into()),
                 Some((i, '*')) => return Some(Token::Star(Location::from(i)).into()),
@@ -692,73 +636,7 @@ impl<'input> Lexer<'input> {
                 },
 
                 Some((i, ch)) if number_char(ch) => {
-                    let mut end_idx = i;
-                    let mut had_period = false;
-                    loop {
-                        let cc2 = self.chars.peek().copied();
-                        match cc2 {
-                            // Only consume the `.` as the start of a fractional part
-                            // if a digit actually follows -- `5.3` is a real float,
-                            // but `5.__neg__`/`5.len` is a number followed by member
-                            // access, not a malformed float glued onto an identifier.
-                            // `Peekable` only looks one character ahead directly, so
-                            // check the one after that via a cloned iterator instead
-                            // of consuming the `.` before knowing which case this is.
-                            Some((_, '.'))
-                                if !had_period && {
-                                    let mut lookahead = self.chars.clone();
-                                    lookahead.next();
-                                    matches!(lookahead.peek(), Some((_, ch3)) if number_char(*ch3))
-                                } =>
-                            {
-                                had_period = true;
-                                end_idx = self.chars.next().unwrap().0;
-                            }
-                            Some((_, ch2)) if number_or_underscore_char(ch2) => {
-                                end_idx = self.chars.next().unwrap().0;
-                            }
-                            _ => break,
-                        }
-                    }
-
-                    if !had_period {
-                        if let Some((n_chars, suffix_end)) =
-                            match_duration_suffix(&self.chars, identifier_char)
-                        {
-                            for _ in 0..n_chars {
-                                self.chars.next();
-                            }
-                            let loc = Location::new(i, suffix_end + 1);
-                            return Some(Token::Duration(self.text_at(loc), loc).into());
-                        }
-                    }
-
-                    // See the identical check in `next_command`'s own number arm for
-                    // why this is one malformed token (e.g. `123abc`), not a number
-                    // immediately followed by an unrelated identifier.
-                    if let Some((_, ch2)) = self.chars.peek() {
-                        if identifier_first_char(*ch2) {
-                            let mut err_end = end_idx;
-                            loop {
-                                match self.chars.peek() {
-                                    Some((_, ch3)) if identifier_char(*ch3) => {
-                                        err_end = self.chars.next().unwrap().0;
-                                    }
-                                    _ => break,
-                                }
-                            }
-                            return Some(Err(LexicalError::InvalidNumericLiteral(
-                                self.full_str[i..err_end + 1].to_string(),
-                            )));
-                        }
-                    }
-
-                    let loc = Location::new(i, end_idx + 1);
-                    if had_period {
-                        return Some(Token::Float(self.text_at(loc), loc).into());
-                    } else {
-                        return Some(Token::Integer(self.text_at(loc), loc).into());
-                    }
+                    return Some(self.scan_number(i, identifier_char));
                 }
 
                 Some((i, ch)) if identifier_first_char(ch) => {
@@ -797,53 +675,9 @@ impl<'input> Lexer<'input> {
                     };
                 }
 
-                Some((i, '"')) => {
-                    let end_idx;
-                    loop {
-                        let cc2 = self.chars.next();
-                        match cc2 {
-                            Some((i2, '"')) => {
-                                end_idx = i2;
-                                break;
-                            }
+                Some((i, '"')) => return Some(self.scan_quoted_string(i)),
 
-                            Some((_, '\\')) => {
-                                self.chars.next();
-                            }
-
-                            None => return Some(Err(LexicalError::MismatchedDoubleQuote)),
-
-                            _ => {}
-                        }
-                    }
-
-                    let loc = Location::new(i, end_idx + 1);
-                    return Some(Token::QuotedString(self.text_at(loc), loc).into());
-                }
-
-                Some((i, '\'')) => {
-                    let end_idx;
-                    loop {
-                        let cc2 = self.chars.next();
-                        match cc2 {
-                            Some((i2, '\'')) => {
-                                end_idx = i2;
-                                break;
-                            }
-
-                            Some((_, '\\')) => {
-                                self.chars.next();
-                            }
-
-                            None => return Some(Err(LexicalError::MismatchedSingleQuote)),
-
-                            _ => {}
-                        }
-                    }
-
-                    let loc = Location::new(i, end_idx + 1);
-                    return Some(Token::QuotedFile(self.text_at(loc), loc).into());
-                }
+                Some((i, '\'')) => return Some(self.scan_quoted_file(i)),
 
                 Some((_, ch)) if whitespace_char(ch) => continue,
                 Some((_, ch)) => return Some(Err(LexicalError::UnexpectedCharacter(ch))),
