@@ -774,6 +774,227 @@ pub(crate) fn read_length_delimited<M: Message + Default>(
         .map(Some)
 }
 
+/// The file-preamble version this binary writes/accepts for `$pup.to`/
+/// `$pup.from` and any other one-shot pup file/stream with no live reader to
+/// negotiate with -- see `write_file_preamble`/`read_file_preamble`. Unlike
+/// `PUP_SUPPORTED_LIVE_VERSIONS` below, there is only ever one: a file this
+/// binary writes is always read back by exactly this same binary's own
+/// format, with no negotiation -- so reading checks this with an exact
+/// match, never a supported range.
+pub const PUP_FILE_FORMAT_VERSION: u32 = 0;
+
+/// The `(start_inclusive, end_exclusive)` ranges of live-handshake pup
+/// protocol version this binary supports -- see `write_protocol_supported`,
+/// `pick_shared_version`. A list, not a single value, because a future
+/// version bump adds a second entry here rather than changing an existing
+/// one, so a binary that still understands an old version can keep
+/// negotiating it with an older peer while also offering the new one.
+pub const PUP_SUPPORTED_LIVE_VERSIONS: &[(u32, u32)] = &[(0, 1)];
+
+/// Writes the permanent, 4-(or-8-)byte preamble every pup file (or other
+/// one-shot stream with no live reader to negotiate with -- see
+/// `read_file_preamble`'s own doc comment) starts with: the 3 ASCII bytes
+/// `p`, `u`, `p`, then `version` itself -- directly, as a single byte, for
+/// `0`..=`254`; as the escape byte `255` followed by `version` as a 4-byte
+/// big-endian `u32`, for anything higher. This encoding is itself permanent
+/// (see the design doc), so it never needs to change again, however large
+/// `version` eventually grows.
+pub fn write_file_preamble(dest: &mut dyn Write, version: u32) -> CrushResult<()> {
+    dest.write_all(b"pup")?;
+    if version < 255 {
+        dest.write_all(&[version as u8])?;
+    } else {
+        dest.write_all(&[255u8])?;
+        dest.write_all(&version.to_be_bytes())?;
+    }
+    Ok(())
+}
+
+/// Reads and validates the preamble `write_file_preamble` writes. Two
+/// distinct clean failure modes, checked in order:
+///
+/// - Fewer than 4 bytes available at all (including a completely empty
+///   stream), or the first 3 bytes aren't `pup`: a "not a pup stream" error
+///   -- there was never a valid preamble to begin with, so this is reported
+///   as that, not as a truncation/EOF error.
+/// - The decoded version isn't `PUP_FILE_FORMAT_VERSION`: an "unsupported
+///   pup version" error, naming both the stream's version and this binary's
+///   own. Unlike the live handshake's `pick_shared_version`, this is always
+///   an exact-match check -- there is only ever one file version a given
+///   binary writes/reads, never a supported range.
+pub fn read_file_preamble(src: &mut dyn Read) -> CrushResult<u32> {
+    let mut head = [0u8; 4];
+    let mut read = 0usize;
+    while read < head.len() {
+        let n = src.read(&mut head[read..])?;
+        if n == 0 {
+            break;
+        }
+        read += n;
+    }
+    if read < head.len() || &head[0..3] != b"pup" {
+        return data_error("Not a pup stream: missing or invalid magic bytes");
+    }
+    let version = if head[3] == 255 {
+        let mut escaped = [0u8; 4];
+        src.read_exact(&mut escaped)?;
+        u32::from_be_bytes(escaped)
+    } else {
+        head[3] as u32
+    };
+    if version != PUP_FILE_FORMAT_VERSION {
+        return data_error(format!(
+            "Unsupported pup file version {} (this binary only supports version {})",
+            version, PUP_FILE_FORMAT_VERSION
+        ));
+    }
+    Ok(version)
+}
+
+/// The outcome of a live pup handshake's responder side -- see
+/// `write_protocol_selected`/`read_protocol_selected`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtocolOutcome {
+    /// The version chosen from the overlap of both sides' supported ranges.
+    Selected(u32),
+    /// No shared version exists; the exchange ends in a clean, specific
+    /// error on both sides.
+    Refused,
+}
+
+/// Writes a length-delimited `ProtocolSupported` message built from
+/// `ranges` -- the first thing the initiating side of a live pup handshake
+/// (`do`, `$remote.exec`, a native command's parent) sends on the wire. See
+/// `read_protocol_supported` for the responder's side, `pick_shared_version`
+/// for how the responder is expected to use what it reads.
+pub fn write_protocol_supported(dest: &mut dyn Write, ranges: &[(u32, u32)]) -> CrushResult<()> {
+    let msg = model::ProtocolSupported {
+        versions: ranges
+            .iter()
+            .map(|&(start_inclusive, end_exclusive)| model::protocol_supported::VersionRange {
+                start_inclusive,
+                end_exclusive,
+            })
+            .collect(),
+    };
+    write_length_delimited(dest, &msg)
+}
+
+/// Reads one `ProtocolSupported` message, as written by
+/// `write_protocol_supported`. A clean "bad handshake" error if the frame is
+/// missing (a clean EOF where the handshake was expected), malformed, or
+/// parses to zero ranges -- an empty `ProtocolSupported` can never overlap
+/// with anything, so it's rejected up front rather than deferred to
+/// `pick_shared_version` finding no overlap.
+pub fn read_protocol_supported(src: &mut dyn Read) -> CrushResult<Vec<(u32, u32)>> {
+    let Some(msg) = read_length_delimited::<model::ProtocolSupported>(src, None)? else {
+        return data_error("Bad pup handshake: missing ProtocolSupported frame");
+    };
+    if msg.versions.is_empty() {
+        return data_error("Bad pup handshake: ProtocolSupported names no versions");
+    }
+    Ok(msg
+        .versions
+        .into_iter()
+        .map(|v| (v.start_inclusive, v.end_exclusive))
+        .collect())
+}
+
+/// Writes a length-delimited `ProtocolNegotiationResult` message for
+/// `outcome` -- the responder side's reply to `write_protocol_supported`.
+/// See `read_protocol_selected` for the initiator's side.
+pub fn write_protocol_selected(dest: &mut dyn Write, outcome: ProtocolOutcome) -> CrushResult<()> {
+    let result = match outcome {
+        ProtocolOutcome::Selected(version) => {
+            model::protocol_negotiation_result::Result::SelectedVersion(version)
+        }
+        ProtocolOutcome::Refused => model::protocol_negotiation_result::Result::Refused(
+            model::protocol_negotiation_result::Refused {},
+        ),
+    };
+    let msg = model::ProtocolNegotiationResult {
+        result: Some(result),
+    };
+    write_length_delimited(dest, &msg)
+}
+
+/// Reads one `ProtocolNegotiationResult` message, as written by
+/// `write_protocol_selected`. A clean "bad handshake" error if the frame is
+/// missing or malformed, including one with neither the `selected_version`
+/// nor `refused` variant set.
+pub fn read_protocol_selected(src: &mut dyn Read) -> CrushResult<ProtocolOutcome> {
+    let Some(msg) = read_length_delimited::<model::ProtocolNegotiationResult>(src, None)? else {
+        return data_error("Bad pup handshake: missing ProtocolNegotiationResult frame");
+    };
+    match msg.result {
+        Some(model::protocol_negotiation_result::Result::SelectedVersion(version)) => {
+            Ok(ProtocolOutcome::Selected(version))
+        }
+        Some(model::protocol_negotiation_result::Result::Refused(_)) => Ok(ProtocolOutcome::Refused),
+        None => data_error(
+            "Bad pup handshake: ProtocolNegotiationResult names neither a version nor a refusal",
+        ),
+    }
+}
+
+/// The highest version covered by both `offered` and `supported` -- each a
+/// list of `(start_inclusive, end_exclusive)` ranges, as sent/received by
+/// `write_protocol_supported`/`read_protocol_supported` -- or `None` if no
+/// version is covered by both. Pure, no I/O: the responder side of a live
+/// handshake calls this on what it read and what it itself supports
+/// (`PUP_SUPPORTED_LIVE_VERSIONS`) to decide what to send back via
+/// `write_protocol_selected`.
+pub fn pick_shared_version(offered: &[(u32, u32)], supported: &[(u32, u32)]) -> Option<u32> {
+    let mut best: Option<u32> = None;
+    for &(o_start, o_end) in offered {
+        for &(s_start, s_end) in supported {
+            let start = o_start.max(s_start);
+            let end = o_end.min(s_end);
+            if start < end {
+                let highest = end - 1;
+                best = Some(best.map_or(highest, |b| b.max(highest)));
+            }
+        }
+    }
+    best
+}
+
+/// Writes the length-delimited `FormatHeader` message that immediately
+/// follows a pup file's preamble (`write_file_preamble`) or a live
+/// handshake's `ProtocolNegotiationResult` -- the version-specific part of
+/// "how the following bytes reach the reader" (see the design doc's
+/// "Compression" section): `compression` names the whole-stream compression
+/// (if any) every frame after this one is wrapped in.
+pub fn write_format_header(
+    dest: &mut dyn Write,
+    compression: model::format_header::Compression,
+) -> CrushResult<()> {
+    let msg = model::FormatHeader {
+        compression: compression as i32,
+    };
+    write_length_delimited(dest, &msg)
+}
+
+/// Reads one `FormatHeader` message, as written by `write_format_header`. A
+/// clean "bad handshake" error if the frame is missing, malformed, or names
+/// a `compression` value this binary doesn't recognize (an enum id with no
+/// corresponding Rust variant -- always a corrupt or hostile stream, never a
+/// legitimate future addition, since `Compression` is itself part of the
+/// permanent, versioned handshake and never gains a case without a version
+/// bump).
+pub fn read_format_header(src: &mut dyn Read) -> CrushResult<model::format_header::Compression> {
+    let Some(msg) = read_length_delimited::<model::FormatHeader>(src, None)? else {
+        return data_error("Bad pup handshake: missing FormatHeader frame");
+    };
+    model::format_header::Compression::try_from(msg.compression).map_err(|_| {
+        data_error::<()>(format!(
+            "Bad pup handshake: unrecognized compression id {}",
+            msg.compression
+        ))
+        .unwrap_err()
+    })
+}
+
 /// A handle for `serialize_writer`'s own background write, if one was spawned
 /// (only for a value that is or holds a `table_input_stream`/`binary_stream` --
 /// see that function's own doc comment). `join` is a no-op returning `Ok(())`
@@ -3630,5 +3851,133 @@ mod hostile_wire_input_tests {
     fn overlong_varint_through_read_native_request_restricted_is_a_clean_error() {
         let env = Scope::create_root();
         assert!(read_native_request_restricted(Cursor::new(vec![0x80u8; 64]), &env).is_err());
+    }
+}
+
+/// Unit tests for the pup version-negotiation and format-header primitives
+/// (`write_file_preamble`/`read_file_preamble`, `write_protocol_supported`/
+/// `read_protocol_supported`, `write_protocol_selected`/
+/// `read_protocol_selected`, `pick_shared_version`,
+/// `write_format_header`/`read_format_header`) -- pure, in-memory
+/// `Cursor`/`Vec<u8>` round trips, no real process/pipe needed.
+#[cfg(test)]
+mod pup_negotiation_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn file_preamble_round_trips() {
+        let mut buf = Vec::new();
+        write_file_preamble(&mut buf, 0).unwrap();
+        assert_eq!(read_file_preamble(&mut Cursor::new(buf)).unwrap(), 0);
+    }
+
+    // NOTE: the task brief's literal version of this test asserted
+    // `read_file_preamble(...).unwrap() == 1000` -- i.e. that reading back an
+    // escaped version succeeds outright. That contradicts the documented
+    // contract of `read_file_preamble` (and the design doc's own "Version
+    // byte names a version this binary doesn't support: a clean 'unsupported
+    // pup version' error" rule), which both say this check is an *exact*
+    // match against `PUP_FILE_FORMAT_VERSION` (currently 0) -- so 1000 must
+    // be rejected exactly like the 999 case `unsupported_version_is_a_clean_
+    // error_naming_both_versions` below checks. Kept the escaping assertion
+    // (`buf[3] == 255`) and adjusted the read-back assertion to match the
+    // documented behavior: the version is still correctly decoded off the
+    // escaped 4-byte big-endian form (proven by the error naming "1000"), it
+    // just isn't a *supported* one.
+    #[test]
+    fn file_preamble_escapes_versions_past_254() {
+        let mut buf = Vec::new();
+        write_file_preamble(&mut buf, 1000).unwrap();
+        assert_eq!(buf[3], 255);
+        let err = read_file_preamble(&mut Cursor::new(buf)).unwrap_err();
+        assert!(err.to_string().contains("1000"));
+    }
+
+    #[test]
+    fn empty_stream_is_not_a_pup_stream_error() {
+        assert!(read_file_preamble(&mut Cursor::new(Vec::new())).is_err());
+    }
+
+    #[test]
+    fn wrong_magic_bytes_is_not_a_pup_stream_error() {
+        assert!(read_file_preamble(&mut Cursor::new(b"nope".to_vec())).is_err());
+    }
+
+    #[test]
+    fn unsupported_version_is_a_clean_error_naming_both_versions() {
+        let mut buf = Vec::new();
+        write_file_preamble(&mut buf, 999).unwrap();
+        let err = read_file_preamble(&mut Cursor::new(buf)).unwrap_err();
+        assert!(err.to_string().contains("999"));
+    }
+
+    #[test]
+    fn protocol_supported_round_trips_ranges() {
+        let mut buf = Vec::new();
+        write_protocol_supported(&mut buf, &[(3, 4), (5, 6), (8, 13)]).unwrap();
+        let ranges = read_protocol_supported(&mut Cursor::new(buf)).unwrap();
+        assert_eq!(ranges, vec![(3, 4), (5, 6), (8, 13)]);
+    }
+
+    #[test]
+    fn protocol_supported_with_no_ranges_is_a_bad_handshake_error() {
+        let mut buf = Vec::new();
+        write_protocol_supported(&mut buf, &[]).unwrap();
+        assert!(read_protocol_supported(&mut Cursor::new(buf)).is_err());
+    }
+
+    #[test]
+    fn protocol_supported_on_empty_stream_is_a_bad_handshake_error() {
+        assert!(read_protocol_supported(&mut Cursor::new(Vec::new())).is_err());
+    }
+
+    #[test]
+    fn protocol_selected_round_trips_both_outcomes() {
+        let mut buf = Vec::new();
+        write_protocol_selected(&mut buf, ProtocolOutcome::Selected(7)).unwrap();
+        assert_eq!(
+            read_protocol_selected(&mut Cursor::new(buf)).unwrap(),
+            ProtocolOutcome::Selected(7)
+        );
+
+        let mut buf = Vec::new();
+        write_protocol_selected(&mut buf, ProtocolOutcome::Refused).unwrap();
+        assert_eq!(
+            read_protocol_selected(&mut Cursor::new(buf)).unwrap(),
+            ProtocolOutcome::Refused
+        );
+    }
+
+    #[test]
+    fn protocol_selected_on_empty_stream_is_a_bad_handshake_error() {
+        assert!(read_protocol_selected(&mut Cursor::new(Vec::new())).is_err());
+    }
+
+    #[test]
+    fn pick_shared_version_returns_the_highest_overlap() {
+        assert_eq!(pick_shared_version(&[(0, 1), (3, 10)], &[(2, 5)]), Some(4));
+    }
+
+    #[test]
+    fn pick_shared_version_returns_none_without_overlap() {
+        assert_eq!(pick_shared_version(&[(0, 1)], &[(5, 6)]), None);
+    }
+
+    #[test]
+    fn format_header_round_trips_each_compression() {
+        for compression in [
+            model::format_header::Compression::None,
+            model::format_header::Compression::Zstd,
+        ] {
+            let mut buf = Vec::new();
+            write_format_header(&mut buf, compression).unwrap();
+            assert_eq!(read_format_header(&mut Cursor::new(buf)).unwrap(), compression);
+        }
+    }
+
+    #[test]
+    fn format_header_on_empty_stream_is_a_bad_handshake_error() {
+        assert!(read_format_header(&mut Cursor::new(Vec::new())).is_err());
     }
 }
