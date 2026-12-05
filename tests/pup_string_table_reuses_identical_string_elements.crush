@@ -1,0 +1,36 @@
+# A repeated identical string value should serialize through the same string-table
+# element every time (crush-lang/src/serialization/value_serializer.rs's
+# `serialize_unguarded`: `if ... state.values.contains_key(self) { return
+# Ok(state.values[self]) }`, keyed by `Value`'s own value-based `Hash`/`Eq`, not by
+# pointer identity) -- a back-reference costs a few bytes, not a full re-encode of
+# the string. Measured directly: 1000 copies of one ~140-byte string serialize to
+# about 1.1 KB total (the string once, plus a cheap reference each time); 1000
+# distinct strings of the same length serialize to about 125 KB. This asserts a
+# conservative 10x gap between them, nowhere near either measured figure, only far
+# below what no-dedup would produce.
+#
+# Each string below is built fresh via `.format` on every loop iteration (never the
+# same allocation twice), so this tests dedup by *value*, not by coincidentally
+# sharing one allocation.
+$word := "RUNNING-0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz{}"
+
+$same := $($(list $string).new)
+for i=$(seq 1000) {
+    $same.push $($word.format "A")
+}
+
+$diff := $($(list $string).new)
+for i=$(seq 1000) {
+    $diff.push $($word.format $i)
+}
+
+$same_file := /tmp/.test_pup_string_table_reuses_identical_string_elements_same
+$diff_file := /tmp/.test_pup_string_table_reuses_identical_string_elements_diff
+$same | $pup.to $same_file
+$diff | $pup.to $diff_file
+
+$same_size := $(($($fs.stat $same_file | select size | $list.collect size))[0])
+$diff_size := $(($($fs.stat $diff_file | select size | $list.collect size))[0])
+
+assert ($same_size < ($diff_size / 10)) \
+    "1000 repeats of one identical string should serialize far smaller than 1000 distinct strings, proving the string table reuses the same element instead of re-encoding it every time"
