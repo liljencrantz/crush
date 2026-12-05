@@ -17,6 +17,8 @@ use signature::signature;
 use std::clone::Clone;
 use std::sync::OnceLock;
 
+use super::validation_argument::{argument_value_type, find_argument};
+
 /// The receiver's own element type, when it's a statically-known, parametrized
 /// `List(T)` -- `List(Any)` (an untyped list) is included too, for the same reason
 /// `receiver_dict_types` (`dict.rs`) includes `Dict(Any, Any)`.
@@ -26,40 +28,6 @@ fn receiver_list_element_type(receiver: &Option<ArgumentValue>) -> Option<ValueT
         Some(ArgumentValue::Value(Value::List(l))) => Some(l.element_type()),
         _ => None,
     }
-}
-
-/// One `ValidationArgument`'s own statically-known type, if any -- same shape as
-/// `dict::argument_value_type`.
-fn argument_value_type(value: &ArgumentValue) -> Option<ValueType> {
-    match value {
-        ArgumentValue::Value(v) => Some(v.value_type()),
-        ArgumentValue::Type(t) => Some(t.clone()),
-        ArgumentValue::Unknown => None,
-    }
-}
-
-/// Resolves one argument, by name or by its position among unnamed arguments --
-/// same shape as `dict::find_argument`.
-fn find_argument<'a>(
-    arguments: &'a [ValidationArgument],
-    field_name: &str,
-    positional_index: usize,
-) -> Option<&'a ValidationArgument> {
-    let mut seen = 0usize;
-    for arg in arguments {
-        let is_this_one = match &arg.argument_type {
-            Some(name) => name == field_name,
-            None => {
-                let matched = seen == positional_index;
-                seen += 1;
-                matched
-            }
-        };
-        if is_this_one {
-            return Some(arg);
-        }
-    }
-    None
 }
 
 /// Checks one `value`-named/positional argument against the list's own element

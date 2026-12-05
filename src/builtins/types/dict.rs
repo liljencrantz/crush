@@ -18,6 +18,8 @@ use signature::signature;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
+use super::validation_argument::{argument_value_type, find_argument};
+
 /// The receiver's own key/value types, when it's a statically-known, parametrized
 /// `Dict(K, V)` -- `Dict(Any, Any)` (an untyped dict) is included too, since
 /// `is_compatible_with` already treats `Any` as accepting anything, so there's no
@@ -30,41 +32,6 @@ fn receiver_dict_types(receiver: &Option<ArgumentValue>) -> Option<(ValueType, V
         Some(ArgumentValue::Value(Value::Dict(d))) => Some((d.key_type(), d.value_type())),
         _ => None,
     }
-}
-
-/// One `ValidationArgument`'s own statically-known type, if any.
-fn argument_value_type(value: &ArgumentValue) -> Option<ValueType> {
-    match value {
-        ArgumentValue::Value(v) => Some(v.value_type()),
-        ArgumentValue::Type(t) => Some(t.clone()),
-        ArgumentValue::Unknown => None,
-    }
-}
-
-/// Resolves one argument, by name or by its position among unnamed arguments --
-/// same shape as `string::integer_argument_literal`, but returning the argument
-/// itself (so a mismatch can be reported against its own source location) instead
-/// of a parsed literal value.
-fn find_argument<'a>(
-    arguments: &'a [ValidationArgument],
-    field_name: &str,
-    positional_index: usize,
-) -> Option<&'a ValidationArgument> {
-    let mut seen = 0usize;
-    for arg in arguments {
-        let is_this_one = match &arg.argument_type {
-            Some(name) => name == field_name,
-            None => {
-                let matched = seen == positional_index;
-                seen += 1;
-                matched
-            }
-        };
-        if is_this_one {
-            return Some(arg);
-        }
-    }
-    None
 }
 
 /// Checks one `key`-named/positional argument against the dict's own key type,

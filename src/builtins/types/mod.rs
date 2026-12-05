@@ -34,8 +34,10 @@ pub mod r#struct;
 pub mod table;
 pub mod table_input_stream;
 pub mod table_output_stream;
+mod text_pattern_filter;
 pub mod time;
 pub mod r#type;
+mod validation_argument;
 
 /// Computes `materialize`'s real output type by delegating straight to
 /// `ValueType::materialize` -- the exact same conversion the real command applies to the
