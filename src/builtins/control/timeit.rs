@@ -1,5 +1,5 @@
 use crate::lang::command::Command;
-use crate::lang::errors::{CrushResult, terminate};
+use crate::lang::errors::CrushResult;
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::pipe::pipe;
 use crate::data::table::ColumnFormat;
@@ -8,7 +8,7 @@ use crate::lang::pretty::PrettyPrinter;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::value::Value;
 use chrono::{Duration, Local};
-use crossbeam::channel::{Receiver, bounded, select};
+use crossbeam::channel::{Receiver, bounded};
 use signature::signature;
 use std::sync::Arc;
 
@@ -39,43 +39,6 @@ pub struct TimeIt {
     #[description("print every run's own output instead of silently discarding it.")]
     #[default(false)]
     verbose: bool,
-}
-
-/// Blocks until `done` produces the timed run's own result, while still reacting to
-/// `control` the same way `schedule`'s own `wait_for_command` does: Pause blocks this
-/// thread (not the timed run's own thread, which keeps running) until Resume or
-/// Terminate, and Terminate aborts immediately without waiting for the run to actually
-/// finish. This is what makes `timeit` responsive to job control even while a single
-/// timed invocation is still in flight, not just in the gaps between repeats.
-fn wait_for_run(
-    done: &Receiver<CrushResult<()>>,
-    control: &Receiver<StreamControlMessage>,
-) -> CrushResult<()> {
-    select! {
-        recv(done) -> res => match res {
-            Ok(inner) => inner,
-            Err(err) => Err(err.into()),
-        },
-        recv(control) -> message => match message {
-            Ok(StreamControlMessage::Terminate) => terminate(),
-            Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) => {
-                wait_for_run(done, control)
-            }
-            Ok(StreamControlMessage::Pause) => {
-                loop {
-                    match control.recv() {
-                        Ok(StreamControlMessage::Terminate) => return terminate(),
-                        Ok(StreamControlMessage::Resume)
-                        | Ok(StreamControlMessage::ResumeForeground) => break,
-                        Ok(StreamControlMessage::Pause) => {}
-                        Err(_) => return terminate(),
-                    }
-                }
-                wait_for_run(done, control)
-            }
-            Err(err) => Err(err.into()),
-        },
-    }
 }
 
 pub fn time_run(
@@ -156,7 +119,7 @@ pub fn time_run(
     // disconnected. `context.empty()` gives every repeat its own fresh input (and clears
     // arguments/this the same way `with_args(vec![], None)` did), only overriding `output`.
     //
-    // Run on its own thread, raced against `control` via `wait_for_run`, rather than
+    // Run on its own thread, raced against `control` via `wait_for_done`, rather than
     // called directly on this thread: `it` is arbitrary user-supplied code that can
     // block for as long as it likes, and without this, nothing here would ever notice
     // a `pause`/`terminate` sent to this job until that one run happened to finish on
@@ -173,7 +136,7 @@ pub fn time_run(
             Ok(())
         },
     )?;
-    wait_for_run(&done_receiver, control)?;
+    super::wait_for_done(&done_receiver, control)?;
     context
         .global_state
         .printer()

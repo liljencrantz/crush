@@ -6,8 +6,10 @@ use crate::lang::command::OutputType::Unknown;
 use crate::lang::command::{OutputType, PipeInputType};
 use crate::lang::command_invocation::resolve_external_command;
 use crate::lang::data::table::{ColumnType, Row};
-use crate::lang::errors::{CrushResult, assertion_error, command_error, throw_error};
-use crate::lang::job_control::ChannelBasedController;
+use crate::lang::errors::{
+    CrushResult, assertion_error, command_error, terminate as terminate_error, throw_error,
+};
+use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::pipe::{ValueReceiver, black_hole, empty_channel, pipe};
 use crate::lang::signature::files::{Files, into_paths};
 use crate::lang::state::contexts::{CommandContext, JobContext};
@@ -17,7 +19,7 @@ use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::{value::Value, value::ValueType};
 use chrono::{Duration, Local};
-use crossbeam::channel::{bounded, unbounded};
+use crossbeam::channel::{Receiver, bounded, select, unbounded};
 use rand::RngExt;
 use signature::signature;
 use std::path::PathBuf;
@@ -36,6 +38,41 @@ mod timeit;
 mod timer;
 mod r#try;
 mod r#while;
+
+/// Waits for `done` (a background job's own completion signal) while also servicing
+/// `control` (pause/resume/terminate requests) -- shared by `schedule.rs`'s own
+/// `wait_for_command` and `timeit.rs`'s own `wait_for_run`, which were otherwise
+/// structurally identical recursive `select!` loops.
+pub(super) fn wait_for_done(
+    done: &Receiver<CrushResult<()>>,
+    control: &Receiver<StreamControlMessage>,
+) -> CrushResult<()> {
+    select! {
+        recv(done) -> res => match res {
+            Ok(inner) => inner,
+            Err(err) => Err(err.into()),
+        },
+        recv(control) -> message => match message {
+            Ok(StreamControlMessage::Terminate) => terminate_error(),
+            Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) => {
+                wait_for_done(done, control)
+            }
+            Ok(StreamControlMessage::Pause) => {
+                loop {
+                    match control.recv() {
+                        Ok(StreamControlMessage::Terminate) => return terminate_error(),
+                        Ok(StreamControlMessage::Resume)
+                        | Ok(StreamControlMessage::ResumeForeground) => break,
+                        Ok(StreamControlMessage::Pause) => {}
+                        Err(_) => return terminate_error(),
+                    }
+                }
+                wait_for_done(done, control)
+            }
+            Err(err) => Err(err.into()),
+        },
+    }
+}
 
 #[signature(
     control.r#break,

@@ -1,13 +1,13 @@
 use crate::data::table::ColumnType;
 use crate::lang::command::Command;
 use crate::lang::data::table::Row;
-use crate::lang::errors::{CrushResult, terminate};
+use crate::lang::errors::CrushResult;
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::pipe::pipe;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::value::ValueType;
 use chrono::{Duration, Local};
-use crossbeam::channel::{Receiver, bounded, select};
+use crossbeam::channel::{Receiver, bounded};
 use signature::signature;
 use std::mem::swap;
 use std::sync::Arc;
@@ -140,7 +140,7 @@ fn schedule(mut context: CommandContext) -> CrushResult<()> {
                         Ok(())
                     },
                 )?;
-                wait_for_command(&done_receiver, &control_receiver)?;
+                super::wait_for_done(&done_receiver, &control_receiver)?;
                 output.send(Row::new(vec![receiver.recv()?]))?;
                 Ok(true)
             })
@@ -154,37 +154,6 @@ fn schedule(mut context: CommandContext) -> CrushResult<()> {
 /// Terminate aborts immediately without waiting for the command to actually finish. This
 /// keeps schedule's own loop thread responsive to job control even while the command it
 /// dispatched may still be running (or stuck) on its own thread.
-fn wait_for_command(
-    done: &Receiver<CrushResult<()>>,
-    control: &Receiver<StreamControlMessage>,
-) -> CrushResult<()> {
-    select! {
-        recv(done) -> res => match res {
-            Ok(inner) => inner,
-            Err(err) => Err(err.into()),
-        },
-        recv(control) -> message => match message {
-            Ok(StreamControlMessage::Terminate) => terminate(),
-            Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) => {
-                wait_for_command(done, control)
-            }
-            Ok(StreamControlMessage::Pause) => {
-                loop {
-                    match control.recv() {
-                        Ok(StreamControlMessage::Terminate) => return terminate(),
-                        Ok(StreamControlMessage::Resume)
-                        | Ok(StreamControlMessage::ResumeForeground) => break,
-                        Ok(StreamControlMessage::Pause) => {}
-                        Err(_) => return terminate(),
-                    }
-                }
-                wait_for_command(done, control)
-            }
-            Err(err) => Err(err.into()),
-        },
-    }
-}
-
 /// Runs `f` on the configured cadence. `f` returns `Ok(true)` to keep going, `Ok(false)`
 /// to stop (e.g. the piped input stream is exhausted), or `Err` for a genuine failure,
 /// which stops the loop and propagates.
