@@ -1,3 +1,4 @@
+use crate::lang::any_str::AnyStr;
 use crate::lang::command::OutputType::Known;
 use crate::lang::command::Command;
 use crate::lang::data::r#struct::Struct;
@@ -6,23 +7,22 @@ use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::serialization::{
     CreditSink, ExitStatusCheck, ResponseContext, apply_exit_status_backstop,
     begin_long_lived_write, check_exit_status, model, read_pup_response_with_control,
-    spawn_detagging_pump, write_pup_command,
+    send_frame, spawn_detagging_pump, write_pup_command,
 };
 use crate::lang::state::contexts::CommandContext;
-use crate::lang::state::handles::JobType;
+use crate::lang::state::handles::{JobHandle, JobType};
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::state::this::This;
-use crate::lang::threads::ThreadHandle;
+use crate::lang::threads::{ThreadHandle, ThreadStore};
 use crate::lang::value::Value;
 use crate::lang::value::ValueType;
 use crate::lang::{data::table::ColumnType, data::table::Row};
 use crate::util::logins;
-use crate::util::user_map::{get_all_users, get_user};
+use crate::util::user_map::{UserData, get_all_users, get_user};
 use crossbeam::channel::{Receiver, RecvTimeoutError, Select, Sender, TryRecvError, bounded, select, unbounded};
 use nix::sys::signal;
 use nix::unistd::{Pid, getuid};
-use prost::Message;
 use signature::signature;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -505,16 +505,7 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                         if let Ok(handle) = write_loop_handle_receiver.recv() {
                             handles.push(handle);
                         }
-                        match stream_to_own_thread_join(&value) {
-                            Some(Value::TableInputStream(s)) => {
-                                s.with_producer_job(stream_job, my_context.global_state.threads().clone(), handles);
-                            }
-                            Some(Value::BinaryInputStream(mut b)) => {
-                                b.set_producer_job(stream_job, my_context.global_state.threads().clone(), handles);
-                            }
-                            Some(_) => unreachable!("stream_to_own_thread_join only ever returns a stream"),
-                            None => drop(handles),
-                        }
+                        defer_thread_join(&value, stream_job, my_context.global_state.threads().clone(), handles);
                         // Forwarded immediately, before the child need have exited --
                         // see the `child.wait()` comment on "sudo:stderr" above for
                         // why that matters.
@@ -602,6 +593,33 @@ pub(crate) fn stream_to_own_thread_join(value: &Value) -> Option<Value> {
     }
 }
 
+/// Shared `do`/`$remote.exec` result-dispatch tail: finds the one stream (if any) via
+/// `stream_to_own_thread_join` and defers joining `handles` -- this exchange's own
+/// long-lived background threads -- to that stream's own producer-job tracking
+/// (`with_producer_job`/`set_producer_job`), the same mechanism an ordinary streaming
+/// command's own producer thread already uses. If `value` holds no such stream,
+/// `handles` is simply dropped -- there is nothing left to defer to, and
+/// `ThreadStore::reap`'s own unscoped sweep joins them instead (see
+/// `stream_to_own_thread_join`'s own doc comment for why that's still correct, just
+/// not deferred).
+pub(crate) fn defer_thread_join(
+    value: &Value,
+    stream_job: JobHandle,
+    threads: ThreadStore,
+    handles: Vec<ThreadHandle>,
+) {
+    match stream_to_own_thread_join(value) {
+        Some(Value::TableInputStream(s)) => {
+            s.with_producer_job(stream_job, threads, handles);
+        }
+        Some(Value::BinaryInputStream(mut b)) => {
+            b.set_producer_job(stream_job, threads, handles);
+        }
+        Some(_) => unreachable!("stream_to_own_thread_join only ever returns a stream"),
+        None => drop(handles),
+    }
+}
+
 /// "sudo:relay"'s own body: merges `response_credit` (this side's own
 /// `StreamControl` emitted for the response's nested streams) and
 /// `wire_job_control` (job-control messages to forward instead of/in addition
@@ -644,10 +662,7 @@ fn relay_control_to_wire(
         if i == credit_idx {
             match response_credit.try_recv() {
                 Ok(sc) => {
-                    let frame = model::PupFrame {
-                        body: Some(model::pup_frame::Body::StreamControl(sc)),
-                    };
-                    if extra.send(frame.encode_length_delimited_to_vec()).is_err() {
+                    if !send_frame(&extra, model::pup_frame::Body::StreamControl(sc)) {
                         return;
                     }
                 }
@@ -665,15 +680,12 @@ fn relay_control_to_wire(
                         StreamControlMessage::Resume => model::job_control::Action::Resume(true),
                         StreamControlMessage::ResumeForeground => model::job_control::Action::ResumeForeground(true),
                     };
-                    let frame = model::PupFrame {
-                        body: Some(model::pup_frame::Body::JobControl(model::JobControl { action: Some(action) })),
-                    };
                     // The wire message itself goes out first, and
                     // unconditionally, before anything below that could ever
                     // block or take any time at all: it's what actually gets
                     // the remote side to stop, and nothing here should be
                     // able to delay it.
-                    if extra.send(frame.encode_length_delimited_to_vec()).is_err() {
+                    if !send_frame(&extra, model::pup_frame::Body::JobControl(model::JobControl { action: Some(action) })) {
                         return;
                     }
                     if matches!(msg, StreamControlMessage::Terminate) {
@@ -873,22 +885,27 @@ fn __getitem__(mut context: CommandContext) -> CrushResult<()> {
     context.output.send(get_user_by_name(&cfg.name)?)
 }
 
+/// Builds the `Struct` value shared by `get_user_by_name`/`get_user_by_uid`: the two
+/// differ only in which lookup function they call and whether `username` comes from
+/// the caller's own input or the resolved record's own name.
+fn user_value(username: impl Into<AnyStr>, user: UserData) -> Value {
+    Value::Struct(Struct::new(
+        vec![
+            ("username", Value::from(username.into())),
+            ("name", Value::from(user.name)),
+            ("home", Value::from(user.home)),
+            ("shell", Value::from(user.shell)),
+            ("information", Value::from(user.information)),
+            ("uid", Value::from(user.uid)),
+            ("gid", Value::from(user.gid)),
+        ],
+        Some(user_struct().clone()),
+    ))
+}
+
 fn get_user_by_name(input_name: &str) -> CrushResult<Value> {
-    match get_user(input_name) {
-        Ok(user) => Ok(Value::Struct(Struct::new(
-            vec![
-                ("username", Value::from(input_name)),
-                ("name", Value::from(user.name)),
-                ("home", Value::from(user.home)),
-                ("shell", Value::from(user.shell)),
-                ("information", Value::from(user.information)),
-                ("uid", Value::from(user.uid)),
-                ("gid", Value::from(user.gid)),
-            ],
-            Some(user_struct().clone()),
-        ))),
-        Err(e) => Err(e),
-    }
+    let user = get_user(input_name)?;
+    Ok(user_value(input_name.to_string(), user))
 }
 
 /// Same as `get_user_by_name`, but keyed by uid -- for `me`, which already has its own
@@ -897,21 +914,9 @@ fn get_user_by_name(input_name: &str) -> CrushResult<Value> {
 /// function's own lookup to resolve it right back to a `UserData`) to get a value this
 /// gets in one lookup.
 fn get_user_by_uid(uid: nix::unistd::Uid) -> CrushResult<Value> {
-    match crate::util::user_map::get_user_by_uid(uid) {
-        Ok(user) => Ok(Value::Struct(Struct::new(
-            vec![
-                ("username", Value::from(user.name.clone())),
-                ("name", Value::from(user.name)),
-                ("home", Value::from(user.home)),
-                ("shell", Value::from(user.shell)),
-                ("information", Value::from(user.information)),
-                ("uid", Value::from(user.uid)),
-                ("gid", Value::from(user.gid)),
-            ],
-            Some(user_struct().clone()),
-        ))),
-        Err(e) => Err(e),
-    }
+    let user = crate::util::user_map::get_user_by_uid(uid)?;
+    let username = user.name.clone();
+    Ok(user_value(username, user))
 }
 
 static USERS_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
