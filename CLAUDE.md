@@ -159,8 +159,10 @@ If Docker (or OrbStack, or any other Docker-API-compatible engine) is running lo
 use it to get a real Linux kernel and build/test there directly — no CI run needed:
 
 ```bash
-# One-shot build + test, from the repo root:
-docker run --rm -v "$(pwd)":/work -w /work rust:latest bash -c '
+# One-shot build + test, from the repo root. CARGO_TARGET_DIR points the container's
+# build at its own directory, outside the bind-mounted repo -- see the note below on
+# why sharing target/ with the host is actively dangerous.
+docker run --rm -v "$(pwd)":/work -w /work -e CARGO_TARGET_DIR=/target rust:latest bash -c '
   apt-get update -qq && apt-get install -y -qq protobuf-compiler libssl-dev libdbus-1-dev libsystemd-dev pkg-config >/dev/null 2>&1
   cargo build 2>&1 | tail -5
   cargo test 2>&1 | tail -30
@@ -172,14 +174,24 @@ check real output), write the script to a file and bind-mount just that file in 
 the container has no shell history or editor, so prepare the script on the host first:
 
 ```bash
-docker run --rm -v "$(pwd)":/work -v /path/to/scratch.crush:/scratch.crush -w /work rust:latest bash -c '
+docker run --rm -v "$(pwd)":/work -v /path/to/scratch.crush:/scratch.crush -w /work -e CARGO_TARGET_DIR=/target rust:latest bash -c '
   apt-get update -qq && apt-get install -y -qq protobuf-compiler libssl-dev libdbus-1-dev libsystemd-dev pkg-config >/dev/null 2>&1
   cargo build 2>&1 | tail -1
-  ./target/debug/crush /scratch.crush
+  /target/debug/crush /scratch.crush
 '
 ```
 
 Notes:
+- **Never let the container build into the host's own `target/`.** Bind-mounting the
+  repo (`-v "$(pwd)":/work`) and then letting `cargo build` write to `/work/target` as
+  usual puts a Linux ELF binary at the same path macOS's own `./target/debug/crush`
+  lives at. Worse, a plain `cargo build` run back on the host afterwards can report
+  `Finished ... in 0.6s` and do nothing — its fingerprint cache doesn't key on target
+  platform, so it considers the (wrong-platform) binary already up to date, leaving a
+  broken `exec format error` binary in place until something (`rm target/debug/crush`
+  first, or touching a source file) forces a real rebuild. `-e
+  CARGO_TARGET_DIR=/target` (a path that only exists inside the container) avoids this
+  entirely by keeping every build artifact off the bind-mounted path.
 - **Build and run in the *same* `docker run` invocation.** Each `docker run --rm` is a
   fresh container with nothing installed; a binary built in one container and run in a
   separate one will fail at startup with `error while loading shared libraries:
