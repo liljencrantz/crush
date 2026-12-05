@@ -106,7 +106,6 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
         ValueTypeMethod::declare_method(&mut res);
         Of::declare_method(&mut res);
         Join::declare_method(&mut res);
-        Join::declare_method(&mut res);
         New::declare_method(&mut res);
         Collect::declare_method(&mut res);
         Remove::declare_method(&mut res);

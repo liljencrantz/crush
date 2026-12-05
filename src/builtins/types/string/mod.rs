@@ -299,7 +299,6 @@ fn repeat(mut context: CommandContext) -> CrushResult<()> {
 
 #[signature(
     types.string.ends_with, can_block = false,
-    can_block = false,
     output = Known(ValueType::Bool),
     short = "True if this string ends with the specified suffix.",
 )]
@@ -317,7 +316,6 @@ fn ends_with(mut context: CommandContext) -> CrushResult<()> {
 
 #[signature(
     types.string.starts_with, can_block = false,
-    can_block = false,
     output = Known(ValueType::Bool),
     short = "True if this string starts with the specified prefix.",
 )]
