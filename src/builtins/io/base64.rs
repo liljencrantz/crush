@@ -42,24 +42,12 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
     context.output.send(Value::BinaryInputStream(Box::new(
         crate::builtins::pipe_binary_reader::PipeBinaryReader::from(pipe_reader),
     )))?;
-    let mut done = false;
     let mut bufin = [0; 4096];
     let mut bufout = [0; 1024 * 3];
     let codec = codec(&cfg.alphabet)?;
 
     loop {
-        let mut pos = 0;
-        loop {
-            let read = reader.read(&mut bufin[pos..])?;
-            if read == 0 {
-                done = true;
-                break;
-            }
-            pos += read;
-            if pos == bufin.len() {
-                break;
-            }
-        }
+        let (pos, done) = fill_buffer(&mut reader, &mut bufin)?;
         if pos > 0 {
             // The input is arbitrary external data: invalid Base64 is a data error,
             // not a reason to panic this worker thread.
@@ -95,6 +83,25 @@ struct To {
     alphabet: String,
 }
 
+/// Reads from `r` into `buf` until either `buf` is completely full or `r` reaches EOF
+/// (a `read` returning `0`) -- a plain `Read::read` can return fewer bytes than asked
+/// for even mid-stream, so both `from`'s own decode loop and `to`'s own encode loop
+/// need to keep calling it until one of those two conditions holds. Returns how many
+/// bytes of `buf` were filled, and whether EOF was reached.
+fn fill_buffer<R: Read + ?Sized>(r: &mut R, buf: &mut [u8]) -> CrushResult<(usize, bool)> {
+    let mut pos = 0;
+    loop {
+        let read = r.read(&mut buf[pos..])?;
+        if read == 0 {
+            return Ok((pos, true));
+        }
+        pos += read;
+        if pos == buf.len() {
+            return Ok((pos, false));
+        }
+    }
+}
+
 fn codec(name: &str) -> CrushResult<GeneralPurpose> {
     match name {
         "standard" => Ok(base64::prelude::BASE64_STANDARD),
@@ -110,32 +117,20 @@ pub fn to(mut context: CommandContext) -> CrushResult<()> {
     let codec = codec(&cfg.alphabet)?;
 
     match context.input.recv()? {
-        Value::String(str) => {
-            let input = str.as_bytes();
-            let res = codec.encode(input);
-            out.write(res.as_bytes())?;
-        }
-        Value::Binary(input) => {
+        v @ (Value::String(_) | Value::Binary(_)) => {
+            let input: &[u8] = match &v {
+                Value::String(s) => s.as_bytes(),
+                Value::Binary(b) => b,
+                _ => unreachable!(),
+            };
             let res = codec.encode(input);
             out.write(res.as_bytes())?;
         }
         Value::BinaryInputStream(mut stream) => {
             let mut buf = [0; 1024 * 3];
             let mut buf2 = [0; 1024 * 4];
-            let mut done = false;
             loop {
-                let mut pos = 0;
-                loop {
-                    let read = stream.read(&mut buf[pos..])?;
-                    if read == 0 {
-                        done = true;
-                        break;
-                    }
-                    pos += read;
-                    if pos == buf.len() {
-                        break;
-                    }
-                }
+                let (pos, done) = fill_buffer(&mut *stream, &mut buf)?;
                 if pos > 0 {
                     let written = codec.encode_slice(&buf[0..pos], &mut buf2).unwrap();
                     out.write(&buf2[0..written])?;

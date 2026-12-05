@@ -66,13 +66,12 @@ pub fn to(mut context: CommandContext) -> CrushResult<()> {
     let command_handle = context.command_handle().clone();
     let mut out = files::writer(cfg.file, context.output, &command_handle)?;
     match context.input.recv()? {
-        Value::String(str) => {
-            let input = str.as_bytes();
-            let mut buf = vec![0; input.len() * 2];
-            hex::encode_to_slice(input, &mut buf).to_crush("FromHexError")?;
-            out.write(&buf)?;
-        }
-        Value::Binary(input) => {
+        v @ (Value::String(_) | Value::Binary(_)) => {
+            let input: &[u8] = match &v {
+                Value::String(s) => s.as_bytes(),
+                Value::Binary(b) => b,
+                _ => unreachable!(),
+            };
             let mut buf = vec![0; input.len() * 2];
             hex::encode_to_slice(input, &mut buf).to_crush("FromHexError")?;
             out.write(&buf)?;
