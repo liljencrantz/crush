@@ -5,13 +5,13 @@ use crate::lang::completion::Completion;
 use crate::lang::completion::parse::{LastArgument, PartialCommandResult};
 use crate::lang::data::table::{ColumnType, Row};
 use crate::builtins::external_error::ToCrushError;
-use crate::builtins::users::stream_to_own_thread_join;
+use crate::builtins::users::defer_thread_join;
 use crate::lang::errors::{CrushError, CrushResult, CrushResultExtra, error, terminate};
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::serialization::{
     ExitStatusCheck, ResponseContext, apply_exit_status_backstop, model, read_pup_response_with_control,
-    spawn_detagging_pump, unexpected_exit_status, write_pup_command,
+    send_frame, spawn_detagging_pump, unexpected_exit_status, write_pup_command,
 };
 use crate::lang::signature::files::Files;
 use crate::lang::signature::patterns::Patterns;
@@ -25,8 +25,7 @@ use crate::lang::value::ValueType;
 use crate::util::escape::{escape, escape_without_quotes};
 use crate::util::file::home;
 use crate::util::user_map::get_current_username;
-use crossbeam::channel::{Receiver, Sender, bounded, select, unbounded};
-use prost::Message;
+use crossbeam::channel::{Receiver, Select, Sender, TryRecvError, bounded, unbounded};
 use signature::signature;
 use ssh2::KnownHostFileKind;
 use ssh2::{CheckResult, Channel, KnownHostKeyFormat, Session};
@@ -497,16 +496,7 @@ fn run_remote(
     let result = match outcome {
         Ok(value) => {
             let handles = vec![relay_handle, wait_exit_handle];
-            match stream_to_own_thread_join(&value) {
-                Some(Value::TableInputStream(s)) => {
-                    s.with_producer_job(stream_job, global_state.threads().clone(), handles);
-                }
-                Some(Value::BinaryInputStream(mut b)) => {
-                    b.set_producer_job(stream_job, global_state.threads().clone(), handles);
-                }
-                Some(_) => unreachable!("stream_to_own_thread_join only ever returns a stream"),
-                None => drop(handles),
-            }
+            defer_thread_join(&value, stream_job, global_state.threads().clone(), handles);
             // The value -- a bare stream or not -- may itself still be running, or
             // hold a nested stream (e.g. a struct field) the caller hasn't read yet
             // -- or ever will. There is no way to tell which from here, so nothing
@@ -648,29 +638,34 @@ fn relay_remote_control(
     mut channel: Channel,
     response_context: ResponseContext,
 ) {
+    // Only registered in the `Select` below while still open -- the same shape
+    // `users.rs`'s `relay_control_to_wire` uses for its own `job_control_open` --
+    // so there's exactly one code path regardless of whether `control` has
+    // disconnected yet, rather than a separate, special-cased blocking-`recv`
+    // loop over just `response_credit` for afterward.
     let mut control_open = true;
     loop {
-        if !control_open {
-            match response_credit.recv() {
+        let mut sel = Select::new();
+        let credit_idx = sel.recv(&response_credit);
+        let control_idx = if control_open { Some(sel.recv(&control)) } else { None };
+        let i = sel.ready();
+        if i == credit_idx {
+            match response_credit.try_recv() {
                 Ok(sc) => {
                     if !send_frame(&extra, model::pup_frame::Body::StreamControl(sc)) {
                         return;
                     }
                 }
-                Err(_) => return,
+                // Nothing left will ever need relaying -- `response_context`
+                // owns this sender for exactly as long as any of the
+                // response's nested streams are still open (see `run_remote`'s
+                // own comment where it clones `response_context` for this
+                // thread).
+                Err(TryRecvError::Disconnected) => return,
+                Err(TryRecvError::Empty) => {}
             }
-            continue;
-        }
-        select! {
-            recv(response_credit) -> msg => match msg {
-                Ok(sc) => {
-                    if !send_frame(&extra, model::pup_frame::Body::StreamControl(sc)) {
-                        return;
-                    }
-                }
-                Err(_) => return,
-            },
-            recv(control) -> msg => match msg {
+        } else if Some(i) == control_idx {
+            match control.try_recv() {
                 Ok(StreamControlMessage::Terminate) => {
                     let _ = send_frame(
                         &extra,
@@ -693,33 +688,18 @@ fn relay_remote_control(
                     let _ = channel.close();
                     return;
                 }
-                Ok(StreamControlMessage::Pause) => {
-                    if !send_frame(
-                        &extra,
-                        model::pup_frame::Body::JobControl(model::JobControl {
-                            action: Some(model::job_control::Action::Pause(true)),
-                        }),
-                    ) {
-                        return;
-                    }
-                }
-                Ok(StreamControlMessage::Resume) => {
-                    if !send_frame(
-                        &extra,
-                        model::pup_frame::Body::JobControl(model::JobControl {
-                            action: Some(model::job_control::Action::Resume(true)),
-                        }),
-                    ) {
-                        return;
-                    }
-                }
-                Ok(StreamControlMessage::ResumeForeground) => {
-                    if !send_frame(
-                        &extra,
-                        model::pup_frame::Body::JobControl(model::JobControl {
-                            action: Some(model::job_control::Action::ResumeForeground(true)),
-                        }),
-                    ) {
+                Ok(msg @ (StreamControlMessage::Pause
+                | StreamControlMessage::Resume
+                | StreamControlMessage::ResumeForeground)) => {
+                    let action = match msg {
+                        StreamControlMessage::Pause => model::job_control::Action::Pause(true),
+                        StreamControlMessage::Resume => model::job_control::Action::Resume(true),
+                        StreamControlMessage::ResumeForeground => {
+                            model::job_control::Action::ResumeForeground(true)
+                        }
+                        StreamControlMessage::Terminate => unreachable!("handled above"),
+                    };
+                    if !send_frame(&extra, model::pup_frame::Body::JobControl(model::JobControl { action: Some(action) })) {
                         return;
                     }
                 }
@@ -727,17 +707,11 @@ fn relay_remote_control(
                 // more, but `response_credit` may still have something to relay (a
                 // nested stream the caller is still reading) -- fall through to just
                 // that, above.
-                Err(_) => control_open = false,
-            },
+                Err(TryRecvError::Disconnected) => control_open = false,
+                Err(TryRecvError::Empty) => {}
+            }
         }
     }
-}
-
-/// Encodes `body` as a tagged `PupFrame` and sends it on `extra` -- `true` on success,
-/// `false` once nothing reads `extra` any more (`ChannelIo`'s own thread has ended).
-fn send_frame(extra: &Sender<Vec<u8>>, body: model::pup_frame::Body) -> bool {
-    let frame = model::PupFrame { body: Some(body) };
-    extra.send(frame.encode_length_delimited_to_vec()).is_ok()
 }
 
 /// Blocks (via a timeout-retrying loop around `channel.wait_close()` -- see
@@ -924,7 +898,6 @@ fn exec(mut context: CommandContext) -> CrushResult<()> {
     output = Known(ValueType::table_input_stream(&PEXEC_OUTPUT_TYPE)),
 )]
 struct Pexec {
-    #[description("the command to execute.")]
     #[description("the command to execute.")]
     command: Command,
     #[unnamed()]
