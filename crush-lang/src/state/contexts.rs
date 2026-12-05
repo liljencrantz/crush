@@ -315,16 +315,9 @@ impl CommandContext {
      */
     pub fn with_args(self, arguments: Vec<Argument>, this: Option<Value>) -> CommandContext {
         CommandContext {
-            input: self.input,
-            output: self.output,
-            scope: self.scope,
             arguments,
             this,
-            global_state: self.global_state,
-            handle: self.handle,
-            source: self.source,
-            job_type: self.job_type,
-            foreground: self.foreground,
+            ..self
         }
     }
 
@@ -333,16 +326,8 @@ impl CommandContext {
      */
     pub fn with_output(self, sender: ValueSender) -> CommandContext {
         CommandContext {
-            input: self.input,
             output: sender,
-            scope: self.scope,
-            arguments: self.arguments,
-            this: self.this,
-            global_state: self.global_state,
-            handle: self.handle,
-            source: self.source,
-            job_type: self.job_type,
-            foreground: self.foreground,
+            ..self
         }
     }
 
@@ -350,36 +335,14 @@ impl CommandContext {
     Return a new Command context that is identical to this one but with a different output sender.
      */
     pub fn with_scope(self, scope: Scope) -> CommandContext {
-        CommandContext {
-            input: self.input,
-            output: self.output,
-            scope,
-            arguments: self.arguments,
-            this: self.this,
-            global_state: self.global_state,
-            handle: self.handle,
-            source: self.source,
-            job_type: self.job_type,
-            foreground: self.foreground,
-        }
+        CommandContext { scope, ..self }
     }
 
     /**
     Return a new Command context that is identical to this one but with a different input receiver.
      */
     pub fn with_input(self, input: ValueReceiver) -> CommandContext {
-        CommandContext {
-            input: input,
-            output: self.output,
-            scope: self.scope,
-            arguments: self.arguments,
-            this: self.this,
-            global_state: self.global_state,
-            handle: self.handle,
-            source: self.source,
-            job_type: self.job_type,
-            foreground: self.foreground,
-        }
+        CommandContext { input, ..self }
     }
 
     pub fn command_handle(&self) -> &CommandHandle {

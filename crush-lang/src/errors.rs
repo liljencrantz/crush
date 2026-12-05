@@ -337,6 +337,27 @@ impl CrushError {
     pub fn is_eof(&self) -> bool {
         matches!(self.error_type(), EOFError)
     }
+
+    /// Returns an identical error but with the specified command name filled in.
+    pub fn with_command(self, cmd: impl Into<String>) -> CrushError {
+        CrushError {
+            error_type: self.error_type,
+            source: self.source,
+            command: Some(cmd.into()),
+            trace: self.trace,
+        }
+    }
+
+    /// Returns an identical error but with its stack trace populated based on the
+    /// supplied scope.
+    pub fn with_trace(self, scope: &Scope) -> CrushError {
+        CrushError {
+            error_type: self.error_type,
+            source: self.source,
+            command: self.command,
+            trace: scope.stack_trace().ok(),
+        }
+    }
 }
 
 impl From<CrushErrorType> for CrushError {
@@ -670,12 +691,7 @@ impl<V> CrushResultExtra for CrushResult<V> {
     fn with_command(self, cmd: impl Into<String>) -> CrushResult<V> {
         match self {
             Ok(_) => self,
-            Err(err) => Err(CrushError {
-                error_type: err.error_type,
-                source: err.source,
-                command: Some(cmd.into()),
-                trace: err.trace,
-            }),
+            Err(err) => Err(err.with_command(cmd)),
         }
     }
 
@@ -689,12 +705,7 @@ impl<V> CrushResultExtra for CrushResult<V> {
     fn with_trace(self, scope: &Scope) -> Self {
         match self {
             Ok(_) => self,
-            Err(err) => Err(CrushError {
-                error_type: err.error_type,
-                source: err.source,
-                command: err.command,
-                trace: scope.stack_trace().ok(),
-            }),
+            Err(err) => Err(err.with_trace(scope)),
         }
     }
 }

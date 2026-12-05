@@ -483,6 +483,16 @@ impl JobControlData {
         self.termination_requested
     }
 
+    /// Sets this job's own status to `status` and returns every controller currently
+    /// registered under it, for the caller to notify afterward -- see `terminate`'s own
+    /// doc comment for why notifying must happen only *after* the caller has dropped
+    /// this job's state lock.
+    fn set_status_and_collect(&mut self, status: JobStatus) -> Vec<JobController> {
+        let controllers = self.senders.values().flatten().cloned().collect();
+        self.status = status;
+        controllers
+    }
+
     /// Updates this job's own state and returns every controller that must now be told
     /// to terminate -- it does *not* call them itself. See `JobController`'s own doc
     /// comment: a controller's `terminate()` can block, and this method runs while the
@@ -490,8 +500,7 @@ impl JobControlData {
     /// `termination_requested` atomically with reading `senders`), so the caller must
     /// drop that lock before actually calling `terminate()` on what's returned here.
     pub fn terminate(&mut self) -> CrushResult<Vec<JobController>> {
-        let controllers = self.senders.values().flatten().cloned().collect();
-        self.status = JobStatus::Terminated;
+        let controllers = self.set_status_and_collect(JobStatus::Terminated);
         self.termination_requested = true;
         Ok(controllers)
     }
@@ -523,17 +532,13 @@ impl JobControlData {
     /// Like `terminate`, but for `pause` -- see that method's own doc comment for why
     /// this returns the controllers to notify rather than notifying them itself.
     pub fn pause(&mut self) -> CrushResult<Vec<JobController>> {
-        let controllers = self.senders.values().flatten().cloned().collect();
-        self.status = JobStatus::Paused;
-        Ok(controllers)
+        Ok(self.set_status_and_collect(JobStatus::Paused))
     }
 
     /// Like `terminate`, but for `resume` -- see that method's own doc comment for why
     /// this returns the controllers to notify rather than notifying them itself.
     pub fn resume(&mut self) -> CrushResult<Vec<JobController>> {
-        let controllers = self.senders.values().flatten().cloned().collect();
-        self.status = JobStatus::Running;
-        Ok(controllers)
+        Ok(self.set_status_and_collect(JobStatus::Running))
     }
 
     /// Like `resume`, but for a job being brought into the foreground (`fg`) rather
@@ -541,9 +546,7 @@ impl JobControlData {
     /// `JobControl::resume_foreground`. Like `terminate`, returns the controllers to
     /// notify rather than notifying them itself.
     pub fn resume_foreground(&mut self) -> CrushResult<Vec<JobController>> {
-        let controllers = self.senders.values().flatten().cloned().collect();
-        self.status = JobStatus::Running;
-        Ok(controllers)
+        Ok(self.set_status_and_collect(JobStatus::Running))
     }
 }
 

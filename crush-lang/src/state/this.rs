@@ -149,12 +149,51 @@ impl This for Option<Value> {
         match this {
             Some(Value::Binary(l)) => Ok(l.to_vec()),
             None => command_error(concat!(
-                "Expected `this` to be a `string`, but it was not set."
+                "Expected `this` to be a `binary`, but it was not set."
             )),
             Some(v) => command_error(format!(
-                concat!("Expected `this` to be a `string`, but it was a `{}`."),
+                concat!("Expected `this` to be a `binary`, but it was a `{}`."),
                 v.value_type().to_string()
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_error_message_mentions_binary_not_string() {
+        let mut this: Option<Value> = Some(Value::Integer(5));
+        let err = this.binary().unwrap_err();
+        let msg = err.message();
+        assert!(
+            msg.contains("binary"),
+            "expected error message to mention `binary`, got: {}",
+            msg
+        );
+        assert!(
+            !msg.contains("string"),
+            "error message should not mention `string`, got: {}",
+            msg
+        );
+    }
+
+    #[test]
+    fn binary_error_message_when_unset_mentions_binary_not_string() {
+        let mut this: Option<Value> = None;
+        let err = this.binary().unwrap_err();
+        let msg = err.message();
+        assert!(
+            msg.contains("binary"),
+            "expected error message to mention `binary`, got: {}",
+            msg
+        );
+        assert!(
+            !msg.contains("string"),
+            "error message should not mention `string`, got: {}",
+            msg
+        );
     }
 }

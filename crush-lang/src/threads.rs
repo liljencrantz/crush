@@ -280,12 +280,6 @@ impl ThreadStore {
         }
     }
 
-    /// Excludes `id`'s thread from job-level tracking from this point on: it no longer
-    /// shows up in `thread_ids_for_job`'s own lookup (so `join_job`/`try_join_job` --
-    /// and so `Job::eval`'s "join every thread registered under this job" step -- stop
-    /// waiting on it), and the full, shell-exit-time `join` sweep leaves it alone too.
-    /// A no-op if `id` is no longer tracked at all (already joined or reaped).
-    ///
     /**
     Block calling thread until all other threads have exited.
     */
@@ -414,6 +408,32 @@ impl ThreadStore {
             .collect()
     }
 
+    /// Shared by `join_job`/`try_join_job`: runs `join_fn` (either `join_one` or
+    /// `try_join_one`) over every thread currently tracked under `job_id`, making sure
+    /// each one is given a chance to run even after an earlier one has already produced
+    /// an error, and keeps only the first real (non-benign-`SendError`) error found --
+    /// the same single-error contract `join_one`/`try_join_one` each have for one
+    /// thread, just widened to cover every stage of a job (a 5-stage pipeline can have
+    /// up to 5 of these) instead of one specific thread.
+    fn fold_join_errors(
+        &self,
+        job_id: JobId,
+        join_fn: impl Fn(&Self, TaskId) -> Option<CrushResult<()>>,
+    ) -> CrushResult<()> {
+        let mut first_error = None;
+        for id in self.thread_ids_for_job(job_id) {
+            if let Some(Err(e)) = join_fn(self, id) {
+                if !e.is_send_disconnected() && first_error.is_none() {
+                    first_error = Some(e);
+                }
+            }
+        }
+        match first_error {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
     /// Block the calling thread until every thread currently tracked under `job_id` has
     /// exited. There's no need to keep watching for new ones to appear here: by the
     /// time a caller has a reason to call this, `job_id`'s own `Job::eval` has already
@@ -424,18 +444,7 @@ impl ThreadStore {
     /// stage of a job (a 5-stage pipeline can have up to 5 of these) instead of one
     /// specific thread.
     pub fn join_job(&self, job_id: JobId) -> CrushResult<()> {
-        let mut first_error = None;
-        for id in self.thread_ids_for_job(job_id) {
-            if let Err(e) = self.join_one(id) {
-                if !e.is_send_disconnected() && first_error.is_none() {
-                    first_error = Some(e);
-                }
-            }
-        }
-        match first_error {
-            Some(e) => Err(e),
-            None => Ok(()),
-        }
+        self.fold_join_errors(job_id, |s, id| Some(s.join_one(id)))
     }
 
     /// Like `join_job`, but never blocks: only touches threads under `job_id` that have
@@ -452,18 +461,7 @@ impl ThreadStore {
     /// reap first, including ones a concurrently-running `join_job`/`join_one` was about
     /// to legitimately claim.
     pub fn try_join_job(&self, job_id: JobId) -> CrushResult<()> {
-        let mut first_error = None;
-        for id in self.thread_ids_for_job(job_id) {
-            if let Some(Err(e)) = self.try_join_one(id) {
-                if !e.is_send_disconnected() && first_error.is_none() {
-                    first_error = Some(e);
-                }
-            }
-        }
-        match first_error {
-            Some(e) => Err(e),
-            None => Ok(()),
-        }
+        self.fold_join_errors(job_id, |s, id| s.try_join_one(id))
     }
 
     pub fn current_threads(&self) -> CrushResult<Vec<ThreadDescription>> {
