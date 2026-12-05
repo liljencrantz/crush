@@ -1,20 +1,18 @@
 use crate::lang::errors::CrushError;
 use crate::lang::signature::binary_input::ToReader;
 use crate::lang::state::contexts::CommandContext;
-use crate::lang::{data::table::Row, value::Value, value::ValueType};
+use crate::lang::value::Value;
 use std::io::{BufReader, Write};
 
 use crate::lang::command::OutputType::Unknown;
-use crate::lang::data::table::ColumnType;
 use crate::lang::errors::{CrushResult, error};
 use crate::lang::signature::binary_input::BinaryInput;
 use crate::lang::signature::files;
 use crate::lang::signature::files::Files;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::ScopeLoader;
-use crate::lang::{data::list::List, data::r#struct::Struct, data::table::Table};
+use crate::lang::data::r#struct::Struct;
 use signature::signature;
-use std::collections::HashSet;
 use std::convert::{From, TryFrom};
 
 fn from_json(json_value: &serde_json::Value) -> CrushResult<Value> {
@@ -35,43 +33,11 @@ fn from_json(json_value: &serde_json::Value) -> CrushResult<Value> {
         }
         serde_json::Value::String(s) => Ok(Value::from(s.as_str())),
         serde_json::Value::Array(arr) => {
-            let mut lst = arr
+            let lst = arr
                 .iter()
                 .map(|v| from_json(v))
                 .collect::<CrushResult<Vec<Value>>>()?;
-            let types: HashSet<ValueType> = lst.iter().map(|v| v.value_type()).collect();
-            let struct_types: HashSet<Vec<ColumnType>> = lst
-                .iter()
-                .flat_map(|v| match v {
-                    Value::Struct(r) => vec![r.local_signature()],
-                    _ => vec![],
-                })
-                .collect();
-
-            match types.len() {
-                0 => Ok(Value::Empty),
-                1 => {
-                    let list_type = types.iter().next().unwrap();
-                    match (list_type, struct_types.len()) {
-                        (ValueType::Struct, 1) => {
-                            let row_list = lst
-                                .drain(..)
-                                .map(|v| match v {
-                                    Value::Struct(r) => Ok(r.to_row()),
-                                    _ => error("Impossible!"),
-                                })
-                                .collect::<CrushResult<Vec<Row>>>()?;
-                            Ok(Table::from((
-                                struct_types.iter().next().unwrap().clone(),
-                                row_list,
-                            ))
-                            .into())
-                        }
-                        _ => Ok(List::new(list_type.clone(), lst).into()),
-                    }
-                }
-                _ => Ok(List::new(ValueType::Any, lst).into()),
-            }
+            super::list_to_value(lst)
         }
         serde_json::Value::Object(o) => Ok(Value::Struct(Struct::new(
             o.iter()

@@ -1,6 +1,8 @@
 use crate::data::table::ColumnFormat;
 use crate::lang::command::OutputType::Known;
-use crate::lang::errors::{CrushResult, command_error};
+use crate::lang::data::list::List;
+use crate::lang::data::table::{ColumnType, Row, Table};
+use crate::lang::errors::{CrushResult, command_error, error};
 use crate::util::config_dirs::config_dir;
 use crate::lang::pretty::PrettyPrinter;
 use crate::lang::state::contexts::CommandContext;
@@ -9,6 +11,7 @@ use crate::lang::value::Value;
 use crate::lang::value::ValueType;
 use reedline::{FileBackedHistory, Reedline, Signal};
 use signature::signature;
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 mod base64;
@@ -24,6 +27,46 @@ mod split;
 mod toml;
 mod words;
 mod yaml;
+
+/// Decides what an already-converted `Vec<Value>` (one codec's own elements, each
+/// already turned into a `Value` by that codec's own recursive conversion) should
+/// become as a whole: `Empty` if there were none, a homogeneously-typed `List` (or,
+/// if every element is a `Struct` sharing the same column signature, a `Table`) if
+/// every element shares one type, or an untyped `List` if the elements' types differ.
+/// Format-independent -- `json.rs`, `yaml.rs`, and `toml.rs`'s own `from_*` functions
+/// each reached this exact same decision, token-for-token, once their own array/
+/// sequence variant had recursively converted its own elements.
+pub(super) fn list_to_value(mut lst: Vec<Value>) -> CrushResult<Value> {
+    let types: HashSet<ValueType> = lst.iter().map(|v| v.value_type()).collect();
+    let struct_types: HashSet<Vec<ColumnType>> = lst
+        .iter()
+        .flat_map(|v| match v {
+            Value::Struct(r) => vec![r.local_signature()],
+            _ => vec![],
+        })
+        .collect();
+
+    match types.len() {
+        0 => Ok(Value::Empty),
+        1 => {
+            let list_type = types.iter().next().unwrap();
+            match (list_type, struct_types.len()) {
+                (ValueType::Struct, 1) => {
+                    let row_list = lst
+                        .drain(..)
+                        .map(|v| match v {
+                            Value::Struct(r) => Ok(r.to_row()),
+                            _ => error("Impossible!"),
+                        })
+                        .collect::<CrushResult<Vec<Row>>>()?;
+                    Ok(Table::from((struct_types.iter().next().unwrap().clone(), row_list)).into())
+                }
+                _ => Ok(List::new(list_type.clone(), lst).into()),
+            }
+        }
+        _ => Ok(List::new(ValueType::Any, lst).into()),
+    }
+}
 
 #[signature(
     io.echo,
