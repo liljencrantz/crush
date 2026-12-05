@@ -2,7 +2,7 @@ use super::super::errors::{CrushResult, data_error, error};
 use super::super::value::{Value, ValueType};
 use super::model;
 use super::model::{Element, element};
-use super::{DeserializationState, Serializable, SerializationState, element_at};
+use super::{DeserializationState, Serializable, SerializationState, element_at, memoize_serialize};
 use crate::lang::data::dict::Dict;
 use crate::util::identity_arc::Identity;
 use std::collections::hash_map::Entry;
@@ -47,31 +47,20 @@ impl Serializable<Arc<Dict>> for Arc<Dict> {
         elements: &mut Vec<Element>,
         state: &mut SerializationState,
     ) -> CrushResult<usize> {
-        let id = self.id();
-        match state.with_id.entry(id) {
-            Entry::Occupied(o) => Ok(*o.get()),
-            Entry::Vacant(v) => {
-                let idx = elements.len();
-                elements.push(model::Element::default());
-                v.insert(idx);
-                state.trace_first_visit(idx);
-
-                // The types directly, not wrapped in `Value`s: the reader reads them as
-                // bare `ValueType`s, one nesting level each, not two. As is, for the
-                // same reason as a list's element type, see `List::serialize`.
-                let mut dd = model::Dict {
-                    key_type: self.key_type().serialize(elements, state)? as u64,
-                    value_type: self.value_type().serialize(elements, state)? as u64,
-                    elements: Vec::with_capacity(self.len() * 2),
-                };
-                for (key, value) in self.elements() {
-                    dd.elements.push(key.serialize(elements, state)? as u64);
-                    dd.elements.push(value.serialize(elements, state)? as u64);
-                }
-                elements[idx].element = Some(element::Element::Dict(dd));
-
-                Ok(idx)
+        memoize_serialize(self.id(), elements, state, |elements, state| {
+            // The types directly, not wrapped in `Value`s: the reader reads them as
+            // bare `ValueType`s, one nesting level each, not two. As is, for the
+            // same reason as a list's element type, see `List::serialize`.
+            let mut dd = model::Dict {
+                key_type: self.key_type().serialize(elements, state)? as u64,
+                value_type: self.value_type().serialize(elements, state)? as u64,
+                elements: Vec::with_capacity(self.len() * 2),
+            };
+            for (key, value) in self.elements() {
+                dd.elements.push(key.serialize(elements, state)? as u64);
+                dd.elements.push(value.serialize(elements, state)? as u64);
             }
-        }
+            Ok(element::Element::Dict(dd))
+        })
     }
 }

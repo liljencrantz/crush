@@ -552,6 +552,34 @@ impl DeserializationState {
     }
 }
 
+/// The identity-memoization shape behind `Arc<Dict>`/`Arc<List>`'s own `serialize`:
+/// looks `id` (the value's own `Identity`) up in `state.with_id`, returning its
+/// existing element index if already serialized this pass -- otherwise reserves a
+/// slot (a placeholder `Element::default()`, so a self-referential graph serialized
+/// while `build` runs can still point back at this id), traces the first visit, runs
+/// `build` to produce the real `element::Element`, and writes it into the reserved
+/// slot.
+pub(crate) fn memoize_serialize(
+    id: u64,
+    elements: &mut Vec<Element>,
+    state: &mut SerializationState,
+    build: impl FnOnce(&mut Vec<Element>, &mut SerializationState) -> CrushResult<model::element::Element>,
+) -> CrushResult<usize> {
+    use std::collections::hash_map::Entry;
+    match state.with_id.entry(id) {
+        Entry::Occupied(o) => Ok(*o.get()),
+        Entry::Vacant(v) => {
+            let idx = elements.len();
+            elements.push(Element::default());
+            v.insert(idx);
+            state.trace_first_visit(idx);
+            let built = build(elements, state)?;
+            elements[idx].element = Some(built);
+            Ok(idx)
+        }
+    }
+}
+
 /// Looks up element `id`, failing cleanly -- never panicking -- if it's past the
 /// end of `elements` or has no content at all. Every element index the
 /// deserializers follow comes straight off the wire.

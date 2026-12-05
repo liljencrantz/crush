@@ -2,7 +2,7 @@ use super::super::errors::{CrushResult, error};
 use super::super::value::{Value, ValueType};
 use super::model;
 use super::model::{Element, element};
-use super::{DeserializationState, Serializable, SerializationState, element_at};
+use super::{DeserializationState, Serializable, SerializationState, element_at, memoize_serialize};
 use crate::lang::data::list::List;
 use crate::util::identity_arc::Identity;
 use std::collections::hash_map::Entry;
@@ -44,31 +44,19 @@ impl Serializable<Arc<List>> for Arc<List> {
         elements: &mut Vec<Element>,
         state: &mut SerializationState,
     ) -> CrushResult<usize> {
-        let id = self.id();
-        match state.with_id.entry(id) {
-            Entry::Occupied(o) => Ok(*o.get()),
-            Entry::Vacant(v) => {
-                let idx = elements.len();
-                elements.push(model::Element::default());
-                v.insert(idx);
-                state.trace_first_visit(idx);
-
-                // The type directly, not wrapped in a `Value`: the reader reads it as a
-                // bare `ValueType`, one nesting level, not two. As is, not
-                // materialized: a stream element arrives as a live stream (see
-                // `stream_mux`), so a `list<table_input_stream>` still holds streams.
-                let type_idx = self.element_type().serialize(elements, state)?;
-                let mut ll = model::List::default();
-                ll.elements.reserve(self.len());
-                for el in self.iter() {
-                    ll.elements.push(el.serialize(elements, state)? as u64)
-                }
-                ll.element_type = type_idx as u64;
-                elements[idx] = model::Element {
-                    element: Some(element::Element::List(ll)),
-                };
-                Ok(idx)
+        memoize_serialize(self.id(), elements, state, |elements, state| {
+            // The type directly, not wrapped in a `Value`: the reader reads it as a
+            // bare `ValueType`, one nesting level, not two. As is, not
+            // materialized: a stream element arrives as a live stream (see
+            // `stream_mux`), so a `list<table_input_stream>` still holds streams.
+            let type_idx = self.element_type().serialize(elements, state)?;
+            let mut ll = model::List::default();
+            ll.elements.reserve(self.len());
+            for el in self.iter() {
+                ll.elements.push(el.serialize(elements, state)? as u64)
             }
-        }
+            ll.element_type = type_idx as u64;
+            Ok(element::Element::List(ll))
+        })
     }
 }
