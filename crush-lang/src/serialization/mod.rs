@@ -2241,6 +2241,18 @@ pub fn write_tagged(destination: &mut dyn Write, bytes: &[u8]) -> CrushResult<()
     stream_mux::write_tagged(destination, bytes)
 }
 
+/// Encodes `body` as a tagged `PupFrame` and sends it on `extra` -- `true` on success,
+/// `false` once nothing reads `extra` any more (the relay/pump thread on the other end
+/// has ended). Shared by `users.rs`'s "sudo:relay" (`relay_control_to_wire`) and
+/// `remote.rs`'s `relay_remote_control`: both merge this side's own emitted
+/// `StreamControl`/`JobControl` traffic into an `extra: Sender<Vec<u8>>` channel feeding
+/// whatever long-lived writer (`do`'s write loop, `remote.rs`'s `ChannelIo`) actually
+/// puts the bytes on the wire.
+pub fn send_frame(extra: &Sender<Vec<u8>>, body: model::pup_frame::Body) -> bool {
+    let frame = model::PupFrame { body: Some(body) };
+    extra.send(frame.encode_length_delimited_to_vec()).is_ok()
+}
+
 /// Spawns a thread that reads tagged `PupFrame`s off `source` for the life of
 /// the connection, forwarding every `Data` frame's bytes, verbatim, into the
 /// `Read` this returns -- so any existing, unmodified frame-decoding function
