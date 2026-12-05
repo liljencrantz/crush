@@ -2,7 +2,10 @@ use super::location::Location;
 use super::node::TextLiteralStyle::{Quoted, Unquoted};
 use super::parameter_node::ParameterNode;
 use super::tracked_string::TrackedString;
-use super::{CommandNode, JobListNode, JobNode, NodeContext, expand_user, propose_name};
+use super::{
+    CommandNode, JobListNode, JobNode, NodeContext, command_job, expand_user, propose_name,
+    substitution,
+};
 use crate::lang::any_sequence::AnySequence;
 use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{ArgumentDefinition, SwitchStyle};
@@ -366,17 +369,7 @@ impl Node {
             Node::Destructure(items, location) => {
                 let mut cmd = vec![Self::get_attr(&["global", "types", "list", "of"], *location)];
                 cmd.extend(items.iter().cloned());
-                let job_list = JobListNode {
-                    jobs: vec![JobNode {
-                        commands: vec![CommandNode {
-                            expressions: cmd,
-                            location: *location,
-                        }],
-                        location: *location,
-                        is_background: false,
-                    }],
-                    location: *location,
-                };
+                let job_list: JobListNode = command_job(cmd, *location).into();
                 ValueDefinition::JobListDefinition(
                     Arc::from(job_list.compile(ctx)?),
                     ctx.source.substring(*location),
@@ -388,17 +381,7 @@ impl Node {
                     cmd.push((**key).clone());
                     cmd.push((**value).clone());
                 }
-                let job_list = JobListNode {
-                    jobs: vec![JobNode {
-                        commands: vec![CommandNode {
-                            expressions: cmd,
-                            location: *location,
-                        }],
-                        location: *location,
-                        is_background: false,
-                    }],
-                    location: *location,
-                };
+                let job_list: JobListNode = command_job(cmd, *location).into();
                 ValueDefinition::JobListDefinition(
                     Arc::from(job_list.compile(ctx)?),
                     ctx.source.substring(*location),
@@ -694,17 +677,7 @@ impl Node {
         let true_location = true_body.location;
         let mut expressions = vec![
             Self::get_attr(&["global", "control", "if"], if_location),
-            Node::Substitution(
-                JobNode {
-                    commands: vec![CommandNode {
-                        expressions: vec![*condition],
-                        location,
-                    }],
-                    location,
-                    is_background: false,
-                }
-                .into(),
-            ),
+            *substitution(vec![*condition], location),
             Node::Closure(None, true_body, true_location),
         ];
 
@@ -717,17 +690,7 @@ impl Node {
             expressions.push(Node::Closure(None, x, false_location));
         }
 
-        Box::from(Node::Substitution(
-            JobNode {
-                commands: vec![CommandNode {
-                    expressions,
-                    location,
-                }],
-                location,
-                is_background: false,
-            }
-            .into(),
-        ))
+        substitution(expressions, location)
     }
 
     pub fn while_expr(
@@ -736,53 +699,29 @@ impl Node {
         body: JobListNode,
     ) -> Box<Node> {
         let location = while_location.union(body.location);
-        Box::from(Node::Substitution(
-            JobNode {
-                commands: vec![CommandNode {
-                    expressions: vec![
-                        Self::get_attr(&["global", "control", "while"], while_location),
-                        Node::Closure(
-                            None,
-                            JobListNode {
-                                jobs: vec![JobNode {
-                                    commands: vec![CommandNode {
-                                        expressions: vec![*condition],
-                                        location,
-                                    }],
-                                    location,
-                                    is_background: false,
-                                }],
-                                location,
-                            },
-                            location,
-                        ),
-                        Node::Closure(None, body, location),
-                    ],
+        substitution(
+            vec![
+                Self::get_attr(&["global", "control", "while"], while_location),
+                Node::Closure(
+                    None,
+                    command_job(vec![*condition], location).into(),
                     location,
-                }],
-                location,
-                is_background: false,
-            }
-            .into(),
-        ))
+                ),
+                Node::Closure(None, body, location),
+            ],
+            location,
+        )
     }
 
     pub fn loop_expr(loop_location: Location, body: JobListNode) -> Box<Node> {
         let location = loop_location.union(body.location);
-        Box::from(Node::Substitution(
-            JobNode {
-                commands: vec![CommandNode {
-                    expressions: vec![
-                        Self::get_attr(&["global", "control", "loop"], loop_location),
-                        Node::Closure(None, body, location),
-                    ],
-                    location,
-                }],
-                location,
-                is_background: false,
-            }
-            .into(),
-        ))
+        substitution(
+            vec![
+                Self::get_attr(&["global", "control", "loop"], loop_location),
+                Node::Closure(None, body, location),
+            ],
+            location,
+        )
     }
 
     pub fn for_expr(
@@ -802,26 +741,19 @@ impl Node {
         } else {
             id
         };
-        Box::from(Node::Substitution(
-            JobNode {
-                commands: vec![CommandNode {
-                    expressions: vec![
-                        Self::get_attr(&["global", "control", "for"], for_location),
-                        Node::Assignment {
-                            target: Node::unquoted_string(name),
-                            style: SwitchStyle::None,
-                            operation: "=".to_string(),
-                            value: iter,
-                        },
-                        Node::Closure(None, body, location),
-                    ],
-                    location,
-                }],
-                location,
-                is_background: false,
-            }
-            .into(),
-        ))
+        substitution(
+            vec![
+                Self::get_attr(&["global", "control", "for"], for_location),
+                Node::Assignment {
+                    target: Node::unquoted_string(name),
+                    style: SwitchStyle::None,
+                    operation: "=".to_string(),
+                    value: iter,
+                },
+                Node::Closure(None, body, location),
+            ],
+            location,
+        )
     }
 
     /// Expression mode's `match $subject { case $v {...} ... }` sugar. Desugars into a
@@ -848,38 +780,24 @@ impl Node {
                     expressions.push(*value);
                 }
                 expressions.push(Node::Closure(None, arm.body, arm.location));
-                JobNode {
-                    commands: vec![CommandNode {
-                        expressions,
-                        location: arm.location,
-                    }],
-                    location: arm.location,
-                    is_background: false,
-                }
+                command_job(expressions, arm.location)
             })
             .collect();
-        Box::from(Node::Substitution(
-            JobNode {
-                commands: vec![CommandNode {
-                    expressions: vec![
-                        Self::get_attr(&["global", "control", "match"], match_location),
-                        *subject,
-                        Node::Closure(
-                            None,
-                            JobListNode {
-                                jobs: arm_jobs,
-                                location,
-                            },
-                            location,
-                        ),
-                    ],
+        substitution(
+            vec![
+                Self::get_attr(&["global", "control", "match"], match_location),
+                *subject,
+                Node::Closure(
+                    None,
+                    JobListNode {
+                        jobs: arm_jobs,
+                        location,
+                    },
                     location,
-                }],
-                location,
-                is_background: false,
-            }
-            .into(),
-        ))
+                ),
+            ],
+            location,
+        )
     }
 
     /// Expression mode's `try {...} catch {...}` sugar. Desugars into a call to the
@@ -910,17 +828,7 @@ impl Node {
             }
             expressions.push(*catch_closure);
         }
-        Box::from(Node::Substitution(
-            JobNode {
-                commands: vec![CommandNode {
-                    expressions,
-                    location,
-                }],
-                location,
-                is_background: false,
-            }
-            .into(),
-        ))
+        substitution(expressions, location)
     }
 
     fn get_attr(path: &[&'static str], location: Location) -> Node {
@@ -935,17 +843,10 @@ impl Node {
     }
 
     fn control_expr(keyword: &'static str, location: Location) -> Box<Node> {
-        Box::from(Node::Substitution(
-            JobNode {
-                commands: vec![CommandNode {
-                    expressions: vec![Self::get_attr(&["global", "control", keyword], location)],
-                    location,
-                }],
-                location,
-                is_background: false,
-            }
-            .into(),
-        ))
+        substitution(
+            vec![Self::get_attr(&["global", "control", keyword], location)],
+            location,
+        )
     }
 
     pub fn unquoted_string(is: impl Into<TrackedString>) -> Box<Node> {

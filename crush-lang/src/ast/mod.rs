@@ -207,27 +207,31 @@ impl From<Node> for JobNode {
         let location = node.location();
         match node {
             Node::Substitution(mut s) if s.jobs.len() == 1 => s.jobs.remove(0),
-            Node::Assignment { .. } => JobNode {
-                commands: vec![CommandNode {
-                    expressions: vec![node],
-                    location,
-                }],
-                location,
-                is_background: false,
-            },
-            _ => {
-                let expressions = vec![Node::val(location), node];
-                JobNode {
-                    commands: vec![CommandNode {
-                        expressions,
-                        location,
-                    }],
-                    location,
-                    is_background: false,
-                }
-            }
+            Node::Assignment { .. } => command_job(vec![node], location),
+            _ => command_job(vec![Node::val(location), node], location),
         }
     }
+}
+
+/// Builds the single-command `JobNode` shape (`expressions` as one command, nothing
+/// backgrounded) that every synthetic-call constructor below needs. See `substitution`
+/// for the common case where that `JobNode` itself then needs wrapping as a bare
+/// `Node::Substitution`.
+pub(crate) fn command_job(expressions: Vec<Node>, location: Location) -> JobNode {
+    JobNode {
+        commands: vec![CommandNode {
+            expressions,
+            location,
+        }],
+        location,
+        is_background: false,
+    }
+}
+
+/// `command_job`, boxed up as a `Node::Substitution` -- the shape almost every
+/// synthetic-call constructor in this file and in `node.rs` actually wants.
+pub(crate) fn substitution(expressions: Vec<Node>, location: Location) -> Box<Node> {
+    Box::from(Node::Substitution(command_job(expressions, location).into()))
 }
 
 fn operator_function(
@@ -238,65 +242,25 @@ fn operator_function(
 ) -> Box<Node> {
     let location = op_location.union(l.location()).union(r.location());
     let cmd = attr(op, op_location);
-    Box::from(Node::Substitution(
-        JobNode {
-            commands: vec![CommandNode {
-                expressions: vec![cmd, *l, *r],
-                location: location,
-            }],
-            location: location,
-            is_background: false,
-        }
-        .into(),
-    ))
+    substitution(vec![cmd, *l, *r], location)
 }
 
 pub fn operator_method(op: &'static str, op_location: Location, l: Box<Node>, r: Box<Node>) -> Box<Node> {
     let location = op_location.union(l.location()).union(r.location());
     let cmd = Node::GetAttr(l, TrackedString::new(op, op_location));
-    Box::from(Node::Substitution(
-        JobNode {
-            commands: vec![CommandNode {
-                expressions: vec![cmd, *r],
-                location: location,
-            }],
-            location: location,
-            is_background: false,
-        }
-        .into(),
-    ))
+    substitution(vec![cmd, *r], location)
 }
 
 pub fn unary_operator_method(op: &'static str, op_location: Location, n: Box<Node>) -> Box<Node> {
     let location = op_location.union(n.location());
     let cmd = Node::GetAttr(n, TrackedString::new(op, op_location));
-    Box::from(Node::Substitution(
-        JobNode {
-            commands: vec![CommandNode {
-                expressions: vec![cmd],
-                location: location,
-            }],
-            location: location,
-            is_background: false,
-        }
-        .into(),
-    ))
+    substitution(vec![cmd], location)
 }
 
 pub fn negate(n: Box<Node>) -> Box<Node> {
     let location = n.location();
     let cmd = attr(&["global", "comp", "not"], location);
-    Box::from(Node::Substitution(
-        JobNode {
-            commands: vec![CommandNode {
-                expressions: vec![cmd, *n],
-                location,
-            }],
-            location,
-            is_background: false,
-        }
-        .into(),
-    ))
+    substitution(vec![cmd, *n], location)
 }
 
 pub fn expr_operator(iop: impl Into<TrackedString>, l: Box<Node>, r: Box<Node>) -> Box<Node> {

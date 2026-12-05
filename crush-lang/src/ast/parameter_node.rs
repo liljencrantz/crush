@@ -17,6 +17,22 @@ pub enum ParameterNode {
     Meta(TrackedString, TrackedString),
 }
 
+/// The value-type-or-`Any` fallback shared by all three of `ParameterNode::generate`'s
+/// match arms: compile the declared type if present, otherwise default to `Any`.
+fn resolve_value_type(
+    value_type: &Option<Box<Node>>,
+    name: &TrackedString,
+    ctx: &NodeContext,
+) -> CrushResult<ValueDefinition> {
+    value_type
+        .as_ref()
+        .map(|t| t.compile_argument(ctx)?.unnamed_value())
+        .unwrap_or(Ok(ValueDefinition::Value(
+            ValueType::Any.into(),
+            ctx.source.subtrackedstring(name),
+        )))
+}
+
 impl ParameterNode {
     pub fn parameter(
         is: impl Into<TrackedString>,
@@ -64,13 +80,7 @@ impl ParameterNode {
                 documentation,
             } => Ok(ParameterDefinition::Normal(
                 name.clone(),
-                parameter_type
-                    .as_ref()
-                    .map(|t| t.compile_argument(ctx)?.unnamed_value())
-                    .unwrap_or(Ok(ValueDefinition::Value(
-                        ValueType::Any.into(),
-                        ctx.source.subtrackedstring(name),
-                    )))?,
+                resolve_value_type(parameter_type, name, ctx)?,
                 default
                     .as_ref()
                     .map(|d| d.compile_argument(ctx))
@@ -81,24 +91,12 @@ impl ParameterNode {
             )),
             ParameterNode::Named(s, value_type, doc) => Ok(ParameterDefinition::Named {
                 name: s.clone(),
-                value_type: value_type
-                    .as_ref()
-                    .map(|t| t.compile_argument(ctx)?.unnamed_value())
-                    .unwrap_or(Ok(ValueDefinition::Value(
-                        ValueType::Any.into(),
-                        ctx.source.subtrackedstring(s),
-                    )))?,
+                value_type: resolve_value_type(value_type, s, ctx)?,
                 description: doc.clone(),
             }),
             ParameterNode::Unnamed(s, value_type, doc) => Ok(ParameterDefinition::Unnamed {
                 name: s.clone(),
-                value_type: value_type
-                    .as_ref()
-                    .map(|t| t.compile_argument(ctx)?.unnamed_value())
-                    .unwrap_or(Ok(ValueDefinition::Value(
-                        ValueType::Any.into(),
-                        ctx.source.subtrackedstring(s),
-                    )))?,
+                value_type: resolve_value_type(value_type, s, ctx)?,
                 description: doc.clone(),
             }),
             ParameterNode::Meta(k, v) => Ok(ParameterDefinition::Meta(k.clone(), v.clone())),
