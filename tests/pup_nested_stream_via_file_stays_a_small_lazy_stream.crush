@@ -1,0 +1,28 @@
+# A nested stream (here a struct field) written to a FILE with $pup.to, then read
+# back with $pup.from, arrives as a live stream again -- not materialized into a
+# table. A file has no live peer to negotiate flow control with (see
+# crush-lang/src/serialization/stream_mux.rs's own module doc on credit), but that's
+# an argument for *how* it gets written/read, not a reason to collapse it into an
+# eager, fully in-memory value. tests/pup_round_trips_nested_streams.crush and
+# tests/pup_large_nested_streams_read_one_after_another.crush already check that a
+# file round trip gets every row right; this test checks the two things those don't:
+# that the type stays a stream, and that reading only a prefix of a large one is
+# fast -- not proportional to its size, which would be the signature of an
+# accidental `$pup.from` regression back to decoding (materializing) the whole
+# stream up front before ever returning the value.
+$s := $($struct.of a=$(seq 1000000))
+val $s | $pup.to ./.test_pup_nested_stream_via_file_stays_a_small_lazy_stream
+$back := $($pup.from ./.test_pup_nested_stream_via_file_stays_a_small_lazy_stream)
+
+assert ($(typeof $back.a) == $(typeof $(seq 1))) \
+    "a nested stream read back from a file should still be a live stream, not a materialized table"
+
+# Measured directly: reading the first 3 rows this way takes about 1ms, while fully
+# decoding and counting all 1000000 rows takes several seconds -- a wide enough gap
+# that this bound is nowhere near either figure, only far below the eager one.
+$elapsed := $(timeit number=1 repeat=1 {
+    assert ($($back.a | head 3 | $list.collect value) == $($list.of 0 1 2)) \
+        "the first rows of the nested stream should still be correct"
+})
+assert ($elapsed < 2s) \
+    "reading a small prefix of a large nested stream from a file should be fast, not proportional to its size"
