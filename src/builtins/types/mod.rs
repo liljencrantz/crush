@@ -39,6 +39,18 @@ pub mod time;
 pub mod r#type;
 mod validation_argument;
 
+/// Builds the standard "wrong argument type" error every arithmetic `__add__`/
+/// `__sub__`/`__mul__`/... operator falls back to for an argument it doesn't know how
+/// to combine with its own receiver -- shared by `integer.rs`, `duration.rs`, and
+/// `time.rs`'s own arithmetic operators, which otherwise copy-pasted this same
+/// message/format call at every one of their own match arms' fallback case.
+pub(super) fn incompatible_arithmetic_type<T>(other: &Value) -> CrushResult<T> {
+    command_error(format!(
+        "Incompatible argument type `{}` for arithmetic operation.",
+        other.value_type()
+    ))
+}
+
 /// Computes `materialize`'s real output type by delegating straight to
 /// `ValueType::materialize` -- the exact same conversion the real command applies to the
 /// actual value, just performed on its type alone.

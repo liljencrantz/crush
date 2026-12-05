@@ -1,3 +1,4 @@
+use super::incompatible_arithmetic_type;
 use crate::lang::any_str::AnyStr;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
@@ -111,10 +112,7 @@ fn __sub__(mut context: CommandContext) -> CrushResult<()> {
             Some(res) => context.output.send(Value::Duration(res)),
             None => command_error("Duration overflow"),
         },
-        other => command_error(format!(
-            "Incompatible argument type `{}` for arithmetic operation.",
-            other.value_type()
-        )),
+        other => incompatible_arithmetic_type(&other),
     }
 }
 
@@ -154,10 +152,7 @@ fn __mul__(mut context: CommandContext) -> CrushResult<()> {
                 _ => command_error("Duration overflow"),
             }
         }
-        other => command_error(format!(
-            "Incompatible argument type `{}` for arithmetic operation.",
-            other.value_type()
-        )),
+        other => incompatible_arithmetic_type(&other),
     }
 }
 
@@ -194,10 +189,7 @@ fn __div__(mut context: CommandContext) -> CrushResult<()> {
                 None => command_error("Duration overflow"),
             }
         }
-        other => command_error(format!(
-            "Incompatible argument type `{}` for arithmetic operation.",
-            other.value_type()
-        )),
+        other => incompatible_arithmetic_type(&other),
     }
 }
 

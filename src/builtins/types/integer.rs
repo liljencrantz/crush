@@ -1,3 +1,4 @@
+use super::incompatible_arithmetic_type;
 use crate::builtins::math::number_argument_type;
 use crate::lang::any_str::AnyStr;
 use crate::lang::argument::ValidationArgument;
@@ -75,10 +76,7 @@ fn __add__(mut context: CommandContext) -> CrushResult<()> {
             None => command_error("Integer overflow"),
         },
         Value::Float(v) => context.output.send(Value::Float(this as f64 + v)),
-        other => command_error(format!(
-            "Incompatible argument type `{}` for arithmetic operation.",
-            other.value_type()
-        )),
+        other => incompatible_arithmetic_type(&other),
     }
 }
 
@@ -105,10 +103,7 @@ fn __sub__(mut context: CommandContext) -> CrushResult<()> {
             None => command_error("Integer overflow"),
         },
         Value::Float(v) => context.output.send(Value::Float(this as f64 - v)),
-        other => command_error(format!(
-            "Incompatible argument type `{}` for arithmetic operation.",
-            other.value_type()
-        )),
+        other => incompatible_arithmetic_type(&other),
     }
 }
 
@@ -135,10 +130,7 @@ fn __mul__(mut context: CommandContext) -> CrushResult<()> {
             None => command_error("Integer overflow"),
         },
         Value::Float(v) => context.output.send(Value::Float(this as f64 * v)),
-        other => command_error(format!(
-            "Incompatible argument type `{}` for arithmetic operation.",
-            other.value_type()
-        )),
+        other => incompatible_arithmetic_type(&other),
     }
 }
 
@@ -175,10 +167,7 @@ fn __div__(mut context: CommandContext) -> CrushResult<()> {
             }
         }
         Value::Float(v) => context.output.send(Value::Float(this as f64 / v)),
-        other => command_error(format!(
-            "Incompatible argument type `{}` for arithmetic operation.",
-            other.value_type()
-        )),
+        other => incompatible_arithmetic_type(&other),
     }
 }
 
@@ -210,10 +199,7 @@ fn __rem__(mut context: CommandContext) -> CrushResult<()> {
                 None => command_error("Integer overflow"),
             }
         }
-        other => command_error(format!(
-            "Incompatible argument type `{}` for arithmetic operation.",
-            other.value_type()
-        )),
+        other => incompatible_arithmetic_type(&other),
     }
 }
 
@@ -250,10 +236,7 @@ fn __mod__(mut context: CommandContext) -> CrushResult<()> {
                 None => command_error("Integer overflow"),
             }
         }
-        other => command_error(format!(
-            "Incompatible argument type `{}` for arithmetic operation.",
-            other.value_type()
-        )),
+        other => incompatible_arithmetic_type(&other),
     }
 }
 

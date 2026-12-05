@@ -1,3 +1,4 @@
+use super::incompatible_arithmetic_type;
 use crate::lang::any_str::AnyStr;
 use crate::lang::argument::ValidationArgument;
 use crate::lang::command::Command;
@@ -51,10 +52,7 @@ fn __add__(mut context: CommandContext) -> CrushResult<()> {
             Some(res) => context.output.send(Value::Time(res)),
             None => command_error("Time overflow"),
         },
-        other => command_error(format!(
-            "Incompatible argument type `{}` for arithmetic operation.",
-            other.value_type()
-        )),
+        other => incompatible_arithmetic_type(&other),
     }
 }
 
