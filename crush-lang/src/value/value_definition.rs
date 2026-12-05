@@ -364,12 +364,51 @@ impl Repr for ValueDefinition {
                 for j in jl.iter() {
                     if !first {
                         f.write_str("; ")?;
-                        first = false;
                     }
+                    first = false;
                     j.fmt(f)?;
                 }
                 f.write_str(")")
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::argument::ArgumentDefinition;
+    use crate::lang::ast::source::SourceType;
+    use crate::lang::command_invocation::CommandInvocation;
+    use crate::lang::state::scope::Scope;
+    use crate::util::repr::ReprExt;
+
+    fn job(text: &str) -> Job {
+        let source = Source::new(SourceType::Input, text);
+        let env = Scope::create_root();
+        let invocation = CommandInvocation::new(
+            ValueDefinition::Value(Value::from(text), source.clone()),
+            source.clone(),
+            Vec::<ArgumentDefinition>::new(),
+            &env,
+        );
+        Job::new(vec![invocation], source, false)
+    }
+
+    #[test]
+    fn job_list_definition_repr_separates_jobs_with_semicolons() {
+        // `Repr`'s own copy of this loop had `first = false;` nested inside the `if
+        // !first` branch -- which only runs once `first` is already false -- so it
+        // never actually executed, and no "; " separator was ever written for any
+        // number of jobs. `Display`'s sibling impl for the same variant gets this
+        // right (sets `first = false` unconditionally after the `if` check); `Repr`
+        // must match it.
+        let jobs: Arc<[Job]> = Arc::from(vec![job("a"), job("b"), job("c")]);
+        let source = Source::new(SourceType::Input, "$(a; b; c)");
+        let def = ValueDefinition::JobListDefinition(jobs, source);
+        // Each job here is a bare string command, so `Value::repr` quotes it --
+        // what matters for this test is that every job after the first is preceded
+        // by a "; " separator, regardless of how each job itself renders.
+        assert_eq!(def.repr_to_string(), "$(\"a\"; \"b\"; \"c\")");
     }
 }

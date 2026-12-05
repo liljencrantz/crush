@@ -1,0 +1,17 @@
+# `List::set`'s element-type check was a copy of the identical check in `append`/
+# `insert`, but with a bare "Invalid argument type" message instead of their detailed
+# "Tried to insert a value of type X into a list of type Y" -- copy-paste drift. All
+# three now share one `check_cell_type` helper, so `set`'s error should have the same
+# detailed shape as `insert`'s.
+$l := $($(list $integer).new)
+$l.push 1 2 3
+
+$set_message := ""
+try { $l[0] = "x" } catch { |$e| $set_message = $e.message }
+assert ($set_message == "Invalid argument type. Tried to insert a value of type `string` into a list of type `integer`") "list.set should give the same detailed error shape as append/insert"
+
+$insert_message := ""
+try { $l.insert 0 "x" } catch { |$e| $insert_message = $e.message }
+assert ($insert_message == "Invalid argument type. Tried to insert a value of type `string` into a list of type `integer`") "list.insert's error message should be unchanged"
+
+assert ($set_message == $insert_message) "list.set and list.insert should now produce the exact same error message shape"

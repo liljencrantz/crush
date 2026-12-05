@@ -224,8 +224,7 @@ impl DisplayNonRecursive for Dict {
 
 impl Display for Dict {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result<(), std::fmt::Error> {
-        let mut seen = HashSet::new();
-        self.fmt_non_recursive(f, &mut seen)
+        self.fmt_from_root(f)
     }
 }
 

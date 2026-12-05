@@ -117,10 +117,7 @@ impl Struct {
     pub fn local_signature(&self) -> Vec<ColumnType> {
         let mut res = Vec::new();
         let data = self.data.lock();
-        let mut reverse_lookup = OrderedMap::new();
-        for (key, value) in &data.lookup {
-            reverse_lookup.insert(value.clone(), key);
-        }
+        let reverse_lookup = Self::reverse_lookup(&data);
         for (idx, value) in data.cells.iter().enumerate() {
             res.push(ColumnType::with_any(
                 (*reverse_lookup.get(&idx).unwrap()).clone(),
@@ -133,16 +130,24 @@ impl Struct {
     }
 
     pub fn local_elements(&self) -> Vec<(AnyStr, Value)> {
-        let mut reverse_lookup = OrderedMap::new();
         let data = self.data.lock();
-        for (key, value) in &data.lookup {
-            reverse_lookup.insert(value.clone(), key);
-        }
+        let reverse_lookup = Self::reverse_lookup(&data);
         data.cells
             .iter()
             .enumerate()
             .map(|(idx, v)| (reverse_lookup[&idx].clone(), v.clone()))
             .collect()
+    }
+
+    /// Shared by `local_signature`/`local_elements`: both need the same reverse
+    /// mapping from cell index back to field name that `data.lookup` stores the
+    /// other way around (field name -> index) -- previously built twice, identically.
+    fn reverse_lookup(data: &StructData) -> OrderedMap<usize, &AnyStr> {
+        let mut reverse_lookup = OrderedMap::new();
+        for (key, value) in &data.lookup {
+            reverse_lookup.insert(*value, key);
+        }
+        reverse_lookup
     }
 
     pub fn to_row(&self) -> Row {
@@ -274,8 +279,7 @@ impl DisplayNonRecursive for Struct {
 
 impl Display for Struct {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        let mut seen = HashSet::new();
-        self.fmt_non_recursive(f, &mut seen)
+        self.fmt_from_root(f)
     }
 }
 

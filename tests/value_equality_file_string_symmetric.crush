@@ -1,0 +1,7 @@
+# Value's PartialEq impl had a (File, String) match arm (comparing canonicalized paths)
+# but no mirrored (String, File) arm, so it fell through to the catch-all `_ => false` --
+# making `==` non-symmetric: `$f == "./Cargo.toml"` was true but `"./Cargo.toml" == $f`
+# was false. Both orderings must agree.
+$f := ./Cargo.toml
+assert ($f == "./Cargo.toml") "file == string should compare by canonicalized path"
+assert ("./Cargo.toml" == $f) "string == file should compare the same way, symmetrically"

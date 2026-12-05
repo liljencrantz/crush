@@ -14,4 +14,14 @@ use std::fmt::Formatter;
 pub trait DisplayNonRecursive {
     fn fmt_non_recursive(&self, f: &mut Formatter<'_>, seen: &mut HashSet<u64>)
     -> std::fmt::Result;
+
+    /// Starts a fresh, empty `seen` set and delegates to `fmt_non_recursive` -- the
+    /// shared body every `Display` impl for a `DisplayNonRecursive` type uses as its
+    /// own `fmt` (a top-level `Display::fmt` call is always the *start* of a fresh
+    /// render, never partway through one already tracking some other value's
+    /// recursion), previously copied verbatim at each such call site.
+    fn fmt_from_root(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let mut seen = HashSet::new();
+        self.fmt_non_recursive(f, &mut seen)
+    }
 }

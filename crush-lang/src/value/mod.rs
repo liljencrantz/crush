@@ -119,11 +119,7 @@ impl DisplayNonRecursive for Value {
             Value::Integer(val) => std::fmt::Display::fmt(val, f),
             Value::Time(val) => f.write_str(&val.format("%Y-%m-%d %H:%M:%S %z").to_string()),
             Value::Glob(val) => std::fmt::Display::fmt(val, f),
-            Value::Regex(val) => {
-                f.write_str("^(")?;
-                f.write_str(&val.0)?;
-                f.write_str(")")
-            }
+            Value::Regex(val) => write_regex_literal(f, &val.0),
             Value::File(val) => {
                 std::fmt::Display::fmt(val.to_str().unwrap_or("<invalid filename>"), f)
             }
@@ -159,11 +155,7 @@ impl Repr for Value {
                 panic!()
             }
             Value::Glob(val) => std::fmt::Display::fmt(val, f),
-            Value::Regex(val) => {
-                f.write_str("^(")?;
-                f.write_str(&val.0)?;
-                f.write_str(")")
-            }
+            Value::Regex(val) => write_regex_literal(f, &val.0),
             Value::File(val) => {
                 f.write_str("'")?;
                 f.write_str(
@@ -190,6 +182,17 @@ impl Repr for Value {
     }
 }
 
+/// Writes a regex literal (`^(<pattern>)`) -- shared by `Value::Regex`'s `Display`
+/// and `Repr` impls, which previously wrote this exact same thing independently.
+/// The two agree for `Regex` specifically because its `Display` already *is* its
+/// real literal syntax, unlike e.g. `Duration` (see `repr_duration` below), whose
+/// human-readable `Display` and literal `Repr` genuinely differ.
+fn write_regex_literal(f: &mut Formatter<'_>, pattern: &str) -> std::fmt::Result {
+    f.write_str("^(")?;
+    f.write_str(pattern)?;
+    f.write_str(")")
+}
+
 /// Renders a duration back as a single duration literal (see the lexer's
 /// `match_duration_suffix` and `Node::parse_duration_literal`), choosing the largest
 /// unit that reproduces the duration exactly -- e.g. `5s` rather than `5000ms`, both of
@@ -213,8 +216,7 @@ fn repr_duration(f: &mut Formatter<'_>, d: &Duration) -> std::fmt::Result {
 
 impl Display for Value {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        let mut seen = HashSet::new();
-        self.fmt_non_recursive(f, &mut seen)
+        self.fmt_from_root(f)
     }
 }
 
@@ -709,24 +711,24 @@ impl Value {
                 }
             })),
             ValueType::String => Ok(Value::from(str_val)),
-            ValueType::Time => error("invalid convert"),
             // `try_seconds`, not `seconds`: the latter panics for a count chrono can't represent.
             ValueType::Duration => match Duration::try_seconds(i64::from_str(&str_val)?) {
                 Some(d) => Ok(Value::Duration(d)),
                 None => error(format!("Duration `{}s` is out of range", str_val)),
             },
-            ValueType::Command => error("invalid convert"),
-            ValueType::TableInputStream(_) => error("invalid convert"),
-            ValueType::TableOutputStream(_) => error("invalid convert"),
-            ValueType::Table(_) => error("invalid convert"),
-            ValueType::Struct => error("invalid convert"),
-            ValueType::List(_) => error("invalid convert"),
-            ValueType::Dict(_, _) => error("invalid convert"),
-            ValueType::Scope => error("Invalid convert"),
-            ValueType::Empty => error("Invalid convert"),
-            ValueType::Any => error("Invalid convert"),
-            ValueType::BinaryInputStream => error("invalid convert"),
-            ValueType::Type => error("invalid convert"),
+            ValueType::Time
+            | ValueType::Command
+            | ValueType::TableInputStream(_)
+            | ValueType::TableOutputStream(_)
+            | ValueType::Table(_)
+            | ValueType::Struct
+            | ValueType::List(_)
+            | ValueType::Dict(_, _)
+            | ValueType::Scope
+            | ValueType::Empty
+            | ValueType::Any
+            | ValueType::BinaryInputStream
+            | ValueType::Type => error("invalid convert"),
             ValueType::OneOf(_) => error("Can't convert to multiple types"),
         }
     }
@@ -1125,35 +1127,34 @@ impl PartialOrd for Value {
 
 impl Eq for Value {}
 
+impl Value {
+    /// Shared by `Help for Value`'s three methods below: dispatches to whichever
+    /// inner value actually owns real help text of its own (a `Scope`, `Command`,
+    /// `Type` or `Struct`), falling back to this value's own `ValueType`'s help
+    /// otherwise -- the three methods previously repeated this exact same 5-arm
+    /// dispatch, differing only in which trailing `Help` method each then called.
+    fn help_dispatch<T>(&self, f: impl FnOnce(&dyn Help) -> T) -> T {
+        match self {
+            Value::Scope(s) => f(s),
+            Value::Command(s) => f(s.as_ref()),
+            Value::Type(s) => f(s.as_ref()),
+            Value::Struct(s) => f(s),
+            v => f(&v.value_type()),
+        }
+    }
+}
+
 impl Help for Value {
     fn signature(&self) -> String {
-        match self {
-            Value::Scope(s) => s.signature(),
-            Value::Command(s) => s.signature(),
-            Value::Type(s) => s.signature(),
-            Value::Struct(s) => s.signature(),
-            v => v.value_type().signature(),
-        }
+        self.help_dispatch(|h| h.signature())
     }
 
     fn short_help(&self) -> String {
-        match self {
-            Value::Scope(s) => s.short_help(),
-            Value::Command(s) => s.short_help(),
-            Value::Type(s) => s.short_help(),
-            Value::Struct(s) => s.short_help(),
-            v => v.value_type().short_help(),
-        }
+        self.help_dispatch(|h| h.short_help())
     }
 
     fn long_help(&self) -> Option<String> {
-        match self {
-            Value::Scope(s) => s.long_help(),
-            Value::Command(s) => s.long_help(),
-            Value::Type(s) => s.long_help(),
-            Value::Struct(s) => s.long_help(),
-            v => v.value_type().long_help(),
-        }
+        self.help_dispatch(|h| h.long_help())
     }
 }
 

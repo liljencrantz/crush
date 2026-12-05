@@ -69,6 +69,21 @@ macro_rules! dump_to {
 }
 
 impl List {
+    /// Shared by `set`/`append`/`insert`: all three need to reject a value whose type
+    /// doesn't match this list's own element type, with the same detailed message --
+    /// previously duplicated 3x, with `set`'s own copy silently drifting to a bare
+    /// "Invalid argument type" with none of the detail the other two give.
+    fn check_cell_type(&self, value: &Value) -> CrushResult<()> {
+        if !self.cell_type.is(value) {
+            return command_error(format!(
+                "Invalid argument type. Tried to insert a value of type `{}` into a list of type `{}`",
+                value.value_type(),
+                self.cell_type
+            ));
+        }
+        Ok(())
+    }
+
     pub fn new(cell_type: ValueType, cells: impl Into<Vec<Value>>) -> List {
         List {
             cell_type,
@@ -111,9 +126,7 @@ impl List {
     }
 
     pub fn set(&self, idx: usize, value: Value) -> CrushResult<()> {
-        if !self.cell_type.is(&value) {
-            return command_error("Invalid argument type");
-        }
+        self.check_cell_type(&value)?;
         let mut cells = self.cells.lock();
         if idx >= cells.len() {
             return error("Index out of range");
@@ -134,13 +147,7 @@ impl List {
     pub fn append(&self, new_cells: &mut Vec<Value>) -> CrushResult<()> {
         let mut cells = self.cells.lock();
         for v in new_cells.iter() {
-            if !self.cell_type.is(v) {
-                return command_error(format!(
-                    "Invalid argument type. Tried to insert a value of type `{}` into a list of type `{}`",
-                    v.value_type(),
-                    self.cell_type
-                ));
-            }
+            self.check_cell_type(v)?;
         }
         cells.append(new_cells);
         Ok(())
@@ -169,14 +176,8 @@ impl List {
     }
 
     pub fn insert(&self, idx: usize, value: Value) -> CrushResult<()> {
+        self.check_cell_type(&value)?;
         let mut cells = self.cells.lock();
-        if !self.cell_type.is(&value) {
-            return command_error(format!(
-                "Invalid argument type. Tried to insert a value of type `{}` into a list of type `{}`",
-                value.value_type(),
-                self.cell_type
-            ));
-        }
         if idx > cells.len() {
             return command_error(format!(
                 "Index out of bounds. Tried to insert a value at index {} in a list of length {}.",
@@ -339,8 +340,7 @@ impl DisplayNonRecursive for List {
 
 impl Display for List {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        let mut seen = HashSet::new();
-        self.fmt_non_recursive(f, &mut seen)
+        self.fmt_from_root(f)
     }
 }
 
