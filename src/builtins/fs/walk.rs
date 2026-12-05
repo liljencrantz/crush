@@ -1,6 +1,6 @@
 use crate::lang::errors::CrushResult;
 use crate::util::directory_lister::DirectoryLister;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Calls `apply` on `path`, and -- if `recursive` is true and `path` is a directory -- on
 /// everything beneath it as well, recursively. `is_directory` tells the walk whether
@@ -28,6 +28,31 @@ pub fn walk<F: FnMut(&Path) -> CrushResult<()>>(
     }
     for entry in lister.list(path.to_path_buf())? {
         walk(&entry.full_path, entry.is_directory, recursive, lister, apply)?;
+    }
+    Ok(())
+}
+
+/// Runs `walk` over every one of `paths` in turn, applying `apply` to each -- shared
+/// by `chmod`/`chown`/`touch`, whose own top-level commands otherwise all built this
+/// same loop by hand: for each path, decide whether it's itself a directory
+/// (symlink-aware per `follow_symlinks`, same as `apply`'s own target resolution is
+/// meant to be), then `walk` it.
+pub fn walk_each<F: FnMut(&Path) -> CrushResult<()>>(
+    paths: Vec<PathBuf>,
+    recursive: bool,
+    follow_symlinks: bool,
+    lister: &impl DirectoryLister,
+    apply: &mut F,
+) -> CrushResult<()> {
+    for path in paths {
+        let is_directory = if follow_symlinks {
+            path.is_dir()
+        } else {
+            std::fs::symlink_metadata(&path)
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+        };
+        walk(&path, is_directory, recursive, lister, apply)?;
     }
     Ok(())
 }

@@ -1,4 +1,4 @@
-use super::walk::walk;
+use super::walk::walk_each;
 use crate::lang::command::OutputType::Known;
 use crate::lang::errors::{CrushResult, error};
 use crate::lang::signature::files::{Files, into_paths, resolve_files};
@@ -68,18 +68,9 @@ fn touch(mut context: CommandContext) -> CrushResult<()> {
     let paths = into_paths(files)?;
 
     let lister = directory_lister();
-    for path in paths {
-        let is_directory = if cfg.follow_symlinks {
-            path.is_dir()
-        } else {
-            std::fs::symlink_metadata(&path)
-                .map(|m| m.is_dir())
-                .unwrap_or(false)
-        };
-        walk(&path, is_directory, cfg.recursive, &lister, &mut |p| {
-            apply_to_one_file(p, cfg.no_create, cfg.follow_symlinks)
-        })?;
-    }
+    walk_each(paths, cfg.recursive, cfg.follow_symlinks, &lister, &mut |p| {
+        apply_to_one_file(p, cfg.no_create, cfg.follow_symlinks)
+    })?;
 
     context.output.send(Value::Empty)
 }
