@@ -53,7 +53,7 @@ fn __call__(mut context: CommandContext) -> CrushResult<()> {
                 )
             }
         }
-        _ => command_error("Invalid `this`, expected type `table_input_stream`."),
+        _ => command_error("Invalid `this`, expected type `table_output_stream`."),
     }
 }
 

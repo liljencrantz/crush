@@ -341,7 +341,7 @@ fn days(mut context: CommandContext) -> CrushResult<()> {
 struct Milliseconds {}
 
 fn milliseconds(mut context: CommandContext) -> CrushResult<()> {
-    Days::parse(context.remove_arguments(), &context.global_state.printer())?;
+    Milliseconds::parse(context.remove_arguments(), &context.global_state.printer())?;
     let this = context.this.duration()?;
     context
         .output
@@ -357,7 +357,7 @@ fn milliseconds(mut context: CommandContext) -> CrushResult<()> {
 struct NanosecondsPart {}
 
 fn nanoseconds_part(mut context: CommandContext) -> CrushResult<()> {
-    Days::parse(context.remove_arguments(), &context.global_state.printer())?;
+    NanosecondsPart::parse(context.remove_arguments(), &context.global_state.printer())?;
     let this = context.this.duration()?;
     context
         .output
