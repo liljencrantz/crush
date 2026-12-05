@@ -1,3 +1,4 @@
+use super::stream_columns;
 use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::command::OutputType::Unknown;
 use crate::lang::command::{OutputType, PipeInputType};
@@ -7,24 +8,6 @@ use crate::lang::state::contexts::CommandContext;
 use crate::lang::value::Value;
 use crate::lang::value::ValueType;
 use signature::signature;
-
-/// A stream argument's own statically-known column list, if any -- `ArgumentValue::
-/// Type` is the shape a locally type-locked variable gives (see `value_def_to_
-/// argument_value`); `ArgumentValue::Value` is included too even though a literal
-/// stream value is rare in practice, for completeness.
-fn stream_columns(value: &ArgumentValue) -> Option<Vec<ColumnType>> {
-    let owned_type = match value {
-        ArgumentValue::Type(t) => t.clone(),
-        ArgumentValue::Value(v) => v.value_type(),
-        ArgumentValue::Unknown => return None,
-    };
-    match owned_type {
-        ValueType::TableInputStream(c) | ValueType::TableOutputStream(c) | ValueType::Table(c) => {
-            Some(c)
-        }
-        _ => None,
-    }
-}
 
 /// Computes `union`'s real output type: the first stream argument's own column list,
 /// if statically known, since every stream must match it exactly. Checks ahead of

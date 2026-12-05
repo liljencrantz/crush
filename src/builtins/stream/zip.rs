@@ -1,3 +1,4 @@
+use super::stream_columns;
 use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::command::{OutputType, PipeInputType};
 use crate::lang::data::table::ColumnVec;
@@ -27,24 +28,6 @@ fn is_streamable(t: &ValueType) -> bool {
     )
 }
 
-/// A stream argument's own statically-known column list, if the argument's type is
-/// one of the three table-shaped variants specifically (the only ones `zip` actually
-/// knows how to compute an output schema from -- the other "also streamable" types
-/// don't carry column metadata at the type level at all).
-fn table_columns(value: &ArgumentValue) -> Option<Vec<ColumnType>> {
-    let t = match value {
-        ArgumentValue::Type(t) => t.clone(),
-        ArgumentValue::Value(v) => v.value_type(),
-        ArgumentValue::Unknown => return None,
-    };
-    match t {
-        ValueType::TableInputStream(c) | ValueType::TableOutputStream(c) | ValueType::Table(c) => {
-            Some(c)
-        }
-        _ => None,
-    }
-}
-
 /// Checks `zip`'s own `first`/`second` arguments ahead of time: each must be a
 /// streamable type when its own type is statically known (mirroring the runtime's
 /// own `.stream(...)` call, which fails on anything else), and computes the real,
@@ -70,7 +53,7 @@ fn zip_dynamic_output(
                 ));
             }
         }
-        match table_columns(&arg.value) {
+        match stream_columns(&arg.value) {
             Some(mut c) => columns.append(&mut c),
             None => all_known = false,
         }

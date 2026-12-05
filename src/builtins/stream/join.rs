@@ -1,3 +1,4 @@
+use super::stream_columns;
 use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::command::OutputType::Unknown;
 use crate::lang::command::{OutputType, PipeInputType};
@@ -71,22 +72,6 @@ fn get_output_type(
             .map(|(_, c)| c.clone()),
     );
     Ok(combined.as_slice().deduplicate_names())
-}
-
-/// A stream argument's own statically-known column list, if any -- same shape as
-/// `union`'s own `stream_columns` helper.
-fn stream_columns(value: &ArgumentValue) -> Option<Vec<ColumnType>> {
-    let owned_type = match value {
-        ArgumentValue::Type(t) => t.clone(),
-        ArgumentValue::Value(v) => v.value_type(),
-        ArgumentValue::Unknown => return None,
-    };
-    match owned_type {
-        ValueType::TableInputStream(c) | ValueType::TableOutputStream(c) | ValueType::Table(c) => {
-            Some(c)
-        }
-        _ => None,
-    }
 }
 
 /// Computes `join`'s real output type: the combined, deduplicated columns of both

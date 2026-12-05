@@ -1,11 +1,32 @@
 use crate::lang::any_sequence::AnySequence;
 use crate::lang::any_str::AnyStr;
+use crate::lang::argument::ArgumentValue;
 use crate::lang::command::OutputType::Unknown;
 use crate::lang::command::{CrushCommand, Parameter};
+use crate::lang::data::table::ColumnType;
 use crate::lang::errors::CrushResult;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
+
+/// A stream argument's own statically-known column list, if any -- `ArgumentValue::
+/// Type` is the shape a locally type-locked variable gives (see `value_def_to_
+/// argument_value`); `ArgumentValue::Value` is included too even though a literal
+/// stream value is rare in practice, for completeness. Shared by `union`, `join`, and
+/// `zip`'s own `dynamic_output` implementations, all of which need the same check.
+pub(super) fn stream_columns(value: &ArgumentValue) -> Option<Vec<ColumnType>> {
+    let owned_type = match value {
+        ArgumentValue::Type(t) => t.clone(),
+        ArgumentValue::Value(v) => v.value_type(),
+        ArgumentValue::Unknown => return None,
+    };
+    match owned_type {
+        ValueType::TableInputStream(c) | ValueType::TableOutputStream(c) | ValueType::Table(c) => {
+            Some(c)
+        }
+        _ => None,
+    }
+}
 
 mod aggregation;
 mod count;
