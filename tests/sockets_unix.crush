@@ -1,0 +1,23 @@
+# Exercises $sockets.unix, which reads /proc/net/unix directly ($sockets.tcp/$sockets.udp's
+# netstat2 has no Unix-domain-socket support at all) and is therefore Linux-only -- on other
+# platforms $sockets.unix doesn't exist as a command at all. Skipped (exit status 0) there.
+#
+# Referenced below via bracket indexing ($sockets["unix"]) rather than `.unix`: static
+# validation resolves a dotted member access against a value's known field set eagerly,
+# regardless of this guard ever being reached at runtime (a `.unix` reference here would
+# fail to even parse/validate on a non-Linux build, where "unix" isn't one of $sockets's
+# fields at all) -- bracket indexing defers the lookup to runtime instead, same as any other
+# dynamically-computed index would.
+if ($($host.os.name) != "linux") {
+    exit
+}
+
+$unix := $sockets["unix"]
+assert ($(typeof $($unix)) == $(table_input_stream path=$string inode=$integer socket_type=$string state=$string pids=$(list $integer))) \
+    "sockets.unix's column shape should match its documented output type"
+
+# Exact rows are entirely environment-dependent (which sockets happen to be open right now),
+# so only that the command runs cleanly against a real /proc/net/unix is checked here -- not
+# any particular socket being present. An uncaught error (e.g. a parse panic on a real line)
+# already fails this test on its own.
+$unix | materialize | count

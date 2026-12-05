@@ -1218,12 +1218,6 @@ footer {
     "kind": "command"
   },
   {
-    "path": "$net",
-    "anchor": "net",
-    "short": "The net module namespace.",
-    "kind": "namespace"
-  },
-  {
     "path": "$pty",
     "anchor": "pty",
     "short": "Pseudo-terminal sessions, for driving and inspecting a real interactive session from a script.",
@@ -2543,10 +2537,10 @@ document.addEventListener('DOMContentLoaded', function () {
 <input id="search-input" type="text" placeholder="Search commands and namespaces... (press /)" autocomplete="off">
 <ul id="search-results"></ul>
 </div>
-<div class="count">294 commands &middot; 46 namespaces</div>
+<div class="count">294 commands &middot; 45 namespaces</div>
 </header>
 <div class="layout">
-<nav class="sidebar"><ul><li><a href="#comp"><code>$comp</code></a></li><li><a href="#cond"><code>$cond</code></a></li><li><a href="#constants"><code>$constants</code></a></li><li><a href="#control"><code>$control</code></a></li><li><a href="#crush"><code>$crush</code></a></li><li><a href="#dns"><code>$dns</code></a></li><li><a href="#fs"><code>$fs</code></a></li><li><a href="#groups"><code>$groups</code></a></li><li><a href="#grpc"><code>$grpc</code></a></li><li><a href="#host"><code>$host</code></a></li><li><a href="#io"><code>$io</code></a></li><li><a href="#math"><code>$math</code></a></li><li><a href="#net"><code>$net</code></a></li><li><a href="#pty"><code>$pty</code></a></li><li><a href="#random"><code>$random</code></a></li><li><a href="#remote"><code>$remote</code></a></li><li><a href="#sockets"><code>$sockets</code></a></li><li><a href="#stream"><code>$stream</code></a></li><li><a href="#term"><code>$term</code></a></li><li><a href="#types"><code>$types</code></a></li><li><a href="#users"><code>$users</code></a></li><li><a href="#var"><code>$var</code></a></li></ul></nav>
+<nav class="sidebar"><ul><li><a href="#comp"><code>$comp</code></a></li><li><a href="#cond"><code>$cond</code></a></li><li><a href="#constants"><code>$constants</code></a></li><li><a href="#control"><code>$control</code></a></li><li><a href="#crush"><code>$crush</code></a></li><li><a href="#dns"><code>$dns</code></a></li><li><a href="#fs"><code>$fs</code></a></li><li><a href="#groups"><code>$groups</code></a></li><li><a href="#grpc"><code>$grpc</code></a></li><li><a href="#host"><code>$host</code></a></li><li><a href="#io"><code>$io</code></a></li><li><a href="#math"><code>$math</code></a></li><li><a href="#pty"><code>$pty</code></a></li><li><a href="#random"><code>$random</code></a></li><li><a href="#remote"><code>$remote</code></a></li><li><a href="#sockets"><code>$sockets</code></a></li><li><a href="#stream"><code>$stream</code></a></li><li><a href="#term"><code>$term</code></a></li><li><a href="#types"><code>$types</code></a></li><li><a href="#users"><code>$users</code></a></li><li><a href="#var"><code>$var</code></a></li></ul></nav>
 <main>
 <section class="ns" id="comp" data-depth="0">
 <h2 class="ns-title"><code>$comp</code></h2>
@@ -3507,6 +3501,11 @@ The run mode can not be changed while crush is running. It is decided by how cru
 <h3 class="cmd-title"><code>$crush.threads</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$crush.threads</span></code></pre>
 <p>All the subthreads crush is currently running.</p>
+<p>Only lists threads tied to a specific job/command invocation. Crush also
+runs a shared thread pool for can_block commands, which may be sitting on
+additional idle threads this doesn&#39;t show, and a small number of other
+static threads not tied to any job (e.g. the one that handles printing)
+that this doesn&#39;t show either.</p>
 <h2>Output signature</h2>
 <p>A table input stream with the following columns</p>
 <ul>
@@ -5430,12 +5429,6 @@ more numerically precise than going through a general-purpose <code>pow</code>.<
 </div>
 </article>
 </section>
-<section class="ns" id="net" data-depth="0">
-<h2 class="ns-title"><code>$net</code></h2>
-<div class="ns-prose"><pre><code><span class="tok-command">$global.net</span></code></pre>
-<p>The net module namespace.</p>
-</div>
-</section>
 <section class="ns" id="pty" data-depth="0">
 <h2 class="ns-title"><code>$pty</code></h2>
 <div class="ns-prose"><pre><code><span class="tok-command">$global.pty</span></code></pre>
@@ -5713,7 +5706,7 @@ Returns the number of host entries deleted.</p>
 <h2 class="ns-title"><code>$sockets</code></h2>
 <div class="ns-prose"><pre><code><span class="tok-command">$global.sockets</span></code></pre>
 <p>List opened sockets.</p>
-<p>Lists the TCP and UDP sockets currently open on this machine -- the same information tools like <code>netstat</code> or <code>ss</code> report. Read-only: this namespace can tell you what&#39;s listening or connected, but (unlike <code>$grpc.connect</code> or <code>$io.http</code>) has no way to open a connection of its own.</p>
+<p>Lists the TCP and UDP sockets currently open on this machine -- the same information tools like <code>netstat</code> or <code>ss</code> report. Read-only: this namespace can tell you what&#39;s listening or connected, but (unlike <code>$grpc.connect</code> or <code>$io.http</code>) has no way to open a connection of its own. (Unix domain sockets aren&#39;t listed here: <code>sockets.unix</code> only exists on Linux, where <code>/proc/net/unix</code> provides the data.)</p>
 </div>
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#sockets-tcp"><code>$sockets.tcp</code></a></li><li class="idx-cmd"><a href="#sockets-udp"><code>$sockets.udp</code></a></li></ul></nav>
 <article class="cmd" id="sockets-tcp">
