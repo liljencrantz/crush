@@ -146,6 +146,59 @@ When a bug is found while working on something else, write its `.crush`/`.crush.
 repro pair immediately, even before it's fixed — a known-failing test documents the bug
 precisely and won't get lost or need rediscovering later.
 
+### Testing Linux-only code from a non-Linux dev machine
+
+Several modules only exist on Linux (`dbus`, `systemd`, `sockets.unix`, each gated with
+`#[cfg(target_os = "linux")]`) and can't be built or exercised at all on a macOS/BSD dev
+machine — a build there simply compiles them out, and golden tests for them use the
+`if ($($host.os.name) != "linux") { exit }` guard (see `tests/dbus.crush`) to skip
+cleanly rather than fail. That's enough to keep the suite green elsewhere, but it means
+this code's *actual behavior* goes unverified until it runs on real Linux.
+
+If Docker (or OrbStack, or any other Docker-API-compatible engine) is running locally,
+use it to get a real Linux kernel and build/test there directly — no CI run needed:
+
+```bash
+# One-shot build + test, from the repo root:
+docker run --rm -v "$(pwd)":/work -w /work rust:latest bash -c '
+  apt-get update -qq && apt-get install -y -qq protobuf-compiler libssl-dev libdbus-1-dev libsystemd-dev pkg-config >/dev/null 2>&1
+  cargo build 2>&1 | tail -5
+  cargo test 2>&1 | tail -30
+'
+```
+
+To poke at a single thing interactively (a specific golden test, a one-off script to
+check real output), write the script to a file and bind-mount just that file in too —
+the container has no shell history or editor, so prepare the script on the host first:
+
+```bash
+docker run --rm -v "$(pwd)":/work -v /path/to/scratch.crush:/scratch.crush -w /work rust:latest bash -c '
+  apt-get update -qq && apt-get install -y -qq protobuf-compiler libssl-dev libdbus-1-dev libsystemd-dev pkg-config >/dev/null 2>&1
+  cargo build 2>&1 | tail -1
+  ./target/debug/crush /scratch.crush
+'
+```
+
+Notes:
+- **Build and run in the *same* `docker run` invocation.** Each `docker run --rm` is a
+  fresh container with nothing installed; a binary built in one container and run in a
+  separate one will fail at startup with `error while loading shared libraries:
+  libdbus-1.so.3: ...` (the *runtime* `.so`, provided by the same `-dev` package, never
+  got installed in the second container).
+- **`docker pull` may fail** with `error getting credentials - err: exit status 1, out:
+  One or more parameters passed to the function were not valid. (-50)` when invoked from
+  a sandboxed process without proper macOS Keychain access — this is Docker's credential
+  helper failing to even check for anonymous-pull credentials, not a real auth or network
+  problem. It blocks *any* pull, including public images. Check `docker images` for an
+  already-cached image first (`rust:latest`, `debian:bookworm`, etc. are common ones to
+  already have around from prior work) and use one of those directly — running a
+  *cached* image needs no registry contact at all, so the credential-helper lookup never
+  happens. If nothing suitable is cached, the pull needs to happen from the user's own
+  terminal (outside the sandboxed process), not from here.
+- `crush`'s own OS dependencies (see the top of this file) need to be installed inside
+  the container every time, same as any fresh Linux machine — there's no way around the
+  `apt-get install` step short of baking/caching a custom image.
+
 ## Crush language notes for script authors
 
 A few non-obvious behaviors worth knowing before writing `.crush` test scripts or
