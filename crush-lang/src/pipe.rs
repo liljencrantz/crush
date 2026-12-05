@@ -11,7 +11,9 @@ use parking_lot::Mutex;
 use crate::lang::data::table::ColumnType;
 use crate::lang::data::table::Row;
 use crate::lang::errors::{CrushError, CrushResult, error, terminate};
-use crate::lang::job_control::{ChannelBasedController, JobController, StreamControlMessage};
+use crate::lang::job_control::{
+    JobController, OnControlDisconnect, StreamControlMessage, block_while_paused, new_controller,
+};
 use crate::lang::pipe::SenderType::{BlackHole, LastElement, Pipeline, Printer};
 use crate::lang::state::handles::JobHandle;
 use crate::lang::threads::{ThreadHandle, ThreadStore};
@@ -271,18 +273,8 @@ impl TableOutputStream {
                         Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) => {
                             self.send(row)
                         }
-
                         Ok(StreamControlMessage::Pause) => {
-                           loop {
-                                match control.recv()? {
-                                    StreamControlMessage::Terminate => {
-                                        return terminate();
-                                    }
-                                    StreamControlMessage::Pause => {}
-                                    StreamControlMessage::Resume
-                                    | StreamControlMessage::ResumeForeground => break,
-                                }
-                            }
+                            block_while_paused(control, OnControlDisconnect::Propagate)?;
                             self.send(row)
                         }
                         Err(err) => {Err(err.into())}
@@ -304,13 +296,9 @@ impl TableOutputStream {
             match control.try_recv() {
                 Ok(StreamControlMessage::Terminate) => return terminate(),
                 Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) => {}
-                Ok(StreamControlMessage::Pause) => loop {
-                    match control.recv()? {
-                        StreamControlMessage::Terminate => return terminate(),
-                        StreamControlMessage::Pause => {}
-                        StreamControlMessage::Resume | StreamControlMessage::ResumeForeground => break,
-                    }
-                },
+                Ok(StreamControlMessage::Pause) => {
+                    block_while_paused(control, OnControlDisconnect::Propagate)?
+                }
                 Err(_) => return Ok(()),
             }
         }
@@ -330,14 +318,14 @@ impl TableOutputStream {
     }
 
     pub fn interruptible(self) -> (TableOutputStream, JobController) {
-        let (control_sender, control_receiver) = unbounded();
+        let (control_receiver, controller) = new_controller();
         (
             TableOutputStream {
                 sender: self.sender,
                 control: Some(control_receiver),
                 types: self.types,
             },
-            Arc::from(ChannelBasedController::new(control_sender)),
+            controller,
         )
     }
 
@@ -517,14 +505,14 @@ impl TableInputStream {
     }
 
     pub fn interruptible(&self) -> (Stream, JobController) {
-        let (control_sender, control_receiver) = unbounded();
+        let (control_receiver, controller) = new_controller();
 
         (
             Box::from(InterruptibleTableInputStream {
                 input: self.clone(),
                 control: control_receiver,
             }),
-            Arc::from(ChannelBasedController::new(control_sender)),
+            controller,
         )
     }
 
@@ -574,30 +562,33 @@ impl TableInputStream {
 /**
 A Sender/Receiver pair that is bounded to only one Value on the wire before blocking.
  */
-pub fn pipe() -> (ValueSender, ValueReceiver) {
+/// Shared by `pipe`/`last_element`/`printer_pipe`: all three build a `bounded(1)`
+/// channel and wrap its two ends the same way -- the sender in whichever
+/// `SenderType` variant `wrap` constructs, the receiver always in
+/// `ReceiverKind::Channel` -- differing only in that variant and in whether the
+/// result counts as a pipeline value.
+fn bounded_value_pipe(
+    wrap: impl FnOnce(Sender<Value>) -> SenderType,
+    is_pipeline: bool,
+) -> (ValueSender, ValueReceiver) {
     let (send, recv) = bounded(1);
     (
         ValueSender {
-            sender_type: Pipeline(send),
+            sender_type: wrap(send),
         },
         ValueReceiver {
             receiver: ReceiverKind::Channel(recv),
-            is_pipeline: true,
+            is_pipeline,
         },
     )
 }
 
+pub fn pipe() -> (ValueSender, ValueReceiver) {
+    bounded_value_pipe(Pipeline, true)
+}
+
 pub fn last_element() -> (ValueSender, ValueReceiver) {
-    let (send, recv) = bounded(1);
-    (
-        ValueSender {
-            sender_type: LastElement(send),
-        },
-        ValueReceiver {
-            receiver: ReceiverKind::Channel(recv),
-            is_pipeline: false,
-        },
-    )
+    bounded_value_pipe(LastElement, false)
 }
 
 struct InterruptibleTableInputStream {
@@ -625,17 +616,7 @@ impl TableStreamReader for InterruptibleTableInputStream {
                     match msg {
                         Ok(StreamControlMessage::Terminate) => { return terminate();}
                         Ok(StreamControlMessage::Pause) => {
-                            loop {
-                                match self.control.recv() {
-                                Ok(StreamControlMessage::Terminate) => {
-                                        return terminate();
-                                        }
-                                Ok(StreamControlMessage::Resume)
-                                | Ok(StreamControlMessage::ResumeForeground) => break,
-                                Ok(StreamControlMessage::Pause) => {}
-                                Err(_) => return terminate(),
-                                }
-                            }
+                            block_while_paused(&self.control, OnControlDisconnect::Terminate)?;
                         }
                         Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) => {}
                         Err(e) => {
@@ -677,16 +658,7 @@ impl TableStreamReader for InterruptibleTableInputStream {
 A Sender/Receiver pair that is bounded to only one Value on the wire before blocking.
  */
 pub fn printer_pipe() -> (ValueSender, ValueReceiver) {
-    let (send, recv) = bounded(1);
-    (
-        ValueSender {
-            sender_type: Printer(send),
-        },
-        ValueReceiver {
-            receiver: ReceiverKind::Channel(recv),
-            is_pipeline: false,
-        },
-    )
+    bounded_value_pipe(Printer, false)
 }
 
 pub fn streams(signature: Vec<ColumnType>) -> CrushResult<(TableOutputStream, TableInputStream)> {

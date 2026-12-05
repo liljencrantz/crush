@@ -1,4 +1,4 @@
-use crate::lang::errors::CrushResult;
+use crate::lang::errors::{CrushResult, terminate};
 use crate::lang::state::contexts::CommandContext;
 use crossbeam::channel::{Receiver, Sender, unbounded};
 use crossbeam::select;
@@ -83,6 +83,20 @@ impl JobControl for ChannelBasedController {
     }
 }
 
+/// Creates a fresh job-control channel plus its `JobController` handle -- the
+/// "new control channel + controller" boilerplate shared by every call site that
+/// wires one up for something new (an interruptible stream, a background job's own
+/// command handle): an `unbounded()` channel, with the sending half wrapped in a
+/// `ChannelBasedController` and the receiving half handed back directly for
+/// whatever will poll/select on it.
+pub fn new_controller() -> (Receiver<StreamControlMessage>, JobController) {
+    let (control_sender, control_receiver) = unbounded();
+    (
+        control_receiver,
+        Arc::from(ChannelBasedController::new(control_sender)),
+    )
+}
+
 #[derive(Clone, Copy)]
 pub enum StreamControlMessage {
     Terminate,
@@ -90,6 +104,57 @@ pub enum StreamControlMessage {
     Resume,
     /// See `JobControl::resume_foreground`.
     ResumeForeground,
+}
+
+/// What `block_while_paused` should do if `control` itself disconnects while it's
+/// blocked waiting out a `Pause` -- a parameter rather than one hardcoded choice
+/// because the existing call sites this replaces genuinely disagreed on it, each
+/// deliberately (see e.g. `data/binary.rs`'s own `RecvFailure::Interrupted` doc
+/// comment, which explicitly mirrors `TableOutputStream::send`'s choice to
+/// propagate, and `pipe.rs`'s `InterruptibleTableInputStream::read`/`job.rs`'s
+/// `wait_for_stream`, which both treat it as a `Terminate` instead): something
+/// actively *producing*/*sending* data treats an unexpectedly disconnected control
+/// channel as a genuine anomaly worth surfacing, while something *waiting*/
+/// *reading* treats the whole job (and so its control channel) disappearing out
+/// from under it as just as good a reason to stop waiting as an explicit
+/// `Terminate` would have been.
+#[derive(Clone, Copy)]
+pub enum OnControlDisconnect {
+    /// Propagate the disconnection as an ordinary error.
+    Propagate,
+    /// Treat the disconnection exactly like an explicit `Terminate` message.
+    Terminate,
+}
+
+/// Blocks the calling thread until `control` reports `Resume`/`ResumeForeground`,
+/// after a `Pause` has already been seen -- the shared body of every "stuck
+/// mid-`Pause`, waiting for the next real message" loop in this codebase
+/// (`TableOutputStream::send`/`TableOutputStream::poll_control` and
+/// `InterruptibleTableInputStream::read` in `pipe.rs`, `job.rs`'s own
+/// `wait_for_stream`, and `ChannelReader::recv_next`/`ChannelWriter::write` in
+/// `data/binary.rs`). A `Terminate` seen while still paused always ends the wait
+/// with `terminate()`, regardless of `on_disconnect` -- that parameter only
+/// governs what happens if `control` disconnects instead (see its own doc
+/// comment).
+pub fn block_while_paused(
+    control: &Receiver<StreamControlMessage>,
+    on_disconnect: OnControlDisconnect,
+) -> CrushResult<()> {
+    loop {
+        match control.recv() {
+            Ok(StreamControlMessage::Terminate) => return terminate(),
+            Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) => {
+                return Ok(());
+            }
+            Ok(StreamControlMessage::Pause) => {}
+            Err(err) => {
+                return match on_disconnect {
+                    OnControlDisconnect::Propagate => Err(err.into()),
+                    OnControlDisconnect::Terminate => terminate(),
+                };
+            }
+        }
+    }
 }
 
 pub struct InterruptibleJoinHandle<T> {

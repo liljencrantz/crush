@@ -38,9 +38,7 @@ use crate::lang::argument::{Argument, ArgumentDefinition};
 use crate::lang::ast::source::Source;
 use crate::lang::command::closure::bind_arguments;
 use crate::lang::command::native_exec::{spawn_native_command, verify_exec_file};
-use crate::lang::command::{
-    BoundCommand, Command, CrushCommand, NativeSignature, OutputType, Parameter,
-};
+use crate::lang::command::{CrushCommand, NativeSignature, OutputType, Parameter};
 use crate::lang::data::r#struct::Struct;
 use crate::lang::errors::{
     CrushError, CrushResult, error, serialization_error, terminate,
@@ -299,19 +297,11 @@ impl Help for NativeCommand {
         // both built the same shared way now, from a real `Parameter` list,
         // whether that list came from a macro-generated `completion_data` or,
         // here, straight from this native command's own parsed `.signature`.
-        let sections: Vec<String> = [
+        super::join_help_sections([
             (!self.long_help.is_empty()).then(|| self.long_help.clone()),
             super::input_signature_section(&self.signature_data),
             self.output.format(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        if sections.is_empty() {
-            None
-        } else {
-            Some(sections.join("\n\n"))
-        }
+        ])
     }
 }
 
@@ -567,13 +557,6 @@ impl CrushCommand for NativeCommand {
         _state: &mut SerializationState,
     ) -> CrushResult<usize> {
         serialization_error("A native command cannot be serialized")
-    }
-
-    fn bind_helper(&self, wrapped: &Command, this: Value) -> Command {
-        Arc::from(BoundCommand {
-            command: wrapped.clone(),
-            this,
-        })
     }
 
     fn output_type(&self, input: &OutputType) -> Option<ValueType> {

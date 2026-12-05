@@ -3,14 +3,28 @@ use crate::lang::ast::source::Source;
 /// An executable pipeline of one or more commands.
 use crate::lang::command_invocation::CommandInvocation;
 use crate::lang::errors::{CrushResult, terminate};
-use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
+use crate::lang::job_control::{
+    OnControlDisconnect, StreamControlMessage, block_while_paused, new_controller,
+};
 use crate::lang::pipe::{last_element, pipe};
 use crate::lang::state::contexts::JobContext;
+use crate::lang::state::handles::JobHandle;
 use crate::lang::threads::ThreadHandle;
 use crate::lang::value::Value;
-use crossbeam::channel::{Receiver, select, unbounded};
+use crossbeam::channel::{Receiver, select};
 use std::fmt::{Display, Formatter};
 use std::sync::Arc;
+
+/// Registers a fresh job-control channel against `handle`'s own next command
+/// handle, returning the receiving half for whatever needs to race against it --
+/// the "new control channel + controller" boilerplate shared by both of
+/// `Job::eval`'s own "wait for this job's real result, but let a Pause/Terminate
+/// interrupt the wait" call sites below.
+fn register_control_receiver(handle: &JobHandle) -> Receiver<StreamControlMessage> {
+    let (control_receiver, controller) = new_controller();
+    handle.next_command_handle().register(controller);
+    control_receiver
+}
 
 /// An executable pipeline of one or more commands.
 #[derive(Clone)]
@@ -197,11 +211,7 @@ impl Job {
         // could even interrupt, and a plain `recv` is exactly as capable without an
         // `unbounded()` channel or a controller registration.
         let recv_result = if last_stage_spawned {
-            let (control_sender, control_receiver) = unbounded();
-            context
-                .handle
-                .next_command_handle()
-                .register(Arc::from(ChannelBasedController::new(control_sender)));
+            let control_receiver = register_control_receiver(&context.handle);
             last_input.recv_or_pause(&control_receiver)
         } else {
             last_input.recv().map(Some)
@@ -340,11 +350,7 @@ impl Job {
                 // would otherwise block on is explicitly allowed to keep running for
                 // as long as the printer is still legitimately consuming its output.
                 Some(done) => {
-                    let (control_sender, control_receiver) = unbounded();
-                    context
-                        .handle
-                        .next_command_handle()
-                        .register(Arc::from(ChannelBasedController::new(control_sender)));
+                    let control_receiver = register_control_receiver(&context.handle);
                     wait_for_stream(&done, &control_receiver)?;
                 }
                 // Every thread this job spawned has now either already been joined
@@ -382,15 +388,7 @@ fn wait_for_stream(done: &Receiver<()>, control: &Receiver<StreamControlMessage>
                 wait_for_stream(done, control)
             }
             Ok(StreamControlMessage::Pause) => {
-                loop {
-                    match control.recv() {
-                        Ok(StreamControlMessage::Terminate) => return terminate(),
-                        Ok(StreamControlMessage::Resume)
-                        | Ok(StreamControlMessage::ResumeForeground) => break,
-                        Ok(StreamControlMessage::Pause) => {}
-                        Err(_) => return terminate(),
-                    }
-                }
+                block_while_paused(control, OnControlDisconnect::Terminate)?;
                 wait_for_stream(done, control)
             }
             Err(err) => Err(err.into()),

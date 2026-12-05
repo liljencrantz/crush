@@ -2,9 +2,7 @@ use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{Argument, ArgumentDefinition, ArgumentType, SwitchStyle};
 use crate::lang::ast::source::Source;
 use crate::lang::ast::tracked_string::TrackedString;
-use crate::lang::command::{
-    BoundCommand, Command, CrushCommand, OutputType, Parameter, ParameterDefinition,
-};
+use crate::lang::command::{Command, CrushCommand, OutputType, Parameter, ParameterDefinition};
 use crate::lang::command_invocation::CommandInvocation;
 use crate::lang::data::dict::Dict;
 use crate::lang::data::list::List;
@@ -627,13 +625,6 @@ impl CrushCommand for Closure {
             discovery.push(value);
         }
         discovery.closure(self.id(), &self.parent_scope, refs.names, refs.dynamic)
-    }
-
-    fn bind_helper(&self, wrapped: &Command, this: Value) -> Command {
-        Arc::from(BoundCommand {
-            command: wrapped.clone(),
-            this,
-        })
     }
 
     fn output_type(&self, input: &OutputType) -> Option<ValueType> {

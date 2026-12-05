@@ -170,8 +170,16 @@ pub trait CrushCommand: Help + Display {
     fn discover(&self, _discovery: &mut Discovery) -> CrushResult<()> {
         Ok(())
     }
-    /// A helper method that binds this command to be a method of the specified object
-    fn bind_helper(&self, wrapped: &Command, this: Value) -> Command;
+    /// A helper method that binds this command to be a method of the specified object.
+    /// `BoundCommand` is the only implementor that overrides this -- rebinding there
+    /// means replacing the existing binding's `this` while keeping its own wrapped
+    /// `command` (`self.command`, not `wrapped`), rather than wrapping `wrapped` again.
+    fn bind_helper(&self, wrapped: &Command, this: Value) -> Command {
+        Arc::from(BoundCommand {
+            command: wrapped.clone(),
+            this,
+        })
+    }
     /// The return type of this command, if known. Owned rather than borrowed: a
     /// future implementor may need to compute this freshly per call (e.g. a closure
     /// using `input`'s own column names, which aren't known at closure-creation
@@ -402,15 +410,57 @@ impl Into<String> for Foo<'_> {
     }
 }
 
+/// Shared by `SimpleCommand::eval` and `ConditionCommand::eval`, which otherwise differ
+/// only in which struct's `call`/`full_name` fields they read -- runs `call`, then
+/// attaches `full_name` (via `Foo`) and `context`'s own source as the error's command/
+/// source fallback, exactly the same way for both.
+fn eval_traced(
+    call: fn(context: CommandContext) -> CrushResult<()>,
+    full_name: &AnySequence<AnyStr>,
+    context: CommandContext,
+) -> CrushResult<()> {
+    let source = context.source.clone();
+    call(context)
+        .with_command(Foo { path: full_name })
+        .with_source_fallback(&source)
+}
+
+/// Shared by `SimpleCommand::serialize` and `ConditionCommand::serialize`: both turn
+/// `full_name` into a `Vec<String>`, serialize that, and push an
+/// `element::Element::Command` referencing it -- the only thing that ever differed
+/// between them was which struct's `full_name` field was read.
+fn serialize_named_command(
+    full_name: &AnySequence<AnyStr>,
+    elements: &mut Vec<Element>,
+    state: &mut SerializationState,
+) -> CrushResult<usize> {
+    let strings: Vec<String> = full_name.iter().map(|s| s.to_string()).collect();
+    let strings_idx = strings.serialize(elements, state)?;
+    let idx = elements.len();
+    elements.push(Element {
+        element: Some(element::Element::Command(strings_idx as u64)),
+    });
+    Ok(idx)
+}
+
+/// Shared by every command kind's own `Help::long_help()` (`SimpleCommand`/
+/// `ConditionCommand`/`NativeCommand`): each builds its own list of optional sections
+/// (a description, an "## Input signature", an "## Output signature", ...), then
+/// flattens and joins whichever ones are actually present with a blank line between
+/// them -- or reports no long help at all if none were. `pub(crate)` so `native.rs`,
+/// a sibling module, can reuse it too.
+pub(crate) fn join_help_sections(sections: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+    let sections: Vec<String> = sections.into_iter().flatten().collect();
+    if sections.is_empty() {
+        None
+    } else {
+        Some(sections.join("\n\n"))
+    }
+}
+
 impl CrushCommand for SimpleCommand {
     fn eval(&self, context: CommandContext) -> CrushResult<()> {
-        let c = self.call;
-        let source = context.source.clone();
-        c(context)
-            .with_command(Foo {
-                path: &self.full_name,
-            })
-            .with_source_fallback(&source)
+        eval_traced(self.call, &self.full_name, context)
     }
 
     fn might_block(&self, _arg: &[ArgumentDefinition]) -> bool {
@@ -426,20 +476,7 @@ impl CrushCommand for SimpleCommand {
         elements: &mut Vec<Element>,
         state: &mut SerializationState,
     ) -> CrushResult<usize> {
-        let strings: Vec<String> = self.full_name.iter().map(|s| s.to_string()).collect();
-        let strings_idx = strings.serialize(elements, state)?;
-        let idx = elements.len();
-        elements.push(Element {
-            element: Some(element::Element::Command(strings_idx as u64)),
-        });
-        Ok(idx)
-    }
-
-    fn bind_helper(&self, wrapped: &Command, this: Value) -> Command {
-        Arc::from(BoundCommand {
-            command: wrapped.clone(),
-            this,
-        })
+        serialize_named_command(&self.full_name, elements, state)
     }
 
     fn output_type(&self, input: &OutputType) -> Option<ValueType> {
@@ -481,19 +518,11 @@ impl Help for SimpleCommand {
     }
 
     fn long_help(&self) -> Option<String> {
-        let sections: Vec<String> = [
+        join_help_sections([
             self.long_help.as_ref().map(|s| s.to_string()),
             input_signature_section(&self.completion_data),
             self.output.format(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        if sections.is_empty() {
-            None
-        } else {
-            Some(sections.join("\n\n"))
-        }
+        ])
     }
 }
 
@@ -519,13 +548,7 @@ impl Display for ConditionCommand {
 
 impl CrushCommand for ConditionCommand {
     fn eval(&self, context: CommandContext) -> CrushResult<()> {
-        let c = self.call;
-        let source = context.source.clone();
-        c(context)
-            .with_command(Foo {
-                path: &self.full_name,
-            })
-            .with_source_fallback(&source)
+        eval_traced(self.call, &self.full_name, context)
     }
 
     fn name(&self) -> AnyStr {
@@ -541,19 +564,7 @@ impl CrushCommand for ConditionCommand {
         elements: &mut Vec<Element>,
         state: &mut SerializationState,
     ) -> CrushResult<usize> {
-        let strings: Vec<String> = self.full_name.iter().map(|s| s.to_string()).collect();
-        let strings_idx = strings.serialize(elements, state)?;
-        elements.push(Element {
-            element: Some(element::Element::Command(strings_idx as u64)),
-        });
-        Ok(elements.len() - 1)
-    }
-
-    fn bind_helper(&self, wrapped: &Command, this: Value) -> Command {
-        Arc::from(BoundCommand {
-            command: wrapped.clone(),
-            this,
-        })
+        serialize_named_command(&self.full_name, elements, state)
     }
 
     fn output_type(&self, _input: &OutputType) -> Option<ValueType> {
@@ -579,18 +590,10 @@ impl Help for ConditionCommand {
     }
 
     fn long_help(&self) -> Option<String> {
-        let sections: Vec<String> = [
+        join_help_sections([
             self.long_help.map(|s| s.to_string()),
             input_signature_section(&self.completion_data),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        if sections.is_empty() {
-            None
-        } else {
-            Some(sections.join("\n\n"))
-        }
+        ])
     }
 }
 

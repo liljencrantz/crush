@@ -1,5 +1,5 @@
 use crate::lang::errors::{CrushError, CrushResult, terminate};
-use crate::lang::job_control::StreamControlMessage;
+use crate::lang::job_control::{OnControlDisconnect, StreamControlMessage, block_while_paused};
 use crate::lang::pipe::StreamId;
 use crate::lang::state::handles::JobHandle;
 use crate::lang::threads::{ThreadHandle, ThreadStore};
@@ -117,17 +117,8 @@ impl ChannelReader {
                 Ok(StreamControlMessage::Terminate) => Err(RecvFailure::Interrupted(terminate::<()>().unwrap_err())),
                 Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) => self.recv_next(),
                 Ok(StreamControlMessage::Pause) => {
-                    loop {
-                        match control.recv() {
-                            Ok(StreamControlMessage::Terminate) => {
-                                return Err(RecvFailure::Interrupted(terminate::<()>().unwrap_err()));
-                            }
-                            Ok(StreamControlMessage::Resume)
-                            | Ok(StreamControlMessage::ResumeForeground) => break,
-                            Ok(StreamControlMessage::Pause) => {}
-                            Err(e) => return Err(RecvFailure::Interrupted(e.into())),
-                        }
-                    }
+                    block_while_paused(control, OnControlDisconnect::Propagate)
+                        .map_err(RecvFailure::Interrupted)?;
                     self.recv_next()
                 }
                 Err(e) => Err(RecvFailure::Interrupted(e.into())),
@@ -221,17 +212,7 @@ impl Write for ChannelWriter {
                 Ok(StreamControlMessage::Terminate) => Err(Error::other(terminate::<()>().unwrap_err())),
                 Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) => self.write(buf),
                 Ok(StreamControlMessage::Pause) => {
-                    loop {
-                        match control.recv() {
-                            Ok(StreamControlMessage::Terminate) => {
-                                return Err(Error::other(terminate::<()>().unwrap_err()));
-                            }
-                            Ok(StreamControlMessage::Resume)
-                            | Ok(StreamControlMessage::ResumeForeground) => break,
-                            Ok(StreamControlMessage::Pause) => {}
-                            Err(e) => return Err(Error::other(CrushError::from(e))),
-                        }
-                    }
+                    block_while_paused(control, OnControlDisconnect::Propagate).map_err(Error::other)?;
                     self.write(buf)
                 }
                 Err(e) => Err(Error::other(CrushError::from(e))),
