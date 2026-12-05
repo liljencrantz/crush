@@ -1,7 +1,7 @@
 use crate::lang::command::OutputType::Known;
 use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::errors::{CrushResult, command_error};
-use crate::lang::signature::files::Files;
+use crate::lang::signature::files::{Files, into_paths, resolve_files};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
@@ -23,6 +23,22 @@ mod touch;
 mod usage;
 mod walk;
 mod watch;
+
+/// Resolves `directory` the same way `files`/`usage` both do: if any file/pattern
+/// argument was actually given (directly or piped in), resolve it to real paths --
+/// otherwise default to the current working directory alone, rather than erroring or
+/// producing no paths at all.
+pub(super) fn resolve_files_or_cwd(
+    context: &CommandContext,
+    directory: Vec<Files>,
+) -> CrushResult<Vec<PathBuf>> {
+    let resolved = resolve_files(context, directory)?;
+    if !resolved.is_empty() {
+        into_paths(resolved)
+    } else {
+        Ok(vec![PathBuf::from(".")])
+    }
+}
 
 #[signature(
     fs.cd,

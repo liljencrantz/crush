@@ -4,15 +4,14 @@ use crate::lang::data::table::ColumnType;
 use crate::lang::data::table::Row;
 use crate::lang::errors::CrushResult;
 use crate::lang::pipe::TableOutputStream;
-use crate::lang::signature::files;
-use crate::lang::signature::files::{Files, resolve_files};
+use crate::lang::signature::files::Files;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::value::Value;
 use crate::lang::value::ValueType;
 use crate::util::directory_lister::{DirectoryLister, directory_lister};
 use signature::signature;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 static OUTPUT_TYPE: [ColumnType; 3] = [
     ColumnType::new_with_format("size", ColumnFormat::ByteUnit, ValueType::Integer, "the recursive size of the file or directory, in bytes."),
@@ -88,12 +87,7 @@ fn usage(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Usage = Usage::parse(context.remove_arguments(), &context.global_state.printer())?;
     let output = context.initialize_output(&OUTPUT_TYPE)?;
 
-    let resolved = resolve_files(&context, cfg.directory)?;
-    let dirs = if !resolved.is_empty() {
-        files::into_paths(resolved)?
-    } else {
-        vec![PathBuf::from(".")]
-    };
+    let dirs = super::resolve_files_or_cwd(&context, cfg.directory)?;
     for file in dirs {
         let (sz, bl) = size(
             &file,
@@ -119,6 +113,7 @@ mod tests {
     use super::*;
     use crate::lang::pipe::streams;
     use crate::util::directory_lister::Directory;
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
