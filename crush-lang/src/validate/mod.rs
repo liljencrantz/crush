@@ -287,15 +287,7 @@ fn resolve_bareword_command(command: &ValueDefinition, env: &Scope) -> Option<Va
 /// a scope that was already being set up, or a sibling, by the time the mutation
 /// happens).
 fn dynamic_scope_mutating_commands(env: &Scope) -> Vec<Command> {
-    [vec!["global", "control", "source"], vec!["global", "control", "eval"]]
-        .into_iter()
-        .filter_map(|path| {
-            env.global_static_cmd(AnySequence::Owned(
-                path.into_iter().map(AnyStr::Borrowed).collect(),
-            ))
-            .ok()
-        })
-        .collect()
+    resolve_commands(env, &[&["global", "control", "source"], &["global", "control", "eval"]])
 }
 
 /// Resolves the real `global.crush.env.__setitem__`/`global.crush.env.unset` builtins
@@ -307,18 +299,26 @@ fn dynamic_scope_mutating_commands(env: &Scope) -> Vec<Command> {
 /// with `__setitem__` (the same kind of unpredictable, process-wide mutation in
 /// principle), not from an observed regression of its own.
 fn env_mutating_commands(env: &Scope) -> Vec<Command> {
-    [
-        vec!["global", "crush", "env", "__setitem__"],
-        vec!["global", "crush", "env", "unset"],
-    ]
-    .into_iter()
-    .filter_map(|path| {
-        env.global_static_cmd(AnySequence::Owned(
-            path.into_iter().map(AnyStr::Borrowed).collect(),
-        ))
-        .ok()
-    })
-    .collect()
+    resolve_commands(
+        env,
+        &[&["global", "crush", "env", "__setitem__"], &["global", "crush", "env", "unset"]],
+    )
+}
+
+/// Resolves each of `paths` as a global static command path (e.g.
+/// `&["global", "control", "source"]`), dropping any that don't resolve -- shared by
+/// `dynamic_scope_mutating_commands` and `env_mutating_commands`, which differ only in
+/// which paths they ask for.
+fn resolve_commands(env: &Scope, paths: &[&[&'static str]]) -> Vec<Command> {
+    paths
+        .iter()
+        .filter_map(|path| {
+            env.global_static_cmd(AnySequence::Owned(
+                path.iter().map(|s| AnyStr::Borrowed(*s)).collect(),
+            ))
+            .ok()
+        })
+        .collect()
 }
 
 /// Whether `command` -- a non-declaration invocation's own command position, already

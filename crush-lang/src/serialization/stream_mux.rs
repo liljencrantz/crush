@@ -149,6 +149,27 @@ pub(crate) const CREDIT_TOP_UP: u64 = 16;
 /// dispatcher. Never a wire id: those start at 1, see `Exchange`.
 const TOP: u64 = 0;
 
+/// The three checks every newly-seen stream id must pass, shared by
+/// `deserialize_stream_ref` and `SourceReader::scan` (each against its own notion of
+/// "currently open" and its own `declared` set): not the reserved `TOP` id, not
+/// pushing the open count past `MAX_OPEN_STREAMS`, and not a `declared` id seen
+/// again.
+fn check_new_stream_id(id: u64, open_count: usize, declared: &mut HashSet<u64>) -> CrushResult<()> {
+    if id == TOP {
+        return data_error("Corrupt pup value: stream id 0");
+    }
+    if open_count >= MAX_OPEN_STREAMS {
+        return data_error(format!(
+            "pup value has more than {} nested streams open at once",
+            MAX_OPEN_STREAMS
+        ));
+    }
+    if !declared.insert(id) {
+        return data_error(format!("Corrupt pup value: stream id {} declared twice", id));
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Credit
 // ---------------------------------------------------------------------------
@@ -783,6 +804,20 @@ pub(crate) enum Top {
     Table(Arc<TableInputStream>),
 }
 
+/// Runs `write`, treating a destination write that failed only because the reader
+/// went away (`BrokenPipe`) as "stop here, not an error" rather than a hard failure
+/// -- shared by every write attempt in `run_mux`'s main loop (see that function's own
+/// doc comment for why `BrokenPipe` specifically isn't an error). Returns `Ok(None)`
+/// for that case, `Ok(Some(()))` on an ordinary successful write, and any other error
+/// unchanged.
+fn write_or_broken_pipe(write: impl FnOnce() -> CrushResult<()>) -> CrushResult<Option<()>> {
+    match write() {
+        Ok(()) => Ok(Some(())),
+        Err(e) if e.is_broken_pipe() => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// The multiplexing writer -- see this module's doc comment. Runs until every
 /// stream has ended, the destination fails, or the reader goes away; returns the
 /// first error any stream ended with (the top-level stream's, if it had one),
@@ -852,11 +887,8 @@ pub(crate) fn run_mux(
         };
         let (i, msg) = match picked {
             Picked::Extra(Some(bytes)) => {
-                if let Err(e) = destination.write_all(&bytes) {
-                    if e.kind() == ErrorKind::BrokenPipe {
-                        return result;
-                    }
-                    return Err(e.into());
+                if write_or_broken_pipe(|| destination.write_all(&bytes).map_err(Into::into))?.is_none() {
+                    return result;
                 }
                 continue;
             }
@@ -879,18 +911,13 @@ pub(crate) fn run_mux(
             continue;
         };
         if !msg.bytes.is_empty() {
-            if tag {
-                if let Err(e) = write_tagged(destination.as_mut(), &msg.bytes) {
-                    if e.is_broken_pipe() {
-                        return result;
-                    }
-                    return Err(e);
-                }
-            } else if let Err(e) = destination.write_all(&msg.bytes) {
-                if e.kind() == ErrorKind::BrokenPipe {
-                    return result;
-                }
-                return Err(e.into());
+            let wrote = if tag {
+                write_or_broken_pipe(|| write_tagged(destination.as_mut(), &msg.bytes))?
+            } else {
+                write_or_broken_pipe(|| destination.write_all(&msg.bytes).map_err(Into::into))?
+            };
+            if wrote.is_none() {
+                return result;
             }
         }
         if msg.nested_terminal {
@@ -979,18 +1006,7 @@ pub(crate) fn deserialize_stream_ref(
     let Some(collector) = state.streams.as_mut() else {
         return data_error("pup value holds a stream where none can be received");
     };
-    if r.stream_id == TOP {
-        return data_error("Corrupt pup value: stream id 0");
-    }
-    if collector.open + collector.new.len() >= MAX_OPEN_STREAMS {
-        return data_error(format!(
-            "pup value has more than {} nested streams open at once",
-            MAX_OPEN_STREAMS
-        ));
-    }
-    if !collector.declared.insert(r.stream_id) {
-        return data_error(format!("Corrupt pup value: stream id {} declared twice", r.stream_id));
-    }
+    check_new_stream_id(r.stream_id, collector.open + collector.new.len(), &mut collector.declared)?;
     let slot: ErrorSlot = Arc::new(Mutex::new(None));
     let hook = {
         let slot = slot.clone();
@@ -1809,18 +1825,7 @@ impl SourceReader {
                 Some(model::stream_ref::Kind::Binary(_)) => Kind::Binary,
                 None => return data_error("Corrupt pup value: stream reference of unknown kind"),
             };
-            if r.stream_id == TOP {
-                return data_error("Corrupt pup value: stream id 0");
-            }
-            if self.open.len() >= MAX_OPEN_STREAMS {
-                return data_error(format!(
-                    "pup value has more than {} nested streams open at once",
-                    MAX_OPEN_STREAMS
-                ));
-            }
-            if !self.declared.insert(r.stream_id) {
-                return data_error(format!("Corrupt pup value: stream id {} declared twice", r.stream_id));
-            }
+            check_new_stream_id(r.stream_id, self.open.len(), &mut self.declared)?;
             self.open.insert(r.stream_id, kind);
             self.send(DispatchMsg::Declare(r.stream_id))?;
             ids.push(r.stream_id);

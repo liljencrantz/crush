@@ -149,16 +149,7 @@ pub(super) fn rebuild_invocation(
 /// if nothing changed.
 #[must_use]
 pub(super) fn rebuild_job(original: &Job, new_commands: Vec<Option<CommandInvocation>>) -> Option<Job> {
-    debug_assert_eq!(new_commands.len(), original.commands().len());
-    if new_commands.iter().all(Option::is_none) {
-        return None;
-    }
-    let commands = original
-        .commands()
-        .iter()
-        .zip(new_commands)
-        .map(|(cmd, new_cmd)| new_cmd.unwrap_or_else(|| cmd.clone()))
-        .collect();
+    let commands = rebuild_all(original.commands(), new_commands)?;
     Some(Job::new(commands, original.source().clone(), original.is_background()))
 }
 
@@ -166,15 +157,24 @@ pub(super) fn rebuild_job(original: &Job, new_commands: Vec<Option<CommandInvoca
 /// in order (`None` for each unchanged one). Returns `None` if nothing changed.
 #[must_use]
 pub(super) fn rebuild_jobs(original: &[Job], new_jobs: Vec<Option<Job>>) -> Option<Vec<Job>> {
-    debug_assert_eq!(new_jobs.len(), original.len());
-    if new_jobs.iter().all(Option::is_none) {
+    rebuild_all(original, new_jobs)
+}
+
+/// Shared shape behind `rebuild_job`/`rebuild_jobs`: `new` must have exactly one entry
+/// per `original` entry, in order (`None` for each one that didn't change). Returns
+/// `None` if every entry is `None` (nothing changed at all), otherwise `original` with
+/// each changed entry replacing its slot and every unchanged one cloned as-is.
+#[must_use]
+fn rebuild_all<T: Clone>(original: &[T], new: Vec<Option<T>>) -> Option<Vec<T>> {
+    debug_assert_eq!(new.len(), original.len());
+    if new.iter().all(Option::is_none) {
         return None;
     }
     Some(
         original
             .iter()
-            .zip(new_jobs)
-            .map(|(job, new_job)| new_job.unwrap_or_else(|| job.clone()))
+            .zip(new)
+            .map(|(item, new_item)| new_item.unwrap_or_else(|| item.clone()))
             .collect(),
     )
 }
