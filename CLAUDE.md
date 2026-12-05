@@ -304,6 +304,25 @@ The `#[signature(...)]` macro (from the `signature` crate) generates the parser,
 text, and tab-completion metadata from the struct's fields/attributes. The command is
 wired up by calling `CommandName::declare(env)?` from the enclosing module's `declare()`.
 
+## Working with multiple agents against this repo
+
+Never dispatch more than one write-capable `Agent` call against this repo's
+working tree in parallel (i.e. in the same message/batch) — regardless of
+whether their intended file scopes overlap. This was learned the hard way: a
+batch of 7 parallel implementer agents, each scoped to a different, genuinely
+non-overlapping set of files, still produced real collisions, because a git
+operation one of them ran (`stash`, `reset`, a broad `commit`) affects the
+*entire* shared working tree and index, not just the files that agent itself
+intended to touch. "Our file scopes don't overlap" is not a safe reason to
+run them in parallel — it only addresses *content* conflicts, not the shared
+git state every one of them is also reading and mutating.
+
+Either dispatch agents that write to this repo strictly serially (one
+finishes and commits before the next starts), or give each one its own `git
+worktree` so their shared-state operations are actually isolated. Read-only
+agents (pure investigation/review, no edits) are fine to run in parallel —
+the risk is specific to agents that write files and/or run git commands.
+
 ## Documentation
 
 `docs/` contains user-facing docs: `overview.md` (a short narrative tour),
