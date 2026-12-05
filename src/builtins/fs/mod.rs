@@ -123,6 +123,15 @@ struct Stat {
     symlink: bool,
 }
 
+/// Converts a raw `st_atime`/`st_mtime`/`st_ctime`-style Unix timestamp (whole
+/// seconds, no fractional part) into a local `Time` value -- shared by `stat`'s own
+/// three identical conversions, one per timestamp field.
+fn to_local_time(secs: i64) -> CrushResult<DateTime<Local>> {
+    Ok(DateTime::from_timestamp(secs, 0)
+        .ok_or("Failed to parse timestamp")?
+        .with_timezone(&Local))
+}
+
 fn stat(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Stat = Stat::parse(context.remove_arguments(), &context.global_state.printer())?;
     let output = context.initialize_output(&STAT_OUTPUT_TYPE)?;
@@ -152,21 +161,9 @@ fn stat(mut context: CommandContext) -> CrushResult<()> {
             Value::Integer(metadata.st_size as i128),
             Value::Integer(metadata.st_blksize as i128),
             Value::Integer(metadata.st_blocks as i128),
-            Value::Time(
-                DateTime::from_timestamp(metadata.st_atime, 0)
-                    .ok_or("Failed to parse timestamp")?
-                    .with_timezone(&Local),
-            ),
-            Value::Time(
-                DateTime::from_timestamp(metadata.st_mtime, 0)
-                    .ok_or("Failed to parse timestamp")?
-                    .with_timezone(&Local),
-            ),
-            Value::Time(
-                DateTime::from_timestamp(metadata.st_ctime, 0)
-                    .ok_or("Failed to parse timestamp")?
-                    .with_timezone(&Local),
-            ),
+            Value::Time(to_local_time(metadata.st_atime)?),
+            Value::Time(to_local_time(metadata.st_mtime)?),
+            Value::Time(to_local_time(metadata.st_ctime)?),
             Value::File(Arc::from(file.as_path())),
         ]))?;
     }

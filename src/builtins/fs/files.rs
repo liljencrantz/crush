@@ -10,7 +10,7 @@ use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::{data::table::ColumnType, data::table::Row, value::Value, value::ValueType};
 use crate::util::user_map::{create_group_map, create_user_map};
-use chrono::{DateTime, Local};
+use chrono::DateTime;
 use signature::signature;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -59,6 +59,14 @@ fn format_permissions(mode: u32) -> String {
     res
 }
 
+/// Converts a `SystemTime` (e.g. `Metadata::modified`/`::accessed`, which can only
+/// fail on a platform with no such notion at all) into a local `Time` value, falling
+/// back to the Unix epoch on that error -- shared by `insert_entity`'s own Modified
+/// and Accessed columns below.
+fn to_local(t: std::io::Result<SystemTime>) -> Value {
+    Value::Time(DateTime::from(t.unwrap_or(SystemTime::UNIX_EPOCH)))
+}
+
 fn insert_entity(
     meta: &Metadata,
     file: PathBuf,
@@ -86,16 +94,8 @@ fn insert_entity(
                 .unwrap_or_else(|| crate::value_literal!("?")),
             Column::Size => Value::from(meta.len()),
             Column::Blocks => Value::from(meta.blocks()),
-            Column::Modified => {
-                let modified_system = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                let modified_datetime: DateTime<Local> = DateTime::from(modified_system);
-                Value::Time(modified_datetime)
-            }
-            Column::Accessed => {
-                let accessed_system = meta.accessed().unwrap_or(SystemTime::UNIX_EPOCH);
-                let accessed_datetime: DateTime<Local> = DateTime::from(accessed_system);
-                Value::Time(accessed_datetime)
-            }
+            Column::Modified => to_local(meta.modified()),
+            Column::Accessed => to_local(meta.accessed()),
             Column::Type => {
                 let file_type = meta.file_type();
                 Value::from(if file_type.is_dir() {
