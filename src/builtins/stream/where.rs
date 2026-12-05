@@ -1,11 +1,8 @@
-use crate::lang::ast::source::Source;
+use super::predicate::evaluate;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Passthrough;
-use crate::lang::errors::{CrushResult, error};
-use crate::lang::pipe::pipe;
+use crate::lang::errors::CrushResult;
 use crate::lang::state::contexts::CommandContext;
-use crate::lang::{argument::Argument, data::table::ColumnType};
-use crate::lang::{data::table::Row, value::Value};
 use signature::signature;
 
 #[signature(
@@ -21,37 +18,6 @@ pub struct Where {
     condition: Command,
 }
 
-fn evaluate(
-    condition: Command,
-    source: &Source,
-    row: &Row,
-    input_type: &[ColumnType],
-    base_context: &CommandContext,
-) -> CrushResult<bool> {
-    let arguments = Vec::from(row.clone())
-        .drain(..)
-        .zip(input_type.iter())
-        .map(|(c, t)| Argument::named(t.name(), c, source))
-        .collect();
-
-    let (sender, receiver) = pipe();
-
-    condition.eval(
-        base_context
-            .clone()
-            .with_args(arguments, None)
-            .with_output(sender),
-    )?;
-
-    match receiver.recv()? {
-        Value::Bool(b) => Ok(b),
-        v => error(format!(
-            "Expected a boolean result, got a value of type `{}`",
-            v.value_type()
-        )),
-    }
-}
-
 pub fn r#where(mut context: CommandContext) -> CrushResult<()> {
     let source = context.arguments[0].source.clone();
     let cfg = Where::parse(context.remove_arguments(), &context.global_state.printer())?;
@@ -61,13 +27,7 @@ pub fn r#where(mut context: CommandContext) -> CrushResult<()> {
 
     let output = context.initialize_output(input.types())?;
     while let Some(row) = input.next_row()? {
-        match evaluate(
-            cfg.condition.clone(),
-            &source,
-            &row,
-            input.types(),
-            &base_context,
-        ) {
+        match evaluate(&cfg.condition, &source, &row, input.types(), &base_context) {
             Ok(val) => {
                 if val && output.send(row).is_err() {
                     break;

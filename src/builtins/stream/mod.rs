@@ -1,13 +1,29 @@
 use crate::lang::any_sequence::AnySequence;
 use crate::lang::any_str::AnyStr;
-use crate::lang::argument::ArgumentValue;
+use crate::lang::argument::{Argument, ArgumentValue};
+use crate::lang::ast::source::Source;
 use crate::lang::command::OutputType::Unknown;
 use crate::lang::command::{CrushCommand, Parameter};
-use crate::lang::data::table::ColumnType;
+use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::errors::CrushResult;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
+
+/// Converts one row's cells into named `Argument`s, keyed by `input_type`'s own
+/// column names -- shared by `where`/`predicate`/`each`/`fold`'s own per-row command
+/// invocation, all of which otherwise built this exact `Vec<Argument>` by hand.
+pub(super) fn row_to_named_arguments(
+    row: &Row,
+    input_type: &[ColumnType],
+    source: &Source,
+) -> Vec<Argument> {
+    Vec::from(row.clone())
+        .drain(..)
+        .zip(input_type.iter())
+        .map(|(c, t)| Argument::named(t.name(), c, source))
+        .collect()
+}
 
 /// A stream argument's own statically-known column list, if any -- `ArgumentValue::
 /// Type` is the shape a locally type-locked variable gives (see `value_def_to_

@@ -1,3 +1,4 @@
+use super::row_to_named_arguments;
 use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::ast::source::Source;
 use crate::lang::command::Command;
@@ -131,11 +132,7 @@ fn accumulate(
     input_type: &[ColumnType],
     base_context: &CommandContext,
 ) -> CrushResult<Value> {
-    let mut arguments: Vec<Argument> = Vec::from(row.clone())
-        .drain(..)
-        .zip(input_type.iter())
-        .map(|(c, t)| Argument::named(t.name(), c, source))
-        .collect();
+    let mut arguments = row_to_named_arguments(row, input_type, source);
     arguments.push(Argument::named("acc", acc, source));
 
     let (sender, receiver) = pipe();

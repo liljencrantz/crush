@@ -1,3 +1,4 @@
+use super::row_to_named_arguments;
 use crate::lang::ast::source::Source;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
@@ -5,24 +6,20 @@ use crate::lang::errors::{CrushResult, error};
 use crate::lang::pipe::pipe;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::value::ValueType;
-use crate::lang::{argument::Argument, data::table::ColumnType};
-use crate::lang::{data::table::Row, value::Value};
+use crate::lang::data::table::{ColumnType, Row};
+use crate::lang::value::Value;
 use signature::signature;
 
-/// Shared by `any`/`all`: evaluate `condition` against one row, the same way `where`
-/// does -- the row's own columns are exported to the closure by name.
-fn evaluate(
+/// Shared by `where`/`any`/`all`: evaluate `condition` against one row -- the row's
+/// own columns are exported to the closure by name.
+pub(super) fn evaluate(
     condition: &Command,
     source: &Source,
     row: &Row,
     input_type: &[ColumnType],
     base_context: &CommandContext,
 ) -> CrushResult<bool> {
-    let arguments = Vec::from(row.clone())
-        .drain(..)
-        .zip(input_type.iter())
-        .map(|(c, t)| Argument::named(t.name(), c, source))
-        .collect();
+    let arguments = row_to_named_arguments(row, input_type, source);
 
     let (sender, receiver) = pipe();
 

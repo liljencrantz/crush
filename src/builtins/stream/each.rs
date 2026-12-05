@@ -1,11 +1,12 @@
+use super::row_to_named_arguments;
 use crate::lang::ast::source::Source;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
 use crate::lang::errors::CrushResult;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::value::ValueType::Empty;
-use crate::lang::{argument::Argument, data::table::ColumnType};
-use crate::lang::{data::table::Row, value::Value};
+use crate::lang::data::table::{ColumnType, Row};
+use crate::lang::value::Value;
 use signature::signature;
 
 #[signature(
@@ -28,11 +29,7 @@ fn run(
     input_type: &[ColumnType],
     base_context: &CommandContext,
 ) -> CrushResult<()> {
-    let arguments = Vec::from(row.clone())
-        .drain(..)
-        .zip(input_type.iter())
-        .map(|(c, t)| Argument::named(t.name(), c, source))
-        .collect();
+    let arguments = row_to_named_arguments(row, input_type, source);
 
     condition.eval(base_context.clone().with_args(arguments, None))
 }
