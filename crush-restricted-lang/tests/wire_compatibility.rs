@@ -15,8 +15,12 @@
 //! test -p crush-restricted-lang` does.
 
 use crush_restricted_lang::value::{RestrictedColumnType, RestrictedValue, RestrictedValueType, restricted_table_stream};
-use crush_restricted_lang::{RestrictedOutcome, read_restricted_request_minimal, serialize_writer_minimal, write_restricted_response_minimal};
+use crush_restricted_lang::{
+    RESTRICTED_PUP_VERSION, RestrictedOutcome, negotiate_restricted_protocol_version, read_restricted_request_minimal,
+    serialize_writer_minimal, write_restricted_response_minimal,
+};
 use crush_lang::data::r#struct::Struct;
+use crush_lang::serialization::ProtocolOutcome;
 use crush_lang::value::{Value, ValueType};
 use std::io::{Cursor, Write};
 use std::thread;
@@ -174,6 +178,51 @@ fn an_error_response_round_trips() {
         Ok(_) => panic!("expected an error"),
     };
     assert_eq!(err.message(), "boom");
+}
+
+/// Writes a `ProtocolSupported` frame with `write_protocol_supported`
+/// (crush-lang's own full implementation -- standing in for the real
+/// initiator, `crush` itself, which always uses that one) naming a range
+/// that covers `RESTRICTED_PUP_VERSION`, and reads/replies to it with this
+/// crate's own `negotiate_restricted_protocol_version`, then reads that
+/// reply back with crush-lang's own `read_protocol_selected` -- proving the
+/// two schemas' `ProtocolSupported`/`ProtocolNegotiationResult` messages
+/// agree on the wire in both directions, not just that each side can read
+/// its own writes.
+#[test]
+fn a_protocol_supported_frame_written_by_the_full_implementation_is_accepted_by_the_restricted_responder() {
+    let mut request = Vec::new();
+    crush_lang::serialization::write_protocol_supported(&mut request, &[(0, RESTRICTED_PUP_VERSION + 1)]).unwrap();
+
+    let mut reply = Vec::new();
+    let version =
+        negotiate_restricted_protocol_version(&mut Cursor::new(request), &mut reply).unwrap();
+    assert_eq!(version, RESTRICTED_PUP_VERSION);
+
+    let outcome = crush_lang::serialization::read_protocol_selected(&mut Cursor::new(reply)).unwrap();
+    assert_eq!(outcome, ProtocolOutcome::Selected(RESTRICTED_PUP_VERSION));
+}
+
+/// Same exchange, but crush-lang only offers versions that don't cover
+/// `RESTRICTED_PUP_VERSION` at all -- the restricted responder must refuse,
+/// and crush-lang's own `read_protocol_selected` must read that refusal
+/// back as `ProtocolOutcome::Refused`, not hang or misparse it, proving the
+/// refusal encoding is just as wire-compatible as the success case.
+#[test]
+fn a_protocol_supported_frame_with_no_overlap_is_refused_and_the_refusal_round_trips_through_the_full_reader() {
+    let mut request = Vec::new();
+    crush_lang::serialization::write_protocol_supported(
+        &mut request,
+        &[(RESTRICTED_PUP_VERSION + 1, RESTRICTED_PUP_VERSION + 5)],
+    )
+    .unwrap();
+
+    let mut reply = Vec::new();
+    let result = negotiate_restricted_protocol_version(&mut Cursor::new(request), &mut reply);
+    assert!(result.is_err());
+
+    let outcome = crush_lang::serialization::read_protocol_selected(&mut Cursor::new(reply)).unwrap();
+    assert_eq!(outcome, ProtocolOutcome::Refused);
 }
 
 /// A `ResponseContext` for `read_native_response` with nowhere in particular to

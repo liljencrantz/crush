@@ -16,6 +16,39 @@ package model;
 // doc comment, "Wire compatibility", and build.rs for why this file exists as its
 // own, separate schema instead of reusing crush-lang/src/crush.proto directly.
 
+// Pup version negotiation and format-header primitives -- an independent
+// copy of crush-lang's own crush.proto's identically-named messages (see
+// that file's own comment above these three messages), with identical
+// field numbers and types in all three, so a `ProtocolSupported`/
+// `ProtocolNegotiationResult`/`FormatHeader` frame written by either
+// schema decodes as the other -- see lib.rs's own
+// `negotiate_restricted_protocol_version` (which speaks the first two) and
+// its own FormatHeader-rejection helper (which speaks the third, but never
+// decodes a non-NONE `compression`).
+message ProtocolSupported {
+  message VersionRange {
+    uint32 start_inclusive = 1;
+    uint32 end_exclusive = 2;
+  }
+  repeated VersionRange versions = 1;
+}
+
+message ProtocolNegotiationResult {
+  message Refused {}
+  oneof result {
+    uint32 selected_version = 1;
+    Refused refused = 2;
+  }
+}
+
+message FormatHeader {
+  enum Compression {
+    NONE = 0;
+    ZSTD = 1;
+  }
+  Compression compression = 1;
+}
+
 message SerializedValue {
   uint64 root = 1;
   repeated Element elements = 2;

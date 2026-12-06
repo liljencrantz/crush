@@ -245,6 +245,113 @@ impl<R: Read> Read for ByteCappedReader<R> {
     }
 }
 
+// --- pup protocol negotiation (responder side) ------------------------------
+//
+// An independent copy of crush-lang's own live-handshake primitives
+// (`crush-lang/src/serialization/mod.rs`'s `negotiate_as_responder`/
+// `pick_shared_version`), specialized for this crate's own "degenerate
+// single-version responder" design: unlike crush-lang's own
+// `PUP_SUPPORTED_LIVE_VERSIONS`, which can name more than one supported
+// range at once, a native command built on this crate is always rebuilt and
+// reinstalled in lockstep with whatever `crush` binary ships alongside it,
+// so there's never a reason for one to lag behind supporting an older
+// version the other has already dropped -- there is exactly one version to
+// check for membership, never several to pick the highest of.
+
+/// The one pup protocol version this crate's own responder side ever
+/// supports. Not a range (contrast crush-lang's own
+/// `PUP_SUPPORTED_LIVE_VERSIONS`) -- see this module's own "pup protocol
+/// negotiation" doc comment above for why a single constant is the right
+/// shape here.
+pub const RESTRICTED_PUP_VERSION: u32 = 0;
+
+/// Runs this crate's own responder side of the live pup version handshake:
+/// the counterpart to `crush_lang::serialization::negotiate_as_initiator`,
+/// run by `crush` itself (the parent of a native command process) just
+/// before writing a request. Reads the initiator's `ProtocolSupported`
+/// frame off `source`, checks whether `RESTRICTED_PUP_VERSION` falls within
+/// one of the offered `(start_inclusive, end_exclusive)` ranges, then writes
+/// a `ProtocolNegotiationResult` back to `destination` naming either
+/// `RESTRICTED_PUP_VERSION` (`selected_version`) or a refusal -- the exact
+/// same two message shapes crush-lang's own `write_protocol_supported`/
+/// `read_protocol_selected` speak, field-number-for-field-number (see this
+/// crate's own `crush_restricted.proto`), so either side of this exchange
+/// can be read by the other implementation's reader.
+///
+/// Returns `RESTRICTED_PUP_VERSION` on success. On a frame missing, malformed,
+/// or naming no versions at all, or on a frame whose ranges don't cover
+/// `RESTRICTED_PUP_VERSION`, returns a clean `RestrictedError` -- never a
+/// panic -- after still writing (and flushing) the refusal reply in the
+/// latter case, so the initiator's own blocking read of that reply doesn't
+/// hang waiting for a response that will never come.
+pub fn negotiate_restricted_protocol_version(
+    source: &mut dyn Read,
+    destination: &mut dyn Write,
+) -> RestrictedResult<u32> {
+    let Some(offered) = read_length_delimited::<model::ProtocolSupported>(source, None)? else {
+        return data_error("Bad pup handshake: missing ProtocolSupported frame");
+    };
+    if offered.versions.is_empty() {
+        return data_error("Bad pup handshake: ProtocolSupported names no versions");
+    }
+
+    let covered = offered.versions.iter().any(|range| {
+        range.start_inclusive <= RESTRICTED_PUP_VERSION && RESTRICTED_PUP_VERSION < range.end_exclusive
+    });
+
+    if covered {
+        let response = model::ProtocolNegotiationResult {
+            result: Some(model::protocol_negotiation_result::Result::SelectedVersion(
+                RESTRICTED_PUP_VERSION,
+            )),
+        };
+        write_length_delimited(destination, &response)?;
+        destination.flush()?;
+        Ok(RESTRICTED_PUP_VERSION)
+    } else {
+        let response = model::ProtocolNegotiationResult {
+            result: Some(model::protocol_negotiation_result::Result::Refused(
+                model::protocol_negotiation_result::Refused {},
+            )),
+        };
+        write_length_delimited(destination, &response)?;
+        destination.flush()?;
+        data_error(format!(
+            "Bad pup handshake: no shared protocol version (this crate only supports version {})",
+            RESTRICTED_PUP_VERSION
+        ))
+    }
+}
+
+/// Reads one `FormatHeader` message off `source` and confirms its
+/// `compression` is `NONE`, refusing cleanly on anything else -- never
+/// decoding a non-`NONE` payload, since this crate has no real (non-dev)
+/// dependency on a decompression library at all (see this crate's own
+/// `Cargo.toml`). Not part of this crate's own production wiring: no
+/// restricted native command's live handshake ever actually sends a
+/// `FormatHeader` at all (that message is only ever written by `$pup.to`/
+/// read by `$pup.from`, for a one-shot file or `binary_stream` destination,
+/// never for a live, bidirectional exchange like a native command's own
+/// request/response -- see `negotiate_restricted_protocol_version`'s own
+/// doc comment for the two frames that *do* make up that exchange). Kept
+/// here, and exercised directly by this module's own tests, purely to prove
+/// -- structurally, not just by assertion -- that this crate's responder
+/// *can* refuse a synthetically-constructed non-`NONE` compression id
+/// cleanly, exactly as the design's "crush-restricted-lang never gains a
+/// real dependency on a decompression library" constraint requires.
+pub fn reject_restricted_format_header_compression(source: &mut dyn Read) -> RestrictedResult<()> {
+    let Some(header) = read_length_delimited::<model::FormatHeader>(source, None)? else {
+        return data_error("Bad pup handshake: missing FormatHeader frame");
+    };
+    if header.compression != model::format_header::Compression::None as i32 {
+        return data_error(format!(
+            "Bad pup handshake: crush-restricted-lang never decompresses (compression id {})",
+            header.compression
+        ));
+    }
+    Ok(())
+}
+
 // --- scalar value codec ----------------------------------------------------
 //
 // Each of these has exactly one match arm per `RestrictedValue` variant, by
@@ -910,6 +1017,89 @@ mod tests {
 
         let trailing: Option<model::TableStreamFrame> = read_length_delimited(&mut cursor, None).unwrap();
         assert!(trailing.is_none());
+    }
+
+    #[test]
+    fn negotiate_restricted_protocol_version_accepts_a_range_covering_its_own_version() {
+        let offered = model::ProtocolSupported {
+            versions: vec![model::protocol_supported::VersionRange {
+                start_inclusive: 0,
+                end_exclusive: RESTRICTED_PUP_VERSION + 1,
+            }],
+        };
+        let mut request = Vec::new();
+        write_length_delimited(&mut request, &offered).unwrap();
+
+        let mut reply = Vec::new();
+        let version = negotiate_restricted_protocol_version(&mut Cursor::new(request), &mut reply).unwrap();
+        assert_eq!(version, RESTRICTED_PUP_VERSION);
+
+        let response: model::ProtocolNegotiationResult =
+            read_length_delimited(&mut Cursor::new(reply), None).unwrap().unwrap();
+        assert_eq!(
+            response.result,
+            Some(model::protocol_negotiation_result::Result::SelectedVersion(RESTRICTED_PUP_VERSION))
+        );
+    }
+
+    /// A hand-built `ProtocolSupported` whose ranges don't cover
+    /// `RESTRICTED_PUP_VERSION` must be refused cleanly -- a `RestrictedResult::Err`,
+    /// not a panic -- and the refusal must still be written back, so the
+    /// initiator's own blocking read of the reply never hangs waiting for a
+    /// response that will never come.
+    #[test]
+    fn negotiate_restricted_protocol_version_refuses_a_protocol_supported_with_no_overlap() {
+        let offered = model::ProtocolSupported {
+            versions: vec![model::protocol_supported::VersionRange {
+                start_inclusive: RESTRICTED_PUP_VERSION + 1,
+                end_exclusive: RESTRICTED_PUP_VERSION + 5,
+            }],
+        };
+        let mut request = Vec::new();
+        write_length_delimited(&mut request, &offered).unwrap();
+
+        let mut reply = Vec::new();
+        let result = negotiate_restricted_protocol_version(&mut Cursor::new(request), &mut reply);
+        assert!(result.is_err());
+
+        let response: model::ProtocolNegotiationResult =
+            read_length_delimited(&mut Cursor::new(reply), None).unwrap().unwrap();
+        assert!(matches!(
+            response.result,
+            Some(model::protocol_negotiation_result::Result::Refused(_))
+        ));
+    }
+
+    /// A hand-built request whose `FormatHeader.compression` is `ZSTD` must
+    /// be refused cleanly, with no decompression code ever invoked --
+    /// confirmable structurally, since no new dependency appears in
+    /// `crush-restricted-lang/Cargo.toml`, and this test constructs the
+    /// bytes by hand (via this crate's own generated `model::FormatHeader`)
+    /// rather than through any real compressor.
+    #[test]
+    fn reject_restricted_format_header_compression_refuses_zstd_without_decompressing() {
+        let header = model::FormatHeader {
+            compression: model::format_header::Compression::Zstd as i32,
+        };
+        let mut bytes = Vec::new();
+        write_length_delimited(&mut bytes, &header).unwrap();
+
+        let result = reject_restricted_format_header_compression(&mut Cursor::new(bytes));
+        assert!(result.is_err());
+    }
+
+    /// The `NONE` counterpart of the test above: the one `compression` id
+    /// this crate's responder ever accepts.
+    #[test]
+    fn reject_restricted_format_header_compression_accepts_none() {
+        let header = model::FormatHeader {
+            compression: model::format_header::Compression::None as i32,
+        };
+        let mut bytes = Vec::new();
+        write_length_delimited(&mut bytes, &header).unwrap();
+
+        let result = reject_restricted_format_header_compression(&mut Cursor::new(bytes));
+        assert!(result.is_ok());
     }
 }
 
