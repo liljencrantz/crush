@@ -22,8 +22,8 @@ package model;
 // field numbers and types in all three, so a `ProtocolSupported`/
 // `ProtocolNegotiationResult`/`FormatHeader` frame written by either
 // schema decodes as the other -- see lib.rs's own
-// `negotiate_restricted_protocol_version` (which speaks the first two) and
-// its own FormatHeader-rejection helper (which speaks the third, but never
+// `negotiate_restricted_protocol_version` (which speaks all three, reading
+// the third through its own FormatHeader-rejection helper, which never
 // decodes a non-NONE `compression`).
 message ProtocolSupported {
   message VersionRange {

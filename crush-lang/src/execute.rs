@@ -3,7 +3,7 @@ use crate::lang::ast::lexer::LanguageMode;
 use crate::lang::ast::source::SourceType::Input;
 use crate::lang::ast::source::{Source, SourceType};
 use crate::lang::command_invocation::CommandInvocation;
-use crate::lang::errors::{CrushResult, command_error, error};
+use crate::lang::errors::{CrushResult, command_error, data_error, error};
 use crate::lang::job::Job;
 use crate::lang::pipe::{ValueSender, empty_channel, immediate_pipeline_value, pipe};
 use crate::lang::data::table::{ColumnType, Row};
@@ -482,6 +482,14 @@ fn pup_inner<W: Write + Clone + Send + 'static>(
 ///   would see a clean EOF almost immediately and return instead of actually
 ///   blocking -- this needs something that blocks regardless of what the
 ///   caller does with its own end of the pipe.
+/// - `"error-before-handshake"`: never negotiates; writes a structured
+///   `Error{InvalidData, "fixture hardening failure"}` response where the
+///   handshake reply belongs, then exits 1 -- what a real native binary's
+///   `report_hardening_failure` does. The structured error must surface as is.
+/// - `"crash-before-handshake"`: never negotiates; exits 7 without writing
+///   anything -- the exit-status backstop must still report that status rather
+///   than a bare "bad handshake" error.
+///
 /// The one-integer-column table every `stream-*` `native_fixture` scenario
 /// hand-writes its frames against.
 fn fixture_columns() -> Vec<ColumnType> {
@@ -525,11 +533,29 @@ pub fn native_fixture(scenario: &str, global_state: &GlobalState) -> CrushResult
     // separately spawned process -- see that test's own top comment.
     // Negotiating first there would just desync that hand-built stream
     // instead of exercising anything this handshake itself is about.
-    if scenario != "restricted-echo" {
+    //
+    // `"error-before-handshake"`/`"crash-before-handshake"` are the other two
+    // exceptions, by design: they stand in for a real native binary failing
+    // before it can negotiate at all (native-procs'/native-threads'/
+    // native-ping's own `report_hardening_failure`, which runs before anything
+    // reads stdin), so they must not negotiate either.
+    if !matches!(scenario, "restricted-echo" | "error-before-handshake" | "crash-before-handshake") {
         negotiate_as_responder(&mut std::io::stdin(), &mut std::io::stdout(), PUP_SUPPORTED_LIVE_VERSIONS)?;
     }
 
     match scenario {
+        "error-before-handshake" => {
+            // Exactly what `report_hardening_failure` writes: a structured
+            // error response, then a nonzero exit, with stdin never read.
+            write_native_response(data_error("fixture hardening failure"), &mut std::io::stdout())?;
+            std::io::stdout().flush()?;
+            std::process::exit(1);
+        }
+
+        "crash-before-handshake" => {
+            std::process::exit(7);
+        }
+
         "echo" => {
             let (arguments, input) = read_native_request(std::io::stdin(), &env)?;
             let value = input.unwrap_or(arguments);
@@ -778,6 +804,10 @@ mod pup_tests {
     fn handshake_prefix() -> Vec<u8> {
         let mut bytes = Vec::new();
         crate::lang::serialization::write_protocol_supported(&mut bytes, crate::lang::serialization::PUP_SUPPORTED_LIVE_VERSIONS)
+            .unwrap();
+        // ...followed by the `FormatHeader{NONE}` a real initiator always
+        // writes once its offer is accepted (see `negotiate_as_initiator`).
+        crate::lang::serialization::write_format_header(&mut bytes, model::format_header::Compression::None)
             .unwrap();
         bytes
     }

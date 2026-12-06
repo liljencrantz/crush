@@ -681,8 +681,14 @@ git commit -m "feat: negotiate pup protocol version for native commands"
 
 ### Final step: full suite
 
-- [ ] Run `cargo build --workspace && cargo test --no-fail-fast` and confirm no
-  regressions beyond this project's known, pre-existing environment-specific
-  failures (sudo/NSS/pty — see CLAUDE.md).
+- [ ] Run `cargo build --workspace && cargo test --workspace --no-fail-fast` and
+  confirm no regressions beyond this project's known, pre-existing
+  environment-specific failures (sudo/NSS/pty — see CLAUDE.md). `--workspace`
+  matters: a plain `cargo test` from the repo root only runs `default-members`
+  (`crush`, `crush-lang`), which skips `crush-restricted-lang/tests/
+  wire_compatibility.rs` (the cross-implementation proof that the two
+  independent proto implementations agree on the wire) and the native binaries'
+  own unit tests (`native-procs`, `native-threads`, `native-ping`,
+  `native-fault`) — all of which this plan modifies.
 - [ ] Regenerate `docs/builtins.html` per CLAUDE.md, since `$pup.to`'s own help
   text changed in Task 2.

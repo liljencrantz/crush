@@ -726,6 +726,19 @@ pub(crate) fn read_length_delimited<M: Message + Default>(
     src: &mut dyn Read,
     max_len: Option<usize>,
 ) -> CrushResult<Option<M>> {
+    let Some(buf) = read_length_delimited_bytes(src, max_len)? else {
+        return Ok(None);
+    };
+    M::decode(&buf[..]).map_err(|e| data_error::<()>(format!("Corrupt pup frame: {}", e)).unwrap_err())
+        .map(Some)
+}
+
+/// `read_length_delimited`'s framing half on its own: reads one
+/// length-prefixed frame off `src` and returns its raw payload bytes,
+/// undecoded (`None` on a clean EOF before the frame's first byte). Split
+/// out for the one caller that needs to decode the same frame two different
+/// ways -- `read_protocol_selected`, see its own doc comment.
+fn read_length_delimited_bytes(src: &mut dyn Read, max_len: Option<usize>) -> CrushResult<Option<Vec<u8>>> {
     let mut len: u64 = 0;
     let mut shift = 0;
     let mut first_byte = [0u8; 1];
@@ -770,8 +783,7 @@ pub(crate) fn read_length_delimited<M: Message + Default>(
     if (buf.len() as u64) < len {
         return data_error("Truncated pup stream: frame shorter than its length prefix");
     }
-    M::decode(&buf[..]).map_err(|e| data_error::<()>(format!("Corrupt pup frame: {}", e)).unwrap_err())
-        .map(Some)
+    Ok(Some(buf))
 }
 
 /// The file-preamble version this binary writes/accepts for `$pup.to`/
@@ -922,15 +934,60 @@ pub fn write_protocol_selected(dest: &mut dyn Write, outcome: ProtocolOutcome) -
 /// `write_protocol_selected`. A clean "bad handshake" error if the frame is
 /// missing or malformed, including one with neither the `selected_version`
 /// nor `refused` variant set.
+///
+/// One more case, specific to a native command's child process: a responder
+/// that fails *before it can negotiate at all* -- `native-procs`/
+/// `native-threads`/`native-ping`'s own `report_hardening_failure`, which must
+/// run before anything reads stdin -- writes its ordinary structured error
+/// response (`NativeCommandResponse{error}`) in place of this reply. That
+/// frame's `error` is field 2, length-delimited -- exactly the same field
+/// number and wire type as this message's own `refused`, so a plain decode
+/// misreads it as a refusal (prost doesn't validate a nested message's unknown
+/// fields). The two are still unambiguous: `Refused` is part of the frozen
+/// handshake encoding and has no fields, so a genuine refusal is always an
+/// *empty* field-2 payload, while a real `Error` always carries a non-empty
+/// code. A non-empty "refusal" is therefore decoded again as the error
+/// response it really is, and returned as that peer's own reconstructed
+/// error (the same one `read_response_outcome` would have produced) rather
+/// than as a misleading "no shared protocol version".
 pub fn read_protocol_selected(src: &mut dyn Read) -> CrushResult<ProtocolOutcome> {
-    let Some(msg) = read_length_delimited::<model::ProtocolNegotiationResult>(src, None)? else {
+    read_protocol_selected_reporting(src, None)
+}
+
+/// `read_protocol_selected`, additionally marking `context`'s
+/// structured-error flag when the frame turns out to be a peer's own `Error`
+/// response (see `read_protocol_selected`'s own doc comment) -- so a caller
+/// running the exit-status backstop on a handshake failure
+/// (`NativeCommand::eval`) lets that structured error win, exactly as it does
+/// for one read in the ordinary response phase.
+fn read_protocol_selected_reporting(
+    src: &mut dyn Read,
+    context: Option<&ResponseContext>,
+) -> CrushResult<ProtocolOutcome> {
+    let Some(buf) = read_length_delimited_bytes(src, None)? else {
         return data_error("Bad pup handshake: missing ProtocolNegotiationResult frame");
     };
+    let msg = model::ProtocolNegotiationResult::decode(&buf[..])
+        .map_err(|e| data_error::<()>(format!("Corrupt pup frame: {}", e)).unwrap_err())?;
     match msg.result {
         Some(model::protocol_negotiation_result::Result::SelectedVersion(version)) => {
             Ok(ProtocolOutcome::Selected(version))
         }
-        Some(model::protocol_negotiation_result::Result::Refused(_)) => Ok(ProtocolOutcome::Refused),
+        Some(model::protocol_negotiation_result::Result::Refused(_)) => {
+            if let Ok(model::NativeCommandResponse {
+                outcome: Some(model::native_command_response::Outcome::Error(e)),
+            }) = model::NativeCommandResponse::decode(&buf[..])
+            {
+                if e != model::Error::default() {
+                    let err = error_from_wire(e);
+                    if let Some(context) = context {
+                        context.mark_structured_error();
+                    }
+                    return Err(err);
+                }
+            }
+            Ok(ProtocolOutcome::Refused)
+        }
         None => data_error(
             "Bad pup handshake: ProtocolNegotiationResult names neither a version nor a refusal",
         ),
@@ -971,17 +1028,55 @@ pub fn pick_shared_version(offered: &[(u32, u32)], supported: &[(u32, u32)]) -> 
 /// Returns the agreed version on `ProtocolOutcome::Selected`, or a clean
 /// "no shared version" error naming this side's own supported ranges on
 /// `ProtocolOutcome::Refused` -- matching what `negotiate_as_responder`
-/// reports on the other side of the same exchange.
-pub fn negotiate_as_initiator(write: &mut dyn Write, read: &mut dyn Read) -> CrushResult<u32> {
-    write_protocol_supported(write, PUP_SUPPORTED_LIVE_VERSIONS)?;
-    write.flush()?;
-    match read_protocol_selected(read)? {
-        ProtocolOutcome::Selected(version) => Ok(version),
-        ProtocolOutcome::Refused => data_error(format!(
-            "Bad pup handshake: no shared protocol version (this binary supports {:?})",
-            PUP_SUPPORTED_LIVE_VERSIONS
-        )),
+/// reports on the other side of the same exchange. A `Selected` naming a
+/// version this side never offered is a bad handshake too, never trusted.
+///
+/// Once a version is agreed, also writes (and flushes) that version's
+/// `FormatHeader` -- always `compression: NONE`, since no live exchange ever
+/// compresses (see the design doc's "Why `$pup.to` compresses and nothing
+/// else does") -- the step every live exchange's responder
+/// (`negotiate_as_responder`, `crush-restricted-lang`'s
+/// `negotiate_restricted_protocol_version`) reads right after its own reply.
+/// The two together are this binary's whole opening of a live exchange: once
+/// this returns `Ok`, the caller's next write is the real request.
+///
+/// Write failures on the `ProtocolSupported` frame don't end the exchange
+/// early: the reply is still read first, since a peer that died before
+/// reading anything (a native command's hardening failure, see
+/// `read_protocol_selected`) may well have left its own explanation in the
+/// pipe -- a far better error than this side's own "broken pipe". Only if
+/// that read yields nothing better is the write error reported.
+///
+/// `context`, if given, has its structured-error flag set when the peer's
+/// reply is such an error response -- see `read_protocol_selected_reporting`.
+pub fn negotiate_as_initiator(
+    write: &mut dyn Write,
+    read: &mut dyn Read,
+    context: Option<&ResponseContext>,
+) -> CrushResult<u32> {
+    let write_result = write_protocol_supported(write, PUP_SUPPORTED_LIVE_VERSIONS)
+        .and_then(|()| write.flush().map_err(CrushError::from));
+    let outcome = read_protocol_selected_reporting(read, context);
+    let version = match (outcome, write_result) {
+        (Ok(ProtocolOutcome::Selected(_)), Err(write_err)) => return Err(write_err),
+        (Ok(ProtocolOutcome::Selected(version)), Ok(())) => version,
+        (Ok(ProtocolOutcome::Refused), _) => {
+            return data_error(format!(
+                "Bad pup handshake: no shared protocol version (this binary supports {:?})",
+                PUP_SUPPORTED_LIVE_VERSIONS
+            ));
+        }
+        (Err(read_err), _) => return Err(read_err),
+    };
+    if pick_shared_version(&[(version, version.saturating_add(1))], PUP_SUPPORTED_LIVE_VERSIONS) != Some(version) {
+        return data_error(format!(
+            "Bad pup handshake: peer selected version {} (this binary supports {:?})",
+            version, PUP_SUPPORTED_LIVE_VERSIONS
+        ));
     }
+    write_format_header(write, model::format_header::Compression::None)?;
+    write.flush()?;
+    Ok(version)
 }
 
 /// Runs the responder's side of a full live pup version handshake over
@@ -1001,6 +1096,12 @@ pub fn negotiate_as_initiator(write: &mut dyn Write, read: &mut dyn Read) -> Cru
 /// error naming this side's own `supported` ranges when there's no overlap
 /// -- matching what `negotiate_as_initiator` reports on the other side of
 /// the same exchange.
+///
+/// On success, also reads the `FormatHeader` the initiator writes right
+/// after receiving the reply (see `negotiate_as_initiator`) and refuses
+/// cleanly unless it names `NONE`: no live exchange ever compresses, so this
+/// side never wraps the rest of `read` in a decompressor -- a compressed
+/// stream here could only be a corrupt or hostile one.
 pub fn negotiate_as_responder(
     read: &mut dyn Read,
     write: &mut dyn Write,
@@ -1011,7 +1112,13 @@ pub fn negotiate_as_responder(
         Some(version) => {
             write_protocol_selected(write, ProtocolOutcome::Selected(version))?;
             write.flush()?;
-            Ok(version)
+            match read_format_header(read)? {
+                model::format_header::Compression::None => Ok(version),
+                other => data_error(format!(
+                    "Bad pup handshake: a live pup exchange is never compressed, but the peer's FormatHeader names {:?}",
+                    other
+                )),
+            }
         }
         None => {
             write_protocol_selected(write, ProtocolOutcome::Refused)?;
@@ -1062,45 +1169,116 @@ pub fn read_format_header(src: &mut dyn Read) -> CrushResult<model::format_heade
 
 /// Wraps a pup destination (after its preamble/`FormatHeader` have already
 /// been written to it -- see `src/builtins/io/pup.rs`'s `to()`) so every byte
-/// written afterward goes through `compression`: `NONE` returns `dest`
-/// unchanged; `Zstd` wraps it in a streaming, *auto-finishing*
+/// written afterward goes through `compression`: `NONE` passes writes straight
+/// through to `dest`; `Zstd` runs them through a streaming
 /// `zstd::stream::write::Encoder` (compression level `0`, which asks zstd for
 /// its own current default rather than this binary pinning a specific
-/// number). `auto_finish()` (rather than a plain `Encoder`) matters here: a
-/// plain `Encoder`'s trailer is only written by an explicit `finish()`/
-/// `try_finish()` call, never reliably by `Drop` alone (per the `zstd` crate's
-/// own docs) -- but this function's caller, `src/builtins/io/pup.rs`'s `to()`,
-/// hands the wrapped writer straight to the existing, untouched
-/// `serialize_writer`, which may move it into a background thread and simply
-/// drops it there once done, with no hook back to this function to call
-/// `finish()` explicitly. `auto_finish()` moves the finishing step onto
-/// `Drop` itself, so it fires at exactly that point no matter which of
-/// `serialize_writer`'s two paths (synchronous or backgrounded) ends up
-/// owning it.
+/// number), with zstd's own content checksum enabled, so a corrupted file is
+/// detected by design (the decoder verifies it) rather than only when the
+/// corruption happens to also break pup's own framing.
 ///
-/// Takes/returns `Box<dyn Write + Send>` rather than the design doc's sketch
-/// of a bare `Box<dyn Write>`: both call sites (`src/builtins/io/pup.rs`'s
-/// `to()`) need the result to satisfy `serialize_writer`'s own `impl Write +
-/// Send + 'static` bound, which a non-`Send` trait object can't. `files::writer`'s
-/// `Box<dyn BinaryWriter>` (`BinaryWriter: Write + Send`) coerces into this
-/// directly via trait-upcasting.
+/// Returns the writer to hand to `serialize_writer` *and* a
+/// `CompressedWriterFinisher` the caller must call once that write is
+/// complete (after `CompletionHandle::join`, for a backgrounded stream
+/// write). The writer is only a shared handle onto the real encoder, so
+/// `serialize_writer` moving it into a background thread and dropping it
+/// there doesn't take the encoder with it: the finisher still reaches it,
+/// writes the zstd frame's trailer explicitly, and flushes `dest` -- surfacing
+/// any error from either (a full disk, a closed downstream pipe) as the
+/// caller's own failure. Relying on `Drop` instead (`auto_finish()`, as this
+/// once did) silently discards exactly those errors -- and since a typical
+/// value's compressed bytes sit entirely in the encoder's buffer until that
+/// point, that meant a "successful" `$pup.to` with a truncated file.
 ///
-/// Infallible: unlike `wrap_compressed_reader`, nothing here can fail. Zstd's
-/// own `Encoder::new` returns an `io::Result` only because an out-of-range
-/// compression level is rejected -- `0` is always in range (it's documented
-/// as the request for zstd's own default), so the `expect` below can never
-/// actually panic for any call this binary makes.
+/// Takes/returns `Box<dyn Write + Send>` rather than a bare `Box<dyn Write>`:
+/// the caller needs the result to satisfy `serialize_writer`'s own `impl
+/// Write + Send + 'static` bound. `files::writer`'s `Box<dyn BinaryWriter>`
+/// (`BinaryWriter: Write + Send`) coerces into this directly via
+/// trait-upcasting.
 pub fn wrap_compressed_writer(
     dest: Box<dyn Write + Send>,
     compression: model::format_header::Compression,
-) -> Box<dyn Write + Send> {
-    match compression {
-        model::format_header::Compression::None => dest,
+) -> CrushResult<(Box<dyn Write + Send>, CompressedWriterFinisher)> {
+    let inner = match compression {
+        model::format_header::Compression::None => CompressedWriterInner::Plain(dest),
         model::format_header::Compression::Zstd => {
-            let encoder = zstd::stream::write::Encoder::new(dest, 0).expect(
-                "zstd encoder construction with level 0 (zstd's own documented default) never fails",
-            );
-            Box::new(encoder.auto_finish())
+            let mut encoder = zstd::stream::write::Encoder::new(dest, 0)?;
+            encoder.include_checksum(true)?;
+            CompressedWriterInner::Zstd(encoder)
+        }
+    };
+    let shared = Arc::new(std::sync::Mutex::new(Some(inner)));
+    Ok((
+        Box::new(SharedCompressedWriter(shared.clone())),
+        CompressedWriterFinisher(shared),
+    ))
+}
+
+enum CompressedWriterInner {
+    Plain(Box<dyn Write + Send>),
+    Zstd(zstd::stream::write::Encoder<'static, Box<dyn Write + Send>>),
+}
+
+impl CompressedWriterInner {
+    fn writer(&mut self) -> &mut dyn Write {
+        match self {
+            CompressedWriterInner::Plain(w) => w,
+            CompressedWriterInner::Zstd(e) => e,
+        }
+    }
+}
+
+type SharedCompressedWriterState = Arc<std::sync::Mutex<Option<CompressedWriterInner>>>;
+
+/// The writer half of `wrap_compressed_writer`'s result: forwards to the
+/// shared encoder until `CompressedWriterFinisher::finish` takes it, and
+/// fails every write after that (nothing may follow the zstd trailer).
+struct SharedCompressedWriter(SharedCompressedWriterState);
+
+impl SharedCompressedWriter {
+    fn with<T>(&self, f: impl FnOnce(&mut dyn Write) -> std::io::Result<T>) -> std::io::Result<T> {
+        let mut guard = self
+            .0
+            .lock()
+            .map_err(|_| std::io::Error::other("pup: compressed writer poisoned by a panicking writer thread"))?;
+        match guard.as_mut() {
+            Some(inner) => f(inner.writer()),
+            None => Err(std::io::Error::other("pup: write after the compressed stream was already finished")),
+        }
+    }
+}
+
+impl Write for SharedCompressedWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.with(|w| w.write(buf))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.with(|w| w.flush())
+    }
+}
+
+/// The finishing half of `wrap_compressed_writer`'s result -- see that
+/// function's own doc comment.
+pub struct CompressedWriterFinisher(SharedCompressedWriterState);
+
+impl CompressedWriterFinisher {
+    /// Writes the compressed stream's trailer (if any) and flushes the
+    /// underlying destination, reporting any error from either. Call exactly
+    /// once, after everything has been written through the writer half.
+    pub fn finish(self) -> CrushResult<()> {
+        let inner = self
+            .0
+            .lock()
+            .map_err(|_| std::io::Error::other("pup: compressed writer poisoned by a panicking writer thread"))?
+            .take();
+        match inner {
+            None => error("pup: compressed stream was already finished"),
+            Some(CompressedWriterInner::Plain(mut dest)) => Ok(dest.flush()?),
+            Some(CompressedWriterInner::Zstd(encoder)) => {
+                let mut dest = encoder.finish()?;
+                Ok(dest.flush()?)
+            }
         }
     }
 }
@@ -4123,6 +4301,162 @@ mod pup_negotiation_tests {
         assert!(read_format_header(&mut Cursor::new(Vec::new())).is_err());
     }
 
+    /// Compresses `payload` through `wrap_compressed_writer` into an
+    /// in-memory buffer, finishing it explicitly, and returns the bytes.
+    fn zstd_compress(payload: &[u8]) -> Vec<u8> {
+        let buf = SharedBuf::new();
+        let (mut writer, finisher) =
+            wrap_compressed_writer(Box::new(buf.clone()), model::format_header::Compression::Zstd).unwrap();
+        writer.write_all(payload).unwrap();
+        drop(writer);
+        finisher.finish().unwrap();
+        buf.take()
+    }
+
+    fn zstd_decompress(bytes: Vec<u8>) -> std::io::Result<Vec<u8>> {
+        let mut reader =
+            wrap_compressed_reader(Box::new(Cursor::new(bytes)), model::format_header::Compression::Zstd)
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let mut out = Vec::new();
+        reader.read_to_end(&mut out)?;
+        Ok(out)
+    }
+
+    #[test]
+    fn compressed_writer_round_trips_through_the_compressed_reader() {
+        let payload = b"pup pup pup pup pup pup pup pup".repeat(100);
+        assert_eq!(zstd_decompress(zstd_compress(&payload)).unwrap(), payload);
+    }
+
+    /// The zstd frame header's descriptor byte (right after the 4-byte
+    /// magic number) has bit 2 (`Content_Checksum_flag`) set: corruption is
+    /// detected by zstd's own checksum, by design.
+    #[test]
+    fn compressed_writer_includes_a_content_checksum() {
+        let bytes = zstd_compress(b"some payload");
+        assert_eq!(&bytes[0..4], &[0x28, 0xB5, 0x2F, 0xFD]);
+        assert_ne!(bytes[4] & 0x04, 0, "Content_Checksum_flag should be set");
+    }
+
+    /// Corrupting only the 4-byte checksum trailer -- leaving every content
+    /// byte intact, so the payload itself still decodes to perfectly
+    /// well-formed bytes -- must still fail: only the checksum can catch this.
+    #[test]
+    fn corrupted_checksum_is_detected_even_when_the_content_decodes() {
+        let mut bytes = zstd_compress(b"some payload");
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xFF;
+        assert!(zstd_decompress(bytes).is_err());
+    }
+
+    /// A destination that accepts nothing: every write and flush fails.
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(std::io::ErrorKind::Other, "disk full"))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::new(std::io::ErrorKind::Other, "disk full"))
+        }
+    }
+
+    /// A small payload sits entirely in the encoder's own buffer, so writing
+    /// it "succeeds" -- the destination's failure only surfaces once the
+    /// stream is finished, and `finish` must report it rather than lose it.
+    #[test]
+    fn compressed_writer_finish_reports_a_destination_write_failure() {
+        let (mut writer, finisher) =
+            wrap_compressed_writer(Box::new(FailingWriter), model::format_header::Compression::Zstd).unwrap();
+        writer.write_all(b"small").unwrap();
+        drop(writer);
+        assert!(finisher.finish().is_err());
+    }
+
+    #[test]
+    fn writes_after_finish_fail_instead_of_vanishing() {
+        let (mut writer, finisher) =
+            wrap_compressed_writer(Box::new(SharedBuf::new()), model::format_header::Compression::Zstd).unwrap();
+        finisher.finish().unwrap();
+        assert!(writer.write_all(b"late").is_err());
+    }
+
+    /// A native command's child that fails before negotiating (see
+    /// `read_protocol_selected`'s own doc comment) writes a structured error
+    /// response where the handshake reply belongs: it must come back as that
+    /// error, not as a misleading "no shared protocol version".
+    #[test]
+    fn error_response_in_place_of_the_handshake_reply_is_reported_as_itself() {
+        let mut buf = Vec::new();
+        write_length_delimited(
+            &mut buf,
+            &model::NativeCommandResponse {
+                outcome: Some(model::native_command_response::Outcome::Error(model::Error {
+                    code: "IOError".to_string(),
+                    message: "resource limits: denied".to_string(),
+                })),
+            },
+        )
+        .unwrap();
+        let err = read_protocol_selected(&mut Cursor::new(buf)).unwrap_err();
+        assert!(err.to_string().contains("resource limits: denied"), "got: {}", err);
+    }
+
+    /// The initiator still reads (and reports) the peer's error response even
+    /// when its own `ProtocolSupported` write fails because the peer already
+    /// exited without reading anything.
+    #[test]
+    fn initiator_reports_the_peer_error_over_its_own_write_failure() {
+        let mut reply = Vec::new();
+        write_length_delimited(
+            &mut reply,
+            &model::NativeCommandResponse {
+                outcome: Some(model::native_command_response::Outcome::Error(model::Error {
+                    code: "InvalidData".to_string(),
+                    message: "privilege drop: nope".to_string(),
+                })),
+            },
+        )
+        .unwrap();
+        let err = negotiate_as_initiator(&mut FailingWriter, &mut Cursor::new(reply), None).unwrap_err();
+        assert!(err.to_string().contains("privilege drop: nope"), "got: {}", err);
+    }
+
+    #[test]
+    fn initiator_rejects_a_selected_version_it_never_offered() {
+        let mut reply = Vec::new();
+        write_protocol_selected(&mut reply, ProtocolOutcome::Selected(4000)).unwrap();
+        let mut sink = Vec::new();
+        let err = negotiate_as_initiator(&mut sink, &mut Cursor::new(reply), None).unwrap_err();
+        assert!(err.to_string().contains("4000"), "got: {}", err);
+    }
+
+    /// After a successful handshake the initiator writes exactly one
+    /// `FormatHeader{NONE}` after its `ProtocolSupported` frame.
+    #[test]
+    fn initiator_writes_an_uncompressed_format_header_after_agreeing() {
+        let mut reply = Vec::new();
+        write_protocol_selected(&mut reply, ProtocolOutcome::Selected(0)).unwrap();
+        let mut sent = Vec::new();
+        negotiate_as_initiator(&mut sent, &mut Cursor::new(reply), None).unwrap();
+        let mut sent = Cursor::new(sent);
+        read_protocol_supported(&mut sent).unwrap();
+        assert_eq!(read_format_header(&mut sent).unwrap(), model::format_header::Compression::None);
+        assert_eq!(sent.position() as usize, sent.get_ref().len());
+    }
+
+    /// A responder refuses a live exchange whose `FormatHeader` names any
+    /// compression -- live exchanges are never compressed.
+    #[test]
+    fn responder_refuses_a_compressed_live_exchange() {
+        let mut request = Vec::new();
+        write_protocol_supported(&mut request, PUP_SUPPORTED_LIVE_VERSIONS).unwrap();
+        write_format_header(&mut request, model::format_header::Compression::Zstd).unwrap();
+        let mut reply = Vec::new();
+        assert!(negotiate_as_responder(&mut Cursor::new(request), &mut reply, PUP_SUPPORTED_LIVE_VERSIONS).is_err());
+    }
+
     /// Runs `negotiate_as_initiator`/`negotiate_as_responder` against each
     /// other for real, over two real OS pipes (one per direction) -- a plain
     /// `Vec<u8>`/`Cursor` can't stand in here, since each side's call does a
@@ -4140,7 +4474,7 @@ mod pup_negotiation_tests {
         let (mut to_initiator_read, mut to_initiator_write) = std::io::pipe().unwrap();
 
         let initiator = thread::spawn(move || {
-            negotiate_as_initiator(&mut to_responder_write, &mut to_initiator_read)
+            negotiate_as_initiator(&mut to_responder_write, &mut to_initiator_read, None)
         });
 
         let responder_result = negotiate_as_responder(

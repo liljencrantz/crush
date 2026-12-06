@@ -313,9 +313,13 @@ as lang;` alias, exactly as if it were still the `src/lang` submodule it used to
   primitives (`Files`, `Patterns`, `BinaryInput`, `Number`, `Text`, ...).
 - `serialization/` — the "pup" binary serialization format used to pass values between
   Crush processes (see `--pup` mode in `main.rs`, used e.g. by `sudo` and `$remote.exec`
-  to run closures in a child process). Every pup file/stream starts with a permanent
-  version preamble (`write_file_preamble`/`read_file_preamble`) and a `FormatHeader`
-  naming its compression (`write_format_header`/`read_format_header`); `$pup.to`/
+  to run closures in a child process). Every pup file/one-shot stream starts with a
+  permanent version preamble (`write_file_preamble`/`read_file_preamble`) and a
+  `FormatHeader` naming its compression (`write_format_header`/`read_format_header`);
+  every live exchange (`do`, `$remote.exec`, native commands) instead starts with a
+  version handshake (`negotiate_as_initiator`/`negotiate_as_responder`, and
+  `crush-restricted-lang`'s `negotiate_restricted_protocol_version`) followed by a
+  `FormatHeader` that always names `NONE`; `$pup.to`/
   `$pup.from` (`src/builtins/io/pup.rs`) wire these plus zstd compression
   (`wrap_compressed_writer`/`wrap_compressed_reader`) around the otherwise-unchanged
   `serialize_writer`/`deserialize_reader`. Bump `PUP_FILE_FORMAT_VERSION` only for a

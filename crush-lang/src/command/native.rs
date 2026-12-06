@@ -204,6 +204,45 @@ fn wait_for_native_child(
     wait_with_control(pid, exit, control)
 }
 
+/// How long `eval` waits, after a failed handshake, for the child to exit on its own
+/// before giving up on its exit status and killing it -- see
+/// `wait_for_native_child_bounded`. Generous for a child that has already exited or
+/// is about to (its stdin/stdout are closed by then, so one blocked on either pipe
+/// fails out at once), and short enough not to stall on one that never will.
+const HANDSHAKE_FAILURE_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Like `wait_for_native_child`, but gives up after `timeout`, returning `Ok(None)`
+/// if the child still hasn't exited by then. Only a `Terminate` is acted on while
+/// waiting (killing the child, exactly like `wait_with_control`); a `Pause`/`Resume`
+/// arriving in that short window is simply dropped, since the caller is on its way
+/// to failing (and killing the child) either way.
+fn wait_for_native_child_bounded(
+    pid: Pid,
+    exit: &Receiver<CrushResult<ExitStatus>>,
+    control: &Receiver<StreamControlMessage>,
+    timeout: std::time::Duration,
+) -> CrushResult<Option<ExitStatus>> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        select! {
+            recv(exit) -> res => return match res {
+                Ok(status) => status.map(Some),
+                Err(err) => Err(err.into()),
+            },
+            recv(control) -> message => match message {
+                Ok(StreamControlMessage::Terminate) => {
+                    let _ = signal::kill(pid, signal::Signal::SIGKILL);
+                    return terminate();
+                }
+                Ok(_) => {}
+                Err(err) => return Err(err.into()),
+            },
+            default(remaining) => return Ok(None),
+        }
+    }
+}
+
 /// A `CrushCommand` backed by an external executable, found as a `.exec`/`.signature`
 /// pair. Its metadata (`signature_data`/`signature_string`/`short_help`/`long_help`/
 /// `output`) all come straight from the parsed `.signature` file (`NativeSignature`);
@@ -353,24 +392,85 @@ impl CrushCommand for NativeCommand {
         // raced against `control_receiver` the same way `response_receiver`/
         // `exit_receiver` are below -- `stdin`/`stdout` are sent back out through the
         // channel once negotiation succeeds, so the write/read threads below still get
-        // to use the very same handles. A failure here -- including the child never
-        // speaking the handshake at all, in which case `wait_with_control`'s own
-        // `Terminate` arm already killed `pid` -- is this function's own setup error,
-        // same as any other failure before the long-lived threads start: the child is
-        // killed (again, harmlessly, if already dead) directly; `spawn_native_command`'s
-        // own "native-command:wait" thread (already running) reaps it from here, same
-        // as it would for any other exit path through this function.
+        // to use the very same handles. A `terminate` during the handshake (including
+        // one stopping a child that never speaks it at all) kills `pid` via
+        // `wait_with_control`'s own `Terminate` arm; a failed handshake goes through
+        // the structured-error/exit-status-backstop policy (see the match below)
+        // before the child is killed, if it hasn't exited by then.
+        // `spawn_native_command`'s own "native-command:wait" thread (already running)
+        // reaps it from here, same as it would for any other exit path through this
+        // function.
+        //
+        // Everything the response reader needs to turn a `Log` frame into a real
+        // `Warning` -- attributed to this command's own name and this invocation's own
+        // call site, the same two things `bind_native_arguments` above reports
+        // argument errors against -- plus the shared flag recording whether a
+        // structured `Error` frame arrived anywhere in the response (see
+        // `ResponseContext::saw_structured_error` for when reading it is race-free).
+        // Created before the handshake, since the handshake itself can already
+        // receive such a frame: a child that fails before it can negotiate at all
+        // (native-procs'/native-threads'/native-ping's own hardening failure, which
+        // must happen before anything reads stdin) writes its structured error
+        // response where the handshake reply belongs -- see `read_protocol_selected`.
+        let response_context = ResponseContext::new(
+            context.global_state.clone(),
+            Some(self.name.to_string()),
+            Some(context.source.clone()),
+        );
         let (negotiate_sender, negotiate_receiver) = bounded(1);
+        let negotiate_context = response_context.clone();
         std::thread::Builder::new()
             .name("native-command:negotiate".to_string())
             .spawn(move || {
                 let mut stdin = stdin;
                 let mut stdout = stdout;
-                let result = negotiate_as_initiator(&mut stdin, &mut stdout);
-                let _ = negotiate_sender.send(result.map(|_version| (stdin, stdout)));
+                // Wrapped in an outer `Ok`, like the response reader below, so a
+                // failed handshake stays distinguishable from `wait_with_control`'s
+                // own errors (a `terminate`, a disconnect).
+                let result = match negotiate_as_initiator(&mut stdin, &mut stdout, Some(&negotiate_context)) {
+                    Ok(_version) => Ok((stdin, stdout)),
+                    Err(err) => {
+                        // Closed before reporting, so a child still alive and blocked
+                        // on either pipe sees EOF/EPIPE and exits, giving the
+                        // exit-status backstop below something to judge promptly.
+                        drop(stdin);
+                        drop(stdout);
+                        Err(err)
+                    }
+                };
+                let _ = negotiate_sender.send(Ok(result));
             })?;
         let (mut stdin, stdout) = match wait_with_control(pid, &negotiate_receiver, &control_receiver) {
-            Ok(pair) => pair,
+            Ok(Ok(pair)) => pair,
+            // The handshake itself failed. A structured error the child sent in its
+            // place wins outright, exactly as in the response phase below. Anything
+            // else (no reply at all, garbage) is only a symptom: a child that crashed
+            // or exited before negotiating -- its exit status is the real story, so
+            // the exit-status backstop gets its say here too, rather than this
+            // returning before it ever could. Its wait is bounded, though: unlike in
+            // the response phase, the child may also be alive and simply not speaking
+            // the handshake, and that must not hang this call.
+            Ok(Err(err)) => {
+                let mut exited = false;
+                let result = apply_exit_status_backstop(Err(err), &response_context, || {
+                    match wait_for_native_child_bounded(
+                        pid,
+                        &exit_receiver,
+                        &control_receiver,
+                        HANDSHAKE_FAILURE_EXIT_GRACE,
+                    )? {
+                        Some(status) => {
+                            exited = true;
+                            check_exit_status(&self.name, status)
+                        }
+                        None => Ok(()),
+                    }
+                });
+                if !exited {
+                    let _ = signal::kill(pid, signal::Signal::SIGKILL);
+                }
+                return result;
+            }
             Err(err) => {
                 let _ = signal::kill(pid, signal::Signal::SIGKILL);
                 return Err(err);
@@ -412,18 +512,6 @@ impl CrushCommand for NativeCommand {
                     }
                 }
             })?;
-
-        // Everything the response reader needs to turn a `Log` frame into a real
-        // `Warning` -- attributed to this command's own name and this invocation's own
-        // call site, the same two things `bind_native_arguments` above reports
-        // argument errors against -- plus the shared flag recording whether a
-        // structured `Error` frame arrived anywhere in the response (see
-        // `ResponseContext::saw_structured_error` for when reading it is race-free).
-        let response_context = ResponseContext::new(
-            context.global_state.clone(),
-            Some(self.name.to_string()),
-            Some(context.source.clone()),
-        );
 
         // The exit-status backstop for a *streamed* response, which can't be run
         // here in `eval`: the stream is only fully drained (and any mid-stream

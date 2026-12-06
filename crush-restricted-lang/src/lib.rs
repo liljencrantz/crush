@@ -278,6 +278,9 @@ pub const RESTRICTED_PUP_VERSION: u32 = 0;
 /// crate's own `crush_restricted.proto`), so either side of this exchange
 /// can be read by the other implementation's reader.
 ///
+/// On acceptance, then reads the `FormatHeader` the initiator writes next and
+/// refuses anything but `NONE` (see `reject_restricted_format_header_compression`).
+///
 /// Returns `RESTRICTED_PUP_VERSION` on success. On a frame missing, malformed,
 /// or naming no versions at all, or on a frame whose ranges don't cover
 /// `RESTRICTED_PUP_VERSION`, returns a clean `RestrictedError` -- never a
@@ -307,6 +310,11 @@ pub fn negotiate_restricted_protocol_version(
         };
         write_length_delimited(destination, &response)?;
         destination.flush()?;
+        // The initiator follows an accepted handshake with the agreed version's
+        // `FormatHeader` (always `NONE` for a live exchange -- see crush-lang's
+        // `negotiate_as_initiator`), read and checked here before the caller
+        // goes on to read the real request.
+        reject_restricted_format_header_compression(source)?;
         Ok(RESTRICTED_PUP_VERSION)
     } else {
         let response = model::ProtocolNegotiationResult {
@@ -327,18 +335,14 @@ pub fn negotiate_restricted_protocol_version(
 /// `compression` is `NONE`, refusing cleanly on anything else -- never
 /// decoding a non-`NONE` payload, since this crate has no real (non-dev)
 /// dependency on a decompression library at all (see this crate's own
-/// `Cargo.toml`). Not part of this crate's own production wiring: no
-/// restricted native command's live handshake ever actually sends a
-/// `FormatHeader` at all (that message is only ever written by `$pup.to`/
-/// read by `$pup.from`, for a one-shot file or `binary_stream` destination,
-/// never for a live, bidirectional exchange like a native command's own
-/// request/response -- see `negotiate_restricted_protocol_version`'s own
-/// doc comment for the two frames that *do* make up that exchange). Kept
-/// here, and exercised directly by this module's own tests, purely to prove
-/// -- structurally, not just by assertion -- that this crate's responder
-/// *can* refuse a synthetically-constructed non-`NONE` compression id
-/// cleanly, exactly as the design's "crush-restricted-lang never gains a
-/// real dependency on a decompression library" constraint requires.
+/// `Cargo.toml`). Called by `negotiate_restricted_protocol_version` right
+/// after it accepts a handshake: the initiator (crush-lang's
+/// `negotiate_as_initiator`) always follows an accepted handshake with one
+/// `FormatHeader`, naming `NONE` -- a live exchange is never compressed, so
+/// anything else can only be a corrupt or hostile stream, refused here
+/// before a single byte of the request is read, exactly as the design's
+/// "crush-restricted-lang never gains a real dependency on a decompression
+/// library" constraint requires.
 pub fn reject_restricted_format_header_compression(source: &mut dyn Read) -> RestrictedResult<()> {
     let Some(header) = read_length_delimited::<model::FormatHeader>(source, None)? else {
         return data_error("Bad pup handshake: missing FormatHeader frame");
@@ -1029,6 +1033,11 @@ mod tests {
         };
         let mut request = Vec::new();
         write_length_delimited(&mut request, &offered).unwrap();
+        write_length_delimited(
+            &mut request,
+            &model::FormatHeader { compression: model::format_header::Compression::None as i32 },
+        )
+        .unwrap();
 
         let mut reply = Vec::new();
         let version = negotiate_restricted_protocol_version(&mut Cursor::new(request), &mut reply).unwrap();
@@ -1100,6 +1109,33 @@ mod tests {
 
         let result = reject_restricted_format_header_compression(&mut Cursor::new(bytes));
         assert!(result.is_ok());
+    }
+
+    /// The real production path: an accepted handshake followed by a
+    /// `FormatHeader` naming `ZSTD` is refused by
+    /// `negotiate_restricted_protocol_version` itself, before the caller
+    /// would ever read the request.
+    #[test]
+    fn negotiate_restricted_protocol_version_refuses_a_compressed_live_exchange() {
+        let mut request = Vec::new();
+        write_length_delimited(
+            &mut request,
+            &model::ProtocolSupported {
+                versions: vec![model::protocol_supported::VersionRange {
+                    start_inclusive: 0,
+                    end_exclusive: RESTRICTED_PUP_VERSION + 1,
+                }],
+            },
+        )
+        .unwrap();
+        write_length_delimited(
+            &mut request,
+            &model::FormatHeader { compression: model::format_header::Compression::Zstd as i32 },
+        )
+        .unwrap();
+
+        let mut reply = Vec::new();
+        assert!(negotiate_restricted_protocol_version(&mut Cursor::new(request), &mut reply).is_err());
     }
 }
 

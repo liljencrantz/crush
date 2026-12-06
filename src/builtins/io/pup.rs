@@ -42,11 +42,18 @@ fn to(mut context: CommandContext) -> CrushResult<()> {
     let cfg: To = To::parse(context.remove_arguments(), &context.global_state.printer())?;
     let command_handle = context.command_handle().clone();
     let mut dest: Box<dyn Write + Send> = files::writer(cfg.file, context.output, &command_handle)?;
+    let compression = Compression::Zstd;
     write_file_preamble(&mut dest, PUP_FILE_FORMAT_VERSION)?;
-    write_format_header(&mut dest, Compression::Zstd)?;
-    let dest = wrap_compressed_writer(dest, Compression::Zstd);
+    write_format_header(&mut dest, compression)?;
+    let (dest, finisher) = wrap_compressed_writer(dest, compression)?;
     let value = context.input.recv()?;
-    serialize_writer(value, dest)?.join()
+    serialize_writer(value, dest)?.join()?;
+    // Explicit, not left to a `Drop`: this is where the compressed stream's
+    // buffered bytes (for a typical value, all of them) and trailer actually
+    // reach the destination, so a write failure here (a full disk, a closed
+    // downstream `binary_stream`) has to fail `to` itself -- see
+    // `wrap_compressed_writer`'s own doc comment.
+    finisher.finish()
 }
 
 #[signature(

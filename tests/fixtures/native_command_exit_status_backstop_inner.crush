@@ -72,6 +72,37 @@ try {
 }
 assert $caught "fail: expected $io.ping to fail"
 
+# A child that fails before it can even negotiate the pup handshake (a real native
+# binary's hardening failure) writes its structured error where the handshake reply
+# belongs: that error must surface as is -- not as a "no shared protocol version"
+# refusal (the error and refusal share a field number on the wire), and not
+# overridden by the exit status.
+$crush.env["CRUSH_NATIVE_TEST_SCENARIO"] = "error-before-handshake"
+$caught = $false
+try {
+    $ignored := $($io.ping "x")
+} catch {
+    |$e|
+    assert ($e.type == "InvalidData") $("error-before-handshake: expected InvalidData, got {}: {}".format $e.type $e.message)
+    assert ($e.message == "fixture hardening failure") $("error-before-handshake: unexpected message: {}".format $e.message)
+    $caught = $true
+}
+assert $caught "error-before-handshake: expected $io.ping to fail"
+
+# A child that exits before negotiating, writing nothing: the handshake failing is
+# only a symptom, so the exit-status backstop still gets its say.
+$crush.env["CRUSH_NATIVE_TEST_SCENARIO"] = "crash-before-handshake"
+$caught = $false
+try {
+    $ignored := $($io.ping "x")
+} catch {
+    |$e|
+    assert ($e.type == "ProcessExitedWithStatus") $("crash-before-handshake: expected a ProcessExitedWithStatus, got {}: {}".format $e.type $e.message)
+    assert ($e.message == "command `ping` exited with status 7") $("crash-before-handshake: unexpected message: {}".format $e.message)
+    $caught = $true
+}
+assert $caught "crash-before-handshake: expected $io.ping to fail"
+
 # Clean exits are unaffected, for both an atomic and a streamed response.
 $crush.env["CRUSH_NATIVE_TEST_SCENARIO"] = "echo"
 $result := $($io.ping "x")

@@ -551,13 +551,20 @@ mod tests {
 
     /// See native-procs's own identical helper for the full doc comment.
     fn handshake_bytes() -> Vec<u8> {
-        model::ProtocolSupported {
+        // The `ProtocolSupported` frame, then -- since it is accepted -- the
+        // `FormatHeader{NONE}` the real initiator always writes right after.
+        let mut bytes = model::ProtocolSupported {
             versions: vec![model::protocol_supported::VersionRange {
                 start_inclusive: 0,
                 end_exclusive: crush_restricted_lang::RESTRICTED_PUP_VERSION + 1,
             }],
         }
-        .encode_length_delimited_to_vec()
+        .encode_length_delimited_to_vec();
+        bytes.extend(
+            model::FormatHeader { compression: model::format_header::Compression::None as i32 }
+                .encode_length_delimited_to_vec(),
+        );
+        bytes
     }
 
     /// See native-procs's own identical helper for the full doc comment.

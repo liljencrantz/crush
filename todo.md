@@ -318,3 +318,15 @@
   migrating once, or finding a different crate that still offers a sync DNS client
   (not checked). trust-dns-client isn't yanked and still works fine as-is; held off on
   this specifically rather than rewrite working DNS code on an uncertain target.
+* `do`/`$remote.exec`'s pup version handshake (`negotiate_as_initiator`, in
+  `src/builtins/users.rs`'s `r#do` and `src/builtins/remote.rs`'s `run_remote`) still
+  runs synchronously, before either function's job-control/termination-watching
+  machinery is set up, so a `terminate` arriving during a slow or stuck handshake isn't
+  acted on until the handshake itself returns. The pup versioning plan's Task 7 fixed
+  exactly this for native commands (`NativeCommand::eval` runs its handshake on a
+  background thread raced against the job's control channel via `wait_with_control`),
+  but `do`/`$remote.exec` were never revisited the same way. Judged acceptable to ship
+  in that plan's final review: `do` always negotiates with itself over a fast local
+  pipe, and `$remote.exec`'s own preceding SSH connect/auth already has the same
+  non-responsiveness, so this doesn't materially widen anything -- but it's a real
+  inconsistency worth fixing the same way Task 7 did.

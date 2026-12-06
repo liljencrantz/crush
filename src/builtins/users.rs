@@ -211,12 +211,23 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
         // start: the child is killed and reaped first, exactly like the
         // `control_handle` spawn failure just below, since nothing else will
         // ever stop or reap it otherwise.
+        //
+        // By far the most common way this handshake fails is sudo itself
+        // refusing to run `crush --pup` at all -- a wrong password, "not in
+        // sudoers", an unknown user, `-n` credentials that expired since the
+        // probe above -- in which case all the handshake sees is an empty
+        // stdout, while sudo's own explanation went to its stderr, which the
+        // "sudo:stderr" thread below (not yet started) would normally print.
+        // So on failure, that stderr is read here instead (see
+        // `handshake_failure_with_stderr`) and folded into the returned error.
         let mut stdin = child.stdin.take().ok_or("Expected stdin stream")?;
         let mut stdout = child.stdout.take().ok_or("Expected output stream")?;
-        if let Err(err) = negotiate_as_initiator(&mut stdin, &mut stdout) {
+        if let Err(err) = negotiate_as_initiator(&mut stdin, &mut stdout, None) {
+            drop(stdin);
+            drop(stdout);
             let _ = child.kill();
             let _ = child.wait();
-            return Err(err);
+            return Err(handshake_failure_with_stderr(err, child.stderr.take()));
         }
 
         // A synthetic job, nested under this `do`'s own containing job, that every
@@ -744,6 +755,50 @@ const TERMINATE_GRACE: Duration = Duration::from_secs(2);
 /// How often, within `TERMINATE_GRACE`, that `SIGTERM` is re-sent -- see
 /// `control_child` for why once is not enough.
 const TERMINATE_RETRY: Duration = Duration::from_millis(100);
+
+/// How long `handshake_failure_with_stderr` waits for sudo's stderr to reach EOF.
+/// sudo itself has already been killed and reaped by then, so this only matters if
+/// something else (a still-running `crush --pup` grandchild) inherited the pipe.
+const HANDSHAKE_STDERR_GRACE: Duration = Duration::from_secs(2);
+
+/// The error `do` reports when its pup handshake with `sudo ... crush --pup` fails,
+/// given that handshake's own error and the (already killed and reaped) child's
+/// stderr. When sudo refused to run at all, its stderr holds the real reason (wrong
+/// password, not in sudoers, unknown user, ...) and the handshake error is only a
+/// symptom ("missing ProtocolNegotiationResult frame"), so a non-empty stderr becomes
+/// the error's message, with the handshake error appended for context. An empty one
+/// leaves `handshake_err` unchanged.
+///
+/// Read on a helper thread, bounded by `HANDSHAKE_STDERR_GRACE`, rather than
+/// directly: whatever sudo wrote before exiting is already in the pipe, but EOF only
+/// arrives once *every* holder of the write end is gone, and a grandchild that
+/// outlived sudo's kill would otherwise hang `do` here indefinitely.
+fn handshake_failure_with_stderr(
+    handshake_err: crate::lang::errors::CrushError,
+    stderr: Option<process::ChildStderr>,
+) -> crate::lang::errors::CrushError {
+    let Some(mut stderr) = stderr else {
+        return handshake_err;
+    };
+    let (sender, receiver) = bounded::<Vec<u8>>(1);
+    let _ = std::thread::Builder::new()
+        .name("sudo:handshake-stderr".to_string())
+        .spawn(move || {
+            let mut buff = Vec::new();
+            let _ = stderr.read_to_end(&mut buff);
+            let _ = sender.send(buff);
+        });
+    let message = match receiver.recv_timeout(HANDSHAKE_STDERR_GRACE) {
+        Ok(buff) => String::from_utf8_lossy(&buff).trim().to_string(),
+        Err(_) => String::new(),
+    };
+    if message.is_empty() {
+        handshake_err
+    } else {
+        crate::lang::errors::CrushErrorType::ExternalCommandError(format!("{} ({})", message, handshake_err))
+            .into()
+    }
+}
 
 /// Whether this process has a controlling terminal, i.e. one sudo could prompt on.
 fn has_controlling_terminal() -> bool {

@@ -1,0 +1,28 @@
+# When sudo itself refuses to run `crush --pup` (wrong password, not in sudoers, an
+# unknown user, expired `-n` credentials), `do`'s pup handshake sees nothing but an
+# empty stdout -- the real reason is on sudo's stderr. `do` must report that
+# message, not just "Bad pup handshake: missing ProtocolNegotiationResult frame".
+#
+# A fake `sudo` on $PATH stands in for the real one, so this runs (and fails the same
+# way) on any machine, with or without a real sudo or cached credentials.
+$dir := $(convert $file $("/tmp/.users_do_sudo_error_test_{}".format $($random.integer 1000000000)))
+mkdir $dir
+$script := $(convert $file $("{}/sudo".format $dir))
+$bin.from "#!/bin/sh\necho 'sudo: fake failure: user is not in the sudoers file' >&2\nexit 1\n" | $bin.to $script
+chmod $script permissions="u+x"
+$old_path := $($crush.env["PATH"])
+$crush.env["PATH"] = $("{}:{}".format $dir $old_path)
+
+$message := ""
+try {
+    $ignored := $($users.me.do {(1 + 1)})
+} catch {
+    |$e|
+    $message = $e.message
+}
+
+$crush.env["PATH"] = $old_path
+rm $dir --recursive
+
+assert ($message.starts_with("sudo: fake failure: user is not in the sudoers file")) \
+    $("do should report sudo's own error message, got: {}".format $message)

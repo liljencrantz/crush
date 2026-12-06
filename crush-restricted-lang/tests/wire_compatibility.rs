@@ -14,6 +14,7 @@
 //! never compiles this file or anything it depends on at all; only `cargo
 //! test -p crush-restricted-lang` does.
 
+use crush_restricted_lang::errors::RestrictedError;
 use crush_restricted_lang::value::{RestrictedColumnType, RestrictedValue, RestrictedValueType, restricted_table_stream};
 use crush_restricted_lang::{
     RESTRICTED_PUP_VERSION, RestrictedOutcome, negotiate_restricted_protocol_version, read_restricted_request_minimal,
@@ -193,6 +194,11 @@ fn an_error_response_round_trips() {
 fn a_protocol_supported_frame_written_by_the_full_implementation_is_accepted_by_the_restricted_responder() {
     let mut request = Vec::new();
     crush_lang::serialization::write_protocol_supported(&mut request, &[(0, RESTRICTED_PUP_VERSION + 1)]).unwrap();
+    crush_lang::serialization::write_format_header(
+        &mut request,
+        crush_lang::serialization::model::format_header::Compression::None,
+    )
+    .unwrap();
 
     let mut reply = Vec::new();
     let version =
@@ -201,6 +207,50 @@ fn a_protocol_supported_frame_written_by_the_full_implementation_is_accepted_by_
 
     let outcome = crush_lang::serialization::read_protocol_selected(&mut Cursor::new(reply)).unwrap();
     assert_eq!(outcome, ProtocolOutcome::Selected(RESTRICTED_PUP_VERSION));
+}
+
+/// The real thing end to end, over two real pipes: crush-lang's own full
+/// initiator (`negotiate_as_initiator`, `ProtocolSupported` then -- once
+/// accepted -- `FormatHeader{NONE}`) against this crate's own responder,
+/// which must accept both and leave nothing unread on its side.
+#[test]
+fn the_full_initiator_and_the_restricted_responder_complete_a_live_handshake() {
+    let (mut to_responder_read, mut to_responder_write) = std::io::pipe().unwrap();
+    let (mut to_initiator_read, mut to_initiator_write) = std::io::pipe().unwrap();
+
+    let initiator = std::thread::spawn(move || {
+        let result =
+            crush_lang::serialization::negotiate_as_initiator(&mut to_responder_write, &mut to_initiator_read, None);
+        drop(to_responder_write);
+        result.map_err(|e| e.message())
+    });
+
+    let version = negotiate_restricted_protocol_version(&mut to_responder_read, &mut to_initiator_write).unwrap();
+    assert_eq!(version, RESTRICTED_PUP_VERSION);
+    assert_eq!(initiator.join().unwrap().unwrap(), RESTRICTED_PUP_VERSION);
+
+    let mut rest = Vec::new();
+    std::io::Read::read_to_end(&mut to_responder_read, &mut rest).unwrap();
+    assert!(rest.is_empty(), "the responder should have consumed the whole handshake");
+}
+
+/// A native command that fails before it can negotiate (`report_hardening_failure`
+/// in `native-procs`/`native-threads`/`native-ping`) writes this crate's own
+/// structured error response where the handshake reply belongs. crush-lang's
+/// reader must surface that error itself -- not misread it as a refusal (the
+/// `error` and `refused` fields share field number and wire type).
+#[test]
+fn an_error_response_written_before_negotiating_is_read_as_that_error_not_a_refusal() {
+    let mut reply = Vec::new();
+    write_restricted_response_minimal(
+        &[],
+        Err(RestrictedError::IoError { message: "resource limits: denied".into(), broken_pipe: false }),
+        &mut reply,
+    )
+    .unwrap();
+
+    let err = crush_lang::serialization::read_protocol_selected(&mut Cursor::new(reply)).unwrap_err();
+    assert_eq!(err.message(), "resource limits: denied");
 }
 
 /// Same exchange, but crush-lang only offers versions that don't cover

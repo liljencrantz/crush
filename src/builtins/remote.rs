@@ -285,7 +285,7 @@ fn run_remote(
     // so writing through one handle and then reading through the other is exactly
     // as safe as doing both through one, just expressible to the borrow checker.
     let mut negotiate_write_channel = channel.clone();
-    negotiate_as_initiator(&mut negotiate_write_channel, &mut channel)?;
+    negotiate_as_initiator(&mut negotiate_write_channel, &mut channel, None)?;
 
     // No `send_eof()` here any more: the old architecture wrote the whole command,
     // declared the channel done sending, then read the whole response into a buffer
