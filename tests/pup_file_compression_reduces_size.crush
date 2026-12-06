@@ -1,7 +1,19 @@
 # `$pup.to` compresses its output with zstd by default -- 100000 sequential
 # (and so highly repetitive-in-pattern) integers should end up far smaller on
 # disk than their own uncompressed wire encoding.
+#
+# The threshold below is deliberately tight, not just "small": this exact
+# value -- 100000 sequential integers via $list.collect -- measures (via the
+# Docker workflow documented in this repo's own CLAUDE.md) to 867008 bytes
+# serialized uncompressed (against the commit immediately before this one,
+# before compression existed at all) and to 377980 bytes with real zstd
+# compression applied (against this test's own fix, in this commit). 600000
+# sits with solid margin below the uncompressed figure (31% headroom) and
+# solid margin above the compressed one (37% headroom) -- no single threshold
+# value could be satisfied by both, so this can't pass with the Zstd branch of
+# `wrap_compressed_writer` silently broken or a no-op, the way an earlier,
+# much looser threshold here could.
 $big := $(seq 100000 | $list.collect value)
 $big | $pup.to /tmp/.test_pup_file_compression_reduces_size
-assert (($($fs.stat /tmp/.test_pup_file_compression_reduces_size | select size | $list.collect size))[0] < 2000000) \
+assert (($($fs.stat /tmp/.test_pup_file_compression_reduces_size | select size | $list.collect size))[0] < 600000) \
     "100000 sequential integers should compress to well under their uncompressed size"
