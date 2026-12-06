@@ -460,11 +460,20 @@ use linux::build_result;
 fn run_with_request<R: std::io::Read>(mut reader: R, destination: &mut dyn std::io::Write) -> RestrictedResult<()> {
     // Runs this crate's own responder side of the live pup version handshake
     // before reading the real request -- the counterpart to `crush-lang`'s
-    // `negotiate_as_initiator`, now run synchronously by `native.rs`'s own
-    // `eval()` (Task 7) right after spawning this process, before it writes
-    // the real request. Must happen first: `read_restricted_request_minimal`
-    // below would otherwise try to parse the handshake's own frames as the
-    // request itself.
+    // `negotiate_as_initiator`, called by `native.rs`'s own `eval()` (Task 7)
+    // right after spawning this process, before it writes the real request.
+    // On the parent side that call runs on its own dedicated thread, raced
+    // against the job's `control_receiver` via the same `wait_with_control`
+    // helper the later response/exit waits use -- not a plain synchronous
+    // call on `eval`'s own thread -- specifically so a `Terminate` arriving
+    // while this process is still mid-handshake (e.g. never speaking it at
+    // all) can still reach and kill it; see `eval`'s own comments for why a
+    // synchronous call there would reintroduce exactly the deadlock
+    // `tests/native_command_terminate_kills_child.crush` exists to catch.
+    // None of that concurrency lives here, though: from this process's own
+    // side, it's still a single ordinary blocking call, which must happen
+    // first -- `read_restricted_request_minimal` below would otherwise try
+    // to parse the handshake's own frames as the request itself.
     negotiate_restricted_protocol_version(&mut reader, destination)?;
 
     // `$host.procs` takes no parameters and never forwards pipeline input, so
