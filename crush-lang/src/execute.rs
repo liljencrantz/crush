@@ -8,11 +8,11 @@ use crate::lang::job::Job;
 use crate::lang::pipe::{ValueSender, empty_channel, immediate_pipeline_value, pipe};
 use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::serialization::{
-    CreditSink, ResponseContext, deserialize_reader_sync, deserialize_reader_with_control, model,
-    read_native_request, read_native_request_restricted, serialize_native_response_value,
-    spawn_detagging_pump, write_length_delimited, write_long_lived, write_native_response,
-    write_response_error, write_response_log, write_table_row_frame, write_table_stream_header,
-    write_tagged,
+    CreditSink, PUP_SUPPORTED_LIVE_VERSIONS, ResponseContext, deserialize_reader_sync,
+    deserialize_reader_with_control, model, negotiate_as_responder, read_native_request,
+    read_native_request_restricted, serialize_native_response_value, spawn_detagging_pump,
+    write_length_delimited, write_long_lived, write_native_response, write_response_error,
+    write_response_log, write_table_row_frame, write_table_stream_header, write_tagged,
 };
 use crate::lang::state::contexts::JobContext;
 use crate::lang::state::global_state::GlobalState;
@@ -199,6 +199,21 @@ fn pup_inner<W: Write + Clone + Send + 'static>(
     warnings_before: usize,
     outcome_written: Arc<AtomicBool>,
 ) -> CrushResult<()> {
+    // The responder half of the live handshake `users.rs`'s `do`/`remote.rs`'s
+    // `run_remote` each run as initiator (`negotiate_as_initiator`) before
+    // writing anything else -- this must therefore be the very first thing
+    // read/written on this connection too, before even the marker byte below,
+    // or the two sides' byte streams desync from the start. Written to a
+    // clone of `destination`, never `destination` itself: the real one is
+    // still needed, whole, by the rest of this function (the success/error
+    // paths further down each move it into their own long-lived writer), and
+    // `W: Clone` exists for exactly this -- every clone ultimately writes
+    // through to the same underlying sink (e.g. `StdoutWriter`'s real stdout),
+    // so writing the handshake reply through a clone, synchronously, before
+    // any of those later writes begin, is race-free.
+    let mut neg_destination = destination.clone();
+    negotiate_as_responder(&mut source, &mut neg_destination, PUP_SUPPORTED_LIVE_VERSIONS)?;
+
     // The marker byte `serialization::write_pup_command` writes ahead of
     // everything else, saying whether a forwarded pipeline-input value
     // follows the command -- the two are both read off this one connection in

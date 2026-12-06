@@ -6,8 +6,8 @@ use crate::lang::errors::{CrushResult, command_error, terminate};
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::serialization::{
     CreditSink, ExitStatusCheck, ResponseContext, apply_exit_status_backstop,
-    begin_long_lived_write, check_exit_status, model, read_pup_response_with_control,
-    send_frame, spawn_detagging_pump, write_pup_command,
+    begin_long_lived_write, check_exit_status, model, negotiate_as_initiator,
+    read_pup_response_with_control, send_frame, spawn_detagging_pump, write_pup_command,
 };
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::handles::{JobHandle, JobType};
@@ -195,6 +195,30 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
         let mut child = cmd.spawn()?;
         let child_pid = Pid::from_raw(child.id() as i32);
 
+        // Negotiated synchronously, right here, before anything else touches
+        // `child`'s stdin/stdout: both pipes are taken once, now, and reused
+        // as-is by the rest of this function (the "sudo:stdin"/"sudo:stdout"
+        // threads spawned below, which used to each take them straight off
+        // `child` themselves) rather than re-taken later, since `Child::stdin`/
+        // `Child::stdout` only ever yield their handle once. `do` always
+        // spawns `current_exe()` -- the same binary negotiating with itself --
+        // so the agreed version is always the single one this binary
+        // supports; the negotiation still runs for real, matching what
+        // `$remote.exec` (Task 5) and native commands (Task 7) do against a
+        // genuinely different peer. A failure here (including the remote side
+        // never speaking the handshake at all) is this function's own error,
+        // same as any other setup failure before the long-lived threads
+        // start: the child is killed and reaped first, exactly like the
+        // `control_handle` spawn failure just below, since nothing else will
+        // ever stop or reap it otherwise.
+        let mut stdin = child.stdin.take().ok_or("Expected stdin stream")?;
+        let mut stdout = child.stdout.take().ok_or("Expected output stream")?;
+        if let Err(err) = negotiate_as_initiator(&mut stdin, &mut stdout) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
+
         // A synthetic job, nested under this `do`'s own containing job, that every
         // thread legitimately running for as long as an unread nested stream is
         // still being served -- "sudo:control"/"sudo:stderr"/"sudo:relay"/
@@ -295,7 +319,6 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
             },
         )?;
 
-        let mut stdin = child.stdin.take().ok_or("Expected stdin stream")?;
         let input = context.input.clone();
         let command = cfg.command;
         let stdin_job = context.command_handle().job_handle.clone();
@@ -388,7 +411,6 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
         let stream_exit_check: ExitStatusCheck = Box::new(move || exit_check(&stream_receiver));
 
         let mut stderr = child.stderr.take().ok_or("Expected error stream")?;
-        let stdout = child.stdout.take().ok_or("Expected output stream")?;
         let stderr_handle = context.global_state.threads().spawn(
             "sudo:stderr",
             &stream_job.next_command_handle(),
