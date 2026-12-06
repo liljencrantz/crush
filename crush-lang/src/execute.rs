@@ -494,6 +494,41 @@ pub fn native_fixture(scenario: &str, global_state: &GlobalState) -> CrushResult
     // needs it (e.g. to report a warning via `global_state.printer()`).
     let _ = global_state;
     let env = Scope::create_root();
+
+    // Every scenario below except `"restricted-echo"` now has to negotiate
+    // first, matching what a real native command binary does
+    // (`negotiate_restricted_protocol_version` in `native-procs`/
+    // `native-threads`/`native-ping`/`native-fault`'s own `main.rs`):
+    // `NativeCommand::eval` (Task 7) always sends its own `ProtocolSupported`
+    // frame and waits for a reply *before* writing the real request, for
+    // every native command it execs -- every scenario here is reached that
+    // way (via the discovered `$io.ping` fixture `.exec`, see that file's own
+    // doc comment), except `"restricted-echo"`. Run here, once, before the
+    // scenario match, rather than repeated inside each arm -- including
+    // `"crash"`/`"fail"`, which read no real request at all, and `"sleep"`,
+    // which never reads or writes anything else afterward: all three still
+    // need to complete this handshake first, so the real initiator's own
+    // negotiation succeeds and moves on to the request/response phase, where
+    // the behavior each of them actually exists to exercise (a crash with no
+    // response, a top-level error with no response, an unresponsive child) is
+    // exactly the same as it was before this handshake existed -- see
+    // `tests/native_command_terminate_kills_child.crush`'s own comment for
+    // why `"sleep"` specifically depends on reaching that same point.
+    //
+    // `"restricted-echo"` is the one exception: `tests/
+    // native_command_setuid_restriction_rejects_disallowed_input.crush` spawns
+    // it directly (`cmd $crush_bin --native-test-fixture restricted-echo`,
+    // never through `NativeCommand::eval`/`$io.ping` at all) and feeds it a
+    // hand-built request with no handshake prefix at all, deliberately
+    // bypassing every bit of client-side plumbing to test
+    // `read_native_request_restricted`'s own rejection logic as a real,
+    // separately spawned process -- see that test's own top comment.
+    // Negotiating first there would just desync that hand-built stream
+    // instead of exercising anything this handshake itself is about.
+    if scenario != "restricted-echo" {
+        negotiate_as_responder(&mut std::io::stdin(), &mut std::io::stdout(), PUP_SUPPORTED_LIVE_VERSIONS)?;
+    }
+
     match scenario {
         "echo" => {
             let (arguments, input) = read_native_request(std::io::stdin(), &env)?;

@@ -46,7 +46,7 @@ use crush_restricted_lang::value::{
     RestrictedColumnType, RestrictedLogLevel, RestrictedTableInput, RestrictedTableOutput, RestrictedValue,
     RestrictedValueType, restricted_table_stream,
 };
-use crush_restricted_lang::{RestrictedOutcome, read_restricted_request_minimal, serialize_writer_minimal, write_restricted_response_minimal};
+use crush_restricted_lang::{RestrictedOutcome, negotiate_restricted_protocol_version, read_restricted_request_minimal, serialize_writer_minimal, write_restricted_response_minimal};
 use nix::sys::signal::Signal;
 use std::io::Write;
 
@@ -184,7 +184,12 @@ fn build_result(args: FaultArgs) -> RestrictedResult<(RestrictedTableInput, std:
 /// failing goes through the structured-error-response arm below instead of
 /// bailing out before any response frame is written. Returns the `Fault`
 /// still to be carried out by `main` once everything has been written.
-fn run_with_request<R: std::io::Read>(reader: R, destination: &mut dyn std::io::Write) -> RestrictedResult<Fault> {
+fn run_with_request<R: std::io::Read>(mut reader: R, destination: &mut dyn std::io::Write) -> RestrictedResult<Fault> {
+    // Runs this crate's own responder side of the live pup version handshake
+    // before reading the real request -- see native-procs::run_with_request's
+    // own identical comment for why this must come first.
+    negotiate_restricted_protocol_version(&mut reader, destination)?;
+
     let result = read_restricted_request_minimal(reader).and_then(|(arguments, _input)| {
         let args = FaultArgs::parse(&arguments)?;
         let fault = validate_args(&args)?;
@@ -267,6 +272,41 @@ mod run_with_request_tests {
     use crush_restricted_lang::model;
     use prost::Message;
 
+    /// See native-procs's own identical helper for the full doc comment.
+    fn handshake_bytes() -> Vec<u8> {
+        model::ProtocolSupported {
+            versions: vec![model::protocol_supported::VersionRange {
+                start_inclusive: 0,
+                end_exclusive: crush_restricted_lang::RESTRICTED_PUP_VERSION + 1,
+            }],
+        }
+        .encode_length_delimited_to_vec()
+    }
+
+    /// See native-procs's own identical helper for the full doc comment.
+    fn with_handshake(rest: Vec<u8>) -> Vec<u8> {
+        let mut bytes = handshake_bytes();
+        bytes.extend(rest);
+        bytes
+    }
+
+    /// See native-procs's own identical helper for the full doc comment.
+    fn skip_handshake_reply(buf: &[u8]) -> &[u8] {
+        let mut i = 0usize;
+        let mut len: u64 = 0;
+        let mut shift = 0u32;
+        loop {
+            let byte = buf[i];
+            i += 1;
+            len |= ((byte & 0x7f) as u64) << shift;
+            if byte & 0x80 == 0 {
+                break;
+            }
+            shift += 7;
+        }
+        &buf[i + len as usize..]
+    }
+
     /// See native-ping's own identical helper for the full doc comment.
     fn encode_request(entries: Vec<(&str, model::element::Element)>) -> Vec<u8> {
         let mut buf = Vec::new();
@@ -319,7 +359,7 @@ mod run_with_request_tests {
     }
 
     fn decode_error(buf: &[u8]) -> model::Error {
-        let response = model::RestrictedCommandResponse::decode_length_delimited(buf).unwrap();
+        let response = model::RestrictedCommandResponse::decode_length_delimited(skip_handshake_reply(buf)).unwrap();
         match response.outcome {
             Some(model::restricted_command_response::Outcome::Error(e)) => e,
             other => panic!("expected an Error outcome, got {other:?}"),
@@ -328,7 +368,7 @@ mod run_with_request_tests {
 
     fn run_rejected(overrides: Vec<(&'static str, model::element::Element)>) -> model::Error {
         let mut buf = Vec::new();
-        let result = run_with_request(std::io::Cursor::new(encode_request(fault_args(overrides))), &mut buf);
+        let result = run_with_request(std::io::Cursor::new(with_handshake(encode_request(fault_args(overrides)))), &mut buf);
         assert!(result.is_err(), "expected the request to be rejected, got {result:?}");
         decode_error(&buf)
     }
@@ -373,7 +413,7 @@ mod run_with_request_tests {
     #[test]
     fn malformed_request_still_produces_a_structured_error_response() {
         let mut buf = Vec::new();
-        let _ = run_with_request(std::io::Cursor::new(Vec::new()), &mut buf);
+        let _ = run_with_request(std::io::Cursor::new(with_handshake(Vec::new())), &mut buf);
         let e = decode_error(&buf);
         assert_eq!(e.code, "InvalidData");
     }

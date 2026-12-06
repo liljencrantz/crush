@@ -45,7 +45,7 @@ use crush_restricted_lang::hardening::{
     drop_to_real_identity_permanently, drop_to_real_identity_temporarily, harden_process_environment, harden_resource_limits,
 };
 use crush_restricted_lang::value::{RestrictedColumnFormat, RestrictedColumnType, RestrictedValueType};
-use crush_restricted_lang::{RestrictedOutcome, read_restricted_request_minimal, serialize_writer_minimal, write_restricted_response_minimal};
+use crush_restricted_lang::{RestrictedOutcome, negotiate_restricted_protocol_version, read_restricted_request_minimal, serialize_writer_minimal, write_restricted_response_minimal};
 
 /// Mirrors `PROCS_OUTPUT_TYPE` in the old builtin exactly: same column names,
 /// order, and types -- shared by both platforms' own `build_result`, exactly
@@ -457,7 +457,16 @@ use linux::build_result;
 /// process's own real stdin/stdout; `run()` below is the only real caller,
 /// and always passes the genuine ones. See that function's own doc comment
 /// for why this split exists.
-fn run_with_request<R: std::io::Read>(reader: R, destination: &mut dyn std::io::Write) -> RestrictedResult<()> {
+fn run_with_request<R: std::io::Read>(mut reader: R, destination: &mut dyn std::io::Write) -> RestrictedResult<()> {
+    // Runs this crate's own responder side of the live pup version handshake
+    // before reading the real request -- the counterpart to `crush-lang`'s
+    // `negotiate_as_initiator`, now run synchronously by `native.rs`'s own
+    // `eval()` (Task 7) right after spawning this process, before it writes
+    // the real request. Must happen first: `read_restricted_request_minimal`
+    // below would otherwise try to parse the handshake's own frames as the
+    // request itself.
+    negotiate_restricted_protocol_version(&mut reader, destination)?;
+
     // `$host.procs` takes no parameters and never forwards pipeline input, so
     // neither half of the request is actually used -- this exists so a malformed or
     // unreadable request is still surfaced as a real protocol error rather than
@@ -657,6 +666,52 @@ mod tests {
     use super::*;
     use crush_restricted_lang::model;
     use prost::Message;
+    use std::io::Read as _;
+
+    /// The bytes a real initiator (`negotiate_as_initiator`, crush-lang's
+    /// own Task 3) sends as the very first thing on the wire -- a
+    /// `ProtocolSupported` frame naming a range covering
+    /// `RESTRICTED_PUP_VERSION`. `run_with_request` now always negotiates
+    /// (`negotiate_restricted_protocol_version`) before reading anything
+    /// else, so every hand-built `reader` below has to start with this.
+    fn handshake_bytes() -> Vec<u8> {
+        model::ProtocolSupported {
+            versions: vec![model::protocol_supported::VersionRange {
+                start_inclusive: 0,
+                end_exclusive: crush_restricted_lang::RESTRICTED_PUP_VERSION + 1,
+            }],
+        }
+        .encode_length_delimited_to_vec()
+    }
+
+    /// `handshake_bytes()` followed by `rest` -- the shape every hand-built
+    /// request below now needs.
+    fn with_handshake(rest: Vec<u8>) -> Vec<u8> {
+        let mut bytes = handshake_bytes();
+        bytes.extend(rest);
+        bytes
+    }
+
+    /// Skips over one length-delimited frame (the `ProtocolNegotiationResult`
+    /// handshake reply `negotiate_restricted_protocol_version` always writes
+    /// first) and returns the remaining bytes -- a plain varint-length skip,
+    /// not a real decode, since every caller here only cares about what
+    /// comes after.
+    fn skip_handshake_reply(buf: &[u8]) -> &[u8] {
+        let mut i = 0usize;
+        let mut len: u64 = 0;
+        let mut shift = 0u32;
+        loop {
+            let byte = buf[i];
+            i += 1;
+            len |= ((byte & 0x7f) as u64) << shift;
+            if byte & 0x80 == 0 {
+                break;
+            }
+            shift += 7;
+        }
+        &buf[i + len as usize..]
+    }
 
     #[test]
     fn hardening_failure_is_written_as_a_structured_error_response() {
@@ -700,9 +755,13 @@ mod tests {
     #[test]
     fn io_error_reading_the_request_reports_as_io_error_on_the_wire() {
         let mut buf = Vec::new();
-        let _ = run_with_request(FailingReader, &mut buf);
+        // A real handshake first (so negotiation itself succeeds), then the
+        // failure this test is actually about, once `run_with_request` moves
+        // on to reading the real request.
+        let reader = std::io::Cursor::new(handshake_bytes()).chain(FailingReader);
+        let _ = run_with_request(reader, &mut buf);
 
-        let response = model::RestrictedCommandResponse::decode_length_delimited(buf.as_slice()).unwrap();
+        let response = model::RestrictedCommandResponse::decode_length_delimited(skip_handshake_reply(&buf)).unwrap();
         match response.outcome {
             Some(model::restricted_command_response::Outcome::Error(e)) => {
                 assert_eq!(e.code, "IOError");
@@ -722,9 +781,12 @@ mod tests {
     #[test]
     fn malformed_request_still_produces_a_structured_error_response() {
         let mut buf = Vec::new();
-        let _ = run_with_request(std::io::Cursor::new(Vec::new()), &mut buf);
+        // A real handshake, successfully negotiated, followed by nothing at
+        // all -- the empty-request case this test is actually about is what
+        // comes *after* negotiation, not the handshake itself.
+        let _ = run_with_request(std::io::Cursor::new(with_handshake(Vec::new())), &mut buf);
 
-        let response = model::RestrictedCommandResponse::decode_length_delimited(buf.as_slice()).unwrap();
+        let response = model::RestrictedCommandResponse::decode_length_delimited(skip_handshake_reply(&buf)).unwrap();
         match response.outcome {
             Some(model::restricted_command_response::Outcome::Error(e)) => {
                 assert_eq!(e.code, "InvalidData");

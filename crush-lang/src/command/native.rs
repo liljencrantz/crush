@@ -49,7 +49,7 @@ use crate::lang::serialization::SerializationState;
 use crate::lang::serialization::model::Element;
 use crate::lang::serialization::{
     ExitStatusCheck, ResponseContext, apply_exit_status_backstop, check_exit_status,
-    read_native_response, serialize_writer, write_native_request,
+    negotiate_as_initiator, read_native_response, serialize_writer, write_native_request,
 };
 use crate::lang::state::contexts::{CommandContext, EvalContext};
 use crate::lang::state::global_state::GlobalState;
@@ -324,18 +324,58 @@ impl CrushCommand for NativeCommand {
         )?;
 
         let verified = verify_exec_file(&self.exec_path)?;
-        let (pid, mut stdin, stdout, exit_receiver) = spawn_native_command(verified, &context)?;
+        let (pid, stdin, stdout, exit_receiver) = spawn_native_command(verified, &context)?;
         let pid = Pid::from_raw(pid as i32);
 
-        // Registered *before* the write/read phase below starts -- not after -- so a
-        // child that never finishes reading its own input (and so never produces a
-        // response either) can still be `terminate`d through the normal job-control
-        // mechanism, rather than being unreachable until this function would otherwise
-        // have gotten around to checking for it.
+        // Registered *before* the handshake below starts -- not after -- so a child
+        // that never speaks the handshake at all (e.g. a genuinely hung or malicious
+        // command, or the `sleep` native-test-fixture scenario `tests/
+        // native_command_terminate_kills_child.crush` exists specifically to exercise)
+        // can still be `terminate`d through the normal job-control mechanism, rather
+        // than being unreachable until this function would otherwise have gotten
+        // around to checking for it. This is also why the handshake itself is run on
+        // its own thread below (`wait_with_control`-raced against this same
+        // `control_receiver`, exactly like the response-read/exit waits further down)
+        // rather than as a plain blocking call on this thread: a plain call has no way
+        // for a `Terminate` arriving mid-handshake to ever interrupt it.
         let (control_sender, control_receiver) = bounded(1);
         context
             .next_command_handle()
             .register(Arc::from(ChannelBasedController::new(control_sender)));
+
+        // Negotiated first -- before either of the write/read threads below is ever
+        // spawned: the handshake is a few bytes each way, nothing like the real
+        // request/response payloads the big comment above explains are split onto
+        // their own threads specifically to avoid a two-pipe deadlock, so doing it
+        // here first doesn't reintroduce that risk. Matches `do`'s own negotiation in
+        // `builtins/users.rs` (Task 4) and `$remote.exec`'s in `builtins/remote.rs`
+        // (Task 5), except run on its own thread (see the comment above) so it can be
+        // raced against `control_receiver` the same way `response_receiver`/
+        // `exit_receiver` are below -- `stdin`/`stdout` are sent back out through the
+        // channel once negotiation succeeds, so the write/read threads below still get
+        // to use the very same handles. A failure here -- including the child never
+        // speaking the handshake at all, in which case `wait_with_control`'s own
+        // `Terminate` arm already killed `pid` -- is this function's own setup error,
+        // same as any other failure before the long-lived threads start: the child is
+        // killed (again, harmlessly, if already dead) directly; `spawn_native_command`'s
+        // own "native-command:wait" thread (already running) reaps it from here, same
+        // as it would for any other exit path through this function.
+        let (negotiate_sender, negotiate_receiver) = bounded(1);
+        std::thread::Builder::new()
+            .name("native-command:negotiate".to_string())
+            .spawn(move || {
+                let mut stdin = stdin;
+                let mut stdout = stdout;
+                let result = negotiate_as_initiator(&mut stdin, &mut stdout);
+                let _ = negotiate_sender.send(result.map(|_version| (stdin, stdout)));
+            })?;
+        let (mut stdin, stdout) = match wait_with_control(pid, &negotiate_receiver, &control_receiver) {
+            Ok(pair) => pair,
+            Err(err) => {
+                let _ = signal::kill(pid, signal::Signal::SIGKILL);
+                return Err(err);
+            }
+        };
 
         // Fetched up front -- an ordinary, already-materialized channel receive, not
         // something that itself needs to run concurrently with anything below.

@@ -82,7 +82,7 @@ use chrono::Duration;
 use crush_restricted_lang::errors::{RestrictedError, RestrictedResult, data_error, error};
 use crush_restricted_lang::hardening::{drop_to_real_identity_permanently, harden_process_environment, harden_resource_limits};
 use crush_restricted_lang::value::{RestrictedColumnType, RestrictedTableInput, RestrictedValue, RestrictedValueType, restricted_table_stream};
-use crush_restricted_lang::{RestrictedOutcome, read_restricted_request_minimal, serialize_writer_minimal, write_restricted_response_minimal};
+use crush_restricted_lang::{RestrictedOutcome, negotiate_restricted_protocol_version, read_restricted_request_minimal, serialize_writer_minimal, write_restricted_response_minimal};
 use nix::sys::socket::{AddressFamily, MsgFlags, SockFlag, SockProtocol, SockType, SockaddrIn, sockopt};
 use nix::sys::time::TimeVal;
 use std::net::{Ipv4Addr, ToSocketAddrs};
@@ -543,7 +543,12 @@ fn set_dont_fragment(fd: RawFd) -> RestrictedResult<()> {
 /// before: it's only ever actually used inside `build_result`, reached
 /// only once request-reading, argument parsing, and validation have all
 /// already succeeded.
-fn run_with_request<R: std::io::Read>(reader: R, sock: OwnedFd, destination: &mut dyn std::io::Write) -> RestrictedResult<()> {
+fn run_with_request<R: std::io::Read>(mut reader: R, sock: OwnedFd, destination: &mut dyn std::io::Write) -> RestrictedResult<()> {
+    // Runs this crate's own responder side of the live pup version handshake
+    // before reading the real request -- see native-procs::run_with_request's
+    // own identical comment for why this must come first.
+    negotiate_restricted_protocol_version(&mut reader, destination)?;
+
     // See native-procs::run's own doc comment for why the request is
     // always read regardless -- identical here, except `$io.ping` *does*
     // use its own bound arguments (unlike `$host.procs`/`$host.threads`,
@@ -693,6 +698,52 @@ mod run_with_request_tests {
     use super::*;
     use crush_restricted_lang::model;
     use prost::Message;
+    use std::io::Read as _;
+
+    /// The bytes a real initiator (`negotiate_as_initiator`, crush-lang's
+    /// own Task 3) sends as the very first thing on the wire -- a
+    /// `ProtocolSupported` frame naming a range covering
+    /// `RESTRICTED_PUP_VERSION`. `run_with_request` now always negotiates
+    /// (`negotiate_restricted_protocol_version`) before reading anything
+    /// else, so every hand-built `reader` below has to start with this.
+    fn handshake_bytes() -> Vec<u8> {
+        model::ProtocolSupported {
+            versions: vec![model::protocol_supported::VersionRange {
+                start_inclusive: 0,
+                end_exclusive: crush_restricted_lang::RESTRICTED_PUP_VERSION + 1,
+            }],
+        }
+        .encode_length_delimited_to_vec()
+    }
+
+    /// `handshake_bytes()` followed by `rest` -- the shape every hand-built
+    /// request below now needs.
+    fn with_handshake(rest: Vec<u8>) -> Vec<u8> {
+        let mut bytes = handshake_bytes();
+        bytes.extend(rest);
+        bytes
+    }
+
+    /// Skips over one length-delimited frame (the `ProtocolNegotiationResult`
+    /// handshake reply `negotiate_restricted_protocol_version` always writes
+    /// first) and returns the remaining bytes -- a plain varint-length skip,
+    /// not a real decode, since every caller here only cares about what
+    /// comes after.
+    fn skip_handshake_reply(buf: &[u8]) -> &[u8] {
+        let mut i = 0usize;
+        let mut len: u64 = 0;
+        let mut shift = 0u32;
+        loop {
+            let byte = buf[i];
+            i += 1;
+            len |= ((byte & 0x7f) as u64) << shift;
+            if byte & 0x80 == 0 {
+                break;
+            }
+            shift += 7;
+        }
+        &buf[i + len as usize..]
+    }
 
     /// A fd that is valid (so `OwnedFd` construction itself can't fail) but
     /// is deliberately *not* a socket -- every test below that reaches this
@@ -776,7 +827,7 @@ mod run_with_request_tests {
     }
 
     fn decode_error(buf: &[u8]) -> model::Error {
-        let response = model::RestrictedCommandResponse::decode_length_delimited(buf).unwrap();
+        let response = model::RestrictedCommandResponse::decode_length_delimited(skip_handshake_reply(buf)).unwrap();
         match response.outcome {
             Some(model::restricted_command_response::Outcome::Error(e)) => e,
             other => panic!("expected an Error outcome, got {other:?}"),
@@ -802,7 +853,10 @@ mod run_with_request_tests {
     #[test]
     fn io_error_reading_the_request_reports_as_io_error_on_the_wire() {
         let mut buf = Vec::new();
-        let _ = run_with_request(FailingReader, dummy_sock(), &mut buf);
+        // A real handshake first (so negotiation itself succeeds), then the
+        // failure this test is actually about.
+        let reader = std::io::Cursor::new(handshake_bytes()).chain(FailingReader);
+        let _ = run_with_request(reader, dummy_sock(), &mut buf);
 
         let e = decode_error(&buf);
         assert_eq!(e.code, "IOError");
@@ -822,7 +876,7 @@ mod run_with_request_tests {
         let request = encode_request(default_ping_args(vec![("ttl", model::element::Element::SmallInteger(64))]));
 
         let mut buf = Vec::new();
-        let _ = run_with_request(std::io::Cursor::new(request), dummy_sock(), &mut buf);
+        let _ = run_with_request(std::io::Cursor::new(with_handshake(request)), dummy_sock(), &mut buf);
 
         let e = decode_error(&buf);
         assert_eq!(e.code, "IOError");
@@ -842,7 +896,7 @@ mod run_with_request_tests {
         let request = encode_request(default_ping_args(vec![("size", model::element::Element::SmallInteger(100_000))]));
 
         let mut buf = Vec::new();
-        let _ = run_with_request(std::io::Cursor::new(request), dummy_sock(), &mut buf);
+        let _ = run_with_request(std::io::Cursor::new(with_handshake(request)), dummy_sock(), &mut buf);
 
         let e = decode_error(&buf);
         assert_eq!(e.code, "InvalidData");
@@ -862,7 +916,7 @@ mod run_with_request_tests {
         )]));
 
         let mut buf = Vec::new();
-        let _ = run_with_request(std::io::Cursor::new(request), dummy_sock(), &mut buf);
+        let _ = run_with_request(std::io::Cursor::new(with_handshake(request)), dummy_sock(), &mut buf);
 
         let e = decode_error(&buf);
         assert_eq!(e.code, "InvalidData");
@@ -884,7 +938,7 @@ mod run_with_request_tests {
         ]));
 
         let mut buf = Vec::new();
-        let _ = run_with_request(std::io::Cursor::new(request), dummy_sock(), &mut buf);
+        let _ = run_with_request(std::io::Cursor::new(with_handshake(request)), dummy_sock(), &mut buf);
 
         let e = decode_error(&buf);
         assert_eq!(e.code, "IOError");
@@ -896,7 +950,7 @@ mod run_with_request_tests {
     #[test]
     fn malformed_request_still_produces_a_structured_error_response() {
         let mut buf = Vec::new();
-        let _ = run_with_request(std::io::Cursor::new(Vec::new()), dummy_sock(), &mut buf);
+        let _ = run_with_request(std::io::Cursor::new(with_handshake(Vec::new())), dummy_sock(), &mut buf);
 
         let e = decode_error(&buf);
         assert_eq!(e.code, "InvalidData");

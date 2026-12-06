@@ -47,7 +47,7 @@ use crush_restricted_lang::hardening::{
     drop_to_real_identity_permanently, drop_to_real_identity_temporarily, harden_process_environment, harden_resource_limits,
 };
 use crush_restricted_lang::value::RestrictedTableInput;
-use crush_restricted_lang::{RestrictedOutcome, read_restricted_request_minimal, serialize_writer_minimal, write_restricted_response_minimal};
+use crush_restricted_lang::{RestrictedOutcome, negotiate_restricted_protocol_version, read_restricted_request_minimal, serialize_writer_minimal, write_restricted_response_minimal};
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -437,7 +437,12 @@ use linux::build_result;
 /// `destination` purely so it's unit-testable without touching this
 /// process's own real stdin/stdout; see native-procs::run_with_request's
 /// own identical doc comment.
-fn run_with_request<R: std::io::Read>(reader: R, destination: &mut dyn std::io::Write) -> RestrictedResult<()> {
+fn run_with_request<R: std::io::Read>(mut reader: R, destination: &mut dyn std::io::Write) -> RestrictedResult<()> {
+    // Runs this crate's own responder side of the live pup version handshake
+    // before reading the real request -- see native-procs::run_with_request's
+    // own identical comment for why this must come first.
+    negotiate_restricted_protocol_version(&mut reader, destination)?;
+
     // `$host.threads` takes no parameters and never forwards pipeline input,
     // so neither half of the request is actually used -- see
     // `native-procs::run`'s own identical comment for why this is still read
@@ -542,6 +547,42 @@ mod tests {
     use super::*;
     use crush_restricted_lang::model;
     use prost::Message;
+    use std::io::Read as _;
+
+    /// See native-procs's own identical helper for the full doc comment.
+    fn handshake_bytes() -> Vec<u8> {
+        model::ProtocolSupported {
+            versions: vec![model::protocol_supported::VersionRange {
+                start_inclusive: 0,
+                end_exclusive: crush_restricted_lang::RESTRICTED_PUP_VERSION + 1,
+            }],
+        }
+        .encode_length_delimited_to_vec()
+    }
+
+    /// See native-procs's own identical helper for the full doc comment.
+    fn with_handshake(rest: Vec<u8>) -> Vec<u8> {
+        let mut bytes = handshake_bytes();
+        bytes.extend(rest);
+        bytes
+    }
+
+    /// See native-procs's own identical helper for the full doc comment.
+    fn skip_handshake_reply(buf: &[u8]) -> &[u8] {
+        let mut i = 0usize;
+        let mut len: u64 = 0;
+        let mut shift = 0u32;
+        loop {
+            let byte = buf[i];
+            i += 1;
+            len |= ((byte & 0x7f) as u64) << shift;
+            if byte & 0x80 == 0 {
+                break;
+            }
+            shift += 7;
+        }
+        &buf[i + len as usize..]
+    }
 
     #[test]
     fn hardening_failure_is_written_as_a_structured_error_response() {
@@ -577,9 +618,13 @@ mod tests {
     #[test]
     fn io_error_reading_the_request_reports_as_io_error_on_the_wire() {
         let mut buf = Vec::new();
-        let _ = run_with_request(FailingReader, &mut buf);
+        // A real handshake first (so negotiation itself succeeds), then the
+        // failure this test is actually about -- see native-procs's own
+        // identical test for the full doc comment.
+        let reader = std::io::Cursor::new(handshake_bytes()).chain(FailingReader);
+        let _ = run_with_request(reader, &mut buf);
 
-        let response = model::RestrictedCommandResponse::decode_length_delimited(buf.as_slice()).unwrap();
+        let response = model::RestrictedCommandResponse::decode_length_delimited(skip_handshake_reply(&buf)).unwrap();
         match response.outcome {
             Some(model::restricted_command_response::Outcome::Error(e)) => {
                 assert_eq!(e.code, "IOError");
@@ -594,9 +639,10 @@ mod tests {
     #[test]
     fn malformed_request_still_produces_a_structured_error_response() {
         let mut buf = Vec::new();
-        let _ = run_with_request(std::io::Cursor::new(Vec::new()), &mut buf);
+        // See native-procs's own identical test for the full doc comment.
+        let _ = run_with_request(std::io::Cursor::new(with_handshake(Vec::new())), &mut buf);
 
-        let response = model::RestrictedCommandResponse::decode_length_delimited(buf.as_slice()).unwrap();
+        let response = model::RestrictedCommandResponse::decode_length_delimited(skip_handshake_reply(&buf)).unwrap();
         match response.outcome {
             Some(model::restricted_command_response::Outcome::Error(e)) => {
                 assert_eq!(e.code, "InvalidData");
