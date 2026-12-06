@@ -959,6 +959,71 @@ pub fn pick_shared_version(offered: &[(u32, u32)], supported: &[(u32, u32)]) -> 
     best
 }
 
+/// Runs the initiator's side of a full live pup version handshake over
+/// `write`/`read` -- a connected pair this binary is the *initiating* end
+/// of (`do`, `$remote.exec`, a native command's parent process talking to
+/// its child). Writes a `ProtocolSupported` frame naming this binary's own
+/// `PUP_SUPPORTED_LIVE_VERSIONS`, flushes (so a half-duplex transport that
+/// only delivers on a flush still gets the frame to the other side before
+/// this call blocks waiting on a reply), then blocks reading the other
+/// side's `ProtocolNegotiationResult` reply.
+///
+/// Returns the agreed version on `ProtocolOutcome::Selected`, or a clean
+/// "no shared version" error naming this side's own supported ranges on
+/// `ProtocolOutcome::Refused` -- matching what `negotiate_as_responder`
+/// reports on the other side of the same exchange.
+pub fn negotiate_as_initiator(write: &mut dyn Write, read: &mut dyn Read) -> CrushResult<u32> {
+    write_protocol_supported(write, PUP_SUPPORTED_LIVE_VERSIONS)?;
+    write.flush()?;
+    match read_protocol_selected(read)? {
+        ProtocolOutcome::Selected(version) => Ok(version),
+        ProtocolOutcome::Refused => data_error(format!(
+            "Bad pup handshake: no shared protocol version (this binary supports {:?})",
+            PUP_SUPPORTED_LIVE_VERSIONS
+        )),
+    }
+}
+
+/// Runs the responder's side of a full live pup version handshake over
+/// `read`/`write` -- the counterpart to `negotiate_as_initiator`, run by
+/// whichever end didn't initiate (`do`'s child, `$remote.exec`'s remote
+/// side, a native command itself). Blocks reading the initiator's
+/// `ProtocolSupported` frame, computes `pick_shared_version(offered,
+/// supported)`, then writes back a `ProtocolNegotiationResult` (`Selected`
+/// or `Refused`) and flushes.
+///
+/// `supported` is passed in rather than always being
+/// `PUP_SUPPORTED_LIVE_VERSIONS` so a caller that itself only supports a
+/// narrower range for this particular exchange can say so; ordinary callers
+/// pass `PUP_SUPPORTED_LIVE_VERSIONS`.
+///
+/// Returns the agreed version on success, or a clean "no shared version"
+/// error naming this side's own `supported` ranges when there's no overlap
+/// -- matching what `negotiate_as_initiator` reports on the other side of
+/// the same exchange.
+pub fn negotiate_as_responder(
+    read: &mut dyn Read,
+    write: &mut dyn Write,
+    supported: &[(u32, u32)],
+) -> CrushResult<u32> {
+    let offered = read_protocol_supported(read)?;
+    match pick_shared_version(&offered, supported) {
+        Some(version) => {
+            write_protocol_selected(write, ProtocolOutcome::Selected(version))?;
+            write.flush()?;
+            Ok(version)
+        }
+        None => {
+            write_protocol_selected(write, ProtocolOutcome::Refused)?;
+            write.flush()?;
+            data_error(format!(
+                "Bad pup handshake: no shared protocol version (this binary supports {:?})",
+                supported
+            ))
+        }
+    }
+}
+
 /// Writes the length-delimited `FormatHeader` message that immediately
 /// follows a pup file's preamble (`write_file_preamble`) or a live
 /// handshake's `ProtocolNegotiationResult` -- the version-specific part of
@@ -4056,5 +4121,59 @@ mod pup_negotiation_tests {
     #[test]
     fn format_header_on_empty_stream_is_a_bad_handshake_error() {
         assert!(read_format_header(&mut Cursor::new(Vec::new())).is_err());
+    }
+
+    /// Runs `negotiate_as_initiator`/`negotiate_as_responder` against each
+    /// other for real, over two real OS pipes (one per direction) -- a plain
+    /// `Vec<u8>`/`Cursor` can't stand in here, since each side's call does a
+    /// write *then* a blocking read of the other side's reply, and a single
+    /// in-memory buffer has no way to let both sides see each other's writes
+    /// without a real back-and-forth handoff. One side (the initiator) runs
+    /// on a background thread so both sides can be blocked on their reads at
+    /// once, exactly as they would be over a real pipe/socket; the other
+    /// (the responder) runs on this thread. `responder_supported` is the only
+    /// axis a test varies -- the initiator always offers
+    /// `PUP_SUPPORTED_LIVE_VERSIONS`, per `negotiate_as_initiator`'s own
+    /// contract -- so this helper takes just that one parameter.
+    fn run_handshake(responder_supported: &[(u32, u32)]) -> (CrushResult<u32>, CrushResult<u32>) {
+        let (mut to_responder_read, mut to_responder_write) = std::io::pipe().unwrap();
+        let (mut to_initiator_read, mut to_initiator_write) = std::io::pipe().unwrap();
+
+        let initiator = thread::spawn(move || {
+            negotiate_as_initiator(&mut to_responder_write, &mut to_initiator_read)
+        });
+
+        let responder_result = negotiate_as_responder(
+            &mut to_responder_read,
+            &mut to_initiator_write,
+            responder_supported,
+        );
+
+        let initiator_result = initiator.join().unwrap();
+        (initiator_result, responder_result)
+    }
+
+    #[test]
+    fn negotiation_agrees_on_the_highest_shared_version() {
+        // The initiator always offers PUP_SUPPORTED_LIVE_VERSIONS (currently
+        // just version 0); give the responder a wider range that overlaps it
+        // so both sides land on the highest version in that overlap, 0.
+        let (initiator_result, responder_result) = run_handshake(&[(0, 5)]);
+        assert_eq!(initiator_result.unwrap(), 0);
+        assert_eq!(responder_result.unwrap(), 0);
+    }
+
+    #[test]
+    fn negotiation_fails_cleanly_on_both_sides_without_overlap() {
+        // Responder supports only versions 5..6, which never overlaps the
+        // initiator's PUP_SUPPORTED_LIVE_VERSIONS (0..1) -- both sides must
+        // see a clean error naming their own supported ranges.
+        let (initiator_result, responder_result) = run_handshake(&[(5, 6)]);
+
+        let initiator_err = initiator_result.unwrap_err().to_string();
+        assert!(initiator_err.contains(&format!("{:?}", PUP_SUPPORTED_LIVE_VERSIONS)));
+
+        let responder_err = responder_result.unwrap_err().to_string();
+        assert!(responder_err.contains("(5, 6)"));
     }
 }
