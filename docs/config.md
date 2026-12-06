@@ -17,55 +17,57 @@ one.
 
 ## Modules
 
-A `*.crush` file found in either of these directories becomes an importable module,
-available under `$global` as a namespace named after the file:
+A `*.crush` file found in either of these directories becomes a single importable
+command, available under `$global`:
 
 1. `/etc/crush/modules`, for modules installed system-wide.
 2. `$XDG_CONFIG_HOME/crush/modules`, or `~/.config/crush/modules` if that variable
    isn't set, for the current user's own.
 
-For example, a file named `fnorp.crush` containing:
+A module file's entire content must be exactly one closure literal, written bare —
+nothing else, not even a name to assign it to. That closure becomes the command
+itself. For example, a file named `fnorp.crush` containing:
 
 ```shell script
-$greet := {|$name| echo $("Hello, {}!".format $name)}
+{|$name| echo $("Hello, {}!".format $name)}
 ```
 
 becomes available, in every Crush session (interactive or not), as:
 
 ```shell script
-crush# $global.fnorp.greet "world"
+crush# $global.fnorp "world"
 Hello, world!
 ```
 
-Unlike config files, modules load lazily: Crush lists both directories' filenames at
+A directory of module files becomes a namespace named after the directory, with each
+file inside it becoming one of that namespace's own commands:
+`modules/greeter/hello.crush` becomes `$global.greeter.hello`. The same nesting works
+at every level of a module directory tree. (See `docs/extending-crush.md` for the
+full picture of writing modules alongside Crush's other two ways to add commands.)
+
+Unlike config files, modules load lazily: Crush lists both directories' contents at
 startup (so a module's name shows up immediately in `help $global` and tab
-completion) but doesn't read a module's actual contents until the first time
-something inside it is actually used. A module's own file runs once, the first time
-it's touched, with its own declarations (`$greet := ...` above) becoming that
-namespace's members — exactly like any other namespace, it's read-only once loaded.
+completion) but doesn't read a module file's actual contents until the first time it's
+actually called. The one exception is a file sitting directly at a module root with no
+enclosing directory — having no namespace of its own to defer loading through, it's
+compiled eagerly, at startup, instead.
 
-A module file's top level may only contain declarations: `:=`/`=` (including
-destructuring), `$var.use`, and assigning attributes or items on a name the module
-itself declared earlier -- which is how a class's methods are attached:
+Anything other than that one bare closure definition — a variable declaration, an
+ordinary command call, a second closure, a closure assigned to a name — is rejected,
+since the file's only job is to define the one command it's named after; nothing else
+at its top level is ever seen by whoever calls it. A module that fails to parse, or
+whose closure fails to compile, is left unavailable: the error is printed once, as a
+warning (also kept in `$crush.warn.list`), the first time the module is touched.
 
-```shell script
-$Point := $(class)
-$Point.describe = {|| "a point"}
-```
-
-Anything else at the top level -- an `echo`, an `if` wrapping a declaration -- is
-rejected, since nothing run there is ever seen by whoever uses the module. To compute a
-value conditionally, put the condition inside the declaration's value instead:
-`$x := $(if $cond {5} else {10})`. A module that breaks this rule, or fails while its
-file runs, is left empty: the error is printed once, as a warning (also kept in
-`$crush.warn.list`), the first time the module is touched, and from then on the
-module simply has no members -- nothing it declared before failing is kept.
-
-If the same module name exists in both directories, the user's own takes precedence,
-the same as with the two config files above. If a module's name collides with an
-existing builtin (e.g. a file named `fs.crush`), the builtin always wins — the
+If the same module path exists in both directories, the user's own takes precedence,
+the same as with the two config files above. If a module command's path collides with
+an existing builtin (e.g. a file named `fs.crush`), the builtin always wins — the
 module is simply never reachable under that name — and Crush logs a warning (see
-`$crush.warn.list`) the first time it notices.
+`$crush.warn.list`) the first time it notices. When a module *directory*'s name
+collides with an existing builtin namespace instead, the two are merged child by
+child: only the specific names that actually collide are dropped (each with its own
+warning), and every other discovered command or sub-namespace is still added
+normally.
 
 ## Crush state
 
