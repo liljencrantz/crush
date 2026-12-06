@@ -995,6 +995,83 @@ pub fn read_format_header(src: &mut dyn Read) -> CrushResult<model::format_heade
     })
 }
 
+/// Wraps a pup destination (after its preamble/`FormatHeader` have already
+/// been written to it -- see `src/builtins/io/pup.rs`'s `to()`) so every byte
+/// written afterward goes through `compression`: `NONE` returns `dest`
+/// unchanged; `Zstd` wraps it in a streaming, *auto-finishing*
+/// `zstd::stream::write::Encoder` (compression level `0`, which asks zstd for
+/// its own current default rather than this binary pinning a specific
+/// number). `auto_finish()` (rather than a plain `Encoder`) matters here: a
+/// plain `Encoder`'s trailer is only written by an explicit `finish()`/
+/// `try_finish()` call, never reliably by `Drop` alone (per the `zstd` crate's
+/// own docs) -- but this function's caller, `src/builtins/io/pup.rs`'s `to()`,
+/// hands the wrapped writer straight to the existing, untouched
+/// `serialize_writer`, which may move it into a background thread and simply
+/// drops it there once done, with no hook back to this function to call
+/// `finish()` explicitly. `auto_finish()` moves the finishing step onto
+/// `Drop` itself, so it fires at exactly that point no matter which of
+/// `serialize_writer`'s two paths (synchronous or backgrounded) ends up
+/// owning it.
+///
+/// Takes/returns `Box<dyn Write + Send>` rather than the design doc's sketch
+/// of a bare `Box<dyn Write>`: both call sites (`src/builtins/io/pup.rs`'s
+/// `to()`) need the result to satisfy `serialize_writer`'s own `impl Write +
+/// Send + 'static` bound, which a non-`Send` trait object can't. `files::writer`'s
+/// `Box<dyn BinaryWriter>` (`BinaryWriter: Write + Send`) coerces into this
+/// directly via trait-upcasting.
+///
+/// Infallible: unlike `wrap_compressed_reader`, nothing here can fail. Zstd's
+/// own `Encoder::new` returns an `io::Result` only because an out-of-range
+/// compression level is rejected -- `0` is always in range (it's documented
+/// as the request for zstd's own default), so the `expect` below can never
+/// actually panic for any call this binary makes.
+pub fn wrap_compressed_writer(
+    dest: Box<dyn Write + Send>,
+    compression: model::format_header::Compression,
+) -> Box<dyn Write + Send> {
+    match compression {
+        model::format_header::Compression::None => dest,
+        model::format_header::Compression::Zstd => {
+            let encoder = zstd::stream::write::Encoder::new(dest, 0).expect(
+                "zstd encoder construction with level 0 (zstd's own documented default) never fails",
+            );
+            Box::new(encoder.auto_finish())
+        }
+    }
+}
+
+/// The read-side counterpart of `wrap_compressed_writer`, applied to a pup
+/// source right after its preamble/`FormatHeader` have already been read off
+/// it (see `src/builtins/io/pup.rs`'s `from()`): `NONE` returns `src`
+/// unchanged; `Zstd` wraps it in a streaming `zstd::stream::read::Decoder`.
+///
+/// Unlike the writer side, this returns a `CrushResult`: `Decoder::new` itself
+/// can fail on a stream that doesn't even start with a valid zstd frame, and
+/// every `read()` call on the decoder afterward can likewise fail on a stream
+/// that's truncated or corrupted partway through -- both already surface as
+/// an ordinary `io::Result::Err`, converted to a `CrushError` by this crate's
+/// own `From<std::io::Error>` impl via `?`, exactly like every other fallible
+/// read in this module. Nothing panics: a malformed/corrupt compressed stream
+/// is zstd's own, well-exercised error path, not undefined behavior.
+///
+/// Same `+ Send` adjustment as `wrap_compressed_writer`, for the same reason:
+/// `deserialize_reader` requires `impl Read + Send + 'static`, which a bare
+/// `Box<dyn Read>` doesn't satisfy. The signature/binary.rs callers' own
+/// `Box<dyn BinaryReader + Send + Sync>` coerces into this directly via
+/// trait-upcasting.
+pub fn wrap_compressed_reader(
+    src: Box<dyn Read + Send>,
+    compression: model::format_header::Compression,
+) -> CrushResult<Box<dyn Read + Send>> {
+    match compression {
+        model::format_header::Compression::None => Ok(src),
+        model::format_header::Compression::Zstd => {
+            let decoder = zstd::stream::read::Decoder::new(src)?;
+            Ok(Box::new(decoder))
+        }
+    }
+}
+
 /// A handle for `serialize_writer`'s own background write, if one was spawned
 /// (only for a value that is or holds a `table_input_stream`/`binary_stream` --
 /// see that function's own doc comment). `join` is a no-op returning `Ok(())`

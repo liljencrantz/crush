@@ -1,0 +1,32 @@
+# `$pup.to`/`$pup.from` wrap every file with a version preamble, a `FormatHeader`
+# (naming the whole-stream compression), and -- by default -- zstd compression
+# around the otherwise-unchanged value encoding. None of that should be visible
+# to a normal round trip.
+$s := $($struct.of a=5 b="hello")
+$s | $pup.to /tmp/.test_pup_file_round_trip_is_versioned_and_compressed
+$back := $($pup.from /tmp/.test_pup_file_round_trip_is_versioned_and_compressed)
+assert ($back.a == 5)
+assert ($back.b == "hello")
+
+# A deliberately old-format (no preamble at all) file fails cleanly, not silently
+# -- any plain-text file is a convenient stand-in for "a stream with no pup
+# preamble at all" (the only thing this specific check cares about).
+$old_format_errored := $false
+try {
+    $($pup.from tests/pup_string_table_reuses_identical_string_elements.crush)
+} catch { |$e| $old_format_errored = $true }
+assert $old_format_errored "a stream with no pup preamble should fail cleanly, not silently misparse"
+
+# A file with a mismatched version byte fails cleanly. The preamble is exactly
+# `p`, `u`, `p`, then the version as a single byte -- byte offset 3 (the 4th
+# byte) -- so splicing in any non-zero byte there (here, the first byte of this
+# repo's own Cargo.toml, which is never `\0`) reliably produces an unsupported-
+# version file.
+$bad_version_file := /tmp/.test_pup_file_round_trip_is_versioned_and_compressed_badversion
+$s | $pup.to $bad_version_file
+dd "if=Cargo.toml" "bs=1" "count=1" $("of={}".format $bad_version_file) "seek=3" "conv=notrunc"
+$bad_version_errored := $false
+try {
+    $($pup.from $bad_version_file)
+} catch { |$e| $bad_version_errored = $true }
+assert $bad_version_errored "a pup file with a mismatched version byte should fail cleanly"

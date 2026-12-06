@@ -1,6 +1,11 @@
 use crate::lang::command::OutputType::Unknown;
 use crate::lang::errors::CrushResult;
-use crate::lang::serialization::{deserialize_reader, serialize_writer};
+use crate::lang::serialization::model::format_header::Compression;
+use crate::lang::serialization::{
+    PUP_FILE_FORMAT_VERSION, deserialize_reader, read_file_preamble, read_format_header,
+    serialize_writer, wrap_compressed_reader, wrap_compressed_writer, write_file_preamble,
+    write_format_header,
+};
 use crate::lang::signature::binary_input::BinaryInput;
 use crate::lang::signature::binary_input::ToReader;
 use crate::lang::signature::files;
@@ -10,6 +15,7 @@ use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::ScopeLoader;
 use crate::lang::value::Value;
 use signature::signature;
+use std::io::{Read, Write};
 
 #[signature(
     io.pup.to,
@@ -19,6 +25,12 @@ use signature::signature;
     short = "Serialize to pup format.",
     long = "Pup is the native crush serialization format. All Crush types, including",
     long = "lambdas can be serialized to this format.",
+    long = "Every pup file/stream this writes starts with a version preamble and a",
+    long = "format header, and its body is zstd-compressed by default -- both transparent",
+    long = "to `$pup.from`. Compression means more of the output is buffered internally",
+    long = "before any of it reaches the destination; a destination meant to be tailed",
+    long = "live by a separate process (rather than read back whole, later, by `$pup.from`",
+    long = "itself) shouldn't rely on `$pup.to` delivering bytes promptly.",
     example = "files | $pup.to")]
 struct To {
     #[unnamed()]
@@ -29,9 +41,12 @@ struct To {
 fn to(mut context: CommandContext) -> CrushResult<()> {
     let cfg: To = To::parse(context.remove_arguments(), &context.global_state.printer())?;
     let command_handle = context.command_handle().clone();
-    let writer = files::writer(cfg.file, context.output, &command_handle)?;
+    let mut dest: Box<dyn Write + Send> = files::writer(cfg.file, context.output, &command_handle)?;
+    write_file_preamble(&mut dest, PUP_FILE_FORMAT_VERSION)?;
+    write_format_header(&mut dest, Compression::Zstd)?;
+    let dest = wrap_compressed_writer(dest, Compression::Zstd);
     let value = context.input.recv()?;
-    serialize_writer(value, writer)?.join()
+    serialize_writer(value, dest)?.join()
 }
 
 #[signature(
@@ -39,6 +54,9 @@ fn to(mut context: CommandContext) -> CrushResult<()> {
     can_block = true,
     output = Unknown,
     short = "Parse pup format.",
+    long = "Reads back a pup file/stream written by `$pup.to`: its version preamble and",
+    long = "format header (including whatever compression it names) are read and undone",
+    long = "transparently before the value itself is decoded.",
     example = "$pup.from serialized.pup")]
 struct From {
     #[unnamed()]
@@ -49,10 +67,11 @@ struct From {
 fn from(mut context: CommandContext) -> CrushResult<()> {
     let cfg: From = From::parse(context.remove_arguments(), &context.global_state.printer())?;
     let command_handle = context.command_handle().clone();
-    context.output.send(deserialize_reader(
-        cfg.files.to_reader(context.input, &command_handle)?,
-        &context.scope,
-    )?)
+    let mut src: Box<dyn Read + Send> = cfg.files.to_reader(context.input, &command_handle)?;
+    read_file_preamble(&mut src)?;
+    let compression = read_format_header(&mut src)?;
+    let src = wrap_compressed_reader(src, compression)?;
+    context.output.send(deserialize_reader(src, &context.scope)?)
 }
 
 static PUP_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {

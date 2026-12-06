@@ -313,7 +313,15 @@ as lang;` alias, exactly as if it were still the `src/lang` submodule it used to
   primitives (`Files`, `Patterns`, `BinaryInput`, `Number`, `Text`, ...).
 - `serialization/` — the "pup" binary serialization format used to pass values between
   Crush processes (see `--pup` mode in `main.rs`, used e.g. by `sudo` and `$remote.exec`
-  to run closures in a child process).
+  to run closures in a child process). Every pup file/stream starts with a permanent
+  version preamble (`write_file_preamble`/`read_file_preamble`) and a `FormatHeader`
+  naming its compression (`write_format_header`/`read_format_header`); `$pup.to`/
+  `$pup.from` (`src/builtins/io/pup.rs`) wire these plus zstd compression
+  (`wrap_compressed_writer`/`wrap_compressed_reader`) around the otherwise-unchanged
+  `serialize_writer`/`deserialize_reader`. Bump `PUP_FILE_FORMAT_VERSION` only for a
+  real wire-incompatible change to this format, as rarely as possible, and never tie
+  it to `CARGO_PKG_VERSION` — a live handshake's own, separately-versioned range is
+  `PUP_SUPPORTED_LIVE_VERSIONS`, both in `crush-lang/src/serialization/mod.rs`.
 - `completion/` — tab completion.
 - `interactive/` — the rustyline-based REPL (`rustyline_helper.rs` wires completion/
   highlighting into rustyline).
