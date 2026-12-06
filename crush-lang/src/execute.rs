@@ -732,20 +732,43 @@ mod pup_tests {
         GlobalState::new(printer, RunMode::NonInteractive).unwrap()
     }
 
-    /// A pup request whose "command" is `value`, with no forwarded input.
+    /// The bytes a real initiator (`negotiate_as_initiator`) sends as the very
+    /// first thing on the wire -- a `ProtocolSupported` frame naming this
+    /// binary's own `PUP_SUPPORTED_LIVE_VERSIONS`. `pup_inner` now always
+    /// negotiates first (`negotiate_as_responder`), before reading the marker
+    /// byte/command below, so every hand-built `source` in this module has to
+    /// start with this, matching a real initiator -- the same way Task 3's own
+    /// `pup_negotiation_tests` build a real handshake rather than guessing at
+    /// its wire bytes.
+    fn handshake_prefix() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        crate::lang::serialization::write_protocol_supported(&mut bytes, crate::lang::serialization::PUP_SUPPORTED_LIVE_VERSIONS)
+            .unwrap();
+        bytes
+    }
+
+    /// A pup request whose "command" is `value`, with no forwarded input --
+    /// preceded by `handshake_prefix()`, since `pup_inner` always negotiates
+    /// before reading this.
     fn request(value: Value) -> Cursor<Vec<u8>> {
-        let mut bytes = vec![0u8];
+        let mut bytes = handshake_prefix();
+        bytes.push(0u8);
         serialize_writer_sync(value, &mut bytes).unwrap();
         Cursor::new(bytes)
     }
 
     /// Unwraps `pup_to`'s own tagged framing (see that function's fallback-path
     /// doc comment for why it's tagged at all, from its very first byte, exactly
-    /// like its success path): `bytes` is expected to be exactly one tagged
-    /// `PupFrame{data}` frame, whose own `data` is what callers below actually
-    /// want to decode further.
+    /// like its success path): `bytes` is expected to be the handshake reply
+    /// `negotiate_as_responder` now always writes first (a raw, untagged
+    /// `ProtocolNegotiationResult` frame -- skipped here, since every hand-built
+    /// `source` in this module now starts with a real `ProtocolSupported` frame
+    /// via `handshake_prefix`, so this reply is always there), followed by
+    /// exactly one tagged `PupFrame{data}` frame, whose own `data` is what
+    /// callers below actually want to decode further.
     fn untagged(bytes: &[u8]) -> Vec<u8> {
         let mut source = Cursor::new(bytes.to_vec());
+        crate::lang::serialization::read_protocol_selected(&mut source).unwrap();
         match crate::lang::serialization::read_tagged_frame(&mut source, None).unwrap() {
             crate::lang::serialization::TaggedFrame::Data(data) => data,
             crate::lang::serialization::TaggedFrame::StreamControl(_) => {
@@ -786,7 +809,11 @@ mod pup_tests {
     fn pup_writes_a_top_level_error_frame_for_an_undecodable_request() {
         let state = global_state();
         let out = SharedBuf::new();
-        assert!(pup_to(Scope::create_root(), Cursor::new(Vec::new()), out.clone(), &state).is_err());
+        // A real handshake, successfully negotiated, followed by nothing at
+        // all -- the undecodable part this test is actually about is the
+        // (missing) marker byte/command *after* negotiation, not the
+        // handshake itself.
+        assert!(pup_to(Scope::create_root(), Cursor::new(handshake_prefix()), out.clone(), &state).is_err());
         assert!(matches!(
             first_frame(&out.take()).outcome,
             Some(model::native_command_response::Outcome::Error(_))
@@ -890,12 +917,14 @@ mod pup_tests {
         serialize_writer(forwarded, raw.clone()).unwrap().join().unwrap();
         let raw_bytes = raw.take();
 
-        // Assembled exactly as `write_pup_command` + the tagged, long-lived
-        // phase would: the marker byte, the command, then the forwarded
-        // input's own declaration and every one of its rows as a single
-        // tagged `PupFrame{data}` frame -- more of it than the sender was
-        // ever granted.
-        let mut source = vec![1u8];
+        // Assembled exactly as a real initiator would: the handshake, then
+        // `write_pup_command` + the tagged, long-lived phase's own framing --
+        // the marker byte, the command, then the forwarded input's own
+        // declaration and every one of its rows as a single tagged
+        // `PupFrame{data}` frame -- more of it than the sender was ever
+        // granted.
+        let mut source = handshake_prefix();
+        source.push(1u8);
         serialize_writer_sync(Value::Command(cmd), &mut source).unwrap();
         write_tagged(&mut source, &raw_bytes).unwrap();
 
@@ -977,10 +1006,11 @@ mod pup_tests {
         );
         env.declare("test", Value::Command(cmd.clone())).unwrap();
 
-        // No forwarded input (marker byte 0), then the command, then a tagged
-        // wire `JobControl{terminate}` frame -- exactly what `do`'s own
-        // "sudo:relay" sends.
-        let mut source = vec![0u8];
+        // A real handshake first, then no forwarded input (marker byte 0),
+        // then the command, then a tagged wire `JobControl{terminate}` frame
+        // -- exactly what `do`'s own "sudo:relay" sends.
+        let mut source = handshake_prefix();
+        source.push(0u8);
         serialize_writer_sync(Value::Command(cmd), &mut source).unwrap();
         let terminate = model::PupFrame {
             body: Some(model::pup_frame::Body::JobControl(model::JobControl {
@@ -1213,7 +1243,8 @@ mod pup_tests {
             raw_bytes[..last_frame_start as usize].to_vec()
         };
 
-        let mut first = vec![1u8];
+        let mut first = handshake_prefix();
+        first.push(1u8);
         serialize_writer_sync(Value::Command(cmd), &mut first).unwrap();
         write_tagged(&mut first, &truncated).unwrap();
 
