@@ -330,3 +330,46 @@
   pipe, and `$remote.exec`'s own preceding SSH connect/auth already has the same
   non-responsiveness, so this doesn't materially widen anything -- but it's a real
   inconsistency worth fixing the same way Task 7 did.
+* Consider giving `struct` a full signature instead of just a bag of named
+  values -- essentially making it a `table` with exactly one row: declared
+  column names, types, and ordering, the same metadata a `table`'s own
+  `ColumnType`s already carry, reused for a single-row shape. Would let
+  struct-typed values be checked/completed the same way table columns already
+  are (e.g. a command's `#[signature]`-declared struct argument could reject
+  an unknown or mistyped field before running, the same way bad arguments do
+  today), and could unify some of the current `Struct`/`Table` code that
+  already treats them as closely related (see `crush-lang/src/data/struct.rs`
+  vs `data/table.rs`). Not investigated: how much of today's `Struct` API
+  (dynamic field addition, structural rather than nominal typing in places)
+  would need to change, and whether every existing use of `struct` actually
+  wants a fixed schema rather than today's open-ended bag.
+* Consider unifying `crush-lang` and `crush-restricted-lang`'s codebases via
+  feature flags instead of two independently-maintained implementations.
+  `crush-restricted-lang` exists specifically to minimize the attack surface
+  of setuid-eligible native-command binaries (see its own `Cargo.toml` doc
+  comment) by hand-duplicating a minimal subset of `Value`, serialization,
+  and the wire protocol rather than depending on `crush-lang`'s own, much
+  heavier versions of the same things. The pup versioning/compression plan
+  (see `docs/superpowers/specs/2026-12-05-pup-versioning-and-compression-design.md`)
+  had to add the *same* new wire messages independently to both crates' own
+  `.proto` files and keep their field numbers in sync by hand, caught only by
+  `crush-restricted-lang/tests/wire_compatibility.rs`'s cross-implementation
+  round-trip tests -- a real, recurring cost, and a real risk of silent
+  divergence if that test suite ever missed a case. The alternative: compile
+  `crush-lang`'s own `Value`/serialization code *twice*, once normally and
+  once under a `restricted`-style feature flag that strips out everything
+  `crush-restricted-lang` doesn't want (every variant/dependency beyond its
+  current minimal allowlist), so there is exactly one implementation instead
+  of two kept in sync by convention and tests. Trade-off, not yet weighed:
+  the separation between "what a setuid binary links" and "what it doesn't"
+  would live in `#[cfg(feature = ...)]` attributes scattered through one
+  shared codebase instead of being structurally enforced by two separate
+  crates with two separate dependency lists -- a compile-time feature-flag
+  mistake (forgetting to gate something new) is a different, and arguably
+  easier to miss, failure mode than today's forgetting-to-duplicate-it-by-hand
+  one. Not investigated: how cleanly crush-lang's actual `Value` enum (and
+  its dependents, including the proc-macro-generated code `signature`
+  produces) could be split along a restricted/full feature boundary, and
+  whether that boundary can be made to fail loudly (a compile error) rather
+  than silently (an unflagged new variant quietly available in restricted
+  mode) if someone adds a new case without thinking about it.
