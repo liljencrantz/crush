@@ -508,14 +508,24 @@ git commit -m "feat: negotiate pup protocol version in \$users.do"
 
 ### Task 5: Wire the handshake into `$remote.exec`/`$remote.pexec`
 
+**Already done by Task 4, do not redo:** Task 4 discovered — the hard way,
+via an empirical regression (confirmed hangs without it) — that this plan
+never assigned anyone to wire the *responder* side (`negotiate_as_responder`)
+for `do`/`$remote.exec`. Task 4 fixed this in `crush-lang/src/execute.rs`'s
+`pup_inner`, the entry point every `crush --pup` child process runs
+regardless of whether it was spawned by `do` or by `$remote.exec`'s
+`run_remote` (confirmed: both reach the exact same code path). This means
+`pup_inner` already speaks the responder side correctly for *this* task too
+— Task 5 only needs the initiator-side call below, nothing in `execute.rs`.
+
 **Files:**
 - Modify: `src/builtins/remote.rs`
-- Test: existing `tests/ssh_*.crush`/`tests/pty_remote_*.crush` must keep passing;
-  one new test for the no-shared-version case against the `ssh-service` test
-  fixture
+- Test: existing `tests/ssh_*.crush`/`tests/pty_remote_*.crush` must keep passing.
+  No new golden test for the no-shared-version case (see Step 3's note below).
 
 **Interfaces:**
-- Consumes: Task 3's `negotiate_as_initiator`.
+- Consumes: Task 3's `negotiate_as_initiator`; Task 4's already-wired responder
+  side in `crush-lang/src/execute.rs`'s `pup_inner` (nothing to add there).
 
 - [ ] **Step 1: Run the existing ssh/remote suite to confirm current baseline**
 
