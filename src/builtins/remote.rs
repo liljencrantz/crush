@@ -10,8 +10,8 @@ use crate::lang::errors::{CrushError, CrushResult, CrushResultExtra, error, term
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::serialization::{
-    ExitStatusCheck, ResponseContext, apply_exit_status_backstop, model, read_pup_response_with_control,
-    send_frame, spawn_detagging_pump, unexpected_exit_status, write_pup_command,
+    ExitStatusCheck, ResponseContext, apply_exit_status_backstop, model, negotiate_as_initiator,
+    read_pup_response_with_control, send_frame, spawn_detagging_pump, unexpected_exit_status, write_pup_command,
 };
 use crate::lang::signature::files::Files;
 use crate::lang::signature::patterns::Patterns;
@@ -261,6 +261,32 @@ fn run_remote(
 
     let mut channel = sess.channel_session().to_crush("SSH2Error")?;
     channel.exec("crush --pup").to_crush("SSH2Error")?;
+
+    // Negotiated synchronously, right here, before `cmd`'s bytes (built earlier by
+    // `write_pup_command`) are written -- the initiator side of the handshake whose
+    // responder side `pup_inner` (in `crush-lang/src/execute.rs`) already speaks for
+    // every `crush --pup` child, regardless of whether it was spawned by `do` or by
+    // this function. Unlike `do` (always negotiating with itself over a fast local
+    // pipe), this is a genuine network round-trip to a real remote host, and runs
+    // before the termination controller below is registered -- so a terminate
+    // requested during a slow/stuck handshake isn't immediately responsive. This is
+    // the same inherited, not introduced, limitation as `do`'s own identical
+    // insertion shape; see `users.rs`'s `r#do` for the matching comment. A
+    // negotiation failure becomes this function's own error, same as any other SSH2
+    // failure already handled here.
+    //
+    // `negotiate_as_initiator` takes separate `&mut dyn Write`/`&mut dyn Read`
+    // parameters, so it can't be handed the same `&mut channel` twice (that's two
+    // simultaneous mutable borrows of one place, rejected outright by the borrow
+    // checker regardless of what the callee actually does with them). `Channel`
+    // derives `Clone` precisely for this: per its own doc comment, a clone is just
+    // another handle onto the same underlying channel, serialized behind the
+    // session's own internal mutex (`ChannelIo` below relies on the same fact) --
+    // so writing through one handle and then reading through the other is exactly
+    // as safe as doing both through one, just expressible to the borrow checker.
+    let mut negotiate_write_channel = channel.clone();
+    negotiate_as_initiator(&mut negotiate_write_channel, &mut channel)?;
+
     // No `send_eof()` here any more: the old architecture wrote the whole command,
     // declared the channel done sending, then read the whole response into a buffer
     // before parsing any of it (see `channel.wait_close()` below, in the old code).
