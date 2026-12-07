@@ -45,6 +45,7 @@ pub(super) fn deserialize_value_type_sized(
                     14 => ValueType::Time,
                     15 => ValueType::Struct,
                     16 => ValueType::Any,
+                    17 => ValueType::BinaryInputStream,
                     _ => return error("Unrecognised type"),
                 }),
                 model::r#type::Type::ListType(l) => Ok(ValueType::List(Box::from(

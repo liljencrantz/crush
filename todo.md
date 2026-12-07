@@ -38,20 +38,12 @@
   loader needs Y while Y's loader, on another thread, needs X) and a loader that
   spawns and joins a child thread trying to load the same scope.
 * Make IFS configurable for cmd command
-* Better syntax highlighting for expression mode
-* Figure out what to do about users/groups __getitem__
 * Fix help messages in dbus connections
 * Support arbitrary filenames with hex escape codes in globs and other places
 * $binary_stream.pipe
-* syntax highlighting does not understand closure signatures
-* syntax highlighting does not understand closure parameters
 * Regular file completion of strings
 * Static validation pass: close the open gaps in docs/static_validation_limitations.md (missing-required-parameter check, quadratic validation cost, ...)
 * pup serialization is incremental at every depth: a top-level table_input_stream/binary_stream is written frame by frame, and a stream nested anywhere in a value (struct field, list/dict element, table cell, a cell of another stream's row) is written as a `StreamRef` placeholder whose data follows the value as multiplexed `StreamFrame`s -- never drained. See crush-lang/src/serialization/stream_mux.rs's module doc. ~~Remaining gap: src/builtins/remote.rs's own `run_remote` (the SSH path) still buffers the whole SSH response into memory before decoding~~ **Fixed by Task 7** of `docs/superpowers/plans/2026-11-28-pup-pull-based-flow-control.md`: `run_remote` no longer calls `channel.send_eof()`/buffers the whole response -- it reads the SSH channel incrementally (`ChannelIo`, see `src/builtins/remote.rs`), the same as `do`'s own pipes, so a remote result holding an unbounded stream (nested or not) now arrives.
-* ~~`$users.me.do` result holding a nested stream with more than a little data in it (a struct field, a list element) hangs when captured via `:=`/`$(...)` (not piped onward)~~ **Fixed by Task 5** of `docs/superpowers/plans/2026-11-28-pup-pull-based-flow-control.md` ("do's threading rework"): `do` now tags only "sudo:stdin"/"sudo:stdout" (which finish quickly) with its own containing job; "sudo:stderr"/"sudo:control"/"sudo:relay"/"sudo:write-loop" (which legitimately keep running for as long as an unread nested stream is still being served) are tagged onto a synthetic, nested `stream_job` instead, joined lazily via `with_producer_job`/`set_producer_job` on the result's own nested stream (see `src/builtins/users.rs`'s `stream_job`/`stream_to_own_thread_join` doc comments) -- mirroring exactly how `$foo := $(files)` already returned promptly. Combined with real credit (response and forwarded-input streams are both pulled, never pushed, via `crush-lang/src/serialization/mod.rs`'s `write_long_lived`/`spawn_detagging_pump`/`CreditSink` and the new tagged `PupFrame` wire envelope in crush.proto), `tests/users_do_atomic_result_with_unread_nested_stream_finishes.crush`, `tests/users_do_result_with_large_nested_stream_hangs_bug.crush`, and `tests/users_do_stream_result_with_nested_streams.crush` are back to asserting the promptly-finishes/stream-stays-readable behavior, no longer known-bug repros. (Verification note: this sandbox's own uid can't resolve via NSS -- `sudo`/`$users.me` fail here regardless of correctness -- so these `.crush` files were only confirmed to parse correctly and fail with exactly that one, pre-existing, environment-caused error, not a new one; `cargo test -p crush --test system`'s full failure set is otherwise byte-identical to the pre-Task-5 baseline. Re-run them in a real environment with working `sudo` to get a true pass/fail.)
-* pup's nested-stream multiplexing moved from push to pull (plan: `docs/superpowers/plans/2026-11-28-pup-pull-based-flow-control.md`). As of Tasks 5-7, `do`, `pup_inner` (the remote side of that same exchange, shared code for both callers), and `$remote.exec` are all credited: response streams, and (for `do` only -- `$remote.exec` never forwards pipeline input) forwarded-input streams, are both pulled via `StreamControl{request_rows}`/`{cancel}`, multiplexed alongside the data they govern using a `PupFrame{data|stream_control|job_control}` wire envelope (crush.proto) once an exchange's pipe becomes long-lived and bidirectional -- see `crush-lang/src/serialization/mod.rs`'s `write_long_lived`/`begin_long_lived_write`/`spawn_detagging_pump`/`CreditSink`/`read_pup_response_with_control`/`deserialize_reader_with_control`, `src/builtins/users.rs`'s "sudo:relay"/"sudo:write-loop" threads, and `src/builtins/remote.rs`'s `ChannelIo`/`relay_remote_control`. A pump blocked waiting for credit that will never come (the peer disappeared, or this side's own job was explicitly terminated) is released via `CreditSink::cancel_all`, wired into all three callers' own detagging-pump disconnect/terminate paths (final-review fix round of this plan) -- without it, `crush --pup` orphaned forever the instant a response held any nested stream nobody ever granted credit for.
-* pup: a stream reached through a closure's captured variables -- directly or nested in a captured struct/list/dict/table -- is refused (it would consume the caller's stream, and the closure is written where nothing can follow it). Discovery never looks inside a stream's rows: a closure there is found by that row's own discovery when the row is sent, so it works, but scopes it captured are sent with the row as separate copies (no sharing with the rest of the value). Nested streams are also refused (clean error, not drained) in a native command's arguments and in a native command's non-stream (atomic) response -- both used to drain them.
-* pup can't read back the type `binary_stream`: value_type_serializer.rs writes `ValueType::BinaryInputStream` as SimpleTypeKind 17 (BINARY_STREAM), but the deserializer's match has no arm for 17 and fails with "Unrecognised type" -- so a table/stream with a `binary_stream`-typed column (e.g. `seq 3 | select b={$("x" | $pup.to)} | $pup.to f`, then `$pup.from f`) is written fine but unreadable. Pre-existing, found by review of the nested-stream work. Repro: tests/pup_binary_stream_column_type_unreadable_bug.crush. Fix: add the `17 => ValueType::BinaryInputStream` arm (check the other SimpleTypeKind values for the same gap), then flip the test.
 * pup: a stream referred to twice in one value is sent once (the far side gets one stream, read once between its references -- the same single-pass semantics as locally); one referred to from two different rows of a stream is refused. For a binary stream this relies on `BinaryReader::id` being shared by clones that share a cursor (ChannelReader, FileReader, MultiReader, PipeBinaryReader, OrphanAwareReader do); a new shared-cursor `BinaryReader` that keeps the default (fresh id per call) would be sent as two streams racing for its bytes -- tests/pup_shared_binary_stream_sent_once.crush.
 * Pre-existing, found while testing nested streams: (a) a script whose variable still holds an unbounded stream (`$x := $(seq)`) never exits, even when the variable is in a closure's scope that has returned (`$var.unset` works); (b) `ChannelWriter` ignores a disconnected reader, so `seq | $pup.to | $pup.from | head 3` spins forever writing to nobody.
 * Add support for external commands that are crush-native via pup serialization.
@@ -237,30 +229,6 @@
   reproduces). Fix direction (2) of the `$remote.exec`/OpenSSH entry above fixes this
   too: pup mode treating stdin EOF/hangup as "parent gone, terminate my own jobs and
   exit". Alternatively, crush could terminate its own jobs on SIGHUP before dying.
-* `$users.me.do`/`users[...].do` has no safe way to be tested in a sandbox with no
-  resolvable user account (no NSS/Directory Services entry for the running uid, so
-  even `sudo -u "$(whoami)"` fails with "you do not exist in the passwd database"
-  before `do` ever gets a chance to run) -- this blocked real end-to-end verification
-  of several `do`-specific fixes during the pup pull-based flow control work (see the
-  entry below). `$remote.exec` shares all the same pup-level flow-control code and
-  already has a safe, hermetic test path (the local `ssh-service` fixture, no real
-  system account needed), which covers most of the shared logic -- but `do`'s own
-  sudo-spawning/signal/thread-tagging code still has no equivalent. Worth figuring
-  out: a fake `sudo` on `PATH` for tests (execs the command directly, or relays
-  signals, without real privilege escalation) would let this run in any sandbox,
-  the same spirit as the existing `CRUSH_TEST_DISABLE_DO_SIGNALS` test-only escape
-  hatch.
-* The pup pull-based flow control plan (crush.proto's StreamControl/JobControl,
-  stream_mux.rs's Dispatcher/Credit, do/pup_inner/$remote.exec's long-lived credited
-  pipes) was fully implemented and reviewed across 8 tasks plus 3 final-review fix
-  rounds, but every do/sudo-dependent test (Tasks 4-6, and do's own wire-only job
-  control path) was only ever verified by code reading or Rust-level unit tests in
-  this session's own sandbox, never by a real end-to-end run: this sandbox's own uid
-  has no NSS passwd entry at all, so `sudo` refuses to run for any target.
-  **Run `cargo build && cargo test --no-fail-fast` in an environment with working
-  sudo/NSS before trusting any `users_do_*.crush`/`pty_users_do_*.crush` test's
-  result.** `$remote.exec`'s ssh-service-fixture tests don't have this limitation and
-  were genuinely run throughout.
 * Smaller items deferred out of that same plan, not yet acted on:
   - A credited reader still accepts a top-level Table/Binary header (instead of the
     Value header do/$remote.exec always send) and would queue it unbounded -- cheap
