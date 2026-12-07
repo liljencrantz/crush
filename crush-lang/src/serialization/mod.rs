@@ -2305,9 +2305,11 @@ impl ResponseContext {
     /// unconditionally cancelled: explicit job termination (`terminate`, Ctrl-C),
     /// where there is no "the caller might still want this" question left to
     /// preserve, since the whole job is being torn down regardless -- wired from
-    /// the job-termination path added in Task 5 Step 8b / Task 6 Step 4b (as of
-    /// this writing, nothing in production calls this yet; only this module's own
-    /// tests do, directly).
+    /// the job-termination path added in Task 5 Step 8b / Task 6 Step 4b. Called
+    /// (via the non-blocking `request_finish_exchange` below) from `do`'s own
+    /// job-control handling (`src/builtins/users.rs`), `$remote.exec`'s
+    /// (`src/builtins/remote.rs`), and `pup_inner`'s remote-side termination path
+    /// (`crush-lang/src/execute.rs`).
     ///
     /// Uncredited, never returns for a response holding a genuinely unbounded
     /// nested stream: cancelling it is purely local, so its writer never finishes.

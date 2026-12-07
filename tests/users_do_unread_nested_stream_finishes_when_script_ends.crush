@@ -1,0 +1,21 @@
+# Regression test: a script-level variable holding a do-returned struct with an
+# unread (or partially read) nested stream must not keep the whole crush process
+# from exiting once the script itself has otherwise finished.
+#
+# Root cause (now fixed): src/main.rs's top-level script-execution cleanup called
+# global_state.threads().join(...) *before* clearing local_scope/root_scope. The
+# nested stream's own background threads (do's "sudo:control"/"sudo:relay", see
+# src/builtins/users.rs) only finish once the local receiving end they feed is
+# actually dropped -- which happens when whatever scope was holding the variable
+# referencing it (here, the script's own top-level local_scope) is cleared,
+# releasing the stream's local channel and triggering an outgoing
+# StreamControl{cancel} to the remote producer. With the clear happening only
+# after threads().join(), nothing ever dropped that receiver, so the join waited
+# forever for threads that were themselves waiting on the clear to happen.
+#
+# `seq` with no bound, read only a prefix (`head 5`): a genuinely unbounded
+# remote producer that would run forever if never told to stop, matching the
+# scale this was actually found at.
+$r := $($users.me.do {$struct.of x=$(seq)})
+$first_five := $($r.x | head 5 | $list.collect value)
+assert ($($first_five | count) == 5) "expected exactly 5 rows"

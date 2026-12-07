@@ -274,6 +274,30 @@ fn run() -> CrushResult<i32> {
         }
     }
     let status = global_state.exit_status().unwrap_or(0);
+    // Cleared before `threads().join()` below, not just before `print_handle.join()`
+    // at the very end: a script-level result like `$r := $users.me.do {...}` can hold
+    // a nested stream's local receiving end alive (e.g. `$r.x`, an unread/partially-read
+    // stream) for as long as `local_scope` keeps it reachable. The background threads
+    // serving it (`do`'s "sudo:control"/"sudo:relay", see src/builtins/users.rs) only
+    // finish once that receiver is actually dropped -- releasing their own sender via an
+    // ordinary local channel disconnect, which is what triggers the outgoing
+    // `StreamControl{cancel}` that lets the remote side stop producing. With the clear
+    // done only after `threads().join()` (as this used to read), nothing would ever
+    // drop that receiver, so the join below waited forever for threads that were
+    // themselves waiting on this clear to happen. Confirmed directly: a script
+    // reading only a prefix of an unbounded `do`-returned nested stream hung here
+    // indefinitely before this reordering, and returned promptly once moved earlier.
+    //
+    // `local_scope` specifically, not just `root_scope`: a namespace `$var.use`d at the
+    // top level of a script lives on in `local_scope`'s own `uses` list, and a
+    // crush-file module's namespace (`crush-lang/src/modules.rs`) keeps its loader --
+    // which holds a `GlobalState` clone, and so the printer -- alive for as long as it
+    // exists. Left uncleared, that would also keep the printer thread waiting forever
+    // in `print_handle.join()` at the very end of this function.
+    local_scope.clear()?;
+    drop(local_scope);
+    root_scope.clear()?;
+    drop(root_scope);
     global_state.threads().join(global_state.printer());
     // Runs unconditionally, regardless of Mode or whether the script called `exit` --
     // a pty session a script forgot to :close (or errored out before reaching) must not
@@ -282,15 +306,6 @@ fn run() -> CrushResult<i32> {
     crate::builtins::pty::close_all_sessions();
     drop(pretty_printer);
     drop(global_state);
-    // `local_scope` too, not just `root_scope`: a namespace `$var.use`d at the top level
-    // of a script lives on in `local_scope`'s own `uses` list, and a crush-file module's
-    // namespace (`crush-lang/src/modules.rs`) keeps its loader -- which holds a `GlobalState`
-    // clone, and so the printer -- alive for as long as it exists. Left uncleared, that
-    // keeps the printer thread waiting forever in `print_handle.join()` below.
-    local_scope.clear()?;
-    drop(local_scope);
-    root_scope.clear()?;
-    drop(root_scope);
     // Explicit, not just the drops above: `create_pretty_printer`'s own detached
     // output-formatting thread (see pretty.rs) has no `JoinHandle` to wait on here,
     // and can still be mid-`print_value` at this point -- keeping its own `Printer`
