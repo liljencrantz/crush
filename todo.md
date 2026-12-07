@@ -1,21 +1,9 @@
 # Todo
 
-* Allow commands to specify the type of input they expect for better/earlier validation
-* Add system tests for binary stream handling
 * Add package command to create a new namespace
 * $pbuf.from/to command that takes a protobuf definition and uses it to deserialize protobuf data
 * $avro.from/to command that deserializes avro data
 * Support __str__ method for string rendering
-* Tab completion doesn't treat a symlink to a directory as a directory --
-  `crush-lang/src/util/directory_lister.rs:61`'s `is_directory` is computed via
-  `DirEntry::metadata()`, which does not follow a symlink in the entry itself
-  (reflects the link, not its target), so a directory-symlink's `is_directory`
-  comes back `false`. Two visible effects: it completes without a trailing
-  slash (`completion/mod.rs:365`), and it's wrongly excluded entirely from a
-  `dirs_only` completion (`completion/mod.rs:359`). Fix: use `fs::metadata`
-  (which follows symlinks) instead of `DirEntry::metadata()` for this field,
-  or an explicit follow when the entry's own file type is a symlink. Not
-  fixed yet -- found incidentally, reported directly, fix deferred.
 * tests/pty_ctrl_z_nested_cmd_then_bg_signal_shows_terminated.crush and
   tests/pty_terminate_and_signal_external_job.crush have been repeatedly called
   "pre-existing pty flakes" throughout a long run of native-commands review work --
@@ -46,8 +34,6 @@
 * pup serialization is incremental at every depth: a top-level table_input_stream/binary_stream is written frame by frame, and a stream nested anywhere in a value (struct field, list/dict element, table cell, a cell of another stream's row) is written as a `StreamRef` placeholder whose data follows the value as multiplexed `StreamFrame`s -- never drained. See crush-lang/src/serialization/stream_mux.rs's module doc. ~~Remaining gap: src/builtins/remote.rs's own `run_remote` (the SSH path) still buffers the whole SSH response into memory before decoding~~ **Fixed by Task 7** of `docs/superpowers/plans/2026-11-28-pup-pull-based-flow-control.md`: `run_remote` no longer calls `channel.send_eof()`/buffers the whole response -- it reads the SSH channel incrementally (`ChannelIo`, see `src/builtins/remote.rs`), the same as `do`'s own pipes, so a remote result holding an unbounded stream (nested or not) now arrives.
 * pup: a stream referred to twice in one value is sent once (the far side gets one stream, read once between its references -- the same single-pass semantics as locally); one referred to from two different rows of a stream is refused. For a binary stream this relies on `BinaryReader::id` being shared by clones that share a cursor (ChannelReader, FileReader, MultiReader, PipeBinaryReader, OrphanAwareReader do); a new shared-cursor `BinaryReader` that keeps the default (fresh id per call) would be sent as two streams racing for its bytes -- tests/pup_shared_binary_stream_sent_once.crush.
 * Pre-existing, found while testing nested streams: (a) a script whose variable still holds an unbounded stream (`$x := $(seq)`) never exits, even when the variable is in a closure's scope that has returned (`$var.unset` works); (b) `ChannelWriter` ignores a disconnected reader, so `seq | $pup.to | $pup.from | head 3` spins forever writing to nobody.
-* Add support for external commands that are crush-native via pup serialization.
-* Move proc as an external pup-native command
 * A module command nested two or more directories below a root-level namespace
   (e.g. mymod/sub/x.crush, or a namespace merged into a root-used builtin's own
   nested subdirectory) cannot resolve any root builtin by bareword at all -- its
@@ -341,3 +327,21 @@
   whether that boundary can be made to fail loudly (a compile error) rather
   than silently (an unflagged new variant quietly available in restricted
   mode) if someone adds a new case without thinking about it.
+* `terminate` on a backgrounded `$users.me.do {...} &` job doesn't reliably kill the
+  remote process -- found while investigating why several `users_do_*`/`pup_closure_*`
+  system tests were hanging for minutes (up to ~74 real minutes in one measured case)
+  under `docker/sudo-test.Dockerfile` rather than failing promptly. `terminate $job_id`
+  can return successfully with the remote process left running regardless (confirmed:
+  `$host.procs` still shows it alive afterward) -- and the exact same setup without a
+  surrounding try/catch instead fails outright with a catchable `Unknown job \`<id>\``.
+  Both point at `$job_id`, once captured right after backgrounding, not reliably
+  continuing to refer to the live job driving the remote process -- exact mechanism not
+  yet found. Confirmed NOT a generic backgrounding/job-table bug: a plain `cmd sleep
+  ... &` job terminates correctly and promptly. Likely area: `src/builtins/users.rs`'s
+  `r#do` (the `create_nested_job_handle` call) and job id assignment/reuse around
+  backgrounding in `crush-lang/src/state/global_state.rs`'s `next_id`/`get_job`. Repro:
+  `tests/users_do_terminate_background_job_reports_unknown_job_bug.crush`. This likely
+  explains most of the "90s hang" class of `cargo test` failures seen under
+  `docker/sudo-test.Dockerfile` (`timeout`'s own termination path is documented, in
+  `users_do_terminate_kills_child.crush`'s own comments, as going through the same
+  mechanism) -- not yet confirmed for every one of those tests individually.
