@@ -1,6 +1,5 @@
 # Todo
 
-* Add package command to create a new namespace
 * $pbuf.from/to command that takes a protobuf definition and uses it to deserialize protobuf data
 * $avro.from/to command that deserializes avro data
 * Support __str__ method for string rendering
@@ -344,4 +343,27 @@
   explains most of the "90s hang" class of `cargo test` failures seen under
   `docker/sudo-test.Dockerfile` (`timeout`'s own termination path is documented, in
   `users_do_terminate_kills_child.crush`'s own comments, as going through the same
-  mechanism) -- not yet confirmed for every one of those tests individually.
+  mechanism) -- not yet confirmed for every one of those tests individually. (Note: the
+  job itself is now fixed -- see `src/builtins/users.rs`'s "sudo:control" thread holding
+  a `JobHandle` clone -- but a separate, still-open issue below explains several of the
+  remaining hangs instead.)
+* A `do`-returned nested stream that's unread (or only partially read) keeps the whole
+  crush process from exiting, *unless* the variable holding it lives in the script's own
+  top-level scope -- fixed there (`src/main.rs` now clears `local_scope`/`root_scope`
+  before `threads().join()`, not after; see `tests/users_do_unread_nested_stream_
+  finishes_when_script_ends.crush`), but the exact same scenario inside a nested block
+  or closure scope (e.g. `timeout 5s { $r := $users.me.do {...}; $r.x | head 5 | ... }`)
+  still hangs. Confirmed directly via instrumentation: the stream's own cancel-on-drop
+  (`crush-lang/src/serialization/stream_mux.rs`'s `drop_sink`, which correctly emits an
+  outgoing `StreamControl{cancel}` when its local receiver disconnects) never fires at
+  all in the nested case, even after the block returns and the script reaches its own
+  natural end -- something keeps the nested scope's value (or the scope itself) alive
+  well past its logical end. Not yet root-caused: candidates are the closure/job
+  evaluation machinery in `crush-lang/src/job.rs` retaining its own scope longer than
+  expected, or some other reference to the result outliving the block's execution.
+  Repro: `tests/users_do_unbounded_result_stream_prefix_read_returns_promptly.crush`
+  (already in the repo, from the pull-based-flow-control plan -- still failing). This
+  plausibly explains most of the remaining "90s hang"/`timeout`-firing failures under
+  `docker/sudo-test.Dockerfile` that the terminate fix above doesn't cover, since nearly
+  all of them hold their `do` result in a `timeout {...}` or similar nested scope, not
+  the top level -- not yet confirmed individually.
