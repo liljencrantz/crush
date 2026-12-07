@@ -260,11 +260,34 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
         // `child.wait()` reaps the child, so the "sudo:control" thread stops signaling
         // a pid (and process group) the OS is now free to reuse.
         let (exited_sender, exited_receiver) = bounded::<()>(0);
+        // Keeps `do`'s own containing job (the one `$job_id := $(... &)` reports back)
+        // from being pruned by `remove_finished_jobs` -- which removes a job the moment
+        // its `JobControlData` Arc's strong count hits zero -- while `control_child`
+        // below is still the one real thing standing between a live remote process and
+        // a `terminate $job_id` that can actually reach it. `r#do`'s own function
+        // returns almost immediately (by design: it must not block on the long-lived
+        // threads it spawns here), so nothing else keeps that specific job's entry
+        // alive for as long as the remote process actually runs -- it was observed
+        // disappearing from `jobs`'s own listing within ~1s of being backgrounded,
+        // confirmed via `jobs` itself. Once gone, its numeric id becomes free for *any*
+        // later job to reuse, making a captured `$job_id` either resolve to nothing
+        // ("Unknown job") or, worse, to some unrelated job that happens to reuse the
+        // same number -- `terminate` then "succeeds" against the wrong job while the
+        // real remote process runs on. `stream_job` (used for thread-tagging/join
+        // purposes just below) doesn't help here: it's a *different* job, with no
+        // controllers of its own registered on it, and `terminate $job_id`'s cascade to
+        // descendants is moot once `job_id`'s own entry is already gone. Just holding
+        // this clone (not tagging the thread with it -- that's `stream_job`'s own,
+        // separate, job-join concern) is enough: `control_child` already blocks for
+        // exactly the remote process's real lifetime, so this is alive for exactly as
+        // long as `$job_id` needs to still mean something.
+        let containing_job_handle = context.command_handle().job_handle.clone();
         let control_handle = match context.global_state.threads().spawn(
             "sudo:control",
             &stream_job.next_command_handle(),
             move || {
                 control_child(child_pid, own_group, terminal, &control_receiver, &exited_receiver);
+                drop(containing_job_handle);
                 Ok(())
             },
         ) {

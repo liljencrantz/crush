@@ -1,0 +1,34 @@
+# Regression test: `terminate` on a backgrounded `$users.me.do {...} &` job must
+# actually kill the job's own remote process, not just return successfully (or fail
+# with "Unknown job") while leaving it running.
+#
+# Root cause (now fixed): `do`'s own containing job -- the one `$job_id := $(... &)`
+# reports back -- was pruned from the global job table by `remove_finished_jobs`
+# (crush-lang/src/state/global_state.rs) within about a second of being backgrounded,
+# since nothing kept its `JobControlData` Arc's strong count above zero once `r#do`'s
+# own Rust function returned (which it does almost immediately, by design -- it must
+# not block on the long-lived threads it spawns). The job's real, ongoing work
+# continued regardless, under a separate nested job (`stream_job`) that isn't what
+# `$job_id` refers to and has no controllers of its own registered on it. Once pruned,
+# `$job_id`'s numeric value became free for reuse by any later job -- `terminate`
+# either found nothing ("Unknown job") or, worse, found and signaled some unrelated job
+# that happened to reuse the same id, while the real remote process ran on unaffected.
+# Confirmed directly via the `jobs` builtin: the original job's row disappeared from
+# the listing well before the backgrounded `sleep` had any chance to finish.
+#
+# Fixed by giving the "sudo:control" thread (src/builtins/users.rs's `control_child`,
+# which already blocks for exactly the remote process's real lifetime) a clone of
+# `do`'s own containing `JobHandle` to simply hold onto -- not to tag the thread with
+# for join purposes, which is `stream_job`'s own, separate concern -- keeping the
+# job's table entry alive for exactly as long as `$job_id` needs to still mean
+# something.
+#
+# A short sleep (not the much longer one below needs to survive) keeps this fast.
+$job_id := $($users.me.do {cmd sleep 8} &)
+sleep 3s
+$before := $($host.procs | where {($name.ends_with("sleep"))} | count)
+assert ($before > 0) "the remote sleep should still be running before terminate"
+terminate $job_id
+sleep 1s
+$after := $($host.procs | where {($name.ends_with("sleep"))} | count)
+assert ($after == 0) "terminate should have killed the remote sleep -- it's still running"
