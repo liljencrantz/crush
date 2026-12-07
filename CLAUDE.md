@@ -211,6 +211,43 @@ Notes:
   the container every time, same as any fresh Linux machine — there's no way around the
   `apt-get install` step short of baking/caching a custom image.
 
+### Testing `do`/`$users.me`/sudo-dependent code
+
+This project's own interactive dev sandbox has no resolvable passwd/NSS entry for the
+shell's own uid at all (confirmed: `whoami` prints the bare numeric uid, and `dscl`
+fails with `eServerError`) — so anything built on "who is the current user" (`sudo`,
+and crush's own `do`/`$users.me`) cannot work there no matter what crush's code does.
+This is a property of that sandbox, not of Linux or of crush.
+
+`docker/sudo-test.Dockerfile` is a reusable image with a real, resolvable non-root user
+("tester") set up with passwordless sudo, built specifically to run this class of test.
+Unlike `docs/superpowers/plans/setuid-validation/Dockerfile` (a narrow, one-off plan
+artifact with a fixed entrypoint for a single alice/bob setuid-visibility check), this
+image has no fixed command — it builds crush as `tester` and runs whatever command
+line you give it, also as `tester`, so it's meant to be rebuilt and reused across
+sessions, not tied to one plan.
+
+```bash
+# Build (from the repo root; the build context must be the whole repo):
+docker build -t crush-sudo-test -f docker/sudo-test.Dockerfile .
+
+# Run the full test suite:
+docker run --rm crush-sudo-test cargo test
+
+# Run one golden test directly against the already-built debug binary:
+docker run --rm crush-sudo-test ./target/debug/crush tests/users_do_pause_resume.crush
+
+# Interactive shell as tester instead, e.g. to debug a single failure:
+docker run --rm -it --entrypoint su crush-sudo-test - tester
+```
+
+This fully eliminates every "Unknown uid"-class failure (confirmed: zero occurrences
+after switching to this image, versus dozens on the interactive dev sandbox). It does
+not eliminate every `do`-dependent failure — a few `users_do_*`/pty job-control tests
+still fail inside a container, apparently for unrelated reasons (timing/signal
+differences under Docker, not missing user/sudo setup) — so don't assume a `do`-related
+failure under this image is this same uid/NSS issue; check its actual error first.
+
 ## Crush language notes for script authors
 
 A few non-obvious behaviors worth knowing before writing `.crush` test scripts or
