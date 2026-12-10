@@ -189,6 +189,67 @@ impl ValueReceiver {
         }
     }
 
+    /// Like `recv`, but relays `extra` -- already fully-encoded frame bytes, e.g.
+    /// `pup_inner`'s "pup-relay" thread's own `StreamControl` credit grants for a
+    /// forwarded-input stream -- to `destination` as they arrive, instead of leaving
+    /// them to build up unread until this call returns.
+    ///
+    /// Why this exists: `pup_inner`'s own closure runs concurrently with its
+    /// "serializer" thread, which used to just call plain `recv()` and only start
+    /// draining `extra` afterwards (inside `write_long_lived`). If the closure's own
+    /// result depends on first reading from the forwarded input (`count`, `sum`,
+    /// `sort`, even just `head 1`) that input's pump can't make progress without a
+    /// credit grant arriving on the *wire* -- which can't happen while this call is
+    /// the only thing standing between `extra`'s producer and `destination`. The
+    /// result was a real, unconditional deadlock (confirmed directly: even reading
+    /// only the first row of an unbounded stream hung), not just a slow-path
+    /// inefficiency -- see docs/superpowers/specs/2026-11-28-pup-pull-based-flow-
+    /// control-design.md for the credit design this breaks the deadlock within.
+    /// Relaying here, while still waiting for the value, breaks the cycle: the grant
+    /// reaches the wire as soon as it exists, regardless of whether the value this
+    /// call is waiting for exists yet.
+    ///
+    /// Once `extra` disconnects (every stream it could have carried credit for has
+    /// ended or was never credited), falls back to a plain, non-relaying wait for the
+    /// rest of this call -- matching `stream_mux::run_mux`'s own "stop selecting on
+    /// extra once it's gone, keep going on everything else" rule.
+    pub fn recv_relaying_extra(
+        &self,
+        mut extra: Option<&Receiver<Vec<u8>>>,
+        destination: &mut impl std::io::Write,
+    ) -> CrushResult<Value> {
+        let receiver = match &self.receiver {
+            ReceiverKind::Channel(r) => r,
+            // Nothing to relay against: the value has been known since construction,
+            // so there was never a wait for `extra`'s own grants to break.
+            ReceiverKind::Immediate(v) => return Ok(v.clone()),
+        };
+        loop {
+            let Some(extra_receiver) = extra else {
+                return Ok(receiver.recv()?);
+            };
+            select! {
+                recv(receiver) -> v => return Ok(v?),
+                recv(extra_receiver) -> bytes => match bytes {
+                    Ok(bytes) => {
+                        // Flushed explicitly: `destination` is block-buffered (e.g.
+                        // `StdoutWriter`, a pipe once stdout isn't a terminal), and
+                        // nothing else is expected to write anything else until the
+                        // value this call is waiting for exists -- the exact
+                        // circularity this method exists to break. Without this,
+                        // these bytes just sit in that buffer forever, never reaching
+                        // the peer whose own progress depends on seeing them. Confirmed
+                        // directly: the relay write alone wasn't enough, only adding
+                        // this flush actually unblocked the minimal repro.
+                        destination.write_all(&bytes)?;
+                        destination.flush()?;
+                    }
+                    Err(_) => extra = None,
+                },
+            }
+        }
+    }
+
     pub fn recv_timeout(&self, timeout: std::time::Duration) -> CrushResult<Value> {
         match &self.receiver {
             ReceiverKind::Channel(r) => Ok(r.recv_timeout(timeout)?),

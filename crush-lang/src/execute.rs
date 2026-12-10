@@ -345,10 +345,18 @@ fn pup_inner<W: Write + Clone + Send + 'static>(
             let serializer_handle: JoinHandle<CrushResult<bool>> = thread::Builder::new()
                 .name("serializer".to_string())
                 .spawn(move || {
-                    let Ok(val) = recv.recv() else {
+                    let mut destination = destination;
+                    // Relays the forwarded input's own credit grants (see
+                    // `recv_relaying_extra`'s own doc comment) straight to the wire
+                    // while still waiting for the closure's result -- not after, which
+                    // is what used to make this deadlock unconditionally whenever the
+                    // closure's own result depended on first reading from that input
+                    // (`count`, `sum`, `sort`, even just `head 1`): the credit those
+                    // reads need could never reach the wire while nothing drained
+                    // `extra_receiver` until this call returned.
+                    let Ok(val) = recv.recv_relaying_extra(Some(&extra_receiver), &mut destination) else {
                         return Ok(false);
                     };
-                    let mut destination = destination;
                     // The outcome (zero or more `log` frames, then the `ok`
                     // marker) is built into an in-memory buffer first, then
                     // written as a single tagged frame -- the response's own
