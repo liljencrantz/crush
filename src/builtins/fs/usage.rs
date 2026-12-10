@@ -1,11 +1,13 @@
+use crate::lang::ast::source::Source;
 use crate::lang::command::OutputType::Known;
 use crate::lang::data::table::ColumnFormat;
 use crate::lang::data::table::ColumnType;
 use crate::lang::data::table::Row;
-use crate::lang::errors::CrushResult;
+use crate::lang::errors::{CrushResult, CrushResultExtra, data_error};
 use crate::lang::pipe::TableOutputStream;
 use crate::lang::signature::files::Files;
 use crate::lang::state::contexts::CommandContext;
+use crate::lang::state::global_state::GlobalState;
 use crate::lang::value::Value;
 use crate::lang::value::ValueType;
 use crate::util::directory_lister::{DirectoryLister, directory_lister};
@@ -40,6 +42,23 @@ pub struct Usage {
     all: bool,
 }
 
+/// data_error(...) builds a bare CrushError with no command/source attached -- those
+/// normally get filled in by the dispatch chain that evaluates a user's script
+/// (Closure::eval()'s with_command()/with_source_fallback() calls), which this
+/// internal per-directory error never goes through, since it's reported directly
+/// instead of propagated. Attach them explicitly so a warning built from this is
+/// actually useful: the reporting command's name and the $fs.usage invocation's own
+/// location. Mirrors `fs::files`'s own `warn_data_error`.
+fn warn_data_error(global_state: &GlobalState, source: &Source, message: String) {
+    global_state.warn(
+        &data_error::<()>(message)
+            .with_command("usage")
+            .with_source_fallback(source)
+            .err()
+            .unwrap(),
+    );
+}
+
 fn size(
     path: &Path,
     silent: bool,
@@ -47,11 +66,28 @@ fn size(
     is_directory: bool,
     output: &TableOutputStream,
     lister: &impl DirectoryLister,
+    global_state: &GlobalState,
+    source: &Source,
 ) -> CrushResult<(u64, u64)> {
     let mut sz = path.metadata().map(|m| m.size()).unwrap_or(0);
     let mut bl = path.metadata().map(|m| m.blocks()).unwrap_or(0);
     Ok(if is_directory {
-        for child in lister.list(path)? {
+        let children = match lister.list(path) {
+            Ok(children) => children,
+            Err(err) => {
+                warn_data_error(
+                    global_state,
+                    source,
+                    format!(
+                        "Failed to list contents of directory {}. Reason: {}",
+                        path.to_str().unwrap_or("<Illegal file name>"),
+                        err.to_string()
+                    ),
+                );
+                return Ok((sz, bl));
+            }
+        };
+        for child in children {
             // `output` is already interruptible (`CommandContext::initialize_output`
             // wires its controller up), and `send` already checks it on every call --
             // but a child that isn't itself reported (a plain file, when `!all`) never
@@ -67,6 +103,8 @@ fn size(
                 child.is_directory,
                 output,
                 lister,
+                global_state,
+                source,
             )?;
             if (!silent && child.is_directory) || all {
                 output.send(Row::new(vec![
@@ -97,6 +135,8 @@ fn usage(mut context: CommandContext) -> CrushResult<()> {
             file.is_dir(),
             &output,
             &directory_lister(),
+            &context.global_state,
+            &context.source,
         )?;
 
         output.send(Row::new(vec![
@@ -174,9 +214,30 @@ mod tests {
             visited: visited.clone(),
         };
 
+        let (printer, _handle) = crate::lang::printer::noop();
+        let global_state = GlobalState::new(
+            printer,
+            crate::lang::state::global_state::RunMode::NonInteractive,
+            crate::lang::state::scope::Scope::create_root(),
+        )
+        .unwrap();
+        let source = crate::lang::ast::source::Source::new(
+            crate::lang::ast::source::SourceType::Input,
+            "$fs.usage",
+        );
+
         let (done_tx, done_rx) = crossbeam::channel::bounded(1);
         std::thread::spawn(move || {
-            let result = size(Path::new("/fake"), false, false, true, &output, &lister);
+            let result = size(
+                Path::new("/fake"),
+                false,
+                false,
+                true,
+                &output,
+                &lister,
+                &global_state,
+                &source,
+            );
             let _ = done_tx.send(result.is_err());
         });
 
@@ -202,6 +263,72 @@ mod tests {
             visited_after < 100_000,
             "expected size() to stop before visiting every entry, visited {} of 100000",
             visited_after
+        );
+    }
+
+    /// A lister that fails outright (as `fs::read_dir` does on a permission-denied
+    /// directory) for one specific path, and otherwise behaves like an empty
+    /// directory.
+    struct ErroringLister {
+        fails_on: PathBuf,
+    }
+
+    impl DirectoryLister for ErroringLister {
+        type DirectoryIter = std::vec::IntoIter<Directory>;
+
+        fn list(&self, path: impl Into<PathBuf>) -> CrushResult<Self::DirectoryIter> {
+            let path = path.into();
+            if path == self.fails_on {
+                return crate::lang::errors::error("Permission denied (os error 13)");
+            }
+            Ok(Vec::new().into_iter())
+        }
+    }
+
+    /// Regression test: a permission error partway through a recursive walk (e.g. a
+    /// subdirectory the caller can't read) must be reported as a warning and the walk
+    /// must continue over the rest of the tree, not abort the whole `fs.usage` call.
+    #[test]
+    fn size_warns_and_continues_past_a_permission_error() {
+        let (output, _input) = streams(OUTPUT_TYPE.to_vec()).unwrap();
+        let lister = ErroringLister {
+            fails_on: PathBuf::from("/fake/denied"),
+        };
+
+        let (printer, _handle) = crate::lang::printer::noop();
+        let global_state = GlobalState::new(
+            printer,
+            crate::lang::state::global_state::RunMode::NonInteractive,
+            crate::lang::state::scope::Scope::create_root(),
+        )
+        .unwrap();
+        let source = crate::lang::ast::source::Source::new(
+            crate::lang::ast::source::SourceType::Input,
+            "$fs.usage",
+        );
+
+        let result = size(
+            Path::new("/fake/denied"),
+            false,
+            false,
+            true,
+            &output,
+            &lister,
+            &global_state,
+            &source,
+        );
+
+        assert!(
+            result.is_ok(),
+            "a permission error on one directory should not abort the whole walk, got: {:?}",
+            result.err()
+        );
+        let warnings = global_state.warnings();
+        assert_eq!(warnings.len(), 1, "expected exactly one warning to be recorded");
+        assert!(
+            warnings[0].message().contains("Permission denied"),
+            "expected the warning to mention the underlying error, got: {}",
+            warnings[0].message()
         );
     }
 }
