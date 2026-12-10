@@ -1,0 +1,24 @@
+# Regression test: $crush.locale.set with a locale that doesn't actually exist on this
+# machine (e.g. one never installed/generated -- confirmed to happen for "en_US.UTF-8" on
+# a bare-bones container with no locale data, see docker/sudo-test.Dockerfile) must not
+# abort the whole script. Which locales happen to be installed is a property of the
+# environment, not something a script's own correctness should hinge on -- so it's
+# reported as a warning and otherwise ignored, leaving whatever locale was already in
+# effect unchanged.
+$before := $($crush.locale.get)
+
+$crush.locale.set "zz_ZZ.UTF-8"
+
+$after := $($crush.locale.get)
+assert ($after == $before) "an invalid locale should leave the current locale unchanged"
+
+$warning_count := $($($crush.warn.list | materialize) | count)
+assert ($warning_count == 1) "an invalid locale should record exactly one warning"
+
+$messages := $($($crush.warn.list | materialize) | select message | $list.collect)
+$message := $($messages[0])
+$message_len := $($message.len)
+assert ($message_len > 0) "the warning should have a non-empty message"
+
+$commands := $($($crush.warn.list | materialize) | select command | $list.collect)
+assert ($($commands[0]) == "locale.set") "the warning should record which command reported it"

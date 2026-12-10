@@ -456,6 +456,7 @@ mod locale {
     use super::*;
     use crate::lang::completion::Completion;
     use crate::lang::completion::parse::{LastArgument, PartialCommandResult};
+    use crate::lang::errors::{CrushError, CrushResultExtra};
     use crate::util::escape::{escape, escape_without_quotes};
     use num_format::SystemLocale;
 
@@ -519,8 +520,22 @@ mod locale {
 
     fn set(mut context: CommandContext) -> CrushResult<()> {
         let config: Set = Set::parse(context.remove_arguments(), &context.global_state.printer())?;
-        let new_locale = SystemLocale::from_name(config.locale)?;
-        context.global_state.set_locale(new_locale);
+        // A requested locale that isn't actually installed on this machine (e.g.
+        // `en_US.UTF-8` on a bare-bones container with no locale data generated) is
+        // reported as a warning and otherwise ignored, leaving whatever locale was
+        // already in effect unchanged, rather than aborting the whole script --
+        // "which locales happen to be installed" is environment, not something a
+        // script's own correctness should hinge on.
+        match SystemLocale::from_name(&config.locale) {
+            Ok(new_locale) => context.global_state.set_locale(new_locale),
+            Err(err) => context.global_state.warn(
+                &Err::<(), CrushError>(err.into())
+                    .with_command("locale.set")
+                    .with_source_fallback(&context.source)
+                    .err()
+                    .unwrap(),
+            ),
+        }
         context.output.send(Value::Empty)
     }
 
