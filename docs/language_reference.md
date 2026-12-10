@@ -1239,6 +1239,45 @@ cell can be any of these types:
 `help $<type>` (e.g. `help $list`, `help $time`) documents each type's own creation syntax,
 mutability, and related types in more depth than fits here.
 
+### Hashing and comparison
+
+Not every type can be used as a `dict` key, as the field `uniq` dedups on, or ordered
+with `<`/`<=`/`>`/`>=` (or as a `sort`-by column, which is the same check). Both
+restrictions always agree with each other -- if a type can't be hashed, it can't be
+ordered either, and vice versa:
+
+```shell script
+crush# $d := $($(dict $string $integer).new)
+crush# $(dict $list $integer)
+Error: Tried to create a dict subtype with the key type list $any, which is not hashable.
+crush# ($d > 0)
+Error: The two provided values of types dict $string $integer and integer could not be compared
+```
+
+`list`, `dict`, `command` (so a method reference like `$x.len`, before it's actually
+called with `()`, is one too -- see below), `struct`, `scope`, `table`,
+`table_input_stream`, `table_output_stream`, and `binary_input_stream` are excluded:
+every type whose value is a mutable or by-reference container/handle rather than a
+fixed, self-contained piece of data. Hashing or ordering one of these would either
+have to go by reference identity (surprising -- two dicts with identical contents
+would hash differently from each other) or by deep content (expensive, and unstable
+across mutation for a genuinely mutable container like `dict`/`list` -- the same
+reason Rust's own `HashMap`/`Vec` aren't `Hash` either). `string`/`glob`/`re`/`file`/
+`binary` stay hashable and comparable, since those are immutable sequences, not
+mutable containers. A `one_of(X, Y)` is hashable/comparable exactly when every member
+type is.
+
+None of this affects `==`/`!=`: equality is always defined, even for types that can't
+be hashed or ordered (two dicts, or two tables, with identical contents are still
+`==`). Only hashing and `<`/`<=`/`>`/`>=` are restricted.
+
+A command value's own uncalled-method trap is worth calling out specifically, since it
+doesn't look like a type error at the call site: `$x.len` (a string's length *method*,
+referenced but not called) is a `command` value, not an integer -- `$x.len()` is what
+actually calls it. `($x.len > 0)` compares that uncalled method against an integer and
+errors for exactly the reason above (`command` isn't comparable); `($x.len() > 0)` is
+almost certainly what was meant.
+
 ### Parameterized types
 
 Several types take a type parameter -- `list`'s element type, `dict`'s key and value

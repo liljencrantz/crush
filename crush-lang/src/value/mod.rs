@@ -808,7 +808,9 @@ impl Value {
     /// `ValueType::is_comparable`/`is_hashable`'s own `OneOf` arm): ordering
     /// across the member types is always possible by name, so the only way
     /// a `OneOf` can fail to be orderable is if one of its OWN member types
-    /// is never orderable even against its own kind.
+    /// is never orderable even against its own kind -- see `is_never_orderable`
+    /// below for exactly which variants that is, kept in lockstep with
+    /// `ValueType::is_hashable`/`is_comparable`.
     ///
     /// Structured as one exhaustive match on `self` alone -- with no
     /// trailing wildcard arm -- specifically so adding a new `Value`
@@ -821,6 +823,22 @@ impl Value {
     /// "it's the same type" and "it's some other type" -- are already
     /// exhaustive on their own.
     pub fn param_partial_cmp(&self, other: &Value, mode: ComparisonMode) -> Option<Ordering> {
+        // Some variants have no ordering at all, not even against another value of
+        // their own kind (see the `Value::Command(_) | ...` arm below) -- but until
+        // this check existed, that rule only actually held for a *same-type* pair.
+        // A cross-type pair involving one of them (e.g. comparing an uncalled
+        // `command` value -- `$x.len` without calling it -- against an `integer`)
+        // fell through to `cmp_by_type_name` below like any other genuinely orderable
+        // cross-type pair, silently returning a bogus ordering instead of reporting
+        // "not comparable". Checked here, up front and on both operands, so it's
+        // correct regardless of which side `self`/`other` ends up being -- the
+        // `match self` below only ever sees this arm when `self` is one of these
+        // types, so it can't by itself cover the case where `self` is some *other*
+        // type being compared against one of these (that pair never even reaches
+        // this arm).
+        if is_never_orderable(self) || is_never_orderable(other) {
+            return None;
+        }
         match self {
             Value::String(val1) => {
                 if let Value::String(val2) = other {
@@ -886,20 +904,6 @@ impl Value {
                     cmp_by_type_name(self, other)
                 }
             }
-            Value::Table(val1) => {
-                if let Value::Table(val2) = other {
-                    val1.partial_cmp(val2)
-                } else {
-                    cmp_by_type_name(self, other)
-                }
-            }
-            Value::Dict(val1) => {
-                if let Value::Dict(val2) = other {
-                    val1.partial_cmp(val2)
-                } else {
-                    cmp_by_type_name(self, other)
-                }
-            }
             Value::Bool(val1) => {
                 if let Value::Bool(val2) = other {
                     Some(val1.cmp(val2))
@@ -921,9 +925,11 @@ impl Value {
                     cmp_by_type_name(self, other)
                 }
             }
-            // Consistent with PartialEq, where empty == empty. Without this, any table
-            // with an empty cell compared as unequal even to itself, since table
-            // equality goes through partial_cmp.
+            // `empty` is a hashable/comparable type by its own right (not in
+            // `ValueType::is_hashable`'s exclusion list), and a Hash/Eq
+            // implementation must be reflexive -- so this has to agree with
+            // `PartialEq`'s own `(Empty, Empty) => true` arm, which doesn't go
+            // through here at all.
             Value::Empty => {
                 if let Value::Empty = other {
                     Some(Ordering::Equal)
@@ -931,22 +937,41 @@ impl Value {
                     cmp_by_type_name(self, other)
                 }
             }
-            // No ordering at all, even against another value of the exact same type.
+            // No ordering at all, against anything -- the guard at the top of this
+            // function already returns `None` before `self` could ever actually be
+            // one of these variants here; kept only so the match stays exhaustive.
             Value::Command(_)
             | Value::TableInputStream(_)
             | Value::TableOutputStream(_)
             | Value::Struct(_)
             | Value::List(_)
             | Value::Scope(_)
-            | Value::BinaryInputStream(_) => {
-                if std::mem::discriminant(self) == std::mem::discriminant(other) {
-                    None
-                } else {
-                    cmp_by_type_name(self, other)
-                }
-            }
+            | Value::Dict(_)
+            | Value::Table(_)
+            | Value::BinaryInputStream(_) => None,
         }
     }
+}
+
+/// The variants `param_partial_cmp` never orders -- not against another value of
+/// their own kind, and not against any other type either (unlike every other
+/// cross-type pair, which orders by type name so a column with a genuine mix of
+/// types can still sort consistently; see `param_partial_cmp`'s own doc comment).
+/// Kept in exact lockstep with `ValueType::is_comparable`/`is_hashable`
+/// (`types/src/value_type.rs`) -- see that function's own doc comment for why.
+fn is_never_orderable(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Command(_)
+            | Value::TableInputStream(_)
+            | Value::TableOutputStream(_)
+            | Value::Struct(_)
+            | Value::List(_)
+            | Value::Scope(_)
+            | Value::Dict(_)
+            | Value::Table(_)
+            | Value::BinaryInputStream(_)
+    )
 }
 
 /// Orders two values purely by their own type's name (`bool` < `integer` <
@@ -1097,10 +1122,16 @@ impl PartialEq for Value {
             }
             (Value::File(val1), Value::File(val2)) => file_result_compare(val1, val2),
             (Value::Empty, Value::Empty) => true,
-            (Value::Table(val1), Value::Table(val2)) => match val1.partial_cmp(val2) {
-                None => false,
-                Some(o) => o == Ordering::Equal,
-            },
+            // Table's own PartialEq (types and rows match) is independent of its
+            // PartialOrd -- deliberately not routed through param_partial_cmp/
+            // partial_cmp, which now always returns None for a table (see
+            // is_never_orderable) and would otherwise make every table compare as
+            // unequal to itself, including to its own clone -- and, worse, a table
+            // with any never-orderable *column* (e.g. a `dict`-typed one) would
+            // report unequal to an identical copy of itself even before this fix,
+            // since a single None cell short-circuits the whole derived Vec/Row
+            // comparison to None, regardless of how many other cells matched.
+            (Value::Table(val1), Value::Table(val2)) => val1 == val2,
             (Value::Struct(val1), Value::Struct(val2)) => val1 == val2,
             (Value::List(val1), Value::List(val2)) => val1 == val2,
             (Value::Dict(val1), Value::Dict(val2)) => val1 == val2,
@@ -1211,12 +1242,118 @@ mod tests {
     }
 
     #[test]
-    fn unorderable_type_still_orders_by_name_against_a_different_type() {
-        // Even a same-kind-incomparable type (Scope) is still orderable
-        // against a genuinely different type, by name.
+    fn unorderable_type_stays_unorderable_against_a_different_type_too() {
+        // A type with no ordering at all (Scope) must report "not comparable"
+        // against *any* other value, not just another Scope -- previously, a
+        // cross-type pair involving one of these fell through to the generic
+        // "order by type name" fallback meant for genuinely orderable types,
+        // silently returning a bogus ordering (e.g. a closure value compared
+        // against an integer, like `$x.len > 0` when `.len` was never actually
+        // called, used to evaluate instead of erroring). Checked in both
+        // directions, since the two sides go through different match arms.
+        assert_eq!(Value::Scope(Scope::create_root()).partial_cmp(&Value::Integer(1)), None);
+        assert_eq!(Value::Integer(1).partial_cmp(&Value::Scope(Scope::create_root())), None);
+    }
+
+    #[test]
+    fn every_never_orderable_variant_stays_none_against_every_other_type() {
+        use crate::lang::any_sequence::AnySequence;
+        use crate::lang::any_str::AnyStr;
+        use crate::lang::command::CrushCommand;
+        use crate::lang::command::OutputType::Unknown;
+        use crate::lang::data::list::List;
+        use crate::lang::data::r#struct::Struct;
+        use crate::lang::pipe::streams;
+
+        fn noop(_context: crate::lang::state::contexts::CommandContext) -> CrushResult<()> {
+            Ok(())
+        }
+
+        let (output, input) = streams(Vec::new()).unwrap();
+        let (_binary_writer, binary_reader) = crate::lang::data::binary::binary_channel();
+        let cmd: Command = <dyn CrushCommand>::command(
+            noop,
+            true,
+            true,
+            AnySequence::Borrowed(&[AnyStr::Borrowed("global"), AnyStr::Borrowed("test")]),
+            "test",
+            "does nothing",
+            None::<&str>,
+            Unknown,
+            AnySequence::Borrowed(&[]),
+            None,
+            None,
+        );
+
+        let never_orderable = vec![
+            Value::Command(cmd),
+            Value::TableInputStream(std::sync::Arc::new(input)),
+            Value::TableOutputStream(std::sync::Arc::new(output)),
+            Value::Struct(Struct::new(vec![("a", Value::Integer(1))], None)),
+            Value::List(std::sync::Arc::new(List::new(ValueType::Integer, vec![Value::Integer(1)]))),
+            Value::Scope(Scope::create_root()),
+            Value::BinaryInputStream(binary_reader),
+            Value::Dict(std::sync::Arc::new(crate::lang::data::dict::Dict::new(ValueType::Integer, ValueType::Integer).unwrap())),
+            Value::Table(std::sync::Arc::new(crate::lang::data::table::Table::from((
+                vec![ColumnType::new("a", ValueType::Integer, "")],
+                Vec::new(),
+            )))),
+        ];
+
+        // Every one of these must report "not comparable" (None) against a plain
+        // Integer -- in both directions -- and against another never-orderable
+        // value of a *different* kind (e.g. Command vs Scope), not just against
+        // another value of its own exact kind (already covered above for Scope).
+        for value in &never_orderable {
+            assert_eq!(
+                value.partial_cmp(&Value::Integer(1)),
+                None,
+                "{} vs integer should not be comparable",
+                value.value_type()
+            );
+            assert_eq!(
+                Value::Integer(1).partial_cmp(value),
+                None,
+                "integer vs {} should not be comparable",
+                value.value_type()
+            );
+        }
         assert_eq!(
-            Value::Scope(Scope::create_root()).partial_cmp(&Value::Integer(1)),
-            Some(Ordering::Greater) // "integer" < "scope"
+            never_orderable[0].partial_cmp(&never_orderable[5]),
+            None,
+            "two different never-orderable kinds (command vs scope) should not be comparable either"
+        );
+    }
+
+    #[test]
+    fn table_equality_is_independent_of_its_now_removed_ordering() {
+        use crate::lang::data::dict::Dict;
+        use crate::lang::data::table::{Row, Table};
+
+        // A `dict`-typed column: comparing two equal dict cells via partial_cmp now
+        // always returns None (dict is never-orderable), which would otherwise
+        // short-circuit a derived Vec/Row-based equality check to "not equal" --
+        // even for two rows whose dict cell is the exact same value.
+        let columns = vec![ColumnType::new(
+            "a",
+            ValueType::Dict(Box::new(ValueType::Integer), Box::new(ValueType::Integer)),
+            "",
+        )];
+        let empty_dict = || Value::Dict(Arc::new(Dict::new(ValueType::Integer, ValueType::Integer).unwrap()));
+        let rows1 = vec![Row::new(vec![empty_dict()])];
+        let rows2 = vec![Row::new(vec![empty_dict()])];
+        let t1 = Value::Table(Arc::new(Table::from((columns.clone(), rows1))));
+        let t2 = Value::Table(Arc::new(Table::from((columns, rows2))));
+
+        assert!(
+            t1 == t2,
+            "two tables with an identical dict-typed column should be equal, not just \
+             superficially different because dict cells can't be ordered"
+        );
+        assert_eq!(
+            t1.partial_cmp(&t2),
+            None,
+            "tables have no ordering at all, even two otherwise-identical ones"
         );
     }
 

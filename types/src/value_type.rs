@@ -65,6 +65,24 @@ impl ValueType {
         }
     }
 
+    /// Whether a value of this type can be used as a `dict` key, as the field `uniq`
+    /// dedups on, or wherever else Crush needs a stable `Hash`/`Eq` (e.g. pup
+    /// serialization's own value-sharing dedup, `value_serializer.rs`). Deliberately
+    /// kept in exact lockstep with `Value::hash`'s own panic arm
+    /// (`crush-lang/src/value/mod.rs`) and with `is_comparable` below -- every type
+    /// excluded here must also be excluded there, and vice versa; see `is_comparable`'s
+    /// own doc comment for why the two are required to agree.
+    ///
+    /// Excluded: `scope`, `list`, `dict`, `command`, `struct`, `table`,
+    /// `table_input_stream`, `table_output_stream`, and `binary_input_stream` --
+    /// every type whose value is a mutable or by-reference container/handle rather
+    /// than a fixed, self-contained piece of data. Hashing (or comparing) one of
+    /// these would either have to hash/compare by reference identity (surprising:
+    /// two dicts with identical contents would hash differently) or by deep content
+    /// (expensive, and unstable across mutation for a *mutable* container like
+    /// `dict`/`list` -- the same reason Rust's own `HashMap`/`Vec` aren't `Hash`
+    /// either). `binary`, by contrast, is an immutable byte sequence, so it stays
+    /// hashable/comparable like `string`.
     pub fn is_hashable(&self) -> bool {
         match self {
             ValueType::Scope
@@ -73,6 +91,7 @@ impl ValueType {
             | ValueType::Command
             | ValueType::BinaryInputStream
             | ValueType::TableInputStream(_)
+            | ValueType::TableOutputStream(_)
             | ValueType::Struct
             | ValueType::Table(_) => false,
             ValueType::OneOf(types) => types.iter().all(|t| t.is_hashable()),
@@ -80,6 +99,16 @@ impl ValueType {
         }
     }
 
+    /// Whether a value of this type can be ordered with `<`/`<=`/`>`/`>=`, or used as
+    /// a `sort`-by column (see `src/builtins/stream/sort.rs`'s own validation, which
+    /// rejects a non-comparable column upfront with a clear error rather than letting
+    /// `Value::partial_cmp` fail later, mid-sort). Exactly the same set as
+    /// `is_hashable` -- a type that can't be hashed can't be ordered either, in this
+    /// language -- so a value's "not comparable" and "not hashable" never disagree;
+    /// `Value::param_partial_cmp` is written to return `None` for precisely this set
+    /// (plus the one dynamic exception that's a property of a specific *value*, not
+    /// its type: a NaN `Float`, which `is_comparable()` can't see since it only knows
+    /// the type).
     pub fn is_comparable(&self) -> bool {
         self.is_hashable()
     }

@@ -1,0 +1,49 @@
+# Regression test: dict and table (and table_input_stream/table_output_stream,
+# already covered by tests/comparison_of_never_orderable_types_errors.crush) must be
+# neither hashable (usable as a dict key, or the field uniq dedups on) nor comparable
+# (orderable with </>/<=/>=) -- the two mechanisms were previously inconsistent:
+# ValueType::is_hashable already excluded dict, but Value::param_partial_cmp still
+# gave it a real (if nonsensical) cross-type ordering, so a dict could be compared
+# with `<`/`>` (silently, no error) but not used as a dict key (a real error).
+
+# Comparing a dict (or table) must error, matching every other never-orderable type.
+$d := $($(dict $integer $integer).new)
+$dict_cmp_errored := $false
+try {
+    ($d > 0)
+} catch {
+    |$e| $dict_cmp_errored = $true
+}
+assert $dict_cmp_errored "comparing a dict to an integer should error, not silently return a boolean"
+
+$t := $(seq 0 3 | materialize)
+$table_cmp_errored := $false
+try {
+    ($t > 0)
+} catch {
+    |$e| $table_cmp_errored = $true
+}
+assert $table_cmp_errored "comparing a table to an integer should error, not silently return a boolean"
+
+# Using a dict (or table) as a dict *key type* must also error -- consistent with it
+# never being comparable either.
+$dict_key_errored := $false
+try {
+    $(dict $(dict $integer $integer) $integer)
+} catch {
+    |$e| $dict_key_errored = $true
+}
+assert $dict_key_errored "a dict should not be usable as a dict key"
+
+$table_key_errored := $false
+try {
+    $(dict $(table x=$integer) $integer)
+} catch {
+    |$e| $table_key_errored = $true
+}
+assert $table_key_errored "a table should not be usable as a dict key"
+
+# Equality must still work correctly for both -- "not comparable with </>" and "not
+# hashable" don't mean "not checkable for equality with ==".
+assert (($($(dict $integer $integer).new)) == ($($(dict $integer $integer).new))) "two empty dicts of the same type should be equal"
+assert (($(seq 0 3 | materialize)) == ($(seq 0 3 | materialize))) "two identical materialized tables should be equal"

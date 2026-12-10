@@ -1,0 +1,35 @@
+# Regression test, found while writing a locale.set test: an uncalled, no-argument
+# method reference (`$message.len` without `()`) is a real `command` value, not an
+# integer -- `$message.len() ` is what actually calls it. Comparing that uncalled
+# command value against an integer via `>`/`<`/`>=`/`<=` used to silently evaluate as
+# though it were a normal, orderable comparison (returning `$false` regardless of the
+# method's real result), instead of reporting "these two types can't be compared" --
+# because `Value::param_partial_cmp`'s cross-type fallback (order by type name, so a
+# column with a genuine mix of types can still sort) incorrectly applied even to
+# variants that were already documented as having "no ordering at all, even against
+# another value of the exact same type" (Command, TableInputStream,
+# TableOutputStream, Struct, List, Scope, BinaryInputStream).
+$message := "hello"
+
+# The bug's exact shape: comparing the uncalled method (a `command` value) against an
+# integer must error, not silently evaluate to a wrong boolean.
+$errored := $false
+try {
+    ($message.len > 0)
+} catch {
+    |$e| $errored = $true
+}
+assert $errored "comparing an uncalled method (a command value) to an integer should error"
+
+# The same check, written correctly (calling the method), must not error at all.
+assert ($message.len() > 0) "calling the method first should compare its real result"
+
+# A sibling never-orderable type (list), compared the same way, should error too.
+$list := $(seq 0 3 | $list.collect)
+$list_errored := $false
+try {
+    ($list > 0)
+} catch {
+    |$e| $list_errored = $true
+}
+assert $list_errored "comparing a list to an integer should error, not silently return a boolean"
