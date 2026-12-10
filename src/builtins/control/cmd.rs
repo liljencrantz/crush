@@ -31,6 +31,7 @@ use std::process::{Child, Stdio};
 
 #[signature(
     control.cmd,
+    needs_scope = false,
     short = "Execute an external command.",
     long = "Globs are file-expanded. Argument and switch order is preserved. If the spawned process exits with a nonzero status, raises a catchable ExternalCommandError.",
     output = Known(ValueType::BinaryInputStream),

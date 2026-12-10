@@ -1145,6 +1145,7 @@ mod tests {
             Value::Command(<dyn CrushCommand>::command(
                 stub_echo,
                 false,
+                true,
                 AnySequence::Borrowed(&[AnyStr::Borrowed("echo")]),
                 "echo",
                 "test echo stub",
@@ -1283,6 +1284,7 @@ mod tests {
                         Value::Command(<dyn CrushCommand>::command(
                             stub_echo,
                             false,
+                            true,
                             AnySequence::Borrowed(&[AnyStr::Borrowed("echo")]),
                             "echo",
                             "test echo stub",

@@ -59,6 +59,7 @@ static BATTERY_OUTPUT_TYPE: [ColumnType; 11] = [
 #[signature(
     host.battery,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::table_input_stream(&BATTERY_OUTPUT_TYPE)),
     short = "List all batteries in the system and their status")]
 struct Battery {}

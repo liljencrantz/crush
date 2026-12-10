@@ -16,6 +16,7 @@ use std::io::{BufReader, Read, Write};
 #[signature(
     io.base64.from,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::BinaryInputStream),
     short = "Read a Base64 value and decode it.",
     long = "If no file is specified, use the input, which must be a binary or a string.",
@@ -66,6 +67,7 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     io.base64.to,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::BinaryInputStream),
     short = "Write specified binary or string as Base64.",
     long = "If no file is specified, produce a binary stream as output.",

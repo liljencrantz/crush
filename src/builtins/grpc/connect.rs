@@ -19,6 +19,7 @@ use crate::lang::state::this::This;
 #[signature(
     grpc.connect,
     can_block = true,
+    needs_scope = false,
     short = "Create a connection to a gRPC service.",
     long = "gRPC (https://grpc.io) is Google's open-source, high-performance RPC",
     long = "framework, built on HTTP/2 and Protocol Buffers.",
@@ -106,6 +107,7 @@ async fn connect_async(mut context: CommandContext) -> CrushResult<()> {
                     Value::Command(<dyn CrushCommand>::command(
                         grpc_close_call,
                         true,
+                        true,
                         AnySequence::Borrowed(&[
                             AnyStr::Borrowed("global"),
                             AnyStr::Borrowed("grpc"),
@@ -157,6 +159,7 @@ async fn connect_async(mut context: CommandContext) -> CrushResult<()> {
                                 "__call__",
                                 Value::Command(<dyn CrushCommand>::command(
                                     method_call::grpc_method_call,
+                                    true,
                                     true,
                                     AnySequence::Owned(vec![
                                         AnyStr::Borrowed("global"),

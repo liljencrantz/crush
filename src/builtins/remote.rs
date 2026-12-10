@@ -1045,6 +1045,7 @@ fn pexec(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     remote.identity,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::table_input_stream(&IDENTITY_OUTPUT_TYPE)),
     short = "List all known ssh-agent identities."
 )]
@@ -1073,6 +1074,7 @@ mod host {
     #[signature(
         remote.host.list,
         can_block = true,
+        needs_scope = false,
         output = Known(ValueType::table_input_stream(&HOST_OUTPUT_TYPE)),
         short = "List all known hosts.",
         long = "If a given host key has no hostname, the `host` column will be `$empty`."
@@ -1105,6 +1107,7 @@ mod host {
     #[signature(
         remote.host.remove,
         can_block = true,
+        needs_scope = false,
         short = "Remove hosts from known_hosts file.",
         output = Known(ValueType::Integer),
         long = "Remove all hosts that match both the host and the key filters.\n    Returns the number of host entries deleted."

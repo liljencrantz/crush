@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 #[signature(
     stream.tail,
     can_block = true,
+    needs_scope = false,
     output = Passthrough,
     short = "Return the last row(s) of the input.",
 )]

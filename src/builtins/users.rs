@@ -56,6 +56,7 @@ static CURRENT_OUTPUT_TYPE: [ColumnType; 5] = [
 #[signature(
     users.current,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::TableInputStream(CURRENT_OUTPUT_TYPE.to_vec())),
     short = "List all currently logged in users with their tty, login time, etc.",
     example = "# Find the username of the latest user to login in to this system",
@@ -947,6 +948,7 @@ fn control_child(
 #[signature(
     users.list,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::table_input_stream(&LIST_OUTPUT_TYPE)),
     short = "List all users on the system.",
 )]

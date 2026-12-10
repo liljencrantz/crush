@@ -7,6 +7,7 @@ use signature::signature;
 
 #[signature(
     stream.count,
+    needs_scope = false,
     short = "Count the number of rows in the input.",
     output = Known(ValueType::Integer),
     long = "The input type can be any type that can be streamed, such as a table, a list, etc.",

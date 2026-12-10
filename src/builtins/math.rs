@@ -68,6 +68,7 @@ macro_rules! math_fun {
 
 #[signature(
     math.sin,
+    needs_scope=false,
     output = Known(ValueType::Float),
     short = "The sine of number.",
     example = "$math.sin 1",
@@ -80,6 +81,7 @@ math_fun!(sin, Sin, |x: f64| x.sin());
 
 #[signature(
     math.cos,
+    needs_scope=false,
     output = Known(ValueType::Float),
     short = "The cosine of number.",
     example = "$math.cos 1",
@@ -92,6 +94,7 @@ math_fun!(cos, Cos, |x: f64| x.cos());
 
 #[signature(
     math.tan,
+    needs_scope=false,
     output = Known(ValueType::Float),
     short = "The tangent of number.")]
 pub struct Tan {
@@ -102,6 +105,7 @@ math_fun!(tan, Tan, |x: f64| x.tan());
 
 #[signature(
     math.sqrt,
+    needs_scope=false,
     output = Known(ValueType::Float),
     short = "The square root of number.")]
 pub struct Sqrt {
@@ -112,6 +116,7 @@ math_fun!(sqrt, Sqrt, |x: f64| x.sqrt());
 
 #[signature(
     math.asin,
+    needs_scope=false,
     output = Known(ValueType::Float),
     short = "The arc sine of number.")]
 pub struct ASin {
@@ -122,6 +127,7 @@ math_fun!(asin, ASin, |x: f64| x.asin());
 
 #[signature(
     math.acos,
+    needs_scope=false,
     output = Known(ValueType::Float),
     short = "The arc cosine of number.")]
 pub struct ACos {
@@ -132,6 +138,7 @@ math_fun!(acos, ACos, |x: f64| x.acos());
 
 #[signature(
     math.atan,
+    needs_scope=false,
     output = Known(ValueType::Float),
     short = "The arc tangent of number.")]
 pub struct ATan {
@@ -142,6 +149,7 @@ math_fun!(atan, ATan, |x: f64| x.atan());
 
 #[signature(
     math.ceil,
+    needs_scope=false,
     output = Known(ValueType::Float),
     short = "The smallest integer larger than number.")]
 pub struct Ceil {
@@ -152,6 +160,7 @@ math_fun!(ceil, Ceil, |x: f64| x.ceil());
 
 #[signature(
     math.floor,
+    needs_scope=false,
     output = Known(ValueType::Float),
     short = "The largest integer smaller than number.")]
 pub struct Floor {
@@ -162,6 +171,7 @@ math_fun!(floor, Floor, |x: f64| x.floor());
 
 #[signature(
     math.ln,
+    needs_scope=false,
     output = Known(ValueType::Float),
     short = "The natural logarithm of number.")]
 pub struct Ln {
@@ -172,6 +182,7 @@ math_fun!(ln, Ln, |x: f64| x.ln());
 
 #[signature(
     math.exp,
+    needs_scope=false,
     output = Known(ValueType::Float),
     short = "e (Euler's number) raised to the power of number.",
     long = "The same result is available as `$math.pow $math.e number`, but `exp` doesn't \
@@ -188,6 +199,7 @@ math_fun!(exp, Exp, |x: f64| x.exp());
 
 #[signature(
     math.log,
+    needs_scope=false,
     output = Known(ValueType::Float),
     short = "The logarithm of number in base.")]
 pub struct Log {
@@ -206,6 +218,7 @@ fn log(mut context: CommandContext) -> CrushResult<()> {
 
 #[signature(
     math.pow,
+    needs_scope=false,
     output = Known(ValueType::Float),
     short = "Raise the number to n.")]
 pub struct Pow {
@@ -235,6 +248,7 @@ fn abs_sign_dynamic_output(
 
 #[signature(
     math.abs,
+    needs_scope=false,
     output = Unknown,
     dynamic_output = abs_sign_dynamic_output,
     short = "The absolute value of number.",
@@ -260,6 +274,7 @@ fn abs(mut context: CommandContext) -> CrushResult<()> {
 
 #[signature(
     math.sign,
+    needs_scope=false,
     output = Unknown,
     dynamic_output = abs_sign_dynamic_output,
     short = "-1, 0 or 1 depending on the sign of number.",
@@ -280,6 +295,7 @@ fn sign(mut context: CommandContext) -> CrushResult<()> {
 
 #[signature(
     math.round,
+    needs_scope=false,
     output = Known(ValueType::Float),
     short = "Number rounded to the nearest whole number.")]
 pub struct Round {
@@ -310,6 +326,7 @@ fn clamp_dynamic_output(
 
 #[signature(
     math.clamp,
+    needs_scope=false,
     output = Unknown,
     dynamic_output = clamp_dynamic_output,
     short = "Number restricted to the inclusive range [min, max].",

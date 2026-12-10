@@ -5,6 +5,7 @@ use signature::signature;
 #[signature(
     stream.skip,
     can_block = true,
+    needs_scope = false,
     output = Passthrough,
     short = "Skip the specified number of rows from the beginning of the stream and return the remainder.",
     long = "If the stream has fewer than the specified number of rows, an empty stream will be returned.",

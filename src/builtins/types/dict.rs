@@ -592,6 +592,7 @@ fn value_type(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.dict.collect,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::Dict(Box::from(ValueType::Any), Box::from(ValueType::Any))),
     short = "Create a new dict by reading the specified columns from the input.",
     long = "Input must be a table stream (or table) piped in, with at least the two named",

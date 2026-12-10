@@ -35,6 +35,7 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
 #[signature(
     types.glob.filter,
     can_block = true,
+    needs_scope = false,
     output = Passthrough,
     dynamic_output = filter_dynamic_output,
     short = "Filter input stream based on this glob.",
@@ -116,6 +117,7 @@ fn __is_not__(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.glob.files,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::List(Box::from(ValueType::File))),
     short = "Perform file matching of this glob.",
 )]

@@ -157,6 +157,18 @@ pub trait CrushCommand: Help + Display {
     /// already happened once, at `CommandInvocation` construction time (see that
     /// type's `can_block` field), not here.
     fn might_block(&self, arguments: &[ArgumentDefinition]) -> bool;
+    /// Whether this command's own implementation ever reads `CommandContext::scope`
+    /// during its execution -- conservatively `true` by default, so every existing
+    /// command keeps today's exact behavior unless explicitly audited and marked
+    /// otherwise via `#[signature(..., needs_scope = false, ...)]`. A command marked
+    /// `false` here is a static, permanent guarantee about its own source, not a
+    /// runtime guess about whether anything still wants its output -- see
+    /// `eval_command`'s own doc comment in `command_invocation.rs` for what this
+    /// enables and why it's a real fix (not a heuristic) for the class of command it
+    /// actually covers.
+    fn needs_scope(&self) -> bool {
+        true
+    }
     /// The name of this command
     fn name(&self) -> AnyStr;
     /// Write this completion into pup format
@@ -227,6 +239,7 @@ pub trait CrushCommand: Help + Display {
 struct SimpleCommand {
     call: fn(context: CommandContext) -> CrushResult<()>,
     can_block: bool,
+    needs_scope: bool,
     full_name: AnySequence<AnyStr>,
     signature: AnyStr,
     short_help: AnyStr,
@@ -315,6 +328,7 @@ impl dyn CrushCommand {
     pub fn command(
         call: fn(context: CommandContext) -> CrushResult<()>,
         can_block: bool,
+        needs_scope: bool,
         full_name: impl Into<AnySequence<AnyStr>>,
         signature: impl Into<AnyStr>,
         short_help: impl Into<AnyStr>,
@@ -327,6 +341,7 @@ impl dyn CrushCommand {
         Arc::from(SimpleCommand {
             call,
             can_block,
+            needs_scope,
             full_name: full_name.into(),
             signature: signature.into(),
             short_help: short_help.into(),
@@ -461,6 +476,10 @@ pub(crate) fn join_help_sections(sections: impl IntoIterator<Item = Option<Strin
 impl CrushCommand for SimpleCommand {
     fn eval(&self, context: CommandContext) -> CrushResult<()> {
         eval_traced(self.call, &self.full_name, context)
+    }
+
+    fn needs_scope(&self) -> bool {
+        self.needs_scope
     }
 
     fn might_block(&self, _arg: &[ArgumentDefinition]) -> bool {

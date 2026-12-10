@@ -347,23 +347,46 @@
   job itself is now fixed -- see `src/builtins/users.rs`'s "sudo:control" thread holding
   a `JobHandle` clone -- but a separate, still-open issue below explains several of the
   remaining hangs instead.)
-* A `do`-returned nested stream that's unread (or only partially read) keeps the whole
-  crush process from exiting, *unless* the variable holding it lives in the script's own
-  top-level scope -- fixed there (`src/main.rs` now clears `local_scope`/`root_scope`
-  before `threads().join()`, not after; see `tests/users_do_unread_nested_stream_
-  finishes_when_script_ends.crush`), but the exact same scenario inside a nested block
-  or closure scope (e.g. `timeout 5s { $r := $users.me.do {...}; $r.x | head 5 | ... }`)
-  still hangs. Confirmed directly via instrumentation: the stream's own cancel-on-drop
-  (`crush-lang/src/serialization/stream_mux.rs`'s `drop_sink`, which correctly emits an
-  outgoing `StreamControl{cancel}` when its local receiver disconnects) never fires at
-  all in the nested case, even after the block returns and the script reaches its own
-  natural end -- something keeps the nested scope's value (or the scope itself) alive
-  well past its logical end. Not yet root-caused: candidates are the closure/job
-  evaluation machinery in `crush-lang/src/job.rs` retaining its own scope longer than
-  expected, or some other reference to the result outliving the block's execution.
-  Repro: `tests/users_do_unbounded_result_stream_prefix_read_returns_promptly.crush`
-  (already in the repo, from the pull-based-flow-control plan -- still failing). This
-  plausibly explains most of the remaining "90s hang"/`timeout`-firing failures under
-  `docker/sudo-test.Dockerfile` that the terminate fix above doesn't cover, since nearly
-  all of them hold their `do` result in a `timeout {...}` or similar nested scope, not
-  the top level -- not yet confirmed individually.
+* An unread (or only partially read) unbounded stream assigned to a variable inside a
+  nested block/closure scope can keep the whole crush process from exiting -- root
+  cause found: a reference cycle, structurally identical to a classic `Rc`/`Arc` cycle
+  in a language with no cycle-collecting GC. A command whose own result is a stream and
+  that gets spawned onto its own thread (`can_block = true`) was unconditionally handed
+  a clone of the *calling* scope as its own `CommandContext::scope` -- even when, as for
+  most such commands, it's never actually read -- and that same scope's own variable map
+  can hold the very value (the stream) whose disconnection is what the thread needs to
+  see before it can finish and release its own clone of the scope. Neither side resolves
+  without external help. Confirmed directly via instrumentation (`Clone`/`Drop` tracing
+  on `TableInputStream`, and per-row `seq` send tracing): no extra clone of the stream
+  value itself ever existed; the extra reference was the spawned thread's own,
+  structurally incidental hold on the scope.
+  Fixed via a new, permanent per-command property: `needs_scope` (`#[signature(...,
+  needs_scope = false, ...)]`, mirroring `can_block`'s existing shape -- parsed in
+  `signature/src/lib.rs`, stored on `SimpleCommand`/the `CrushCommand` trait in
+  `crush-lang/src/command/mod.rs`, consulted only in `crush-lang/src/
+  command_invocation.rs`'s `eval_command`, for the thread-spawned path, where a
+  `needs_scope = false` command's spawned thread gets a fresh, disconnected scope
+  instead of a clone of the real one). Defaults conservatively to `true` (today's exact
+  behavior) for every command unless explicitly audited. A full audit of all 352
+  `#[signature(...)]`-declared commands found 117 (across 65 files) safe to mark
+  `false` -- confirmed by checking not just for a direct `context.scope` read but also,
+  critically, for any command that accepts and `.eval()`s a `Command`/closure argument
+  (`Closure::eval_inner` stores the caller's scope as the new scope's own parent, so
+  that's a transitive dependency even when the accepting command's own code never
+  mentions `.scope` at all -- this caught `stream.each`/`where`/`tee`/`group`/`fold`/
+  `any_match`/`all_match`, every `control/` flow command, `types.like`, and others that
+  a naive grep would have wrongly marked safe). Verified via two independent full
+  Docker system-suite runs plus the `crush-lang`/`signature` unit suites: no
+  regressions. See `tests/local_unbounded_stream_in_nested_block_releases_producer.crush`.
+  **Does not, and structurally cannot, cover `do`/`users.r#do` itself**: it's one of
+  the commands that genuinely needs real scope (to resolve/evaluate the closure
+  argument it's given), so it stays `needs_scope = true`, and a `do`-returned stream
+  held in a nested scope still hangs exactly as before -- confirmed:
+  `tests/users_do_unbounded_result_stream_prefix_read_returns_promptly.crush` is still
+  failing. Possible future direction, not attempted: refactor `do` to resolve/serialize
+  its closure argument synchronously, using the real scope, before spawning its own
+  long-lived threads -- which, unlike `seq`'s simple case, never read scope -- rather
+  than holding the real scope for the whole call. This plausibly still explains most of
+  the remaining "90s hang"/`timeout`-firing failures under `docker/sudo-test.Dockerfile`
+  that the terminate fix above doesn't cover, since nearly all of them hold their `do`
+  result in a `timeout {...}` or similar nested scope -- not yet confirmed individually.

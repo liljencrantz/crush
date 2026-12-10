@@ -87,6 +87,7 @@ fn uniq_dynamic_output(
 
 #[signature(
     stream.uniq,
+    needs_scope = false,
     output = Passthrough,
     dynamic_output = uniq_dynamic_output,
     short = "Only output the first row whenever multiple rows has the same value for the specified column.",

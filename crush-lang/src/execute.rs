@@ -947,6 +947,7 @@ mod pup_tests {
         let cmd: Command = <dyn CrushCommand>::command(
             drain_forwarded_input,
             true,
+            true,
             AnySequence::Borrowed(&[AnyStr::Borrowed("global"), AnyStr::Borrowed("test")]),
             "test",
             "drains its own forwarded input",
@@ -1059,6 +1060,7 @@ mod pup_tests {
 
         let cmd: Command = <dyn CrushCommand>::command(
             return_unbounded_stream,
+            true,
             true,
             AnySequence::Borrowed(&[AnyStr::Borrowed("global"), AnyStr::Borrowed("test")]),
             "test",
@@ -1247,6 +1249,7 @@ mod pup_tests {
 
         let cmd: Command = <dyn CrushCommand>::command(
             drain_forwarded_input,
+            true,
             true,
             AnySequence::Borrowed(&[AnyStr::Borrowed("global"), AnyStr::Borrowed("test")]),
             "test",

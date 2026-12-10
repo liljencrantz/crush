@@ -32,6 +32,7 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
 #[signature(
     pty.session.write,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::Empty),
     short = "Write input to this virtual terminal, as if typed at the keyboard.",
     long = "No newline or key translation is added -- include `\\n` explicitly to submit a",
@@ -62,6 +63,7 @@ fn write(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     pty.session.wait_for,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::Empty),
     short = "Block until the virtual terminal's rendered screen contains a pattern, or error out after a timeout.",
     long = "`pattern` may be a plain string (substring match), a glob, or a regular expression.",

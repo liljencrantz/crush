@@ -11,6 +11,7 @@ use signature::signature;
 #[signature(
     pty.create,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::Struct),
     short = "Spawn a command attached to a fresh virtual terminal, for driving and inspecting a real interactive session from a script.",
     long = "Returns a struct with one method per operation (`write`, `wait_for`, `contents`,",

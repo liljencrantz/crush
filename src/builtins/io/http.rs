@@ -30,6 +30,7 @@ fn parse_method(m: &str) -> CrushResult<Method> {
 
 #[signature(
 io.http,
+needs_scope = false,
 short = "Make a http request.",
 long = "Returns a struct with the following fields:",
 long = "* `status_code` (integer) the http status code of the reply.",

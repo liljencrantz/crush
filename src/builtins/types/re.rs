@@ -243,6 +243,7 @@ fn replace_all_with(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.re.filter,
     can_block = true,
+    needs_scope = false,
     output = Passthrough,
     dynamic_output = filter_dynamic_output,
     short = "Filter input stream based on this regex.",

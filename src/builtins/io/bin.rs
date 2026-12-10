@@ -13,6 +13,7 @@ use signature::signature;
 #[signature(
     io.bin.from,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::BinaryInputStream),
     short = "Read specified files (or input) as a binary stream.",
     long = "If no file is specified, the input must be either binary or a string which will be converted to a binary using utf-8."
@@ -36,6 +37,7 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     io.bin.to,
     can_block = true,
+    needs_scope = false,
     dynamic_output = files::writer_dynamic_output,
     short = "Write specified iterator of strings to a file (or convert to BinaryStream) separated by newlines."
 )]

@@ -135,6 +135,7 @@ fn query_dynamic_output(
 #[signature(
     dns.query,
     can_block = true,
+    needs_scope = false,
     short = "Look up a DNS record.",
     long = "The columns of the returned table depend on `record_type`:",
     long = "",
@@ -467,6 +468,7 @@ fn query(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     dns.query_reverse,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::String),
     short = "Perform a reverse DNS lookup on a given IP address.",
     long = "Looks up the hostname associated with `address` via a `PTR` record,",
@@ -548,6 +550,7 @@ fn query_reverse_internal(
 #[signature(
     dns.nameserver,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::List(Box::new(ValueType::String))),
     short = "List of default nameservers.",
     long = "Reads the nameservers configured in `/etc/resolv.conf` -- no network query",
@@ -574,6 +577,7 @@ fn nameserver(context: CommandContext) -> CrushResult<()> {
 #[signature(
     dns.search_paths,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::List(Box::new(ValueType::String))),
     short = "List of DNS search paths.",
     long = "Reads the DNS search domains configured in `/etc/resolv.conf` -- no network",
@@ -600,6 +604,7 @@ fn search_paths(context: CommandContext) -> CrushResult<()> {
 #[signature(
     dns.domain,
     can_block = true,
+    needs_scope = false,
     short = "DNS domain, if any.",
     long = "Reads the local domain configured in `/etc/resolv.conf`'s `domain` line, if",
     long = "any -- no network query is made. Returns `$empty` if none is configured.",

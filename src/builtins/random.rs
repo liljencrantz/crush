@@ -36,6 +36,7 @@ static INTEGER_STREAM_OUTPUT_TYPE: [ColumnType; 1] = [ColumnType::new("value", V
 #[signature(
     random.float_stream,
     can_block = true,
+    needs_scope = false,
     short = "Generate a stream of random floating point numbers between 0 (inclusive) and 1 (exclusive).",
     output = Known(ValueType::table_input_stream(&FLOAT_STREAM_OUTPUT_TYPE)),
     example = "# Generate 20 floating point numbers between 0 and 100",
@@ -78,6 +79,7 @@ fn integer(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     random.integer_stream,
     can_block = true,
+    needs_scope = false,
     short = "Generate a stream of random integer numbers between 0 (inclusive) and 2 (exclusive).",
     output = Known(ValueType::table_input_stream(&INTEGER_STREAM_OUTPUT_TYPE)),
     example = "# Generate 20 integers between 0 and 100",

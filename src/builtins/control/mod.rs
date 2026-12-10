@@ -184,6 +184,7 @@ fn throw(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     control.sleep,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::Empty),
     short = "Pause execution of commands for the specified amount of time.",
     example = "sleep 10s",
@@ -400,6 +401,7 @@ fn is_descendant_job(
 
 #[signature(
     control.bg,
+    needs_scope = false,
     output = Known(ValueType::Empty),
     short = "Resume a paused job, letting it continue running in the background.",
     long = "Unlike a job started with a trailing `&` (which is in the background from the",
@@ -420,6 +422,7 @@ fn bg(mut context: CommandContext) -> CrushResult<()> {
 
 #[signature(
     control.fg,
+    needs_scope = false,
     short = "Return the output of a background pipeline.",
     long = "A job started with a trailing `&` runs in the background and registers its",
     long = "eventual result for later retrieval; `fg` waits for and returns that result.",
@@ -634,6 +637,7 @@ fn commands(context: CommandContext) -> CrushResult<()> {
 
 #[signature(
     control.terminate,
+    needs_scope = false,
     output = Known(ValueType::Empty),
     short = "Terminate the given job.",
     long = "A job may continue running for some time after receiving a termination notification. Output pipelines produced by the job will still be readable and will contain any buffered IO already sent to the job before it received the termination notification.",
@@ -661,6 +665,7 @@ fn terminate(mut context: CommandContext) -> CrushResult<()> {
 
 #[signature(
     control.pause,
+    needs_scope = false,
     output = Known(ValueType::Empty),
     short = "Pause the given job.",
 )]
@@ -677,6 +682,7 @@ fn pause(mut context: CommandContext) -> CrushResult<()> {
 
 #[signature(
     control.resume,
+    needs_scope = false,
     output = Known(ValueType::Empty),
     short = "Resume the given job.",
 )]
@@ -854,6 +860,7 @@ fn eval(mut context: CommandContext) -> CrushResult<()> {
 
 #[signature(
     control.which,
+    needs_scope = false,
     short = "Find the path of an executable.",
     long = "`which` searches the directories of the `$crush.end[PATH]` enivornment variable list for the specified command and returns the path to the first match.",
     output = Known(ValueType::File),

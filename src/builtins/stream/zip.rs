@@ -71,6 +71,7 @@ fn zip_dynamic_output(
 #[signature(
     stream.zip,
     can_block = true,
+    needs_scope = false,
     output = OutputType::Unknown,
     dynamic_output = zip_dynamic_output,
     short = "Combine two streams of data into one containing one row of each input stream in each row of output.",

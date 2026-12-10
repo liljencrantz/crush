@@ -24,6 +24,7 @@ static REMOVE_OUTPUT_TYPE: [ColumnType; 3] = [
 #[signature(
     fs.rm,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::table_input_stream(& REMOVE_OUTPUT_TYPE)),
     short = "Delete one or more files.",
     long = "Returns a stream of deletion failures (or, with `--verbose`, successes too).",

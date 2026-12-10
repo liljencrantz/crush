@@ -106,6 +106,7 @@ struct Metadata {
     identifier: Ident,
     name: String,
     can_block: bool,
+    needs_scope: bool,
     short_description: Option<String>,
     long_description: Vec<String>,
     example: Vec<String>,
@@ -191,6 +192,7 @@ fn parse_full_name(
 
 fn parse_metadata(metadata: TokenStream) -> SignatureResult<Metadata> {
     let mut can_block = true;
+    let mut needs_scope = true;
     let mut example = Vec::new();
     let mut short_description = None;
     let mut long_description = Vec::new();
@@ -259,6 +261,13 @@ fn parse_metadata(metadata: TokenStream) -> SignatureResult<Metadata> {
                                     _ => return fail!(l.span(), "Expected a boolean value"),
                                 }
                             }
+                            ("needs_scope", '=') => {
+                                needs_scope = match l.to_string().as_str() {
+                                    "true" => true,
+                                    "false" => false,
+                                    _ => return fail!(l.span(), "Expected a boolean value"),
+                                }
+                            }
                             ("condition", '=') => {
                                 condition = match l.to_string().as_str() {
                                     "true" => true,
@@ -279,6 +288,7 @@ fn parse_metadata(metadata: TokenStream) -> SignatureResult<Metadata> {
         identifier,
         name,
         can_block,
+        needs_scope,
         short_description,
         long_description,
         example,
@@ -344,6 +354,10 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
     let command_name = Literal::string(&metadata.name);
     let can_block = Ident::new(
         if metadata.can_block { "true" } else { "false" },
+        metadata_location,
+    );
+    let needs_scope = Ident::new(
+        if metadata.needs_scope { "true" } else { "false" },
         metadata_location,
     );
 
@@ -649,6 +663,7 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                     <dyn crate::lang::command::CrushCommand>::command(
                             #command_invocation,
                             #can_block,
+                            #needs_scope,
                             #full_name_expr,
                             #signature_literal,
                             #description,

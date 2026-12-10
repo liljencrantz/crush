@@ -20,6 +20,7 @@ use std::io::{Read, Write};
 #[signature(
     io.pup.to,
     can_block = true,
+    needs_scope = false,
     output = Unknown,
     dynamic_output = files::writer_dynamic_output,
     short = "Serialize to pup format.",

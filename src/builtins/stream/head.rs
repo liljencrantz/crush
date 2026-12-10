@@ -6,6 +6,7 @@ use signature::signature;
 #[signature(
     stream.head,
     can_block = true,
+    needs_scope = false,
     output = Passthrough,
     short = "Return the first row(s) of the input.",
 )]

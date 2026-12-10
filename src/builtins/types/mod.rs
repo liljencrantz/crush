@@ -68,6 +68,7 @@ fn materialize_dynamic_output(
 #[signature(
     types.materialize,
     can_block = true,
+    needs_scope = false,
     short = "Recursively convert all streams in io to materialized form.",
     example = "# Put a table of files in the current directory into the variable $f",
     example = "$f := $(files | materialize)",
@@ -84,6 +85,7 @@ fn materialize(context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.definition,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::String),
     short = "Returns the definition of the specified closure as a text string.",
     long = "Returns nothing if the command is not a closure.",
@@ -502,6 +504,7 @@ static MEMBERS_OUTPUT_TYPE: [ColumnType; 2] = [
 #[signature(
     types.members,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::table_input_stream(&MEMBERS_OUTPUT_TYPE)),
     short = "List the columns of any streamable input value as name/type pairs.",
     long = "Works on anything that can be read as a stream of rows -- a table, a list, a",
@@ -531,7 +534,7 @@ fn root_struct_value() -> Value {
             ("__getitem__", Value::Command(GetItem::create_command())),
             ("__setitem__", Value::Command(SetItem::create_command())),
             ("new", Value::Command(<dyn CrushCommand>::command(
-                new, true,
+                new, true, true,
                 AnySequence::Borrowed(&[
                     AnyStr::Borrowed("global"),
                     AnyStr::Borrowed("types"),

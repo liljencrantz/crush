@@ -229,6 +229,7 @@ fn sum_dynamic_output(
 
 #[signature(
     stream.sum,
+    needs_scope = false,
     short = "Calculate the sum for the specific column across all rows.",
     long = "If the input only has one column, the column name is optional.",
     long = "",
@@ -330,6 +331,7 @@ fn avg_dynamic_output(
 
 #[signature(
     stream.avg,
+    needs_scope = false,
     short = "Calculate the average for the specific column across all rows.",
     long = "If the input only has one column, the column name is optional.",
     long = "The column type must be numeric or a duration.",
@@ -422,6 +424,7 @@ fn median_dynamic_output(
 
 #[signature(
     stream.median,
+    needs_scope = false,
     short = "Calculate the median for the specific column across all rows.",
     long = "If the input only has one column, the column name is optional.",
     long = "The column type must be numeric or a duration.",
@@ -544,6 +547,7 @@ fn min_max_dynamic_output(
 
 #[signature(
     stream.min,
+    needs_scope = false,
     short = "Calculate the minimum for the specific column across all rows.",
     long = "If the input only has one column, the column name is optional.",
     long = "The column can be numeric, temporal, a string or a file.",
@@ -571,6 +575,7 @@ fn min(mut context: CommandContext) -> CrushResult<()> {
 
 #[signature(
     stream.max,
+    needs_scope = false,
     short = "Calculate the maximum for the specific column across all rows.",
     long = "If the input only has one column, the column name is optional.",
     long = "The column can be numeric, temporal, a string or a file.",
@@ -633,6 +638,7 @@ fn prod_dynamic_output(
 
 #[signature(
     stream.prod,
+    needs_scope = false,
     short = "Calculate the product of the specified column across all rows.",
     long = "Specifying the column is optional if the stream only has one column.",
     long = "The column type must be numeric.",
@@ -677,6 +683,7 @@ fn concat_dynamic_output(
 
 #[signature(
     stream.concat,
+    needs_scope = false,
     short = "Concatenate all values of the specified column across all rows.",
     long = "If the input only has one column, the column name is optional.",
     long = "The column can be numeric, or textual.",

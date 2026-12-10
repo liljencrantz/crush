@@ -22,6 +22,7 @@ static OUTPUT_TYPE: [ColumnType; 3] = [
 #[signature(
     fs.usage,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::table_input_stream(& OUTPUT_TYPE)),
     short = "Calculate the recursive directory space usage.",
 )]

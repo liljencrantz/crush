@@ -1,0 +1,40 @@
+# Regression test: an unbounded local stream (no do/sudo involved at all) assigned to
+# a variable inside a nested block/closure scope must not keep the whole process from
+# exiting, the same way an unread do-returned stream at the script's own top level was
+# already fixed to not (see tests/users_do_unread_nested_stream_finishes_when_script_
+# ends.crush and the commit that added it).
+#
+# Root cause: a reference cycle, structurally identical to a classic Rc/Arc cycle in a
+# language with no cycle-collecting GC. `seq`'s own producer thread (can_block=true,
+# so it's spawned onto its own thread) was handed a clone of the *calling* scope as
+# its own CommandContext.scope -- purely incidentally, since `seq` never actually
+# reads it -- and that same scope's own variable map holds `$r`, the very value whose
+# disconnection is what the producer thread needs to see before it can finish and
+# release its own clone of the scope. Neither side resolves on its own: the thread
+# won't finish until $r is dropped; $r's scope won't be dropped while the thread still
+# holds a clone of it.
+#
+# Fixed via a new, permanent per-command property: `needs_scope` (mirroring the
+# existing `can_block`, in #[signature(...)]), defaulting to the conservative `true`.
+# A command marked `needs_scope = false` has a static guarantee -- verified by a full,
+# careful audit of every can_block=true builtin, not a runtime guess -- that its own
+# function never reads CommandContext::scope, so the thread spawned for it
+# (crush-lang/src/command_invocation.rs's eval_command) gets a fresh, disconnected
+# scope instead of a clone of the real one. `seq` is one of ~117 commands marked this
+# way. This breaks the cycle at its root: the producer thread no longer holds the
+# scope that holds $r at all, so dropping $r (when the block returns and its scope is
+# eventually cleared) immediately lets `seq`'s next send fail and its thread exit.
+#
+# A short per-test timeout wrapper so this doesn't actually hang the suite if this
+# ever regresses.
+$outcome := "finished"
+try {
+    timeout 5s {
+        {
+            $r := $(seq)
+        }
+    }
+} catch {|$e|
+    $outcome = $e.message
+}
+assert ($outcome == "finished") $("expected the nested block's unbounded stream to release its producer promptly; outcome: {}".format $outcome)

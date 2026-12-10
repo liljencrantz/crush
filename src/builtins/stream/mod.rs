@@ -71,6 +71,7 @@ fn select_command() -> Value {
     Value::Command(<dyn CrushCommand>::command(
         select::select,
         true,
+        true,
         AnySequence::Borrowed(&[
             AnyStr::Borrowed("stream"),
             AnyStr::Borrowed("select"),

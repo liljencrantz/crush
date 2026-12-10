@@ -66,6 +66,7 @@ fn rename_dynamic_output(
 #[signature(
     stream.rename,
     can_block = true,
+    needs_scope = false,
     output = Passthrough,
     dynamic_output = rename_dynamic_output,
     short = "Rename one or more columns of a stream.",

@@ -93,6 +93,7 @@ static STAT_OUTPUT_TYPE: [ColumnType; 18] = [
 #[signature(
     fs.stat,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::table_input_stream(&STAT_OUTPUT_TYPE)),
     short = "Return a row with information about each file.",
     long = "The return value contains the following columns:",

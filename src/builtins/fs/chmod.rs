@@ -111,6 +111,7 @@ fn apply_permission(perm: &str, mut current: u32) -> CrushResult<u32> {
 #[signature(
     fs.chmod,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::Empty),
     short = "Change permissions of one or more files.",
     long = "Permissions are strings of the form [classes...][adjustment][modes..].",

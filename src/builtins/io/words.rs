@@ -15,6 +15,7 @@ static OUTPUT_TYPE: [ColumnType; 1] = [ColumnType::new("word", ValueType::String
 #[signature(
     io.words.from,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::table_input_stream(&OUTPUT_TYPE)),
     short = "Read input and split on word boundaries.",
     long = "Input can be files or the input pipe, which must be a binary input stream, split on word boundaries, trim away punctuation and discard empty \"words\".",

@@ -421,13 +421,32 @@ fn eval_command(
         let name = command.name().to_string();
         let local_source = source.clone();
         let local_context = context.clone();
-        let command_context = CommandInvocation::command_context(
+        let mut command_context = CommandInvocation::command_context(
             &local_source,
             local_arguments,
             this,
             local_context,
             handle,
         )?;
+        // A command marked `needs_scope = false` has a static, source-level guarantee
+        // that it never reads `CommandContext::scope` -- so the spawned thread below
+        // doesn't need to hold a clone of the *real* calling scope at all, and gets a
+        // fresh, disconnected one instead. This specifically breaks a real reference
+        // cycle: without it, a command spawned onto its own thread (e.g. `seq`, which
+        // never touches `context.scope`) holds that scope alive for its whole
+        // execution via nothing more than this incidental field -- and if the result
+        // this thread is trying to send ends up stored back into that same scope
+        // (`$r := $(seq)`, in a block or closure whose own local scope this is), the
+        // scope's own entry for `$r` and this thread's own existence become mutually
+        // dependent, and neither side ever resolves. See
+        // tests/local_unbounded_stream_in_nested_block_releases_producer.crush. This
+        // is a real, permanent guarantee about the command's own source, not a
+        // runtime guess about whether anything still wants its output -- commands that
+        // might need scope at runtime keep the conservative default (`needs_scope`
+        // defaults to `true` in `#[signature(...)]`) and are completely unaffected.
+        if !command.needs_scope() {
+            command_context.scope = Scope::create_root();
+        }
         command_context.command_handle().job_handle.set_command_info(
             command_context.command_handle().id,
             definition,

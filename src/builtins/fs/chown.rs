@@ -16,6 +16,7 @@ use std::path::Path;
 #[signature(
     fs.chown,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::Empty),
     short = "Change owner of one or more files.",
     example = "chown foo.txt user=\"root\" group=\"wheel\"",

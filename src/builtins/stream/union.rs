@@ -51,6 +51,7 @@ fn union_dynamic_output(
 #[signature(
     stream.union,
     can_block = true,
+    needs_scope = false,
     output = Unknown,
     dynamic_output = union_dynamic_output,
     short = "Concatenate two or more streams with identical column types into one.",

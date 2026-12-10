@@ -34,6 +34,7 @@ pub fn close_value() -> &'static Value {
         Value::Command(<dyn CrushCommand>::command(
             close,
             false,
+            false,
             AnySequence::Borrowed(&[
                 AnyStr::Borrowed("global"),
                 AnyStr::Borrowed("types"),
@@ -57,6 +58,7 @@ pub fn write_value() -> &'static Value {
         Value::Command(<dyn CrushCommand>::command(
             write,
             true,
+            false,
             AnySequence::Borrowed(&[
                 AnyStr::Borrowed("global"),
                 AnyStr::Borrowed("types"),

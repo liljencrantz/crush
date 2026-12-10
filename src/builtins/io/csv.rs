@@ -73,6 +73,7 @@ fn from_dynamic_output(
 
 #[signature(
     io.csv.from,
+    needs_scope = false,
     example = "$csv.from separator=\",\" head=1 name=$string age=$integer nick=$string",
     short = "Parse specified files as CSV files.",
     long = "Fields starting with `\"` are quoted fields (RFC 4180 style): they may contain the separator and line breaks, and `\"\"` inside them is a literal quote. Both `\\n` and `\\r\\n` line endings are accepted.",
@@ -229,6 +230,7 @@ fn parse_cell(field: &Field, cell_type: &ValueType, trim: Option<char>) -> Crush
 #[signature(
     io.csv.to,
     can_block = true,
+    needs_scope = false,
     output = Unknown,
     dynamic_output = files::writer_dynamic_output,
     example = "$host.procs | select pid name | $csv.to procs.csv",

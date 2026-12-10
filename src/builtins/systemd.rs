@@ -21,6 +21,7 @@ static JOURNAL_OUTPUT_TYPE: [ColumnType; 2] = [
 #[signature(
     systemd.journal,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::table_input_stream(&JOURNAL_OUTPUT_TYPE)),
     short = "Show the systemd journal.",
     example = "# Show last 10 entries for pid 123",

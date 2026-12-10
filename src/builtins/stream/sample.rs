@@ -7,6 +7,7 @@ use signature::signature;
 #[signature(
     stream.sample,
     can_block = true,
+    needs_scope = false,
     output = Passthrough,
     short = "Reservoir-sample `rows` rows from the input.",
     long = "Every row of input has an equal probability of ending up in the output, and the",

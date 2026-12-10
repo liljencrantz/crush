@@ -17,6 +17,7 @@ static LIST_OUTPUT_TYPE: [ColumnType; 2] = [
 #[signature(
     groups.list,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::table_input_stream(&LIST_OUTPUT_TYPE)),
     short = "List all groups on the system.",
 )]

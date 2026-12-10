@@ -23,6 +23,7 @@ static WATCH_OUTPUT_TYPE: [ColumnType; 3] = [
 #[signature(
     fs.watch,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::table_input_stream(&WATCH_OUTPUT_TYPE)),
     short = "Watch a path for filesystem changes and stream them as rows.",
     long = "Uses the operating system's native filesystem notification API (inotify on",

@@ -1071,6 +1071,7 @@ fn method_value(
                 Value::Command(<dyn CrushCommand>::command(
                     call_method,
                     true,
+                    true,
                     AnySequence::Borrowed(&[
                         AnyStr::Borrowed("global"),
                         AnyStr::Borrowed("dbus"),
@@ -1188,6 +1189,7 @@ fn property_value(
                 "__call__",
                 Value::Command(<dyn CrushCommand>::command(
                     call_property,
+                    true,
                     true,
                     AnySequence::Borrowed(&[
                         AnyStr::Borrowed("global"),
@@ -1311,6 +1313,7 @@ fn signal_value(
                 "__call__",
                 Value::Command(<dyn CrushCommand>::command(
                     call_signal,
+                    true,
                     true,
                     AnySequence::Borrowed(&[
                         AnyStr::Borrowed("global"),
@@ -1618,6 +1621,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                 Value::Command(<dyn CrushCommand>::command(
                     call_method,
                     true,
+                    true,
                     AnySequence::Borrowed(&[
                         AnyStr::Borrowed("global"),
                         AnyStr::Borrowed("dbus"),
@@ -1641,6 +1645,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                 Value::Command(<dyn CrushCommand>::command(
                     call_property,
                     true,
+                    true,
                     AnySequence::Borrowed(&[
                         AnyStr::Borrowed("global"),
                         AnyStr::Borrowed("dbus"),
@@ -1663,6 +1668,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
                 "__signal__",
                 Value::Command(<dyn CrushCommand>::command(
                     call_signal,
+                    true,
                     true,
                     AnySequence::Borrowed(&[
                         AnyStr::Borrowed("global"),

@@ -118,6 +118,7 @@ fn history_file(name: &str) -> CrushResult<PathBuf> {
 
 #[signature(
     io.readline,
+    needs_scope = false,
     short = "Read a string of input from the user.",
     long = "The readline command uses the same keyboard shortcuts as crush itself uses internally.",
     example = "# Ask the user for their name",

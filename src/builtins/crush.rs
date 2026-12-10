@@ -121,6 +121,7 @@ static THREADS_OUTPUT_TYPE: [ColumnType; 4] = [
 
 #[signature(
     crush.threads,
+    needs_scope = false,
     output = Known(ValueType::table_input_stream(&THREADS_OUTPUT_TYPE)),
     short = "All the subthreads crush is currently running.",
     long = "Only lists threads tied to a specific job/command invocation. Crush also \
@@ -269,6 +270,7 @@ static HISTORY_OUTPUT_TYPE: [ColumnType; 2] = [
 #[signature(
     crush.history,
     can_block = true,
+    needs_scope = false,
     short = "List previous commands.",
     output = Known(ValueType::table_input_stream(&HISTORY_OUTPUT_TYPE)),
     long = "All previous invocation")]
@@ -461,6 +463,7 @@ mod locale {
 
     #[signature(
         crush.locale.list,
+        needs_scope = false,
         output = Known(ValueType::table_input_stream(&LIST_OUTPUT_TYPE)),
         short = "List all available locales."
     )]
@@ -506,7 +509,7 @@ mod locale {
     }
 
     #[signature(
-        crush.locale.set, output = Known(ValueType::Empty), short = "Set the current locale."
+        crush.locale.set, needs_scope = false, output = Known(ValueType::Empty), short = "Set the current locale."
     )]
     pub struct Set {
         #[custom_completion(locale_complete)]
@@ -522,7 +525,7 @@ mod locale {
     }
 
     #[signature(
-        crush.locale.get, output = Known(ValueType::String), short = "Get the current locale."
+        crush.locale.get, needs_scope = false, output = Known(ValueType::String), short = "Get the current locale."
     )]
     pub struct Get {}
 
@@ -538,6 +541,7 @@ mod cmdcache {
 
     #[signature(
         crush.cmdcache.evict,
+        needs_scope = false,
         output = Known(ValueType::Empty),
         short = "Forget the cached list of runnable external $PATH commands.",
         long = "The list of runnable $PATH entries is scanned from disk once and cached for the",
@@ -560,6 +564,7 @@ mod cmdcache {
 
     #[signature(
         crush.cmdcache.list,
+        needs_scope = false,
         output = Known(ValueType::Dict(Box::new(ValueType::String), Box::new(ValueType::File))),
         short = "Every external command name currently cached, mapped to its resolved full path.",
         long = "This is the same cache $crush.cmdcache.evict clears and both",
@@ -592,6 +597,7 @@ mod byte_unit {
 
     #[signature(
         crush.byte_unit.list,
+        needs_scope = false,
         output = Known(ValueType::table_input_stream(&LIST_OUTPUT_TYPE)),
         short = "List all available byte units."
     )]
@@ -607,7 +613,7 @@ mod byte_unit {
     }
 
     #[signature(
-        crush.byte_unit.set, output = Known(ValueType::Empty), short = "Set the current byte unit."
+        crush.byte_unit.set, needs_scope = false, output = Known(ValueType::Empty), short = "Set the current byte unit."
     )]
     pub struct Set {
         #[description("the new byte unit.")]
@@ -622,7 +628,7 @@ mod byte_unit {
     }
 
     #[signature(
-        crush.byte_unit.get, output = Known(ValueType::String), short = "Get the current byte unit."
+        crush.byte_unit.get, needs_scope = false, output = Known(ValueType::String), short = "Get the current byte unit."
     )]
     pub struct Get {}
 

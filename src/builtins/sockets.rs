@@ -23,6 +23,7 @@ static TCP_OUTPUT_TYPE: LazyLock<[ColumnType; 6]> = LazyLock::new(|| [
 #[signature(
     sockets.tcp,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::table_input_stream(TCP_OUTPUT_TYPE.as_ref())),
     short = "List open TCP sockets.",
 )]
@@ -62,6 +63,7 @@ static UDP_OUTPUT_TYPE: LazyLock<[ColumnType; 3]> = LazyLock::new(|| [
 #[signature(
     sockets.udp,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::table_input_stream(UDP_OUTPUT_TYPE.as_ref())),
     short = "List open UDP sockets.",
 )]
@@ -102,6 +104,7 @@ static UNIX_OUTPUT_TYPE: LazyLock<[ColumnType; 5]> = LazyLock::new(|| [
 #[signature(
     sockets.unix,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::table_input_stream(UNIX_OUTPUT_TYPE.as_ref())),
     short = "List open Unix domain sockets.",
     long = "Reads `/proc/net/unix`, the same source `ss -x`/`lsof -U` use. Linux only: Unix \

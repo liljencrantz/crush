@@ -103,6 +103,7 @@ fn to_yaml(value: Value) -> CrushResult<serde_yaml_ng::Value> {
 #[signature(
     io.yaml.from,
     can_block = true,
+    needs_scope = false,
     output = Unknown,
     short = "Parse yaml format.",
     long = "When deserializing a list, `$yaml.from` will try to infer the type of the list. If all of the elements of the list are of the same type, the list will be parametrized to the same type. If all elements are objects, and all objects have the same set of fields with the same types, the list will be turned into a table.",
@@ -126,6 +127,7 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     io.yaml.to,
     can_block = true,
+    needs_scope = false,
     output = Unknown,
     dynamic_output = files::writer_dynamic_output,
     short = "Serialize to yaml format.",

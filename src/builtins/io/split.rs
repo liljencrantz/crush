@@ -15,6 +15,7 @@ static OUTPUT_TYPE: [ColumnType; 1] = [ColumnType::new("token", ValueType::Strin
 #[signature(
     io.split.from,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::table_input_stream(&OUTPUT_TYPE)),
     short = "Read specified files (or input) as a table, split on the specified separator characters.",
 )]

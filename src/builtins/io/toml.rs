@@ -49,6 +49,7 @@ fn from_toml(toml_value: &toml::Value) -> CrushResult<Value> {
 #[signature(
     io.toml.from,
     can_block = true,
+    needs_scope = false,
     output = Unknown,
     short = "Parse toml format.",
     long = "Input can either be a binary stream or a file. All Toml types except datetime are supported. Datetime is not supported because the rust toml library currently doesn't support accessing the internal state of a datetime.",
@@ -150,6 +151,7 @@ fn to_toml(value: Value) -> CrushResult<toml::Value> {
 #[signature(
     io.toml.to,
     can_block = true,
+    needs_scope = false,
     output = Unknown,
     dynamic_output = files::writer_dynamic_output,
     short = "Serialize to toml format.",

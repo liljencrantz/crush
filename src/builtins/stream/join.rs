@@ -123,6 +123,7 @@ fn join_dynamic_output(
 
 #[signature(
     stream.join,
+    needs_scope = false,
     output = Unknown,
     dynamic_output = join_dynamic_output,
     short = "Join two streams together on the specified keys.",

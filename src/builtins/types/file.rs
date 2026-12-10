@@ -66,6 +66,7 @@ pub fn __getitem__(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.file.write,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::Empty),
     short = "Write a binary_stream to this file. If no stream is given, input pipe must be one.",
 )]
@@ -86,6 +87,7 @@ fn write(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.file.read,
     can_block = true,
+    needs_scope = false,
     output = Known(ValueType::BinaryInputStream),
     short = "A read source for binary_stream values.",
 )]
