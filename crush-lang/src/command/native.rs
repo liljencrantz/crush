@@ -714,7 +714,7 @@ mod tests {
 
     fn test_global_state() -> GlobalState {
         let (printer, _handle) = crate::lang::printer::noop();
-        GlobalState::new(printer, RunMode::NonInteractive).unwrap()
+        GlobalState::new(printer, RunMode::NonInteractive, Scope::create_root()).unwrap()
     }
 
     #[test]

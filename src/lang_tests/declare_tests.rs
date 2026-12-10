@@ -19,7 +19,7 @@ use crate::lang::value::{Value, ValueDefinition};
 /// while discovering importable modules.
 fn test_global_state() -> GlobalState {
     let (printer, _handle) = crate::lang::printer::noop();
-    GlobalState::new(printer, RunMode::NonInteractive).unwrap()
+    GlobalState::new(printer, RunMode::NonInteractive, Scope::create_root()).unwrap()
 }
 
 /// A real root scope with every real builtin declared, including `var` --

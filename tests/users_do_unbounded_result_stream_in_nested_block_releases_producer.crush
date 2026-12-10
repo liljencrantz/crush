@@ -1,0 +1,38 @@
+# Regression test: a do-returned struct holding an unread, unbounded nested
+# stream, assigned to a variable inside a *nested* block/closure scope (not the
+# script's own top level), must not keep the whole process from exiting -- the
+# same way the top-level case was already fixed to not (see
+# tests/users_do_unread_nested_stream_finishes_when_script_ends.crush) and the
+# same way a plain local unbounded stream in a nested block was separately fixed
+# to not (see tests/local_unbounded_stream_in_nested_block_releases_producer.crush).
+#
+# Root cause specific to `do`: `do`'s own "sudo:stdout" thread (src/builtins/
+# users.rs) held a clone of the *calling* scope (`context.scope.clone()`) for as
+# long as it read the response, purely to resolve a `Command`/closure value's
+# namespace path while deserializing (see
+# crush-lang/src/command/closure.rs's own comment on this) -- but that
+# resolution only ever walks through global, read-only, intrinsic-to-the-binary
+# namespaces, never anything in the *calling* scope's own local variable map.
+# Holding a clone of that calling scope anyway created the same reference cycle
+# `needs_scope` fixes for a plain `can_block=true` command: this nested block's
+# own `$r` (holding the stream) is only ever dropped once the block's own scope
+# is cleared, which only happens once nothing still holds a clone of it -- but
+# "sudo:stdout" held exactly that clone, for as long as the stream was unread,
+# which is itself forever. Neither side resolved on its own.
+#
+# Fixed by giving "sudo:stdout" a clone of `GlobalState::root_scope()` (a stable
+# reference established once at process startup, see that method's own doc
+# comment) instead of the calling scope -- it resolves the exact same global
+# namespaces, so deserialization is unaffected, but no longer incidentally keeps
+# the calling scope (and so `$r`) alive.
+$outcome := "finished"
+try {
+    timeout 5s {
+        {
+            $r := $($users.me.do {$struct.of x=$(seq)})
+        }
+    }
+} catch {|$e|
+    $outcome = $e.message
+}
+assert ($outcome == "finished") $("expected the nested block's unbounded do-returned stream to release its producer promptly; outcome: {}".format $outcome)

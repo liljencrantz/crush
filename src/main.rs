@@ -217,7 +217,7 @@ fn run() -> CrushResult<i32> {
         _ => RunMode::NonInteractive,
     };
 
-    let global_state = GlobalState::new(printer, run_mode)?;
+    let global_state = GlobalState::new(printer, run_mode, root_scope.clone())?;
 
     set_initial_locale(&global_state);
 

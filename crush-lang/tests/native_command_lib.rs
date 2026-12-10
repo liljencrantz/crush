@@ -142,7 +142,7 @@ fn table_input_stream_round_trips_through_native_response_wire_protocol() {
 
     // Read it back using only the receiving-side counterpart.
     let (printer, _print_handle) = crush_lang::printer::noop();
-    let global_state = GlobalState::new(printer, RunMode::NonInteractive).unwrap();
+    let global_state = GlobalState::new(printer, RunMode::NonInteractive, env.clone()).unwrap();
     let response_context = ResponseContext::new(global_state, None, None);
     let result =
         read_native_response(std::io::Cursor::new(shared.take()), &env, &response_context, None).unwrap();

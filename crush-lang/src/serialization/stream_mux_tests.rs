@@ -352,7 +352,7 @@ fn a_plain_top_level_stream_uses_the_old_framing() {
 
 fn test_context() -> ResponseContext {
     let (printer, _handle) = crate::lang::printer::noop();
-    let global_state = GlobalState::new(printer, crate::lang::state::global_state::RunMode::NonInteractive).unwrap();
+    let global_state = GlobalState::new(printer, crate::lang::state::global_state::RunMode::NonInteractive, crate::lang::state::scope::Scope::create_root()).unwrap();
     ResponseContext::new(global_state, None, None)
 }
 

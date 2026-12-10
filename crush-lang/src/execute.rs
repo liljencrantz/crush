@@ -790,7 +790,7 @@ mod pup_tests {
 
     fn global_state() -> GlobalState {
         let (printer, _handle) = crate::lang::printer::noop();
-        GlobalState::new(printer, RunMode::NonInteractive).unwrap()
+        GlobalState::new(printer, RunMode::NonInteractive, Scope::create_root()).unwrap()
     }
 
     /// The bytes a real initiator (`negotiate_as_initiator`) sends as the very

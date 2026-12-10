@@ -3223,7 +3223,7 @@ mod native_command_tests {
 
     fn test_context() -> ResponseContext {
         let (printer, _handle) = crate::lang::printer::noop();
-        let global_state = GlobalState::new(printer, crate::lang::state::global_state::RunMode::NonInteractive).unwrap();
+        let global_state = GlobalState::new(printer, crate::lang::state::global_state::RunMode::NonInteractive, Scope::create_root()).unwrap();
         ResponseContext::new(global_state, None, None)
     }
 
@@ -3306,7 +3306,7 @@ mod response_frame_tests {
 
     fn test_global_state() -> GlobalState {
         let (printer, _handle) = crate::lang::printer::noop();
-        GlobalState::new(printer, RunMode::NonInteractive).unwrap()
+        GlobalState::new(printer, RunMode::NonInteractive, Scope::create_root()).unwrap()
     }
 
     fn test_source() -> Source {

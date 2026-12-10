@@ -21,7 +21,7 @@ use crate::util::highlight::classify_tokens;
 fn root_with_real_builtins() -> Scope {
     let root = Scope::create_root();
     let (printer, _handle) = crate::lang::printer::noop();
-    let global_state = GlobalState::new(printer, RunMode::NonInteractive).unwrap();
+    let global_state = GlobalState::new(printer, RunMode::NonInteractive, root.clone()).unwrap();
     crate::builtins::declare(&root, &global_state).unwrap();
     root
 }

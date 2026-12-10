@@ -623,7 +623,7 @@ fn random_graph(rng: &mut Rng, n: usize, global: &Scope, state: &GlobalState) ->
 fn random_value_graphs_are_symmetric() {
     let iterations: u64 = std::env::var("PUP_SYMMETRY_ITERATIONS").ok().and_then(|s| s.parse().ok()).unwrap_or(3000);
     let (printer, _printer_handle) = crate::lang::printer::noop();
-    let state = GlobalState::new(printer, crate::lang::state::global_state::RunMode::NonInteractive).unwrap();
+    let state = GlobalState::new(printer, crate::lang::state::global_state::RunMode::NonInteractive, Scope::create_root()).unwrap();
     for seed in 1..=iterations {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let n = 2 + rng.below(30);

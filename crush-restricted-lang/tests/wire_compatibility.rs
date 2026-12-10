@@ -282,6 +282,7 @@ fn response_context() -> crush_lang::serialization::ResponseContext {
     let global_state = crush_lang::state::global_state::GlobalState::new(
         printer,
         crush_lang::state::global_state::RunMode::NonInteractive,
+        crush_lang::state::scope::Scope::create_root(),
     )
     .unwrap();
     crush_lang::serialization::ResponseContext::new(global_state, None, None)

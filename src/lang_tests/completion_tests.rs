@@ -26,7 +26,7 @@ fn parser() -> Parser {
 /// needs one to warn through on a name collision.
 fn test_global_state() -> GlobalState {
     let (printer, _handle) = crate::lang::printer::noop();
-    GlobalState::new(printer, RunMode::NonInteractive).unwrap()
+    GlobalState::new(printer, RunMode::NonInteractive, Scope::create_root()).unwrap()
 }
 
 fn empty_lister() -> FakeDirectoryLister {

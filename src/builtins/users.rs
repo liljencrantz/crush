@@ -485,7 +485,16 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
             },
         )?;
 
-        let env = context.scope.clone();
+        // Deliberately *not* `context.scope.clone()`: this is read only to resolve
+        // global, read-only, intrinsic-to-the-binary namespace paths while
+        // deserializing the response (see `crush-lang/src/command/closure.rs`'s own
+        // comment on exactly this), never anything in the *calling* scope's own
+        // variable map -- so holding a clone of that calling scope here for as long
+        // as this thread reads an unbounded result stream would otherwise create a
+        // real reference cycle (the calling scope can hold the very stream value
+        // whose disconnection is what lets this thread finish). See
+        // `GlobalState::root_scope`'s own doc comment.
+        let env = context.global_state.root_scope().clone();
         let my_context = context.clone();
         // On detecting a credit violation on the response, the universal "stop
         // participating" response already happens via the error every open

@@ -13,6 +13,7 @@ use crate::lang::state::handles::{
     notify_resume, notify_resume_foreground, notify_terminate,
 };
 use crate::lang::state::id::JobId;
+use crate::lang::state::scope::Scope;
 use crate::lang::state::warning::Warning;
 use crate::lang::threads::{ThreadHandle, ThreadStore};
 use crate::lang::value::Value;
@@ -111,6 +112,19 @@ pub struct GlobalState {
     /// removed) via `notify_stream_done` -- see those methods' own doc comments
     /// and `StreamId`'s.
     stream_listeners: Arc<Mutex<HashMap<StreamId, Vec<Sender<()>>>>>,
+    /// The process's one real root scope, set once at construction time (see
+    /// `main.rs`, which creates it before `GlobalState` itself and hands it
+    /// straight in) -- a stable reference anything can reach for when it needs
+    /// *a* scope able to resolve global, read-only, intrinsic-to-the-binary
+    /// namespace paths (e.g. deserializing a `Command` value sent over pup's
+    /// wire protocol -- see `crush-lang/src/command/closure.rs`'s own comment
+    /// on exactly this, and `src/builtins/users.rs`'s `r#do`, the first real
+    /// caller), without needing (and so without incidentally keeping alive)
+    /// whatever local scope happened to be calling at the time. Deliberately
+    /// *not* `root_scope.clone()`'s only valid use here -- see that doc comment
+    /// for the reference-cycle bug this specifically exists to let callers
+    /// avoid.
+    root_scope: Scope,
 }
 
 /// A job started in the background: `Job::eval()` registers one of these instead of
@@ -136,7 +150,7 @@ struct StateData {
 }
 
 impl GlobalState {
-    pub fn new(printer: Printer, run_mode: RunMode) -> CrushResult<GlobalState> {
+    pub fn new(printer: Printer, run_mode: RunMode, root_scope: Scope) -> CrushResult<GlobalState> {
         let locale = SystemLocale::default().or_else(|_| SystemLocale::from_name("C"))?;
         Ok(GlobalState {
             data: Arc::from(Mutex::new(StateData {
@@ -164,7 +178,14 @@ impl GlobalState {
             parser: Parser::new(),
             editor: Arc::from(Mutex::new(None)),
             stream_listeners: Arc::from(Mutex::new(HashMap::new())),
+            root_scope,
         })
+    }
+
+    /// See the `root_scope` field's own doc comment for what this is for and why a
+    /// caller would reach for it instead of whatever scope it already has in hand.
+    pub fn root_scope(&self) -> &Scope {
+        &self.root_scope
     }
 
     /// Registers interest in knowing when the table stream identified by `id`

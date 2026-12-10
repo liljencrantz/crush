@@ -826,7 +826,7 @@ mod tests {
 
         let scope = Scope::create_root();
         let (printer, _handle) = crate::lang::printer::noop();
-        let global_state = GlobalState::new(printer, RunMode::NonInteractive).unwrap();
+        let global_state = GlobalState::new(printer, RunMode::NonInteractive, scope.clone()).unwrap();
         let source = Source::new(SourceType::Input, Arc::from(""));
         let job_handle = JobHandle::new(JobId::from(0usize));
         let command_handle = job_handle.current_command_handle();
