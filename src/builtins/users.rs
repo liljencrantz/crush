@@ -244,11 +244,11 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
         // real hang, not just a theoretical one (see
         // tests/users_do_atomic_result_with_unread_nested_stream_finishes.crush).
         // Tagging them here instead means they're only joined lazily, once the
-        // result's own nested stream (found below, in "sudo:stdout", via
-        // `stream_to_own_thread_join`) is actually drained or dropped, via
-        // `with_producer_job`/`set_producer_job` -- the same mechanism an ordinary
-        // streaming command's own producer thread already uses, mirroring how
-        // `$foo := $(files)` already returns promptly today.
+        // result's own bare stream (found below, in "sudo:stdout", via
+        // `defer_thread_join`/`bare_stream_safe_to_join_on`) is actually drained
+        // or dropped -- or, for anything else, on a dedicated detached thread that
+        // doesn't block `do`'s own return on them -- mirroring how `$foo :=
+        // $(files)` already returns promptly today.
         let backgrounded = context.global_state.is_backgrounded(context.command_handle().job_handle.id());
         let stream_job = context.global_state.create_nested_job_handle(
             JobType::Background,
@@ -548,25 +548,14 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                 ) {
                     Ok(value) => {
                         // The threads tagged to `stream_job` (see that job's own doc
-                        // comment above) are joined lazily, via the same stream's own
-                        // producer-job tracking, rather than eagerly here -- but only
-                        // if this result actually holds a stream this can find (see
-                        // `stream_to_own_thread_join`'s own doc comment for the
-                        // deliberate scope limit). The write loop's own handle is
-                        // included too, once "sudo:stdin" has gotten far enough to
-                        // produce it -- waiting for it here is never a real delay in
-                        // practice (writing the request is a prerequisite for the
-                        // remote side ever responding at all). If this result is
-                        // itself a bare stream, `GlobalState::recv_job_result`'s own,
-                        // pre-existing deferred-join mechanism (the same one that
-                        // already makes `$foo := $(files)` return promptly) re-tags
-                        // it onto `do`'s own containing job right after this, which
-                        // then wins (last write) -- an accepted, narrow trade for
-                        // that one case: these threads are left for
-                        // `ThreadStore::reap`'s own unscoped sweep to join instead
-                        // (their own errors, if any, print rather than surface as a
-                        // stream-read error), while the stream's own data is
-                        // completely unaffected either way.
+                        // comment above) are joined lazily, via this bare stream's own
+                        // producer-job tracking if `value` is one, or a dedicated
+                        // detached thread otherwise -- see `defer_thread_join`'s own
+                        // doc comment. The write loop's own handle is included too, once
+                        // "sudo:stdin" has gotten far enough to produce it -- waiting
+                        // for it here is never a real delay in practice (writing the
+                        // request is a prerequisite for the remote side ever
+                        // responding at all).
                         let mut handles = vec![control_handle, stderr_handle, relay_handle];
                         if let Ok(handle) = write_loop_handle_receiver.recv() {
                             handles.push(handle);
@@ -632,57 +621,78 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
     }
 }
 
-/// Finds "the" nested stream in a `do`/`$remote.exec` result value that should
-/// own joining that exchange's own long-lived background threads (`do`'s
-/// "sudo:stderr"/"sudo:control"/"sudo:relay"/"sudo:write-loop", or
-/// `remote.rs`'s "remote:control"/"remote:wait-exit")
-/// once it's drained (see `r#do`'s own `stream_job` doc comment, and
-/// `run_remote`'s identical use): the value itself, if it's a bare stream,
-/// otherwise the first stream-typed *direct* member of a struct result, in
-/// member order -- the common, named-test-covered shape
-/// (`$struct.of x=$(seq ...)`). Deeper nesting (a stream inside a list/dict/
-/// nested struct, or a second stream-typed member) isn't walked: `None`
-/// leaves those threads to `ThreadStore::reap`'s own unscoped sweep instead
-/// of a deferred join -- still correct (nothing hangs), just not deferred --
-/// a deliberate, narrow scope limitation, not an oversight. Shared between
-/// `do` and `$remote.exec` (`pub(crate)`) since both exchanges have the exact
-/// same "pick the one stream to defer these threads' join to" problem -- see
-/// the pup pull-based flow control plan's Task 7.
-pub(crate) fn stream_to_own_thread_join(value: &Value) -> Option<Value> {
+/// Ensures `stream_job`'s own long-lived background threads (`do`'s
+/// "sudo:stderr"/"sudo:control"/"sudo:relay"/"sudo:write-loop", or `remote.rs`'s
+/// `defer_thread_join`'s companion: `value` is safe to synchronously block this
+/// exchange's own thread-join on only when it's a *bare* stream -- the value
+/// itself, not wrapped in a struct. There, no sibling stream can ever be left
+/// unread, so blocking on this one stream's own completion can never deadlock.
+/// Deliberately does *not* also pick a stream-typed struct member the way an
+/// earlier version of this did: a struct result may hold more than one stream,
+/// and "sudo:relay" only exits once *every* nested stream of the response
+/// closes, not just whichever one got picked -- so reading the picked one to
+/// completion while a sibling is never read deadlocked waiting for threads that
+/// were legitimately still serving that sibling (confirmed directly: see
+/// `tests/users_do_multiple_concurrent_streams_both_directions.crush`). `None`
+/// (a struct result, or no stream at all) tells `defer_thread_join` to fall back
+/// to a dedicated, non-blocking thread instead.
+fn bare_stream_safe_to_join_on(value: &Value) -> Option<Value> {
     match value {
         Value::TableInputStream(_) | Value::BinaryInputStream(_) => Some(value.clone()),
-        Value::Struct(s) => s.local_elements().into_iter().find_map(|(_, v)| match &v {
-            Value::TableInputStream(_) | Value::BinaryInputStream(_) => Some(v),
-            _ => None,
-        }),
         _ => None,
     }
 }
 
-/// Shared `do`/`$remote.exec` result-dispatch tail: finds the one stream (if any) via
-/// `stream_to_own_thread_join` and defers joining `handles` -- this exchange's own
-/// long-lived background threads -- to that stream's own producer-job tracking
-/// (`with_producer_job`/`set_producer_job`), the same mechanism an ordinary streaming
-/// command's own producer thread already uses. If `value` holds no such stream,
-/// `handles` is simply dropped -- there is nothing left to defer to, and
-/// `ThreadStore::reap`'s own unscoped sweep joins them instead (see
-/// `stream_to_own_thread_join`'s own doc comment for why that's still correct, just
-/// not deferred).
+/// Ensures `stream_job`'s own long-lived background threads (`do`'s
+/// "sudo:stderr"/"sudo:control"/"sudo:relay"/"sudo:write-loop", or `remote.rs`'s
+/// "remote:control"/"remote:wait-exit") eventually get joined, without blocking
+/// the caller of `do`/`$remote.exec` on an open-ended wait (see `r#do`'s own
+/// `stream_job` doc comment, and `run_remote`'s identical use, for why that
+/// matters).
+///
+/// When `value` is a bare stream (`bare_stream_safe_to_join_on`), it's safe to
+/// defer the join to that stream's own completion -- there's no sibling stream
+/// that might never be read, so this can never deadlock -- via its own
+/// producer-job tracking (`with_producer_job`/`set_producer_job`, the same
+/// mechanism an ordinary streaming command's own producer thread already uses).
+/// That deliberately goes into a *second*, independent slot alongside whatever
+/// producer hook pup's own deserialization already installed on that same
+/// stream (its per-stream resolution hook, wired up when deserializing the
+/// `StreamRef` for it -- every response travels as `StreamHeader::Value` now,
+/// bare top-level stream included, see `begin_long_lived_write`'s own doc
+/// comment, so this is the only hook any response stream ever gets) -- not into
+/// that same slot, which would silently discard it (confirmed directly as a
+/// real bug an earlier version of this had).
+///
+/// Otherwise (a struct result, possibly holding more than one stream, or no
+/// stream at all), there is no single stream safe to tie this to, so this
+/// spawns one detached, untracked thread instead -- deliberately not
+/// `ThreadStore`-managed, the same "fire and forget" pattern already used for
+/// background printing (see `PrettyPrinter::spawn_print`'s own doc comment) --
+/// that blocks on `threads.join_job`, holding `handles` alive (protecting them
+/// from `ThreadStore::reap`'s unscoped sweep) until that returns. Shared between
+/// `do` and `$remote.exec` (`pub(crate)`) since both exchanges have the exact
+/// same problem -- see the pup pull-based flow control plan's Task 7.
 pub(crate) fn defer_thread_join(
     value: &Value,
     stream_job: JobHandle,
     threads: ThreadStore,
     handles: Vec<ThreadHandle>,
 ) {
-    match stream_to_own_thread_join(value) {
+    match bare_stream_safe_to_join_on(value) {
         Some(Value::TableInputStream(s)) => {
             s.with_producer_job(stream_job, threads, handles);
         }
         Some(Value::BinaryInputStream(mut b)) => {
             b.set_producer_job(stream_job, threads, handles);
         }
-        Some(_) => unreachable!("stream_to_own_thread_join only ever returns a stream"),
-        None => drop(handles),
+        Some(_) => unreachable!("bare_stream_safe_to_join_on only ever returns a stream"),
+        None => {
+            std::thread::spawn(move || {
+                let _handles = handles;
+                let _ = threads.join_job(stream_job.id());
+            });
+        }
     }
 }
 

@@ -483,6 +483,18 @@ pub struct TableInputStream {
     /// trailing error instead of a bare disconnection" treatment. `with_producer` is the
     /// lower-level entry point that one uses directly.
     producer: Arc<Mutex<Option<Box<dyn FnOnce() -> CrushResult<()> + Send>>>>,
+    /// A second, independent slot alongside `producer`, used only by
+    /// `with_producer_job`'s own "join this job's long-lived threads" closure.
+    /// Kept separate rather than sharing `producer`'s slot: a stream's `producer`
+    /// hook may already be doing something else specific to *this* stream (e.g.
+    /// pup's own per-stream error-slot hook, installed when a nested stream
+    /// reference is first deserialized), and overwriting that would silently
+    /// discard it. Both slots, when present, are resolved together -- see
+    /// `resolve_end_of_stream_error`. Only ever installed for a stream known to be
+    /// safe to block synchronously on (see `with_producer_job`'s own doc comment);
+    /// for anything else, callers use a detached thread instead (see
+    /// `src/builtins/users.rs`'s `defer_thread_join`).
+    job_join: Arc<Mutex<Option<Box<dyn FnOnce() -> CrushResult<()> + Send>>>>,
 }
 
 impl TableInputStream {
@@ -511,12 +523,14 @@ impl TableInputStream {
     /// -- held here, protecting them from `ThreadStore::reap`'s unscoped sweep, for as
     /// long as this stream itself lives.
     pub fn with_producer_job(&self, job: JobHandle, threads: ThreadStore, handles: Vec<ThreadHandle>) {
-        // `handles` just needs to be kept alive until `join_job` runs, not used by it
-        // directly -- moving it into the closure is what keeps it alive that long.
-        self.with_producer(move || {
+        // Goes in `job_join`, never `producer` -- see `job_join`'s own field doc
+        // comment. `handles` just needs to be kept alive until `join_job` runs, not
+        // used by it directly -- moving it into the closure is what keeps it alive
+        // that long.
+        *self.job_join.lock() = Some(Box::new(move || {
             let _handles = handles;
             threads.join_job(job.id())
-        });
+        }));
     }
 
     /// A disconnected channel looks identical whether the producer finished cleanly or
@@ -542,12 +556,15 @@ impl TableInputStream {
         if !err.is_disconnected() {
             return err;
         }
-        if let Some(resolve) = self.producer.lock().take() {
-            if let Err(real_err) = resolve() {
-                return real_err;
-            }
-        }
-        err
+        // Both slots are resolved, unconditionally -- `job_join` must run its own
+        // join whether or not `producer` already found a real error, not only when
+        // it didn't (its whole purpose here is making sure that job's threads
+        // actually get joined). `producer`'s own result wins when both report one:
+        // it is the more specific, stream-level check; `job_join` is a generic
+        // fallback for the plain "no one else is watching this job" case.
+        let producer_err = self.producer.lock().take().and_then(|resolve| resolve().err());
+        let job_join_err = self.job_join.lock().take().and_then(|resolve| resolve().err());
+        producer_err.or(job_join_err).unwrap_or(err)
     }
 
     pub fn get(&self, idx: i128) -> CrushResult<Row> {
@@ -763,6 +780,7 @@ fn streams_with_capacity(
             types: signature,
             id: StreamId::new(),
             producer: Arc::new(Mutex::new(None)),
+            job_join: Arc::new(Mutex::new(None)),
         },
     ))
 }
@@ -780,6 +798,7 @@ pub fn unlimited_streams(signature: Vec<ColumnType>) -> (TableOutputStream, Tabl
             types: signature,
             id: StreamId::new(),
             producer: Arc::new(Mutex::new(None)),
+            job_join: Arc::new(Mutex::new(None)),
         },
     )
 }

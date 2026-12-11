@@ -41,6 +41,11 @@ struct ChannelReader {
     /// `TableInputStream::producer`'s own doc comment (`crate::lang::pipe`) for why,
     /// the exact same reasoning applies here via `set_producer`/`set_producer_job`.
     producer: Arc<Mutex<Option<Box<dyn FnOnce() -> CrushResult<()> + Send>>>>,
+    /// A second, independent slot alongside `producer` for `set_producer_job`'s own
+    /// "join this job's long-lived threads" closure -- see
+    /// `TableInputStream::job_join`'s own doc comment (`crate::lang::pipe`) for why
+    /// this can't just reuse `producer`'s slot.
+    job_join: Arc<Mutex<Option<Box<dyn FnOnce() -> CrushResult<()> + Send>>>>,
     /// The job-control channel registered via `register_control`, if any -- see that
     /// method's own doc comment. `None` (the default) means a blocked `read()` behaves
     /// exactly as before: no control message can ever interrupt it.
@@ -75,6 +80,7 @@ impl BinaryReader for ChannelReader {
             receiver: self.receiver.clone(),
             buff: None,
             producer: self.producer.clone(),
+            job_join: self.job_join.clone(),
             control: self.control.clone(),
             id: self.id,
         })
@@ -85,7 +91,9 @@ impl BinaryReader for ChannelReader {
     }
 
     fn set_producer_job(&mut self, job: JobHandle, threads: ThreadStore, handles: Vec<ThreadHandle>) {
-        self.set_producer(Box::new(move || {
+        // Goes in `job_join`, never `producer` -- see
+        // `TableInputStream::job_join`'s own field doc comment (`crate::lang::pipe`).
+        *self.job_join.lock() = Some(Box::new(move || {
             let _handles = handles;
             threads.join_job(job.id())
         }));
@@ -153,13 +161,20 @@ impl Read for ChannelReader {
                 // unwraps it back out). The tag is taken (cleared), not just read, so
                 // every clone of this reader sees it resolved afterward too -- see the
                 // `producer` field's own doc comment for why that sharing is essential.
-                Err(RecvFailure::Disconnected) => match self.producer.lock().take() {
-                    Some(resolve) => match resolve() {
-                        Ok(()) => Ok(0),
-                        Err(real_err) => Err(Error::other(real_err)),
-                    },
-                    None => Ok(0),
-                },
+                Err(RecvFailure::Disconnected) => {
+                    // Both slots are resolved, unconditionally -- `job_join` must
+                    // run its own join whether or not `producer` already reported
+                    // a real error, not only when it didn't. `producer`'s result
+                    // wins when both report one -- see `TableInputStream`'s
+                    // identical `resolve_end_of_stream_error` for the full
+                    // reasoning (`crate::lang::pipe`).
+                    let producer_err = self.producer.lock().take().and_then(|resolve| resolve().err());
+                    let job_join_err = self.job_join.lock().take().and_then(|resolve| resolve().err());
+                    match producer_err.or(job_join_err) {
+                        Some(real_err) => Err(Error::other(real_err)),
+                        None => Ok(0),
+                    }
+                }
 
                 // A `Terminate` control message (or, matching `TableOutputStream::send`'s
                 // own choice, an unexpectedly disconnected control channel) -- smuggled
@@ -431,6 +446,7 @@ pub fn binary_channel() -> (Box<dyn BinaryWriter>, Box<dyn BinaryReader + Send +
             receiver: r,
             buff: None,
             producer: Arc::new(Mutex::new(None)),
+            job_join: Arc::new(Mutex::new(None)),
             control: None,
             id: StreamId::new(),
         }),
@@ -450,6 +466,7 @@ pub(crate) fn binary_channel_raw() -> (Sender<Box<[u8]>>, Box<dyn BinaryReader +
             receiver: r,
             buff: None,
             producer: Arc::new(Mutex::new(None)),
+            job_join: Arc::new(Mutex::new(None)),
             control: None,
             id: StreamId::new(),
         }),
