@@ -3,17 +3,28 @@
 # signal-killed child *that has already been reaped by the time the backstop checks*
 # is a `ProcessExitedWithStatus`/`ProcessKilledBySignal`, whatever (if anything) it
 # sent first. `do`'s own check (`exit_check` in src/builtins/users.rs) deliberately
-# polls (`try_recv`) rather than blocking on the child's actual exit (see Task 4's
-# "Amendment" note in
+# polls (`try_recv`) rather than blocking on the child's actual exit for a *streamed*
+# result (see Task 4's "Amendment" note in
 # docs/superpowers/plans/2026-11-28-pup-pull-based-flow-control.md and the design
 # doc's "do's reported $status is decoupled..." section) -- so unlike a plain
 # external command (which can afford to wait, having nothing else to do), `do`'s
 # backstop only catches a nonzero/signal exit it already knows about by the time
-# it checks, not one still in flight. This is an accepted, narrow loss of coverage,
-# not a bug: the two cases below exercise it losing that race (deterministically,
-# confirmed by running each repeatedly -- not a rare flake), in exchange for never
-# blocking `do`'s own completion on an exit that might depend on a nested stream
-# the caller hasn't read yet (see
+# it checks, not one still in flight, for that one case: a streamed result's own
+# child might legitimately still be running, serving a stream nobody has read yet.
+# The first case below exercises that (deterministically, confirmed by running it
+# repeatedly -- not a rare flake). The *second* case used to be exactly the same
+# kind of race, but isn't one of the ones this limitation is actually for: by the
+# time the response read has already unconditionally failed (as opposed to still
+# being in progress), there's nothing left that could still be "legitimately in
+# flight" -- the child is already dead or dying, that's *why* the read failed -- so
+# `do` blocks briefly (bounded) for the real status there instead of polling,
+# making the more informative error the deterministic outcome instead of a
+# scheduler-dependent coin flip (confirmed directly: without that, the ratio
+# between the two possible outcomes flipped depending on the host's own thread
+# scheduling, skewing one way under a Docker test sandbox and the other way on
+# real hardware). See `src/builtins/users.rs`'s own `Err(err) =>` branch comment
+# for the full reasoning. Neither case blocks `do`'s own completion on an exit that
+# might depend on a nested stream the caller hasn't read yet (see
 # tests/users_do_result_with_large_nested_stream_hangs_bug.crush).
 
 # Does *not* override an already-delivered, apparently successful value: `exit 3`
@@ -31,18 +42,19 @@ try {
 }
 assert ($type == "") $("exit 3: expected no error (the override is no longer caught), got: {}".format $type)
 
-# A child killed outright, before writing any response at all, is reported as a
-# generic read error (`do` never got far enough to know *why* the pipe closed) --
-# not the nicer, specific `ProcessKilledBySignal` that only a backstop that already
-# knew the signal number could produce.
+# A child killed outright, before writing any response at all: `do` never gets far
+# enough to know *why* the pipe closed from the failed read alone, but the backstop
+# now blocks briefly for the real signal instead of racing "sudo:stderr" for it, so
+# this reliably comes back as the nicer, specific `ProcessKilledBySignal` rather
+# than a generic read error.
 $type = ""
 try {
     $users.me.do { $host.signal $($crush.pid) signal=SIGKILL }
 } catch {
     |$e| $type = $e.type; $msg = $e.message
 }
-assert ($type == "InvalidData") $("SIGKILL: expected a generic InvalidData read error, got: {}".format $type)
-assert ($msg == "Native command exited without writing a response") $("SIGKILL: unexpected message: {}".format $msg)
+assert ($type == "ProcessKilledBySignal") $("SIGKILL: expected the backstop to catch the real signal, got: {}".format $type)
+assert ($msg == "command `do` was killed by signal 9") $("SIGKILL: unexpected message: {}".format $msg)
 
 # A streamed value whose producer fails after the stream has started: pup reports
 # that as a structured mid-stream `Error` frame, which wins over the child's nonzero

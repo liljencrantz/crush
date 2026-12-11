@@ -414,12 +414,10 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
         // The child's exit status, for the exit-status backstop (see
         // `apply_exit_status_backstop` for the policy, shared with native commands):
         // sent by the "sudo:stderr" thread below once `child.wait()` returns, and
-        // polled -- never blocked on -- by exactly one of two places: the
-        // "sudo:stdout" thread itself for an atomic value or a failed read, or a
-        // streamed value's own completion step (`stream_exit_check`) once that
-        // stream has been read to its own end. Deliberately a poll
-        // (`try_recv`), not a wait (`recv`): `do`'s reported `$status` must not
-        // depend on the child having already exited, since it may legitimately
+        // checked by exactly one of two places. For an atomic value or a streamed
+        // value's own completion step (`stream_exit_check`), this is deliberately a
+        // poll (`try_recv`), never a wait (`recv`): `do`'s reported `$status` must
+        // not depend on the child having already exited, since it may legitimately
         // still be running -- most commonly because it's still serving a nested
         // stream the caller hasn't read yet -- in which case there is nothing to
         // judge yet, and the override is skipped in favor of trusting the result
@@ -432,6 +430,11 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
         // unconditional cancellation (the alternative that was tried and
         // reverted) actually belongs instead -- explicit job termination, not
         // this ordinary-completion path.
+        //
+        // The *other* place -- "sudo:stdout" itself, once its own response read has
+        // already unconditionally failed -- is different: see that branch's own
+        // comment, below, for why a bounded wait (not a poll) is correct there
+        // specifically.
         let (exit_sender, exit_receiver) = crossbeam::channel::bounded::<process::ExitStatus>(1);
         let exit_check = move |receiver: &crossbeam::channel::Receiver<process::ExitStatus>| {
             match receiver.try_recv() {
@@ -601,8 +604,30 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                         // completion by the time this runs).
                         apply_exit_status_backstop(Ok(()), &response_context, || exit_check(&exit_receiver))
                     }
+                    // Unlike `exit_check` above, this *blocks* (briefly, bounded) rather
+                    // than polling: the response read has already unconditionally
+                    // failed by this point, so -- unlike the streamed case, where the
+                    // child might legitimately still be running and serving an unread
+                    // stream -- there is nothing here that could still be "legitimately
+                    // in flight". The child is already dead or dying (that's *why* the
+                    // read failed), so "sudo:stderr"'s own `child.wait()` resolves
+                    // essentially immediately; waiting briefly for its real status,
+                    // rather than racing it, makes the more informative error (e.g.
+                    // `ProcessKilledBySignal`) the deterministic outcome instead of a
+                    // scheduler-dependent coin flip between it and the generic read
+                    // error -- confirmed directly: without this, the ratio between the
+                    // two outcomes flips depending on the host's own thread scheduling
+                    // (observed skewing one way under a Docker test sandbox and the
+                    // other way on real hardware). The bound (rather than an
+                    // unconditional `recv`) is just a defensive fallback for the one
+                    // path where "sudo:stderr" itself never sends at all (it errored
+                    // before reaching `child.wait()`) -- in practice this is never
+                    // actually waited out.
                     Err(err) => apply_exit_status_backstop(Err(err), &response_context, || {
-                        exit_check(&exit_receiver)
+                        match exit_receiver.recv_timeout(Duration::from_secs(2)) {
+                            Ok(status) => check_exit_status("do", status),
+                            Err(_) => Ok(()),
+                        }
                     }),
                 };
                 // A terminated job's child was killed on purpose (see `control_child`):
