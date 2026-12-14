@@ -1,0 +1,21 @@
+# A command writing a binary stream (every codec's `.to`, here `$pup.to` and
+# `$csv.to`) must stop once whatever reads that stream has gone away. Otherwise an
+# unbounded input (`seq`) keeps it writing forever, and the script never exits.
+#
+# This used to hang: `ChannelWriter::write` (crush-lang/src/data/binary.rs) ignored a
+# failed send, so writing to a channel with no reader left "succeeded" instantly,
+# forever. `$pup.to`'s own writer already stops cleanly on a `BrokenPipe` write, and
+# every other writer treats a disconnected-send error as the normal "nobody downstream
+# is listening" signal, but `ChannelWriter` never reported either.
+#
+# The CSV half also covers a second, separate case of the same mistake: `$csv.from`
+# ignored its own failed row sends (`let _ = output.send(...)`), so even once `head`
+# had stopped, it went on reading its unbounded input forever.
+#
+# A hang here is caught by the test runner's own timeout.
+
+$pup_rows := $(seq | $pup.to | $pup.from | head 3 | count)
+assert ($pup_rows == 3)
+
+$csv_rows := $(seq | $csv.to | $csv.from value=$integer head=1 | head 3 | count)
+assert ($csv_rows == 3)

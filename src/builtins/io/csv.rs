@@ -133,7 +133,7 @@ fn from(mut context: CommandContext) -> CrushResult<()> {
             .zip(columns.iter())
             .map(|(field, column)| parse_cell(field, &column.cell_type, cfg.trim))
             .collect::<CrushResult<Vec<Value>>>()?;
-        let _ = output.send(Row::new(cells));
+        output.send(Row::new(cells))?;
     }
     Ok(())
 }

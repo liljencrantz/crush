@@ -204,25 +204,39 @@ struct ChannelWriter {
     control: Option<Receiver<StreamControlMessage>>,
 }
 
+/// The error `ChannelWriter::write` returns once its reader is gone: a `BrokenPipe`,
+/// so a writer that checks the kind (pup's, see `serialization::stream_mux`) stops
+/// cleanly the same way it does for a real pipe, carrying the channel's own
+/// `SendError`, so one converted back into a `CrushError` with `?` (see
+/// `From<std::io::Error> for CrushError`) is the same benign "nobody downstream is
+/// listening" error a table stream's own send gives (`CrushError::is_send_disconnected`).
+fn reader_gone(e: crossbeam::channel::SendError<Box<[u8]>>) -> Error {
+    Error::new(std::io::ErrorKind::BrokenPipe, CrushError::from(e))
+}
+
 impl Write for ChannelWriter {
     fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
         let Some(control) = &self.control else {
-            let _ = self.sender.send(buf.into());
-            return Ok(buf.len());
+            return match self.sender.send(buf.into()) {
+                Ok(()) => Ok(buf.len()),
+                Err(e) => Err(reader_gone(e)),
+            };
         };
         // Races the (possibly blocking, on a full bounded(32) channel) send against
         // `control`, the same way TableOutputStream::send already races its own send --
         // Pause blocks right here, looping on the control channel alone, until Resume or
         // Terminate; Resume/a post-Pause Resume retries the whole write via a recursive
         // call rather than a manual loop, so `buf` (never consumed unless the send arm
-        // itself is actually chosen) is simply reused as-is. Disconnection of the *data*
-        // channel is left exactly as before -- silently ignored, matching a downstream
-        // reader that's simply stopped reading early.
+        // itself is actually chosen) is simply reused as-is. A disconnected *data*
+        // channel -- a downstream reader that stopped reading early -- is reported, not
+        // ignored: see `reader_gone`. Ignoring it made every write "succeed" instantly
+        // forever, so a writer fed an unbounded input never finished
+        // (tests/binary_writer_stops_when_reader_is_gone.crush).
         select! {
-            send(self.sender, buf.into()) -> res => {
-                let _ = res;
-                Ok(buf.len())
-            }
+            send(self.sender, buf.into()) -> res => match res {
+                Ok(()) => Ok(buf.len()),
+                Err(e) => Err(reader_gone(e)),
+            },
             recv(control) -> msg => match msg {
                 Ok(StreamControlMessage::Terminate) => Err(Error::other(terminate::<()>().unwrap_err())),
                 Ok(StreamControlMessage::Resume) | Ok(StreamControlMessage::ResumeForeground) => self.write(buf),

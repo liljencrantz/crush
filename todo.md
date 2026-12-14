@@ -37,7 +37,6 @@
 * $binary_stream.pipe
 * Regular file completion of strings
 * Static validation pass: close the open gaps in docs/static_validation_limitations.md (missing-required-parameter check, quadratic validation cost, ...)
-* `ChannelWriter` ignores a disconnected reader, so `seq | $pup.to | $pup.from | head 3` spins forever writing to nobody (prints nothing, never exits). Found while testing nested streams.
 * A module command nested two or more directories below a root-level namespace
   (e.g. mymod/sub/x.crush, or a namespace merged into a root-used builtin's own
   nested subdirectory) cannot resolve any root builtin by bareword at all -- its
