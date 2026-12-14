@@ -25,6 +25,17 @@ use smolset::SmolSet;
 /// at capacity 8), without much wasted inline space.
 type VisitedScopes = SmolSet<[u64; 16]>;
 
+/// A lookup walk's own copy of a scope's `uses`, taken so the scope's lock can be
+/// released before recursing into them. Inline for up to 12 entries -- the root scope
+/// uses eight namespaces, most other scopes none; measured, 8 and 16 save exactly as
+/// much as 12, which just leaves room for a few more -- so taking the copy doesn't
+/// allocate on every step of every variable lookup, the way cloning the `Vec` did.
+type UsesSnapshot = smallvec::SmallVec<[Scope; 12]>;
+
+fn uses_snapshot(uses: &[Scope]) -> UsesSnapshot {
+    uses.iter().cloned().collect()
+}
+
 /// Names `Scope::declare` (i.e. the `:=` operator, and its destructuring form) refuses to
 /// bind a new variable to -- either a bare-word control-flow keyword (`if`, `for`, ...;
 /// `$if := ...` would otherwise parse fine, since a `$`-prefixed identifier bypasses the
@@ -1185,7 +1196,7 @@ impl Scope {
         match lookup(name, &data) {
             Some(v) => Ok(Some(v)),
             None => {
-                let uses = data.uses.clone();
+                let uses = uses_snapshot(&data.uses);
                 drop(data);
                 for used in &uses {
                     if let Some(res) = used.get_visiting(name, visited)? {
@@ -1236,7 +1247,7 @@ impl Scope {
         if let Some(v) = lookup(name, &data) {
             return Ok(Some(v));
         }
-        let uses = data.uses.clone();
+        let uses = uses_snapshot(&data.uses);
         drop(data);
         let mut visited = VisitedScopes::new();
         visited.insert(self.id());
@@ -1298,7 +1309,7 @@ impl Scope {
                 Ok(Some((v, self.is_read_only()?)))
             }
             None => {
-                let uses = data.uses.clone();
+                let uses = uses_snapshot(&data.uses);
                 drop(data);
                 for used in &uses {
                     if let Some(res) = used.get_with_read_only_origin_visiting(name, visited)? {

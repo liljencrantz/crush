@@ -721,7 +721,6 @@ dependencies = [
  "hex",
  "http",
  "itertools 0.14.0",
- "maplit",
  "mountpoints",
  "netstat2",
  "nix 0.32.0",
@@ -783,7 +782,6 @@ dependencies = [
  "itertools 0.14.0",
  "lalrpop",
  "lalrpop-util",
- "maplit",
  "markdown",
  "nix 0.32.0",
  "num-format",
@@ -797,6 +795,7 @@ dependencies = [
  "self_cell",
  "serde_json",
  "signature 0.1.0",
+ "smallvec",
  "smolset",
  "sysinfo",
  "termion",
@@ -2279,12 +2278,6 @@ checksum = "d640282b302c0bb0a2a8e0233ead9035e3bed871f0b7e81fe4a1ec829765db44"
 dependencies = [
  "libc",
 ]
-
-[[package]]
-name = "maplit"
-version = "1.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e2e65a1a2e43cfcb47a895c4c8b10d1f4a61097f9f254f183aee60cad9c651d"
 
 [[package]]
 name = "markdown"

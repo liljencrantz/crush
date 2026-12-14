@@ -527,6 +527,10 @@ fn is_extra_streamable(t: &ValueType) -> bool {
     )
 }
 
+/// One entry per stage of a job: a job is usually a single command or a short
+/// pipeline, and this is computed for every job the validator looks at.
+pub(super) type PipeInputs = smallvec::SmallVec<[PipeInputType; 4]>;
+
 /// Checks `job`'s own pipeline for type compatibility between consecutive stages --
 /// mirroring `src/util/highlight.rs`'s `finalize_command`/`resolve_output` exactly (see
 /// that function's own doc comment), just driven by real, already-resolved types from
@@ -560,8 +564,8 @@ pub(super) fn compute_pipe_inputs(
     type_env: &TypeEnv,
     env: &Scope,
     errors: &mut Vec<ValidationError>,
-) -> (Vec<PipeInputType>, PipeInputType) {
-    let mut result = Vec::with_capacity(job.commands().len());
+) -> (PipeInputs, PipeInputType) {
+    let mut result = PipeInputs::new();
     let mut pipe_input = PipeInputType::None;
 
     for invocation in job.commands() {
@@ -579,7 +583,7 @@ pub(super) fn compute_pipe_inputs(
                         }
                         _ => None,
                     };
-                    let args: Vec<ValidationArgument> = invocation
+                    let args: smallvec::SmallVec<[ValidationArgument; 4]> = invocation
                         .arguments()
                         .iter()
                         .map(|a| to_validation_argument(a, type_env, env))

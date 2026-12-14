@@ -16,7 +16,7 @@ use crate::lang::job_control::{
 };
 use crate::lang::pipe::SenderType::{BlackHole, LastElement, Pipeline, Printer};
 use crate::lang::state::handles::JobHandle;
-use crate::lang::threads::{ThreadHandle, ThreadStore};
+use crate::lang::threads::{JobThreads, ThreadStore};
 use crate::lang::value::Value;
 use crate::lang::value::value_type::ValueTypeExt;
 use chrono::Duration;
@@ -522,7 +522,7 @@ impl TableInputStream {
     /// this job's own still-outstanding `ThreadHandle`s (see `Job::eval`'s doc comment)
     /// -- held here, protecting them from `ThreadStore::reap`'s unscoped sweep, for as
     /// long as this stream itself lives.
-    pub fn with_producer_job(&self, job: JobHandle, threads: ThreadStore, handles: Vec<ThreadHandle>) {
+    pub fn with_producer_job(&self, job: JobHandle, threads: ThreadStore, handles: JobThreads) {
         // Goes in `job_join`, never `producer` -- see `job_join`'s own field doc
         // comment. `handles` just needs to be kept alive until `join_job` runs, not
         // used by it directly -- moving it into the closure is what keeps it alive

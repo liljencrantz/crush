@@ -42,28 +42,18 @@ arcstr = { version = "1.2", features = ["std"] }
 phf = { version = "0.14", features = ["macros"] }
 bytes = "1.12"
 smolset = "1.3"
+smallvec = { version = "1.16", features = ["const_generics"] }
 zstd = "0.13"
 [dev-dependencies.signature]
 path = "../signature"
 
 [dev-dependencies]
-# `signature` (the `#[signature(...)]` macro crate) and `maplit` are both dev-only:
-# every use of `#[signature(...)]` anywhere in this crate's own source is inside a
-# `#[cfg(test)]` module (`argument.rs`, `completion/mod.rs`, `validate/module_root.rs`,
+# `signature` (the `#[signature(...)]` macro crate) is dev-only: every use of
+# `#[signature(...)]` anywhere in this crate's own source is inside a `#[cfg(test)]`
+# module (`argument.rs`, `completion/mod.rs`, `validate/module_root.rs`,
 # `value/value_type.rs`, `util/highlight.rs`, `signature_binding_tests.rs`) -- it has
 # no production (non-test) use here at all, unlike `crush`'s own builtins, which use
-# it pervasively and so keep it as a real `[dependencies]` entry. `maplit` is needed
-# alongside it for the same reason either way: the macro's own `#[allowed(...)]`/
-# `#[values(...)]` expansion emits an unqualified `maplit::hashset![...]` call at its
-# expansion site (see `signature/src/signature.rs`), so whichever crate expands it --
-# here, only ever while running `#[cfg(test)]` code -- needs `maplit` resolvable too.
-# `cargo test` (unlike a plain `cargo build`) compiles this crate's own library target
-# with `#[cfg(test)]` enabled and `[dev-dependencies]` in scope for it, which is
-# exactly the case this needs -- distinct from, and not blocked by, the *dev-dependency
-# **cycle*** onto `crush` described below, which is specifically about one single,
-# unrelated dependency (`crush` itself), not a blanket "no dev-dependencies at all"
-# rule for this crate.
-maplit = "1.0"
+# it pervasively and so keep it as a real `[dependencies]` entry.
 
 # No `[dev-dependencies]` on `crush`: a `Scope` with every *real* builtin command
 # declared needs `crush::builtins::declare`, which lives in `crush` -- the crate

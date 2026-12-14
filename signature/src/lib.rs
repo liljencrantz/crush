@@ -680,7 +680,7 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                     use std::convert::TryFrom;
                     use std::ops::Deref;
                     # values
-                    let mut _unnamed = std::collections::VecDeque::new();
+                    let mut _unnamed = crate::lang::argument::UnnamedArgs::new();
 
                     for _arg in _arguments {
                         let _source = _arg.source.clone();

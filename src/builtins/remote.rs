@@ -521,7 +521,7 @@ fn run_remote(
     );
     let result = match outcome {
         Ok(value) => {
-            let handles = vec![relay_handle, wait_exit_handle];
+            let handles: crate::lang::threads::JobThreads = [relay_handle, wait_exit_handle].into_iter().collect();
             defer_thread_join(&value, stream_job, global_state.threads().clone(), handles);
             // The value -- a bare stream or not -- may itself still be running, or
             // hold a nested stream (e.g. a struct field) the caller hasn't read yet

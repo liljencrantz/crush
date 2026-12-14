@@ -123,6 +123,11 @@ fn pool() -> &'static ThreadPool {
     })
 }
 
+/// The threads a job's stages run on, as `Job::eval` hands them back: one per stage
+/// that got a thread of its own, so usually a few at most. Inline rather than a `Vec`,
+/// since one of these is built for every job evaluated.
+pub type JobThreads = smallvec::SmallVec<[ThreadHandle; 4]>;
+
 /// A per-spawned-thread receipt, handed back by `ThreadStore::spawn`.
 ///
 /// While this is alive, `ThreadStore::reap`'s global sweep leaves the thread alone even
@@ -399,7 +404,9 @@ impl ThreadStore {
         }
     }
 
-    fn thread_ids_for_job(&self, job_id: JobId) -> Vec<TaskId> {
+    /// Inline for a typical job's handful of stages: this runs every time a job is
+    /// joined, and the id list is thrown away right after.
+    fn thread_ids_for_job(&self, job_id: JobId) -> smallvec::SmallVec<[TaskId; 4]> {
         let data = self.data.lock();
         data.threads
             .iter()

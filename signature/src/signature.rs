@@ -133,7 +133,7 @@ impl Signature {
                     }
                     quote! {
                         let mut #name = None;
-                        let #allowed_values_name = maplit::hashset![#literal_params];
+                        let #allowed_values_name = [#literal_params];
                     }
                 }
             },
@@ -175,7 +175,7 @@ impl Signature {
                                             }),
             },
             assign: quote! {
-            #name: #name.ok_or(format!("No value provided for parameter `{}`", #name_literal))?,
+            #name: #name.ok_or_else(|| format!("No value provided for parameter `{}`", #name_literal))?,
             },
         })
     }
@@ -242,9 +242,9 @@ impl Signature {
                 })
                 .unwrap_or(quote! {
                 #name:
-                    #name.ok_or(format!(
+                    #name.ok_or_else(|| format!(
                             "Missing value for parameter `{}`",
-                            #name_literal).as_str())?,
+                            #name_literal))?,
                 }),
         })
     }
@@ -314,9 +314,9 @@ impl Signature {
                     }
                 })
                 .unwrap_or(quote! {
-                #name: #name.ok_or(format!(
+                #name: #name.ok_or_else(|| format!(
                             "Missing value for parameter `{}`",
-                            #name_literal).as_str())?,
+                            #name_literal))?,
                 }),
         })
     }
@@ -382,9 +382,9 @@ impl Signature {
                     }
                 })
                 .unwrap_or(quote! {
-                #name: #name.ok_or(format!(
+                #name: #name.ok_or_else(|| format!(
                             "Missing value for parameter `{}`",
-                            #name_literal).as_str())?,
+                            #name_literal))?,
                 }),
         })
     }

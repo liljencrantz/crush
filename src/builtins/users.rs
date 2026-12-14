@@ -559,7 +559,7 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                         // for it here is never a real delay in practice (writing the
                         // request is a prerequisite for the remote side ever
                         // responding at all).
-                        let mut handles = vec![control_handle, stderr_handle, relay_handle];
+                        let mut handles: crate::lang::threads::JobThreads = [control_handle, stderr_handle, relay_handle].into_iter().collect();
                         if let Ok(handle) = write_loop_handle_receiver.recv() {
                             handles.push(handle);
                         }
@@ -702,7 +702,7 @@ pub(crate) fn defer_thread_join(
     value: &Value,
     stream_job: JobHandle,
     threads: ThreadStore,
-    handles: Vec<ThreadHandle>,
+    handles: crate::lang::threads::JobThreads,
 ) {
     match bare_stream_safe_to_join_on(value) {
         Some(Value::TableInputStream(s)) => {

@@ -15,7 +15,7 @@ use crate::lang::state::handles::{
 use crate::lang::state::id::JobId;
 use crate::lang::state::scope::Scope;
 use crate::lang::state::warning::Warning;
-use crate::lang::threads::{ThreadHandle, ThreadStore};
+use crate::lang::threads::{JobThreads, ThreadStore};
 use crate::lang::value::Value;
 use crate::util::byte_unit::ByteUnit;
 use crate::util::temperature::Temperature;
@@ -24,7 +24,6 @@ use num_format::{Grouping, SystemLocale};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
-use std::mem;
 use std::sync::Arc;
 use parking_lot::{Mutex, MutexGuard};
 
@@ -376,7 +375,7 @@ impl GlobalState {
         &self,
         job: &JobHandle,
         last_input: &ValueReceiver,
-        handles: Vec<ThreadHandle>,
+        handles: JobThreads,
     ) -> CrushResult<Value> {
         match last_input.recv() {
             Ok(Value::TableInputStream(stream)) => {
@@ -1213,9 +1212,11 @@ const MAX_TERMINATED_SNAPSHOT_AGE: u32 = 1000;
 /// job whose parent just died closes that hole without touching id allocation itself
 /// (small, consecutive, predictable job ids are a deliberate, kept feature).
 fn remove_finished_jobs(data: &mut MutexGuard<StateData>) {
-    let mut res = Vec::new();
-    let mut dead_ids = HashSet::new();
-    for mut jd in data.jobs.drain(..) {
+    // Filtered in place, and the dead ids kept inline: this runs every time a job
+    // handle is created, and rebuilding the job list and a `HashSet` allocated twice
+    // per job even when nothing had died.
+    let mut dead_ids: smolset::SmolSet<[JobId; 8]> = smolset::SmolSet::new();
+    data.jobs.retain_mut(|jd| {
         match jd.job_control_data.strong_count() {
             // A dead job that still carries an unconsumed `terminated_snapshot` (see that
             // field's doc comment) is kept around for one more generation, so a
@@ -1229,22 +1230,20 @@ fn remove_finished_jobs(data: &mut MutexGuard<StateData>) {
                 && jd.terminated_snapshot_age < MAX_TERMINATED_SNAPSHOT_AGE =>
             {
                 jd.terminated_snapshot_age += 1;
-                res.push(jd);
+                true
             }
             0 => {
                 dead_ids.insert(jd.id);
+                false
             }
-            _ => {
-                res.push(jd);
-            }
+            _ => true,
         }
-    }
+    });
     if !dead_ids.is_empty() {
-        for jd in &mut res {
+        for jd in data.jobs.iter_mut() {
             if jd.parent.is_some_and(|p| dead_ids.contains(&p)) {
                 jd.parent = None;
             }
         }
     }
-    mem::swap(&mut data.jobs, &mut res);
 }

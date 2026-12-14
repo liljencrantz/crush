@@ -9,7 +9,7 @@ use crate::lang::job_control::{
 use crate::lang::pipe::{last_element, pipe};
 use crate::lang::state::contexts::JobContext;
 use crate::lang::state::handles::JobHandle;
-use crate::lang::threads::ThreadHandle;
+use crate::lang::threads::JobThreads;
 use crate::lang::value::Value;
 use crossbeam::channel::{Receiver, select};
 use std::fmt::{Display, Formatter};
@@ -96,7 +96,7 @@ impl Job {
     /// unscoped sweep from racing that later, deliberate join and silently discarding a
     /// real error as a plain disconnection instead (see `ThreadHandle`'s own doc
     /// comment).
-    pub fn eval(&self, context: JobContext) -> CrushResult<Vec<ThreadHandle>> {
+    pub fn eval(&self, context: JobContext) -> CrushResult<JobThreads> {
         context.set_name(self.source.clone());
         if self.is_background {
             // Before *any* stage dispatches -- a closure in an earlier pipeline stage
@@ -104,7 +104,7 @@ impl Job {
             // `JobData::backgrounded`).
             context.global_state.set_backgrounded(context.handle.id(), true);
         }
-        let mut handles: Vec<ThreadHandle> = Vec::with_capacity(self.commands.len());
+        let mut handles = JobThreads::new();
         let mut input = context.input.clone();
         let last_command_idx = self.commands.len() - 1;
         for call_def in self.commands[..last_command_idx].iter() {
@@ -116,18 +116,18 @@ impl Job {
                 // while writing to a downstream stage that already stopped reading
                 // (e.g. `head`/`take` truncating the stream) -- benign, not a real
                 // failure.
-                Err(e) if e.is_send_disconnected() => return Ok(Vec::new()),
+                Err(e) if e.is_send_disconnected() => return Ok(JobThreads::new()),
                 Err(e) => return Err(e),
             }
             input = next_input;
 
             if context.scope.is_stopped() {
-                return Ok(Vec::new());
+                return Ok(JobThreads::new());
             }
         }
 
         if context.scope.is_stopped() {
-            return Ok(Vec::new());
+            return Ok(JobThreads::new());
         }
 
         let last_call_def = &self.commands[last_command_idx];
@@ -149,7 +149,7 @@ impl Job {
             let job_id = context.handle.id();
             context.global_state.add_background_job(job_id, last_input);
             context.output.send(Value::from(job_id))?;
-            return Ok(Vec::new());
+            return Ok(JobThreads::new());
         }
 
         // `can_block()` returning `false` here is a guarantee, not just a safe
@@ -174,13 +174,13 @@ impl Job {
                     // Same as the per-stage loop above: `context.output` can already be
                     // disconnected (e.g. a `head`/`take` downstream that stopped reading
                     // early), and that's benign here too, not a real failure.
-                    Err(e) if e.is_send_disconnected() => return Ok(Vec::new()),
+                    Err(e) if e.is_send_disconnected() => return Ok(JobThreads::new()),
                     Err(e) => Err(e),
                 };
 
             if !context.output.is_pipeline() || res.is_err() {
                 context.global_state.threads().join_job(context.handle.id())?;
-                return res.map(|_| Vec::new());
+                return res.map(|_| JobThreads::new());
             }
             return res.map(|_| handles);
         }
@@ -290,7 +290,7 @@ impl Job {
                 // here rather than threading them onward.
                 let job_id = context.handle.id();
                 context.global_state.add_background_job(job_id, last_input);
-                return Ok(Vec::new());
+                return Ok(JobThreads::new());
             }
             Err(_) => {}
         }
@@ -361,7 +361,7 @@ impl Job {
                     context.global_state.threads().join_job(context.handle.id())?;
                 }
             }
-            return res.map(|_| Vec::new());
+            return res.map(|_| JobThreads::new());
         }
 
         res.map(|_| handles)

@@ -2,7 +2,7 @@ use crate::lang::errors::{CrushError, CrushResult, terminate};
 use crate::lang::job_control::{OnControlDisconnect, StreamControlMessage, block_while_paused};
 use crate::lang::pipe::StreamId;
 use crate::lang::state::handles::JobHandle;
-use crate::lang::threads::{ThreadHandle, ThreadStore};
+use crate::lang::threads::{JobThreads, ThreadStore};
 use crossbeam::channel::{Receiver, Sender, bounded};
 use crossbeam::select;
 use std::cmp::min;
@@ -90,7 +90,7 @@ impl BinaryReader for ChannelReader {
         self.id
     }
 
-    fn set_producer_job(&mut self, job: JobHandle, threads: ThreadStore, handles: Vec<ThreadHandle>) {
+    fn set_producer_job(&mut self, job: JobHandle, threads: ThreadStore, handles: JobThreads) {
         // Goes in `job_join`, never `producer` -- see
         // `TableInputStream::job_join`'s own field doc comment (`crate::lang::pipe`).
         *self.job_join.lock() = Some(Box::new(move || {
@@ -286,7 +286,7 @@ pub trait BinaryReader: Read + Debug + Send + Sync {
     /// silently being reported as clean EOF -- see `ChannelReader`'s own `Read` impl.
     /// Most readers (a plain file, an in-memory buffer, ...) have no such notion of an
     /// in-flight producer and just ignore this.
-    fn set_producer_job(&mut self, _job: JobHandle, _threads: ThreadStore, _handles: Vec<ThreadHandle>) {}
+    fn set_producer_job(&mut self, _job: JobHandle, _threads: ThreadStore, _handles: JobThreads) {}
 
     /// Lower-level than `set_producer_job`: tags this reader with an arbitrary
     /// closure, run at most once, the first time a real disconnection is resolved --
@@ -374,7 +374,7 @@ impl BinaryReader for IdentifiedReader {
         })
     }
 
-    fn set_producer_job(&mut self, job: JobHandle, threads: ThreadStore, handles: Vec<ThreadHandle>) {
+    fn set_producer_job(&mut self, job: JobHandle, threads: ThreadStore, handles: JobThreads) {
         self.inner.set_producer_job(job, threads, handles);
     }
 

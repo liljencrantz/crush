@@ -158,6 +158,65 @@ pub type ValidationArgument = BaseArgument<Option<String>, ArgumentValue>;
 
 pub type Argument = BaseArgument<Option<String>, Value>;
 
+/// How many positional arguments `UnnamedArgs` holds before it spills to the heap.
+const UNNAMED_INLINE: usize = 4;
+
+/// The positional arguments a `#[signature(...)]`-generated `parse` collects before
+/// handing them out to its fields, in order. It used to be a `VecDeque`, which made
+/// collecting even a single positional argument a heap allocation on nearly every
+/// builtin call; this keeps the common case of a few arguments inline.
+///
+/// Only what the generated code needs: `push_back` while collecting, then
+/// `pop_front`/`is_empty`/indexing while distributing. The first `pop_front` reverses
+/// the items once, so popping from the front stays O(1) even for a command given
+/// thousands of positional arguments.
+pub struct UnnamedArgs {
+    items: smallvec::SmallVec<[(Value, Source); UNNAMED_INLINE]>,
+    reversed: bool,
+}
+
+impl UnnamedArgs {
+    pub fn new() -> UnnamedArgs {
+        UnnamedArgs { items: smallvec::SmallVec::new(), reversed: false }
+    }
+
+    pub fn push_back(&mut self, item: (Value, Source)) {
+        if self.reversed {
+            self.items.reverse();
+            self.reversed = false;
+        }
+        self.items.push(item);
+    }
+
+    pub fn pop_front(&mut self) -> Option<(Value, Source)> {
+        if !self.reversed {
+            self.items.reverse();
+            self.reversed = true;
+        }
+        self.items.pop()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+}
+
+impl std::ops::Index<usize> for UnnamedArgs {
+    type Output = (Value, Source);
+
+    fn index(&self, index: usize) -> &(Value, Source) {
+        if self.reversed {
+            &self.items[self.items.len() - 1 - index]
+        } else {
+            &self.items[index]
+        }
+    }
+}
+
 impl Argument {
     pub fn new(name: Option<String>, value: Value, source: &Source) -> Argument {
         Argument {
@@ -205,7 +264,7 @@ pub trait ArgumentEvaluator {
     fn eval(&self, context: &mut EvalContext) -> CrushResult<(Vec<Argument>, Option<Value>)>;
 }
 
-impl ArgumentEvaluator for Vec<ArgumentDefinition> {
+impl ArgumentEvaluator for [ArgumentDefinition] {
     fn eval(&self, context: &mut EvalContext) -> CrushResult<(Vec<Argument>, Option<Value>)> {
         let mut this = None;
         let mut res = Vec::new();

@@ -3,8 +3,7 @@ use crate::lang::errors::CrushResult;
 use crate::lang::job_control::{JobController, StreamControlMessage};
 use crate::lang::state::id::CommandId;
 use crate::lang::state::id::JobId;
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
+use crate::lang::util::small_map::SmallMap;
 use std::fmt::Display;
 use std::sync::{Arc, Weak};
 use parking_lot::Mutex;
@@ -20,12 +19,14 @@ impl JobHandle {
         JobHandle {
             id,
             live_job: Arc::from(Mutex::from(JobControlData {
-                definition: Source::new(SourceType::Input, Arc::from("")),
-                senders: HashMap::new(),
+                // The empty `ArcStr` is static: unlike `Arc::from("")`, it doesn't
+                // allocate, and a job handle is created for every job.
+                definition: Source::new(SourceType::Input, arcstr::ArcStr::new()),
+                senders: SmallMap::new(),
                 next_command_id: CommandId::first(),
                 status: JobStatus::Running,
                 termination_requested: false,
-                commands: HashMap::new(),
+                commands: SmallMap::new(),
             })),
         }
     }
@@ -106,12 +107,10 @@ impl JobHandle {
     pub fn register_command(&self, command_handle: &CommandHandle, controller: JobController) {
         let replay = {
             let mut live_job = self.live_job.lock();
-            match live_job.senders.entry(command_handle.id) {
-                Entry::Occupied(mut e) => e.get_mut().push(controller.clone()),
-                Entry::Vacant(e) => {
-                    e.insert(vec![controller.clone()]);
-                }
-            }
+            live_job
+                .senders
+                .get_or_insert_with(command_handle.id, Controllers::new)
+                .push(controller.clone());
             if live_job.termination_requested && live_job.status == JobStatus::Terminated {
                 Some(StreamControlMessage::Terminate)
             } else if live_job.status == JobStatus::Paused {
@@ -284,6 +283,16 @@ pub struct JobInfo {
     pub parent: Option<JobId>,
 }
 
+/// How many commands' worth of controllers and info a job keeps inline before its
+/// per-command maps move to a `HashMap`: a job is almost always a pipeline of a few
+/// commands, and both maps used to be `HashMap`s allocated for every job. (Measured:
+/// 2, 4 and 8 save the same on `generate_docs.crush`, whose jobs have at most two
+/// commands; 4 leaves room for a typical interactive pipeline.)
+const COMMANDS_INLINE: usize = 4;
+
+/// The controllers registered for one command: usually one, two for e.g. `cmd`.
+type Controllers = smallvec::SmallVec<[JobController; 2]>;
+
 pub struct JobControlData {
     /// The job's definition, i.e. the invocation that started it, as source text.
     /// `Source`, not a rendered `String` -- cloning it is cheap in the common case (an
@@ -316,7 +325,7 @@ pub struct JobControlData {
     /// different, one-way question from "what does `status` currently read", and
     /// nothing resuming a job changes the fact that someone did ask for it to stop.
     termination_requested: bool,
-    senders: HashMap<CommandId, Vec<JobController>>,
+    senders: SmallMap<CommandId, Controllers, COMMANDS_INLINE>,
     next_command_id: CommandId,
     /// Per-command metadata for the `commands` builtin -- set once, at dispatch time
     /// (see `command_invocation.rs`'s `eval_command`), for every command actually
@@ -325,7 +334,7 @@ pub struct JobControlData {
     /// `commands` stops seeing its `CommandId` in `ThreadStore::current_threads()` --
     /// that, not this map, is the authority on whether a command is still running. See
     /// `JobHandle::set_command_info`/`command_info`.
-    commands: HashMap<CommandId, CommandInfo>,
+    commands: SmallMap<CommandId, CommandInfo, COMMANDS_INLINE>,
 }
 
 /// A command's static identity, for the `commands` builtin -- see `JobControlData::commands`.

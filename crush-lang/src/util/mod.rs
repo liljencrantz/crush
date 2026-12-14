@@ -16,6 +16,7 @@ pub mod md;
 pub mod regex;
 pub mod replace;
 pub mod repr;
+pub mod small_map;
 pub mod temperature;
 pub mod time;
 pub mod user_map;

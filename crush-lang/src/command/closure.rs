@@ -425,11 +425,17 @@ fn is_return_ref(value_def: &ValueDefinition) -> bool {
 /// handling), and that statement is just the `return` invocation itself -- whose own
 /// command body (`fn r#return`) always calls `context.output.empty()` regardless of
 /// what value, if any, was passed to it.
+/// The candidate return types `return_type_of` gathers: almost always zero to two of
+/// them, so kept inline rather than in a fresh `Vec` -- `return_type_of` runs every
+/// time a closure literal is evaluated, e.g. on every iteration of a loop that
+/// creates one.
+type ReturnTypes = smallvec::SmallVec<[ValueType; 2]>;
+
 fn collect_return_value_types(
     jobs: &[Job],
     env: &Scope,
     seeds: &[(AnyStr, Option<ValueType>)],
-    types: &mut Vec<ValueType>,
+    types: &mut ReturnTypes,
 ) {
     for job in jobs {
         for invocation in job.commands() {
@@ -532,7 +538,7 @@ fn return_type_of(
     seeds: &[(AnyStr, Option<ValueType>)],
     is_block: bool,
 ) -> Option<ValueType> {
-    let mut types = Vec::new();
+    let mut types = ReturnTypes::new();
     if let Some(last_job) = jobs.last() {
         if let Some(t) =
             crate::lang::validate::job_output_type_in_scope(last_job, env, seeds.to_vec())
@@ -544,7 +550,7 @@ fn return_type_of(
         collect_return_value_types(jobs, env, seeds, &mut types);
     }
 
-    let mut deduped: Vec<ValueType> = Vec::new();
+    let mut deduped = ReturnTypes::new();
     for t in types {
         if !deduped.contains(&t) {
             deduped.push(t);
@@ -554,7 +560,7 @@ fn return_type_of(
     match deduped.len() {
         0 => None,
         1 => deduped.into_iter().next(),
-        _ => Some(ValueType::one_of(deduped)),
+        _ => Some(ValueType::one_of(deduped.into_vec())),
     }
 }
 
@@ -2351,9 +2357,9 @@ mod tests {
             vec![unnamed_arg(nested_block)],
             &env,
         )])];
-        let mut types = Vec::new();
+        let mut types = ReturnTypes::new();
         collect_return_value_types(&outer_jobs, &env, &[], &mut types);
-        assert_eq!(types, vec![ValueType::String]);
+        assert_eq!(types.as_slice(), [ValueType::String]);
     }
 
     #[test]
@@ -2374,7 +2380,7 @@ mod tests {
             vec![unnamed_arg(nested_command)],
             &env,
         )])];
-        let mut types = Vec::new();
+        let mut types = ReturnTypes::new();
         collect_return_value_types(&outer_jobs, &env, &[], &mut types);
         assert!(types.is_empty());
     }

@@ -157,7 +157,7 @@ impl CommandInvocation {
      */
     fn command_context(
         source: &Source,
-        local_arguments: Vec<ArgumentDefinition>,
+        local_arguments: &[ArgumentDefinition],
         mut this: Option<Value>,
         job_context: JobContext,
         handle: CommandHandle,
@@ -239,7 +239,7 @@ impl CommandInvocation {
 
 pub fn eval_command_definition(
     command: &ValueDefinition,
-    arguments: &Vec<ArgumentDefinition>,
+    arguments: &[ArgumentDefinition],
     context: JobContext,
     source: &Source,
     definition: Source,
@@ -247,13 +247,12 @@ pub fn eval_command_definition(
 ) -> CrushResult<Option<ThreadHandle>> {
     match command.eval(&mut EvalContext::from(&context)) {
         Ok((this, value)) => {
-            let local_arguments = arguments.clone();
             match value {
                 Value::Command(command) => {
-                    eval_command(command, this, local_arguments, context, source, definition, handle)
+                    eval_command(command, this, arguments, context, source, definition, handle)
                 }
-                Value::Type(t) => eval_type(t, local_arguments, context, source, definition, handle),
-                Value::Struct(s) => eval_struct(s, local_arguments, context, source, definition, handle),
+                Value::Type(t) => eval_type(t, arguments, context, source, definition, handle),
+                Value::Struct(s) => eval_struct(s, arguments, context, source, definition, handle),
                 // Only treat a File value as something to cd into or execute when it was
                 // *written* as a bareword/path in command position (Identifier or a literal
                 // Value token) -- this is what makes `./foo` at the head of a job run `foo`.
@@ -277,9 +276,9 @@ pub fn eval_command_definition(
                     ) =>
                 {
                     if s.is_dir() && arguments.len() == 0 {
-                        change_directory(s.to_path_buf(), command.source(), arguments.clone(), context)
+                        change_directory(s.to_path_buf(), command.source(), arguments.to_vec(), context)
                     } else {
-                        external_command(s.to_path_buf(), command.source(), arguments.clone(), context)
+                        external_command(s.to_path_buf(), command.source(), arguments.to_vec(), context)
                     }
                 }
                 v => {
@@ -303,7 +302,7 @@ pub fn eval_command_definition(
             // a typo'd or shadowed builtin silently running an attacker-controlled
             // binary off `$PATH` instead of erroring).
             if let ValueDefinition::Identifier(str, false) = command {
-                try_external_command(str, arguments.clone(), context)
+                try_external_command(str, arguments.to_vec(), context)
             } else {
                 Err(err)
             }
@@ -313,7 +312,7 @@ pub fn eval_command_definition(
 
 fn eval_type(
     value_type: Arc<ValueType>,
-    local_arguments: Vec<ArgumentDefinition>,
+    local_arguments: &[ArgumentDefinition],
     context: JobContext,
     source: &Source,
     definition: Source,
@@ -345,7 +344,7 @@ fn eval_type(
 
 fn eval_struct(
     struct_value: Struct,
-    local_arguments: Vec<ArgumentDefinition>,
+    local_arguments: &[ArgumentDefinition],
     context: JobContext,
     source: &Source,
     definition: Source,
@@ -392,13 +391,13 @@ fn eval_struct(
 fn eval_command(
     command: Command,
     this: Option<Value>,
-    local_arguments: Vec<ArgumentDefinition>,
+    local_arguments: &[ArgumentDefinition],
     context: JobContext,
     source: &Source,
     definition: Source,
     handle: CommandHandle,
 ) -> CrushResult<Option<ThreadHandle>> {
-    if !command.might_block(&local_arguments) && !arg_can_block(&local_arguments) {
+    if !command.might_block(local_arguments) && !arg_can_block(local_arguments) {
         let new_context = CommandInvocation::command_context(
             source,
             local_arguments,
