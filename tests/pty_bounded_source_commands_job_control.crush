@@ -24,56 +24,37 @@
 # 0) since they depend on the local environment having an ssh-agent / known_hosts
 # file, which this test doesn't control -- the point here is that job control around
 # them doesn't hang or corrupt the session, not that they succeed everywhere.
+#
+# Each check gets its own result marker (`__RESULT_TCP__`, `__RESULT_UDP__`, ...) and
+# asserts only on that one: `$t.contents()` is the *whole* screen, so a shared
+# `__RESULT__` marker meant every check after the first passed by re-matching the
+# first check's line, whatever its own command did. Commands are backgrounded bare
+# (`<cmd> &`) rather than as `$r := $(<cmd> &)` -- nothing reads `$r`, and every
+# redeclaration after the first failed with "already exists" in the nested session.
+
 source tests/pty_test_helpers.crush
 $t := $(pty_spawn)
 $n := $(pty_enable_counted_prompt $t)
 
-$n = $(pty_run $t $n "$r := $($sockets.tcp | count &)")
-$n = $(pty_run $t $n "echo $(\"__RESULT__{}\".format $(fg))")
-assert ($t.contents() =~ ^(__RESULT__-?[0-9]+)) "$sockets.tcp did not produce a real result"
+$check := {|$n $key $source|
+    $n = $(pty_run $t $n $("{} &".format $source))
+    $n = $(pty_run $t $n $("echo $(\"__RESULT_{}__{{}}\".format $(fg))".format $key))
+    $marker := $("__RESULT_{}__".format $key)
+    assert ($t.contents() =~ $($re.new $("{}-?[0-9]+".format $marker))) $("{} did not produce a real result".format $source)
+    $n
+}
 
-$n = $(pty_run $t $n "$r := $($sockets.udp | count &)")
-$n = $(pty_run $t $n "echo $(\"__RESULT__{}\".format $(fg))")
-assert ($t.contents() =~ ^(__RESULT__-?[0-9]+)) "$sockets.udp did not produce a real result"
-
-$n = $(pty_run $t $n "$r := $($host.battery | count &)")
-$n = $(pty_run $t $n "echo $(\"__RESULT__{}\".format $(fg))")
-assert ($t.contents() =~ ^(__RESULT__-?[0-9]+)) "$host.battery did not produce a real result"
-
-$n = $(pty_run $t $n "$r := $($host.procs | count &)")
-$n = $(pty_run $t $n "echo $(\"__RESULT__{}\".format $(fg))")
-assert ($t.contents() =~ ^(__RESULT__-?[0-9]+)) "$host.procs did not produce a real result"
-
-$n = $(pty_run $t $n "$r := $($host.threads | count &)")
-$n = $(pty_run $t $n "echo $(\"__RESULT__{}\".format $(fg))")
-assert ($t.contents() =~ ^(__RESULT__-?[0-9]+)) "$host.threads did not produce a real result"
-
-$n = $(pty_run $t $n "$r := $($groups.list | count &)")
-$n = $(pty_run $t $n "echo $(\"__RESULT__{}\".format $(fg))")
-assert ($t.contents() =~ ^(__RESULT__-?[0-9]+)) "$groups.list did not produce a real result"
-
-$n = $(pty_run $t $n "$r := $($users.list | count &)")
-$n = $(pty_run $t $n "echo $(\"__RESULT__{}\".format $(fg))")
-assert ($t.contents() =~ ^(__RESULT__-?[0-9]+)) "$users.list did not produce a real result"
-
-$n = $(pty_run $t $n "$r := $($fs.stat . | count &)")
-$n = $(pty_run $t $n "echo $(\"__RESULT__{}\".format $(fg))")
-assert ($t.contents() =~ ^(__RESULT__-?[0-9]+)) "$fs.stat did not produce a real result"
-
-$n = $(pty_run $t $n "$r := $($fs.mounts | count &)")
-$n = $(pty_run $t $n "echo $(\"__RESULT__{}\".format $(fg))")
-assert ($t.contents() =~ ^(__RESULT__-?[0-9]+)) "$fs.mounts did not produce a real result"
-
-$n = $(pty_run $t $n "$r := $($crush.history | count &)")
-$n = $(pty_run $t $n "echo $(\"__RESULT__{}\".format $(fg))")
-assert ($t.contents() =~ ^(__RESULT__-?[0-9]+)) "$crush.history did not produce a real result"
-
-$n = $(pty_run $t $n "$r := $(try { $remote.identity | count } catch {|$e| 0 } &)")
-$n = $(pty_run $t $n "echo $(\"__RESULT__{}\".format $(fg))")
-assert ($t.contents() =~ ^(__RESULT__-?[0-9]+)) "$remote.identity did not produce a real result"
-
-$n = $(pty_run $t $n "$r := $(try { $remote.host.list | count } catch {|$e| 0 } &)")
-$n = $(pty_run $t $n "echo $(\"__RESULT__{}\".format $(fg))")
-assert ($t.contents() =~ ^(__RESULT__-?[0-9]+)) "$remote.host.list did not produce a real result"
+$n = $(check $n "TCP" "$sockets.tcp | count")
+$n = $(check $n "UDP" "$sockets.udp | count")
+$n = $(check $n "BATTERY" "$host.battery | count")
+$n = $(check $n "PROCS" "$host.procs | count")
+$n = $(check $n "THREADS" "$host.threads | count")
+$n = $(check $n "GROUPS" "$groups.list | count")
+$n = $(check $n "USERS" "$users.list | count")
+$n = $(check $n "STAT" "$fs.stat . | count")
+$n = $(check $n "MOUNTS" "$fs.mounts | count")
+$n = $(check $n "HISTORY" "$crush.history | count")
+$n = $(check $n "IDENTITY" "try { $remote.identity | count } catch {|$e| 0 }")
+$n = $(check $n "HOSTLIST" "try { $remote.host.list | count } catch {|$e| 0 }")
 
 $t.close

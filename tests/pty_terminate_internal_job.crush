@@ -40,10 +40,8 @@
 # every one -- but genuinely reproducible, and the point of this test is to keep it
 # caught, not to pin down its exact odds.
 #
-# Job id `0` for the backgrounded block: confirmed directly against the debug binary
-# (dumping `$t.contents` after the first `jobs` call) -- in a freshly created pty
-# session, the first job ever typed gets id 0, same precedent as the sibling pty
-# job-control tests (e.g. `pty_bg_resumes_without_foregrounding.crush`).
+# The backgrounded block's id is captured in the nested session rather than assumed to
+# be 0 -- see "Job ids" in pty_test_helpers.crush.
 #
 # The marker path is unique per run (suffixed with this *outer* script's own pid, via
 # `$crush.pid`, not the nested session's) so concurrent test runs can never collide on
@@ -73,14 +71,14 @@ try {
     cmd rm "-f" $marker
 } catch {
 }
-$cmd_line := $("{{sleep 100s; cmd touch \"{}\"}} &".format $marker)
+$cmd_line := $("$job := $({{sleep 100s; cmd touch \"{}\"}} &)".format $marker)
 
 $t := $(pty_spawn)
 $n := $(pty_enable_counted_prompt $t)
 
 $n = $(pty_run $t $n $cmd_line)
-$n = $(pty_run $t $n "terminate 0")
-pty_assert_no_thread $t 0
+$n = $(pty_run $t $n "terminate $job")
+pty_assert_no_thread $t "$job"
 
 $marker_exists := $true
 try {

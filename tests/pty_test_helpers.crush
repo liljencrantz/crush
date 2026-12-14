@@ -74,6 +74,24 @@ $pty_child_pid := {|$t $name_pattern|
     $pids[0]
 }
 
+# Job ids: never hardcode one (`terminate 0`, `jobs | where {($id == 0)}`). Ids are
+# recycled -- a new job gets the smallest id no live job holds -- and a job only gives
+# its id back once every thread it started has finished *and* been reaped, which
+# happens lazily, the next time some other job is created. So which id a job gets
+# depends on how fast earlier jobs wind down relative to how fast the test types,
+# which isn't something a test controls: e.g. the first external command in a fresh
+# session spends ~13ms (debug build) building the `$PATH` command cache before it
+# even starts, so a `terminate` typed right behind it, and the next job typed after
+# that, can easily overtake it -- and the next job then gets id 1, not a recycled 0.
+# Capture the id inside the nested session instead and pass the *variable* to these
+# helpers, which splice `$job_id` into the command line they type verbatim:
+#
+#     $n = $(pty_run $t $n "$job := $(cmd sleep 100 &)")
+#     pty_assert_job_status $t "$job" "Running"
+#
+# For a foreground job paused with Ctrl-Z (no `&` to capture from), read it back by
+# status instead: `$job := ($(jobs | where {($status == "Paused")} | select id))[0].id`.
+#
 # Asserts that job $job_id's `status` column, read out of the nested session $t's
 # own `jobs` table, equals $expected. Still a round trip through the rendered
 # screen -- there is no other channel into another crush process's in-memory job

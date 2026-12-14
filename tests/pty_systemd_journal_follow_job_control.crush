@@ -18,9 +18,9 @@ source tests/pty_test_helpers.crush
 $t := $(pty_spawn)
 $n := $(pty_enable_counted_prompt $t)
 
-$n = $(pty_run $t $n "$systemd.journal follow=$true &")
-$n = $(pty_run $t $n "terminate 0")
-pty_assert_job_status $t 0 "Terminated"
-pty_assert_no_thread $t 0
+$n = $(pty_run $t $n "$job := $($systemd.journal follow=$true &)")
+$n = $(pty_run $t $n "terminate $job")
+pty_assert_job_status $t "$job" "Terminated"
+pty_assert_no_thread $t "$job"
 
 $t.close

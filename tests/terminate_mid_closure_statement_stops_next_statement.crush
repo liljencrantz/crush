@@ -45,10 +45,13 @@
 # itself a new job, giving `ThreadStore::reap` another concurrent opportunity to race
 # against the backgrounded block's own join (see the root-cause paragraph above);
 # removing them makes the *unfixed* code reproduce this far less reliably.
-{sleep 100s; echo SHOULD_NOT_APPEAR} &
+# The block's id is captured rather than assumed to be 0: in a script, ids depend on
+# what else has run (and been reaped) so far, same as interactively -- see "Job ids" in
+# pty_test_helpers.crush.
+$job := $({sleep 100s; echo SHOULD_NOT_APPEAR} &)
 sleep 200ms
 jobs
-terminate 0
+terminate $job
 sleep 800ms
 jobs
 echo MARKER

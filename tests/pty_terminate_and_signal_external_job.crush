@@ -23,12 +23,13 @@
 # "Terminated" at the point it ran, not a stale echo of the other check's marker (the two
 # prefixes are textually disjoint) or of the word "Terminated" by itself.
 #
-# Job id `0`, both times: confirmed directly against the debug binary (see
-# `pty_bg_resumes_without_foregrounding.crush` for why ids are deterministic for a given,
-# fixed script structure). The first `cmd sleep 100 &` is the first job ever started in
-# this fresh nested session, so it gets id 0; the `terminate 0`/status-check commands
-# that follow are themselves short-lived jobs that finish and get reaped well within the
-# counted prompts below -- so the *second* `cmd sleep 101 &` also lands back on id 0.
+# Each job's id is captured in the nested session (`$job0`/`$job1`), never assumed --
+# see "Job ids" in pty_test_helpers.crush. This test used to hardcode id 0 for both
+# jobs, assuming the first one had already been fully reaped by the time the second
+# started. It hadn't: `cmd sleep 100 &` is this session's first external command, so it
+# spends ~13ms building the `$PATH` command cache before even starting, and the three
+# lines typed after it finish well inside that window -- so `cmd sleep 101 &` reliably
+# got id 1, and the second status check read some unrelated job's row instead.
 #
 # `$host.procs`'s `name` column is the process's own *executable path* (e.g. `/bin/sleep`,
 # not the bare string `"sleep"` the plan's original brief guessed), and on a machine
@@ -72,13 +73,13 @@ source tests/pty_test_helpers.crush
 $t := $(pty_spawn)
 $n := $(pty_enable_counted_prompt $t)
 
-$n = $(pty_run $t $n "cmd sleep 100 &")
-$n = $(pty_run $t $n "terminate 0")
-$n = $(pty_run $t $n "$status0 := ($(jobs | where {($id == 0)} | select status))[0].status")
+$n = $(pty_run $t $n "$job0 := $(cmd sleep 100 &)")
+$n = $(pty_run $t $n "terminate $job0")
+$n = $(pty_run $t $n "$status0 := ($(jobs | where {($id == $job0)} | select status))[0].status")
 $n = $(pty_run $t $n "echo $(\"TERM_CHECK_{}\".format $status0)")
 $t.wait_for "TERM_CHECK_Terminated"
 
-$n = $(pty_run $t $n "cmd sleep 101 &")
+$n = $(pty_run $t $n "$job1 := $(cmd sleep 101 &)")
 $pids := $($list.of 0)
 $pid_count := 0
 $tries := 0
@@ -96,7 +97,7 @@ assert ($pid_count > 0) "expected at least one sleep process within the retry bu
 # appear together.
 $pid := $pids[0]
 $host.signal $pid signal=SIGKILL
-$n = $(pty_run $t $n "$status1 := ($(jobs | where {($id == 0)} | select status))[0].status")
+$n = $(pty_run $t $n "$status1 := ($(jobs | where {($id == $job1)} | select status))[0].status")
 $n = $(pty_run $t $n "echo $(\"SIG_CHECK_{}\".format $status1)")
 $t.wait_for "SIG_CHECK_Terminated"
 

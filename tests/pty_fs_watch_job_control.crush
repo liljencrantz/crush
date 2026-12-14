@@ -11,13 +11,13 @@ $t := $(pty_spawn)
 $n := $(pty_enable_counted_prompt $t)
 
 $n = $(pty_run $t $n "cmd mkdir -p /tmp/pty_fs_watch_job_control_dir")
-$n = $(pty_run $t $n "$fs.watch /tmp/pty_fs_watch_job_control_dir &")
-pty_assert_job_status $t 0 "Running"
+$n = $(pty_run $t $n "$job := $($fs.watch /tmp/pty_fs_watch_job_control_dir &)")
+pty_assert_job_status $t "$job" "Running"
 
 $n = $(pty_run $t $n "cmd touch /tmp/pty_fs_watch_job_control_dir/created.txt")
-$n = $(pty_run $t $n "terminate 0")
-pty_assert_job_status $t 0 "Terminated"
-pty_assert_no_thread $t 0
+$n = $(pty_run $t $n "terminate $job")
+pty_assert_job_status $t "$job" "Terminated"
+pty_assert_no_thread $t "$job"
 
 $n = $(pty_run $t $n "cmd rm -rf /tmp/pty_fs_watch_job_control_dir")
 $t.close

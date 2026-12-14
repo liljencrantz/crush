@@ -58,8 +58,8 @@ $n = $(pty_run $t $n $("$addr := \"127.0.0.1:{}\"".format ($($crush.env["SSHD_PO
 $n = $(pty_run $t $n "$user := \"crushtest\"")
 $n = $(pty_run $t $n "$pass := \"crushtest-password\"")
 
-$n = $(pty_run $t $n "$remote.pexec {sleep 100s} $addr $addr username=$user password=$pass host_file=$host_file parallel=2 | count &")
-pty_assert_job_status $t 0 "Running"
+$n = $(pty_run $t $n "$job := $($remote.pexec {sleep 100s} $addr $addr username=$user password=$pass host_file=$host_file parallel=2 | count &)")
+pty_assert_job_status $t "$job" "Running"
 
 # A much more generous budget (200x100ms, not the usual 20x50ms): this test and its
 # sibling share a single, non-scalable ssh-service fixture across the whole test
@@ -131,8 +131,8 @@ for p=$qualified_before_terminate {
 $before_terminate_count := $($qualified_before_terminate.len)
 $still_qualified_count := {$host.procs | where {$qualified_before_seen.contains($pid)} | count}
 
-$n = $(pty_run $t $n "terminate 0")
-pty_assert_job_status $t 0 "Terminated"
+$n = $(pty_run $t $n "terminate $job")
+pty_assert_job_status $t "$job" "Terminated"
 
 # Not "down to $before" (which could still include the sibling's own, equally
 # long-lived child, not ours to kill): just that terminating *this* test's own job

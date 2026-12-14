@@ -10,13 +10,12 @@
 # would therefore pass regardless of whether the sleep job was ever actually resumed --
 # confirmed directly: temporarily dropping the `bg` call entirely (leaving the sleep job
 # genuinely still Paused) still made a bare `jobs` + `wait_for "Running"` pass, for
-# exactly this reason. Filtering by `$id == 0` avoids this: the filtering pipeline's own
+# exactly this reason. Filtering by the job's own id avoids this: the filtering pipeline's own
 # job always gets a different (larger) id than the job it's inspecting, so its own
 # "Running" status is never part of the filtered result.
 #
-# Job id `0`: the `cmd sleep 100` here is the first command typed into this fresh nested
-# session (after the counted-prompt setup, which finishes and is reaped before this
-# runs -- see pty_test_helpers.crush), so it lands back on id 0.
+# The paused job's id is read back by status once Ctrl-Z has landed rather than assumed
+# to be 0 -- see "Job ids" in pty_test_helpers.crush.
 #
 # `pty_send_control` (see pty_test_helpers.crush) sends the Ctrl-Z byte and resends it
 # if it doesn't land rather than waiting out a fixed guess beforehand.
@@ -26,9 +25,10 @@ $n := $(pty_enable_counted_prompt $t)
 
 $t.write "cmd sleep 100\n"
 $n = $(pty_send_control $t $n $pty.control.z)
-pty_assert_job_status $t 0 "Paused"
+$n = $(pty_run $t $n "$job := ($(jobs | where {($status == \"Paused\")} | select id))[0].id")
+pty_assert_job_status $t "$job" "Paused"
 
-$n = $(pty_run $t $n "bg 0")
-pty_assert_job_status $t 0 "Running"
+$n = $(pty_run $t $n "bg $job")
+pty_assert_job_status $t "$job" "Running"
 
 $t.close

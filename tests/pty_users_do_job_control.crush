@@ -79,36 +79,39 @@ $n = $(pty_run $t $n "$pid_file := $(convert $file $(\"{}.pid\".format $base))")
 $n = $(pty_run $t $n "$pid_file1 := $(convert $file $(\"{}.pid1\".format $base))")
 $n = $(pty_run $t $n "$pid_file2 := $(convert $file $(\"{}.pid2\".format $base))")
 
-# Job 0: a builtin counter loop, for pause/resume.
-$n = $(pty_run $t $n "$users.me.do {$bin.from $(\"{}\".format $($crush.pid)) | $bin.to $pid_file; $i := 0; loop {$i = ($i + 1); touch $dir[$(\"{}\".format $i)]; sleep 50ms}} &")
-pty_assert_job_status $t 0 "Running"
+# Every job's id is captured in the nested session, never assumed -- see "Job ids" in
+# pty_test_helpers.crush.
+#
+# First job: a builtin counter loop, for pause/resume.
+$n = $(pty_run $t $n "$job0 := $($users.me.do {$bin.from $(\"{}\".format $($crush.pid)) | $bin.to $pid_file; $i := 0; loop {$i = ($i + 1); touch $dir[$(\"{}\".format $i)]; sleep 50ms}} &)")
+pty_assert_job_status $t "$job0" "Running"
 $wait_for_progress 0 "before pause"
 $remote_pid := $($read_pid $pid_file)
 
-$n = $(pty_run $t $n "pause 0")
+$n = $(pty_run $t $n "pause $job0")
 sleep 300ms
 $paused_at := $($file_count)
 sleep 1s
 $still_paused_at := $($file_count)
 assert ($still_paused_at == $paused_at) $("pause should stop the remote closure, but it went from {} to {} files".format $paused_at $still_paused_at)
 
-$n = $(pty_run $t $n "resume 0")
+$n = $(pty_run $t $n "resume $job0")
 $wait_for_progress $still_paused_at "after resume"
 
-$n = $(pty_run $t $n "terminate 0")
+$n = $(pty_run $t $n "terminate $job0")
 $assert_gone $remote_pid "the remote crush --pup"
 
-# Job 1: an external command the closure is blocked in, in the foreground.
-$n = $(pty_run $t $n "$users.me.do {$bin.from $(\"{}\".format $($crush.pid)) | $bin.to $pid_file1; cmd sleep 4473} &")
+# Second job: an external command the closure is blocked in, in the foreground.
+$n = $(pty_run $t $n "$job1 := $($users.me.do {$bin.from $(\"{}\".format $($crush.pid)) | $bin.to $pid_file1; cmd sleep 4473} &)")
 $remote_pid1 := $($read_pid $pid_file1)
 $sleep_pid1 := $($wait_for_sleep $remote_pid1)
-# Job 2: an external command the closure backgrounded.
-$n = $(pty_run $t $n "$users.me.do {$bin.from $(\"{}\".format $($crush.pid)) | $bin.to $pid_file2; cmd sleep 4474 &; sleep 100s} &")
+# Third job: an external command the closure backgrounded.
+$n = $(pty_run $t $n "$job2 := $($users.me.do {$bin.from $(\"{}\".format $($crush.pid)) | $bin.to $pid_file2; cmd sleep 4474 &; sleep 100s} &)")
 $remote_pid2 := $($read_pid $pid_file2)
 $sleep_pid2 := $($wait_for_sleep $remote_pid2)
 
-$n = $(pty_run $t $n "terminate 1")
-$n = $(pty_run $t $n "terminate 2")
+$n = $(pty_run $t $n "terminate $job1")
+$n = $(pty_run $t $n "terminate $job2")
 $assert_gone $remote_pid1 "the first remote crush --pup"
 $assert_gone $sleep_pid1 "the closure's own foreground external command"
 $assert_gone $remote_pid2 "the second remote crush --pup"

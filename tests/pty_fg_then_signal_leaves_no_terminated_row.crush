@@ -13,7 +13,7 @@
 # `GlobalState::set_backgrounded` yet", which is the specific internal state this
 # test's own correctness guarantee depends on. Confirmed directly: removing this delay
 # entirely made the check below fail *every* time (5/5), not occasionally -- sending
-# the signal immediately after writing "fg 0\n" reliably outraces the nested session's
+# the signal immediately after writing the `fg` line reliably outraces the nested session's
 # own dispatch of that line, landing while the job is still considered backgrounded
 # and producing a spurious `Terminated` row. This is the same shape of problem as the
 # Ctrl-Z/Ctrl-C pty tests' settle delays (signaling a job from outside crush's own
@@ -24,9 +24,9 @@ source tests/pty_test_helpers.crush
 $t := $(pty_spawn)
 $n := $(pty_enable_counted_prompt $t)
 
-$n = $(pty_run $t $n "cmd sleep 7434 &")
+$n = $(pty_run $t $n "$job := $(cmd sleep 7434 &)")
 $pid := $(pty_child_pid $t ^(.*sleep))
-$t.write "fg 0\n"
+$t.write "fg $job\n"
 sleep 800ms
 $host.signal $pid signal=SIGKILL
 $n = ($n + 1)
