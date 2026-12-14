@@ -9,8 +9,9 @@ use crate::lang::pipe::{ValueSender, empty_channel, immediate_pipeline_value, pi
 use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::serialization::{
     CreditSink, PUP_SUPPORTED_LIVE_VERSIONS, ResponseContext, deserialize_reader_sync,
-    deserialize_reader_with_control, model, negotiate_as_responder, read_native_request,
-    read_native_request_restricted, serialize_native_response_value, spawn_detagging_pump,
+    deserialize_reader, deserialize_reader_with_control, model, negotiate_as_responder,
+    read_file_preamble, read_format_header, read_native_request, read_native_request_restricted,
+    wrap_compressed_reader, write_native_request, serialize_native_response_value, spawn_detagging_pump,
     write_length_delimited, write_long_lived, write_native_response, write_response_error,
     write_response_log, write_table_row_frame, write_table_stream_header, write_tagged,
 };
@@ -459,6 +460,12 @@ fn pup_inner<W: Write + Clone + Send + 'static>(
 ///   setuid-safe `read_native_request_restricted` instead of the plain one,
 ///   to exercise that allowlist/size-cap end-to-end from a real spawned
 ///   process.
+/// - `"encode-request"`: not a native command at all, but the client-side
+///   helper `"restricted-echo"`'s test needs -- reads a `$pup.to` stream off
+///   stdin and writes it back out as a raw, handshake-less native request
+///   (`write_native_request`, arguments only, no input) with *no* allowlist
+///   check of its own, so a test can hand `"restricted-echo"` a request its
+///   real client-side argument binding would never have produced.
 /// - `"fail"`: responds `Err(command_error("fixture failure"))` and exits
 ///   the process non-zero.
 /// - `"crash"`: exits the process immediately via `std::process::exit(1)`
@@ -535,11 +542,11 @@ pub fn native_fixture(scenario: &str, global_state: &GlobalState) -> CrushResult
     // native_command_setuid_restriction_rejects_disallowed_input.crush` spawns
     // it directly (`cmd $crush_bin --native-test-fixture restricted-echo`,
     // never through `NativeCommand::eval`/`$io.ping` at all) and feeds it a
-    // hand-built request with no handshake prefix at all, deliberately
+    // raw request from `"encode-request"` with no handshake prefix, deliberately
     // bypassing every bit of client-side plumbing to test
     // `read_native_request_restricted`'s own rejection logic as a real,
     // separately spawned process -- see that test's own top comment.
-    // Negotiating first there would just desync that hand-built stream
+    // Negotiating first there would just desync that request stream
     // instead of exercising anything this handshake itself is about.
     //
     // `"error-before-handshake"`/`"crash-before-handshake"` are the other two
@@ -547,7 +554,14 @@ pub fn native_fixture(scenario: &str, global_state: &GlobalState) -> CrushResult
     // before it can negotiate at all (native-procs'/native-threads'/
     // native-ping's own `report_hardening_failure`, which runs before anything
     // reads stdin), so they must not negotiate either.
-    if !matches!(scenario, "restricted-echo" | "error-before-handshake" | "crash-before-handshake") {
+    //
+    // `"encode-request"` isn't a native command at all (it's the client-side
+    // encoder `"restricted-echo"`'s test pipes into it), so it has no handshake
+    // to take part in.
+    if !matches!(
+        scenario,
+        "restricted-echo" | "encode-request" | "error-before-handshake" | "crash-before-handshake"
+    ) {
         negotiate_as_responder(&mut std::io::stdin(), &mut std::io::stdout(), PUP_SUPPORTED_LIVE_VERSIONS)?;
     }
 
@@ -576,6 +590,17 @@ pub fn native_fixture(scenario: &str, global_state: &GlobalState) -> CrushResult
             let value = input.unwrap_or(arguments);
             write_native_response(Ok(value.clone()), &mut std::io::stdout())?;
             serialize_native_response_value(value, std::io::stdout())?.join()
+        }
+
+        "encode-request" => {
+            let mut src: Box<dyn Read + Send> = Box::new(std::io::stdin());
+            read_file_preamble(&mut src)?;
+            let compression = read_format_header(&mut src)?;
+            let value = deserialize_reader(wrap_compressed_reader(src, compression)?, &env)?;
+            let mut out = std::io::stdout();
+            write_native_request(value, false, &mut out)?;
+            out.flush()?;
+            Ok(())
         }
 
         "fail" => {

@@ -16,24 +16,14 @@
 # client-side argument binding entirely, exactly the "malicious or buggy caller"
 # scenario the restricted reader exists to defend against.
 #
-# The request format (see `src/lang/serialization/mod.rs`'s `write_native_request`/
-# `read_native_request_impl`) is: one length-delimited `NativeCommandRequest` frame,
-# then the arguments struct, pup-framed. With `has_input: false` (the default/falsy
-# value for a proto3 bool field, which protobuf never encodes), that header message
-# serializes to zero bytes -- so the whole frame is just a single `0x00` length-prefix
-# byte, built here via the `\x00` string escape. The arguments struct itself is built
-# as an ordinary crush struct (`$struct.of`) and serialized with the real `$pup.to`
-# codec, which produces exactly the same pup framing `write_native_request` itself
-# writes for a non-stream value (`serialize_writer_sync`) -- see that function's own
-# doc comment.
-#
-# Each piece is materialized into a concrete `binary` *before* being combined via
-# `$bin.from` -- combining a still-lazy, channel-backed `binary_stream` (what `$pup.to`
-# returns directly) with another source in `$bin.from`'s multi-source path was found,
-# while writing this test, to intermittently fail materialization with "receiving on
-# an empty and disconnected channel" -- a pre-existing bug in that unrelated plumbing
-# (`io.bin.from`/`MultiReader`), not in anything Tasks 1-11 built. Materializing first
-# avoids it entirely and keeps this test deterministic.
+# The request itself is built by a second hidden scenario, `encode-request`: it reads
+# an ordinary crush value serialized with the real `$pup.to` codec off its stdin and
+# writes it back out as a raw native request (`write_native_request`, arguments only)
+# with no allowlist check of its own. (This used to be hand-assembled here as a `\x00`
+# header byte glued onto `$pup.to`'s output, which broke once `$pup.to` gained a
+# version preamble, format header and zstd compression that the live wire format
+# doesn't have; letting the real writer frame it keeps this test in step with the
+# format.)
 #
 # Two requests are sent, to prove the restricted reader is actually discriminating
 # rather than just broken end to end: one with every field a scalar (allowed), and one
@@ -53,17 +43,13 @@
 $crush_bin := $($crush.env["CRUSH_BIN"])
 
 $good := $($struct.of host="x")
-$good_bytes := $($($good | $pup.to) | materialize)
-$good_payload := $($($bin.from "\x00" $good_bytes) | materialize)
-$good_response := $($good_payload | cmd $crush_bin "--native-test-fixture" "restricted-echo" | materialize)
+$good_response := $($good | $pup.to | cmd $crush_bin "--native-test-fixture" "encode-request" | cmd $crush_bin "--native-test-fixture" "restricted-echo" | materialize)
 assert ($($good_response.len) > 0) "a request with only allowed scalar fields should have been echoed back"
 
 $disallowed := $($list.of 1 2 3)
 $bad := $($struct.of host=$disallowed)
-$bad_bytes := $($($bad | $pup.to) | materialize)
-$bad_payload := $($($bin.from "\x00" $bad_bytes) | materialize)
 try {
-    $bad_payload | cmd $crush_bin "--native-test-fixture" "restricted-echo" | materialize
+    $bad | $pup.to | cmd $crush_bin "--native-test-fixture" "encode-request" | cmd $crush_bin "--native-test-fixture" "restricted-echo" | materialize
     assert $false "a request with a disallowed `list`-typed field should have been rejected, but the fixture process exited successfully"
 } catch {
     |$e|
