@@ -1,0 +1,7 @@
+# `$base64.from` and `$hex.from` write their result into an OS pipe. When nothing reads
+# that result (here: a script's discarded statement values), the write gets EPIPE,
+# which used to fail the command ("Broken pipe (os error 32)") and so the script.
+# Every other binary writer treats a reader that has gone away as the normal signal
+# to stop.
+"aGVsbG8sIHdvcmxkIQ==" | $base64.from
+"68656c6c6f2c20776f726c6421" | $hex.from

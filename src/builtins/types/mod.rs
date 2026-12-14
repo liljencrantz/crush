@@ -432,7 +432,7 @@ pub fn val(mut context: CommandContext) -> CrushResult<()> {
     long = "whose names aren't known ahead of time.",
     example = "dir .",
     example = "# The full help text of every method float has",
-    example = "dir $float | each {|$name| help ($float | member $name)}",
+    example = "dir $float | each {|$name| help $($float | member $name)}",
 )]
 struct Dir {
     #[description("the value to list the members of.")]
@@ -474,7 +474,7 @@ pub fn dir(mut context: CommandContext) -> CrushResult<()> {
     example = "member __neg__ 5",
     example = "# dir lists a value's member names; member fetches one by name -- together",
     example = "# they let you enumerate members whose names aren't known ahead of time",
-    example = "for name=$(dir 5) { echo (member $name 5) }",
+    example = "for name=$(dir 5) { echo $(member $name 5) }",
 )]
 struct Member {
     #[description("the member to extract.")]
@@ -510,6 +510,7 @@ static MEMBERS_OUTPUT_TYPE: [ColumnType; 2] = [
     long = "Works on anything that can be read as a stream of rows -- a table, a list, a",
     long = "dict, a struct, a scope -- and reports that stream's shape without consuming",
     long = "any of its actual rows.",
+    example = "$my_dict := $($dict.of a=1 b=2)",
     example = "$my_dict | members",
 )]
 struct Members {}

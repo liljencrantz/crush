@@ -65,7 +65,7 @@ fn of(context: CommandContext) -> CrushResult<()> {
     long = "",
     long = "Only each struct's own local members are used, not any inherited from a parent",
     long = "(e.g. via `class`) -- the same \"data struct\" semantics `$struct.of` itself uses.",
-    example = "$struct.join ($struct.of a=1 b=2) ($struct.of b=3 c=4)",
+    example = "$struct.join $($struct.of a=1 b=2) $($struct.of b=3 c=4)",
 )]
 #[allow(unused)]
 struct Join {

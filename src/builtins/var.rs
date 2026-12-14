@@ -47,6 +47,7 @@ pub fn r#let(mut context: CommandContext) -> CrushResult<()> {
     long = "",
     long = "The set builtin is not normally called directly, but via the syntactic sugar of the = 
     operator.",
+    example = "$x := 1",
     example = "# These two lines are equivalent",
     example = "$x = 2",
     example = "$var.set x=2",
@@ -115,8 +116,8 @@ fn destructure(value: Value, expected: usize) -> CrushResult<Vec<Value>> {
     long = "positionally into `names`, in order. The number of elements must exactly match the",
     long = "number of names, or an error results.",
     example = "# These two lines are equivalent",
-    example = "[$a, $b] := [1, 2]",
-    example = "$var.let_destructure a b value=[1, 2]",
+    example = "[$a $b] := $($list.of 1 2)",
+    example = "$var.let_destructure a b value=$($list.of 1 2)",
 )]
 struct LetDestructure {
     #[description("the names of the variables to declare, in order.")]
@@ -146,9 +147,10 @@ pub fn let_destructure(mut context: CommandContext) -> CrushResult<()> {
     long = "or a struct's/dict's values in insertion order -- are assigned positionally into",
     long = "`names`, in order. The number of elements must exactly match the number of names,",
     long = "or an error results.",
+    example = "[$a $b] := $($list.of 0 0)",
     example = "# These two lines are equivalent",
-    example = "[$a, $b] = [1, 2]",
-    example = "$var.set_destructure a b value=[1, 2]",
+    example = "[$a $b] = $($list.of 1 2)",
+    example = "$var.set_destructure a b value=$($list.of 1 2)",
 )]
 struct SetDestructure {
     #[description("the names of the variables to reassign, in order.")]
@@ -177,6 +179,7 @@ pub fn set_destructure(mut context: CommandContext) -> CrushResult<()> {
     long = "",
     long = "The get builtin is not normally called directly, simply prefix the `$` sigil with the 
     name of the variable you want to get.",
+    example = "$x := 2",
     example = "# These two lines are equivalent",
     example = "$x",
     example = "$var.get x",
@@ -250,10 +253,12 @@ pub fn r#use(mut context: CommandContext) -> CrushResult<()> {
     short = "Make specified scopes not searched by default during scope resolution.",
     long = "The unuse builtin will recursively go through all parent scopes and remove all uses of 
     the provided scopes through the entire chain.",
-    example = "# Stop using the stream scope",
-    example = "$var.unuse $stream",
-    example = "# This command will now fail, because stream::select is not in scope",
-    example = "select",
+    example = "$var.use $math",
+    example = "sqrt 2",
+    example = "# Stop using the math scope",
+    example = "$var.unuse $math",
+    example = "# This command will now fail, because math.sqrt is no longer in scope",
+    example = "sqrt 2",
 )]
 struct Unuse {
     #[description("the scopes to unuse.")]

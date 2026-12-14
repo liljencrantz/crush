@@ -116,7 +116,7 @@ fn __call__(mut context: CommandContext) -> CrushResult<()> {
     can_block = false,
     output = Known(ValueType::Struct),
     short = "Returns the specified row of the table stream as a struct.",
-    example = "$(files)[4]"
+    example = "$(files)[0]"
 )]
 struct GetItem {
     #[description("the row index to return.")]

@@ -227,7 +227,7 @@ fn collect(mut context: CommandContext) -> CrushResult<()> {
     can_block = false,
     output = Known(ValueType::List(Box::from(ValueType::Any))),
     short = "Create a new list with the specified element type.",
-    example = "l := ((list string).new)",
+    example = "$l := $($(list $string).new)",
 )]
 struct New {}
 

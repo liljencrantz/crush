@@ -107,7 +107,7 @@ fn to_yaml(value: Value) -> CrushResult<serde_yaml_ng::Value> {
     output = Unknown,
     short = "Parse yaml format.",
     long = "When deserializing a list, `$yaml.from` will try to infer the type of the list. If all of the elements of the list are of the same type, the list will be parametrized to the same type. If all elements are objects, and all objects have the same set of fields with the same types, the list will be turned into a table.",
-    example = "(http \"https://jsonplaceholder.typicode.com/todos/3\").body | $yaml.from")]
+    example = "$(http \"https://jsonplaceholder.typicode.com/todos/3\").body | $yaml.from")]
 struct FromSignature {
     #[unnamed()]
     #[description("source to read from. If unspecified, will read from input, which must be a `string`, `binary` or `binary_stream`.")]

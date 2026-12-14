@@ -122,7 +122,7 @@ pub fn eq(mut context: CommandContext) -> CrushResult<()> {
     can_block = false,
     short = "`$true` if left side is not equal to right side.",
     long = "In expression mode, this method can be used via the `!=` operator.",
-    example = "ne 10 5",
+    example = "neq 10 5",
     example = "(10 != 5)",
     output = Known(ValueType::Bool),
 )]

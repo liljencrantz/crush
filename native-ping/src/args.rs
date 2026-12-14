@@ -44,7 +44,8 @@
     long_help = "value is rejected rather than silently clamped.",
     example = "$io.ping example.com count=10 interval=500ms",
     example = "$io.ping example.com | head 5",
-    example = "$io.ping example.com count=20 | aggregate avg=avg($time)"
+    example = "# Count the lost packets",
+    example = "$io.ping example.com count=20 | where {($time == $empty)} | count"
 )]
 // `build.rs`'s own, separate inclusion of this file never constructs or
 // reads a `PingArgs` at all (it only reads the macro-generated JSON

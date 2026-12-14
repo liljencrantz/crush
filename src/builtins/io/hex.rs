@@ -43,7 +43,14 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
             break;
         }
         hex::decode_to_slice(&bufin[0..read], &mut bufout[0..read / 2]).to_crush("FromHexError")?;
-        writer.write(&bufout[0..read / 2])?;
+        // A reader that has gone away (nothing downstream reads the result) is
+        // the normal signal to stop, not a failure -- the same as every other
+        // binary writer (see `ChannelWriter::write`). `write_all`, since a pipe
+        // write may be partial.
+        match writer.write_all(&bufout[0..read / 2]) {
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
+            r => r?,
+        }
     }
     Ok(())
 }

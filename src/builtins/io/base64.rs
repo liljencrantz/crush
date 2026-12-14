@@ -55,7 +55,14 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
             let written = codec
                 .decode_slice(&bufin[0..pos], &mut bufout)
                 .or_else(|e| data_error(format!("Invalid base64 input: {}", e)))?;
-            writer.write(&bufout[0..written])?;
+            // A reader that has gone away (nothing downstream reads the result) is
+            // the normal signal to stop, not a failure -- the same as every other
+            // binary writer (see `ChannelWriter::write`). `write_all`, since a pipe
+            // write may be partial.
+            match writer.write_all(&bufout[0..written]) {
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
+                r => r?,
+            }
         }
         if done {
             break;

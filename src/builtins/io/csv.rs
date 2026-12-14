@@ -74,7 +74,7 @@ fn from_dynamic_output(
 #[signature(
     io.csv.from,
     needs_scope = false,
-    example = "$csv.from separator=\",\" head=1 name=$string age=$integer nick=$string",
+    example = "$csv.from people.csv separator=\",\" head=1 name=$string age=$integer nick=$string",
     short = "Parse specified files as CSV files.",
     long = "Fields starting with `\"` are quoted fields (RFC 4180 style): they may contain the separator and line breaks, and `\"\"` inside them is a literal quote. Both `\\n` and `\\r\\n` line endings are accepted.",
     long = "",

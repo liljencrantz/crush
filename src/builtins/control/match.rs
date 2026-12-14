@@ -18,6 +18,7 @@ use signature::signature;
     long = "",
     long = "Arms are tried in order; the first one that matches runs, and the rest are",
     long = "skipped. If nothing matches, `match` errors.",
+    example = "$x := 2",
     example = "match $x {",
     example = "    case 2 {echo \"$x is 2\"}",
     example = "    any $(seq 5 10) {echo \"$x is between 5 and 10\"}",

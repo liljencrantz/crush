@@ -137,6 +137,7 @@ fn r#continue(context: CommandContext) -> CrushResult<()> {
     long = "seen via `catch {|$e| ...}`'s `$e.type`) is always `AssertionError`, so a `catch`",
     long = "clause can filter on it specifically with `catch AssertionError {...}` (see `try`'s",
     long = "own help for more on catch filters).",
+    example = "$x := 5",
     example = "assert (1 + 1 == 2)",
     example = "assert ($x > 0) \"x must be positive\"",
     example = "try { assert ($x > 0) } catch AssertionError {|$e| echo (\"not positive: {}\".format($e.message))}",

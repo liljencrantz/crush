@@ -79,6 +79,7 @@ fn if_dynamic_output(
     condition = true,
     dynamic_output = if_dynamic_output,
     short = "Conditionally execute a command once.",
+    example = "$a := 12",
     example = "if ($a > 10) {",
     example = "  echo big",
     example = "} else {",

@@ -242,9 +242,9 @@ fn dict_of_dynamic_output(
     long = "",
     long = "You must not mix named and unnamed arguments.",
     example = "# Create a dict with the keys 1, 2, and 3, and the corresponding values a, b, and c.",
-    example = "$my_dict := $($dict.of 1 a 2 b 3 c)",
+    example = "$by_number := $($dict.of 1 a 2 b 3 c)",
     example = "# Create a dict with the keys a, b, and c, and the corresponding values 1, 2, and 3.",
-    example = "$my_dict := $($dict.of a=1 b=2 c=3)",
+    example = "$by_name := $($dict.of a=1 b=2 c=3)",
 )]
 struct Of {
     #[unnamed()]

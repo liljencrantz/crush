@@ -14,7 +14,7 @@ use std::path::Path;
     output = Known(ValueType::Empty),
     short = "Create one or more directories.",
     example = "mkdir foo",
-    example = "mkdir foo bar baz",
+    example = "mkdir bar baz qux",
 )]
 pub struct MkDir {
     #[unnamed()]
@@ -33,7 +33,9 @@ fn mkdir_recursive(path: &Path, leaf: bool, ignore_existing: bool) -> CrushResul
             Ok(())
         }
     } else {
-        if let Some(parent) = path.parent() {
+        // A relative path with a single component (`foo`) has the empty path as its
+        // parent, which is the current directory, not something to create.
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             mkdir_recursive(parent, false, ignore_existing)?;
         }
         Ok(create_dir(path)?)

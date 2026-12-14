@@ -242,6 +242,7 @@ fn format_dynamic_output(
     output = Known(ValueType::String),
     dynamic_output = format_dynamic_output,
     short = "Format arguments into a string.",
+    example = "$name := \"World\"",
     example = "\"Hello {name}\".format name=$name")]
 #[allow(unused)]
 pub struct Format {

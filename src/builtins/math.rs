@@ -252,7 +252,7 @@ fn abs_sign_dynamic_output(
     output = Unknown,
     dynamic_output = abs_sign_dynamic_output,
     short = "The absolute value of number.",
-    example = "$math.abs -5",
+    example = "$math.abs (-5)",
 )]
 pub struct Abs {
     #[description("the number to take the absolute value of.")]
@@ -278,7 +278,7 @@ fn abs(mut context: CommandContext) -> CrushResult<()> {
     output = Unknown,
     dynamic_output = abs_sign_dynamic_output,
     short = "-1, 0 or 1 depending on the sign of number.",
-    example = "$math.sign -5",
+    example = "$math.sign (-5)",
 )]
 pub struct Sign {
     #[description("the number to inspect the sign of.")]
