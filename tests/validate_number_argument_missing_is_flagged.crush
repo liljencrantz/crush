@@ -1,0 +1,6 @@
+# `math.abs`/`sign`/`clamp` and the integer arithmetic methods all require their
+# number argument. Leaving it out entirely is caught statically, by their shared
+# `dynamic_output` helper (`math::number_argument_type`), before anything runs -- so
+# the `echo` below never happens and the script exits with the validation status.
+echo "before"
+$math.clamp 5 min=0

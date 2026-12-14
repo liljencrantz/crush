@@ -1,0 +1,10 @@
+# The counterpart to tests/validate_number_argument_missing_is_flagged.crush: an
+# argument supplied through a spread (`@ $list`, `@@ $dict`) can't be seen statically,
+# so it must never be reported as missing.
+$bounds := $($(dict $string $integer).new)
+$bounds["min"] = 0
+$bounds["max"] = 10
+assert ($($math.clamp number=15 @@ $bounds) == 10)
+$args := $($(list $integer).new)
+$args.push (-5)
+assert ($($math.abs @ $args) == 5)

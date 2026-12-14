@@ -1638,7 +1638,12 @@ fn bake_declaration_command(
 /// ordinary invocation to this pass -- its declared names are invisible to it, and a
 /// later reference to one may still be (wrongly) early-bound. Contrived enough not to be
 /// worth tracking value flow for.
-fn has_spread_argument(invocation: &CommandInvocation) -> bool {
+///
+/// Also used by `checks::compute_pipe_inputs`, which never calls a command's
+/// `dynamic_output` for an invocation with a spread: a spread reaches it as one ordinary
+/// positional argument, so the arguments it sees wouldn't match what the command really
+/// gets.
+pub(super) fn has_spread_argument(invocation: &CommandInvocation) -> bool {
     invocation
         .arguments()
         .iter()

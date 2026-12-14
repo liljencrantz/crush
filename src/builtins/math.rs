@@ -14,8 +14,10 @@ use signature::signature;
 /// by its position among unnamed arguments -- shared by `abs`/`sign`/`clamp`'s own
 /// `dynamic_output`, since all three preserve whichever of those two types they were
 /// actually given rather than always producing one fixed type. `Ok(None)` means the
-/// argument wasn't given at all, or its value isn't resolved yet; only a literal of some
-/// other type entirely is a real error.
+/// argument's value isn't resolved yet. Every command using this declares the argument
+/// as a required `Number`, so leaving it out entirely is an error, as is a literal of
+/// some other type. (An invocation with a spread argument never gets this far: see
+/// `has_spread_argument` in the validator.)
 pub(crate) fn number_argument_type(
     arguments: &[ValidationArgument],
     field_name: &str,
@@ -44,7 +46,7 @@ pub(crate) fn number_argument_type(
             _ => arg.error(format!("`{}` must be given a number", field_name)),
         };
     }
-    Ok(None)
+    command_error(format!("No value provided for parameter `{}`", field_name))
 }
 
 fn number_to_value(n: Number) -> Value {
@@ -118,7 +120,7 @@ math_fun!(sqrt, Sqrt, |x: f64| x.sqrt());
     math.asin,
     needs_scope=false,
     output = Known(ValueType::Float),
-    short = "The arc sine of number.")]
+    short = "The arc sine of number, in radians.")]
 pub struct ASin {
     #[description("the value, between -1 and 1, to take the arc sine of.")]
     number: Number,
@@ -129,7 +131,7 @@ math_fun!(asin, ASin, |x: f64| x.asin());
     math.acos,
     needs_scope=false,
     output = Known(ValueType::Float),
-    short = "The arc cosine of number.")]
+    short = "The arc cosine of number, in radians.")]
 pub struct ACos {
     #[description("the value, between -1 and 1, to take the arc cosine of.")]
     number: Number,
@@ -140,7 +142,7 @@ math_fun!(acos, ACos, |x: f64| x.acos());
     math.atan,
     needs_scope=false,
     output = Known(ValueType::Float),
-    short = "The arc tangent of number.")]
+    short = "The arc tangent of number, in radians.")]
 pub struct ATan {
     #[description("the value to take the arc tangent of.")]
     number: Number,
@@ -205,7 +207,8 @@ math_fun!(exp, Exp, |x: f64| x.exp());
 pub struct Log {
     #[description("the number to take the logarithm of.")]
     number: Number,
-    #[description("the base of the logarithm.")]
+    #[description("the base of the logarithm. Uses Eulers number if nothing else is provided.")]
+    #[default(Number::Float(core::f64::consts::E))]
     base: Number,
 }
 
@@ -220,19 +223,20 @@ fn log(mut context: CommandContext) -> CrushResult<()> {
     math.pow,
     needs_scope=false,
     output = Known(ValueType::Float),
-    short = "Raise the number to n.")]
+    short = "Raise `base` to `n`.")]
 pub struct Pow {
-    #[description("the base to raise to a power.")]
-    base: Number,
     #[description("the exponent to raise the base to.")]
-    n: Number,
+    exponent: Number,
+    #[description("the base number to raise to a power. Uses Eulers number if nothing else is provided.")]
+    #[default(Number::Float(core::f64::consts::E))]
+    base: Number,
 }
 
 fn pow(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Pow = Pow::parse(context.remove_arguments(), &context.global_state.printer())?;
     context
         .output
-        .send(Value::Float(cfg.base.as_float().powf(cfg.n.as_float())))
+        .send(Value::Float(cfg.base.as_float().powf(cfg.exponent.as_float())))
 }
 
 fn abs_sign_dynamic_output(

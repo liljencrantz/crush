@@ -122,6 +122,7 @@ fn finalize_command(
     command: &Option<Command>,
     receiver: Option<Value>,
     args: &[ValidationArgument],
+    has_spread: bool,
     pipe_input: &PipeInputType,
     literal_job_output: &Option<ValueType>,
 ) -> (PipeInputType, Option<&'static str>) {
@@ -138,6 +139,10 @@ fn finalize_command(
         );
     };
     match cmd.dynamic_output() {
+        // A spread (`@ $list`, `@@ $dict`) shows up in `args` as one ordinary positional
+        // argument, so they don't match what the command will really get -- mirrors
+        // `validate::has_spread_argument`'s use in `compute_pipe_inputs`.
+        Some(_) if has_spread => (PipeInputType::Unknown, None),
         // `receiver` is only ever `Some` when `command_context`'s own resolution site
         // (above) found it was a real value, not a namespace walk -- see
         // `current_command_receiver`'s own doc comment for why. Any other argument
@@ -269,6 +274,7 @@ struct BracketFrame {
     saved_current_reference_exists: bool,
     saved_current_command_result_idx: Option<usize>,
     saved_current_args: Vec<ValidationArgument>,
+    saved_current_args_have_spread: bool,
     saved_pipe_input: PipeInputType,
     saved_literal_job_output: Option<ValueType>,
     saved_literal_job_value: Option<Value>,
@@ -366,6 +372,8 @@ pub fn classify_tokens<'a>(
     // instead of simply losing track of the outer job.
     let mut pipe_input = PipeInputType::None;
     let mut current_args: Vec<ValidationArgument> = Vec::new();
+    // Whether the current command has a `@`/`@@` spread argument (see `finalize_command`).
+    let mut current_args_have_spread = false;
     let mut current_command_result_idx: Option<usize> = None;
     // A job doesn't have to start with a command invocation -- `3 | sort` pipes the
     // bare literal `3` into `sort` -- so this tracks a literal job head's own type,
@@ -575,6 +583,7 @@ pub fn classify_tokens<'a>(
                     &current_command,
                     current_command_receiver.take(),
                     &current_args,
+                    current_args_have_spread,
                     &pipe_input,
                     &literal_job_output,
                 );
@@ -588,6 +597,7 @@ pub fn classify_tokens<'a>(
                     _ => PipeInputType::None,
                 };
                 current_args = Vec::new();
+                current_args_have_spread = false;
                 current_command_result_idx = None;
                 current_command = None;
                 literal_job_output = None;
@@ -636,6 +646,7 @@ pub fn classify_tokens<'a>(
                     saved_current_reference_exists: current_reference_exists,
                     saved_current_command_result_idx: current_command_result_idx.take(),
                     saved_current_args: std::mem::take(&mut current_args),
+                    saved_current_args_have_spread: std::mem::take(&mut current_args_have_spread),
                     saved_pipe_input: std::mem::replace(&mut pipe_input, PipeInputType::None),
                     saved_literal_job_output: literal_job_output.take(),
                     saved_literal_job_value: literal_job_value.take(),
@@ -759,6 +770,7 @@ pub fn classify_tokens<'a>(
                     &current_command,
                     current_command_receiver.take(),
                     &current_args,
+                    current_args_have_spread,
                     &pipe_input,
                     &literal_job_output,
                 );
@@ -772,6 +784,7 @@ pub fn classify_tokens<'a>(
                 current_reference_exists = frame.saved_current_reference_exists;
                 current_command_result_idx = frame.saved_current_command_result_idx;
                 current_args = frame.saved_current_args;
+                current_args_have_spread = frame.saved_current_args_have_spread;
                 pipe_input = frame.saved_pipe_input;
                 literal_job_output = frame.saved_literal_job_output;
                 literal_job_value = frame.saved_literal_job_value;
@@ -889,6 +902,9 @@ pub fn classify_tokens<'a>(
         // Collect this token into the current command's argument list, for whatever
         // `dynamic_output` function it's eventually evaluated against -- skipped
         // entirely while `tok` is itself the command's own name.
+        if !new_command && matches!(tok, Token::Unnamed(_) | Token::Named(_)) {
+            current_args_have_spread = true;
+        }
         if !new_command {
             let is_named_value_slot = latest_named_argument_info
                 .as_ref()
@@ -965,6 +981,7 @@ pub fn classify_tokens<'a>(
         &current_command,
         current_command_receiver,
         &current_args,
+        current_args_have_spread,
         &pipe_input,
         &literal_job_output,
     );
@@ -2249,6 +2266,19 @@ mod tests {
         let classified = classify_tokens("two_args_like x=$(produces_integer)", &scope, LanguageMode::Command).0;
         let (_, cat) = find_command_token(&classified, "two_args_like");
         assert_eq!(cat, Some("error"), "y was never given");
+    }
+
+    /// An argument that may arrive through a spread can't be seen here, so a command
+    /// with a `@`/`@@` spread is never rejected by its `dynamic_output` -- the same
+    /// call as the test above, with `y` (maybe) in the spread dict.
+    #[test]
+    fn missing_argument_with_a_spread_is_not_rejected() {
+        let scope = Some(scope_with_dynamic_output_commands());
+        for code in ["two_args_like x=$(produces_integer) @@ $d", "two_args_like @ $l"] {
+            let classified = classify_tokens(code, &scope, LanguageMode::Command).0;
+            let (_, cat) = find_command_token(&classified, "two_args_like");
+            assert_ne!(cat, Some("error"), "{}: the spread may provide the missing argument", code);
+        }
     }
 
     /// A bare `{...}` used as a job's own head (not an argument) is a closure value in

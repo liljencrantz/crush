@@ -573,6 +573,9 @@ pub(super) fn compute_pipe_inputs(
         let resolved = resolve_command_value(invocation.command(), type_env, env);
         pipe_input = match &resolved {
             Some(cmd) => match cmd.dynamic_output() {
+                // A spread's arguments can't be known statically (see
+                // `has_spread_argument`), so neither can the output they produce.
+                Some(_) if super::has_spread_argument(invocation) => PipeInputType::Unknown,
                 Some(f) => {
                     // A method call's `GetAttr` parent is this invocation's own
                     // receiver (`this`) -- the only way `dynamic_output` can see it,
