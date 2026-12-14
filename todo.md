@@ -156,12 +156,6 @@
   `get "seq"` gives "user value" locally, but `$users.me.do {get "seq"}` gives the
   far side's `seq` builtin. (`$var.*`, `eval`, `source` and `__current_scope__`
   written in the closure itself are recognized, and send everything.)
-* A backgrounded statement inside a closure body (`{sleep 2s &; ...}`,
-  `{cmd sleep 2 &; ...}`) doesn't run in the background: the next statement only
-  starts once it has finished, because `Closure::eval_inner` `join_job`s every
-  non-last statement. At a script's top level the same `&` returns at once. See
-  tests/closure_background_statement_blocks_next_bug.crush (exits 7 while the bug
-  reproduces). Found while testing `$users.me.do` job control.
 * Native commands (`crush-lang/src/command/native.rs`'s `wait_for_native_child`)
   signal only the child's own pid on terminate/pause, like `cmd` did before it switched
   to `killpg` (tests/cmd_terminate_kills_process_tree.crush). A native command that

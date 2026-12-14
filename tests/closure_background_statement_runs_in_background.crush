@@ -1,0 +1,32 @@
+# A backgrounded statement inside a closure body (`sleep 2s &`, `cmd sleep 2 &`) must
+# run in the background, the same as at a script's top level: the closure's next
+# statement starts at once, without waiting for it.
+#
+# This used to block: `Closure::eval_inner` (crush-lang/src/command/closure.rs)
+# `join_job`ed every statement but the last before moving on, which for a `&`
+# statement waited for exactly the work `&` was meant to leave running. The top level
+# (`GlobalState::eval_statement`) only joins the handles `Job::eval` returns, and a
+# background job returns none.
+
+# An internal command.
+$t0 := $($time.now)
+$f := {sleep 2s &; $time.now}
+$t1 := $($f)
+assert (($t1 - $t0) < 1s) $("the closure's second statement waited {} for the backgrounded sleep".format ($t1 - $t0))
+
+# An external command.
+$t2 := $($time.now)
+$g := {cmd sleep 2 &; $time.now}
+$t3 := $($g)
+assert (($t3 - $t2) < 1s) $("the closure's second statement waited {} for the backgrounded cmd sleep".format ($t3 - $t2))
+
+# The backgrounded statement still runs to completion after the closure returns.
+$marker := $(convert $file $("/tmp/.closure_background_statement_test_{}".format $($random.integer 1000000000)))
+$h := {{sleep 300ms; cmd touch $marker} &; $time.now}
+h
+$deadline := ($($time.now) + 10s)
+while {(($marker.exists() == $false) and ($($time.now) < $deadline))} {
+    sleep 50ms
+}
+assert ($marker.exists()) "the backgrounded statement never ran to completion"
+rm $marker

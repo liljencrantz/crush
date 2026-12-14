@@ -1219,6 +1219,18 @@ impl Closure {
                     let v = context.global_state.recv_job_result(&job, &receiver, handles)?;
                     context.output.send(v)?;
                     join_now_if_not_pipeline(&context.output, &context.global_state, &job)?;
+                } else if job_definition.is_background() {
+                    // A backgrounded intermediate statement (`{sleep 2s &; ...}`): the
+                    // whole point of `&` is not to wait for it, so it must not be joined
+                    // here. `Job::eval` has already dispatched it, registered it as a
+                    // background job and returned without waiting -- exactly what a
+                    // top-level `&` statement gets, since `GlobalState::eval_statement`
+                    // only joins the handles `Job::eval` returns, and a background job
+                    // returns none. `join_job` below would instead wait for every
+                    // thread of this job, i.e. for the background work itself
+                    // (tests/closure_background_statement_runs_in_background.crush).
+                    // Its eventual result or failure is left to `fg`, or to
+                    // `ThreadStore::reap`'s courtesy reporting, same as at top level.
                 } else {
                     // An intermediate statement whose value is simply discarded: ordinary
                     // sequential "the next statement doesn't start until this one's job
