@@ -2,19 +2,26 @@
 
 * $pbuf.from/to command that takes a protobuf definition and uses it to deserialize protobuf data
 * $avro.from/to command that deserializes avro data
+* $xml.from/to codec pair, alongside the existing json/yaml/toml/csv ones in src/builtins/io -- draft design with open questions in docs/superpowers/specs/2026-12-14-xml-codec-design.md
 * Support __str__ method for string rendering
-* tests/pty_ctrl_z_nested_cmd_then_bg_signal_shows_terminated.crush and
-  tests/pty_terminate_and_signal_external_job.crush have been repeatedly called
-  "pre-existing pty flakes" throughout a long run of native-commands review work --
-  that label is wrong. A review of the native-command-install-script branch
-  re-ran both 5/5 and both failed every single time (deterministically, not
-  intermittently), with the same symptom each time (job-control bookkeeping
-  picking up a wrong job id after a second backgrounded job, e.g. "cmd sleep 101
-  &" getting job id 1 instead of the assumed 0). Confirmed pre-existing (fails
-  identically on commits well before this plan's own work started), but it is a
-  real, deterministic bug in this machine's pty/job-control test environment, not
-  noise to wave away as a flake. Needs real investigation, not relabeling as
-  flaky in every future report.
+* Ctrl-Z on a foreground `cmd` nested inside a block (`{ { cmd sleep 100 } }`) hangs
+  the interactive session: the prompt never comes back. Inside a block, `cmd` doesn't
+  get the terminal (`use_tty` is false), so it hands its stdout back as a
+  `binary_stream` and the outermost job's `Job::eval` waits for the pretty-printer to
+  drain it (`wait_for_stream`, listening only on *that* job's own control channel).
+  Ctrl-Z reaches crush's SIGTSTP handler, which pauses `current_job()` -- the
+  *innermost* job -- so the external process really does stop, but nothing ever tells
+  the outermost job, and its printer-drain wait never returns. Fix is a design choice:
+  either Ctrl-Z pauses the outermost foreground job (pausing it already reaches every
+  descendant), or the printer-drain wait also reacts to a nested job being paused.
+  Repro: `tests/pty_ctrl_z_nested_cmd_then_bg_signal_shows_terminated.crush` (fails
+  every time). Bisected: passed until `6c8e18ad` (rustyline -> reedline swap), after
+  which a Ctrl-Z typed at the prompt no longer reached the still-running job;
+  `c2c21e32` (printer-completion wait extended to binary streams) then turned that into
+  the hang above. (Its former sibling in this entry,
+  `tests/pty_terminate_and_signal_external_job.crush`, was a test bug, not a crush one
+  -- it hardcoded job ids, which aren't deterministic; fixed, along with every other
+  test doing the same -- see "Job ids" in `tests/pty_test_helpers.crush`.)
 * fix dynamic loading deadlocks -- the main case (Scope::lock_for holding its own
   mutex across the entire closure-loader run, causing a same-thread reentrant lookup
   to hang forever) is now fixed: a per-thread loading_thread + Condvar lets a
@@ -30,9 +37,7 @@
 * $binary_stream.pipe
 * Regular file completion of strings
 * Static validation pass: close the open gaps in docs/static_validation_limitations.md (missing-required-parameter check, quadratic validation cost, ...)
-* pup serialization is incremental at every depth: a top-level table_input_stream/binary_stream is written frame by frame, and a stream nested anywhere in a value (struct field, list/dict element, table cell, a cell of another stream's row) is written as a `StreamRef` placeholder whose data follows the value as multiplexed `StreamFrame`s -- never drained. See crush-lang/src/serialization/stream_mux.rs's module doc. ~~Remaining gap: src/builtins/remote.rs's own `run_remote` (the SSH path) still buffers the whole SSH response into memory before decoding~~ **Fixed by Task 7** of `docs/superpowers/plans/2026-11-28-pup-pull-based-flow-control.md`: `run_remote` no longer calls `channel.send_eof()`/buffers the whole response -- it reads the SSH channel incrementally (`ChannelIo`, see `src/builtins/remote.rs`), the same as `do`'s own pipes, so a remote result holding an unbounded stream (nested or not) now arrives.
-* pup: a stream referred to twice in one value is sent once (the far side gets one stream, read once between its references -- the same single-pass semantics as locally); one referred to from two different rows of a stream is refused. For a binary stream this relies on `BinaryReader::id` being shared by clones that share a cursor (ChannelReader, FileReader, MultiReader, PipeBinaryReader, OrphanAwareReader do); a new shared-cursor `BinaryReader` that keeps the default (fresh id per call) would be sent as two streams racing for its bytes -- tests/pup_shared_binary_stream_sent_once.crush.
-* Pre-existing, found while testing nested streams: (a) a script whose variable still holds an unbounded stream (`$x := $(seq)`) never exits, even when the variable is in a closure's scope that has returned (`$var.unset` works); (b) `ChannelWriter` ignores a disconnected reader, so `seq | $pup.to | $pup.from | head 3` spins forever writing to nobody.
+* `ChannelWriter` ignores a disconnected reader, so `seq | $pup.to | $pup.from | head 3` spins forever writing to nobody (prints nothing, never exits). Found while testing nested streams.
 * A module command nested two or more directories below a root-level namespace
   (e.g. mymod/sub/x.crush, or a namespace merged into a root-used builtin's own
   nested subdirectory) cannot resolve any root builtin by bareword at all -- its
@@ -73,22 +78,6 @@
   neither of those two files is touched by that branch, so left unfixed here. The
   real fix: merge the two (three, counting the `src/lang_tests` copy) separate locks
   into one shared lock both files import and lock against.
-* True error propagation for native external commands: a native command's own
-  error -- whatever real distinction it had (a bad argument vs. a broken pipe vs.
-  a genuine I/O failure vs. an internal panic) -- is always flattened to a plain
-  message string before it crosses the wire (`write_native_response`/
-  `write_native_response_minimal`'s `Outcome::Error(String)`), and the receiving
-  side (`read_native_response` in `crush-lang/src/serialization/mod.rs`) always
-  reconstructs it as one generic `command_error(msg)`, regardless of what it
-  actually was. A caller doing `try { $io.ping ... } catch { |$e| ... }` can
-  never distinguish failure kinds structurally, only by matching on message text.
-  Native-procs/native-threads/native-ping's own `NativeError::is_broken_pipe()`
-  already proves the *producing* side can tell these apart -- that information
-  just doesn't survive the trip across the wire. Would need either a richer
-  `Outcome::Error` wire shape (an error kind enum, not just a string) or at
-  least a few well-known kinds (bad-argument/io/broken-pipe/internal) crush's
-  own side can map back onto real `CrushErrorType` variants. Not investigated
-  for a concrete design yet.
 * Consider more setuid native commands following the native-procs/native-threads/
   native-ping pattern -- candidates: `chsh` (changing a user's own shell needs root
   to write /etc/passwd), `mount`/`umount` (need root or CAP_SYS_ADMIN). Not
@@ -168,37 +157,12 @@
   `get "seq"` gives "user value" locally, but `$users.me.do {get "seq"}` gives the
   far side's `seq` builtin. (`$var.*`, `eval`, `source` and `__current_scope__`
   written in the closure itself are recognized, and send everything.)
-* `$remote.exec`/`$remote.pexec` terminate probably orphans the remote process
-  against a real OpenSSH `sshd`. `run_remote` (src/builtins/remote.rs) handles
-  `Terminate` with `channel.close()`, relying on the server to kill the remote
-  `crush --pup` once the channel closes. Only the test fixture (ssh-service's
-  `channel_close` handler) does that. For a non-pty session, stock `sshd` just closes
-  the command's pipes, and a command that isn't writing (mid-`sleep`, say) never
-  notices. So tests/pty_remote_exec_terminate_kills_remote_process.crush passes but
-  can't catch the real-world orphan. Two client-side fixes for whoever picks this up:
-  (1) send the SSH "signal" channel request (RFC 4254 6.9; OpenSSH 7.9+ honors it for
-  a command session). libssh2 has `libssh2_channel_signal_ex`; the `ssh2`/`libssh2-sys`
-  crates don't bind it today, but a small `extern "C"` declaration reaches it.
-  (2) Leave the channel's stdin open instead of calling `send_eof()`, and have pup mode
-  treat stdin EOF/hangup as "parent gone: terminate my own jobs and exit" (the same
-  path `install_pup_shutdown` in src/main.rs uses for SIGTERM). That would also cover a
-  `$users.me.do` whose crush dies before it can signal sudo.
 * A backgrounded statement inside a closure body (`{sleep 2s &; ...}`,
   `{cmd sleep 2 &; ...}`) doesn't run in the background: the next statement only
   starts once it has finished, because `Closure::eval_inner` `join_job`s every
   non-last statement. At a script's top level the same `&` returns at once. See
   tests/closure_background_statement_blocks_next_bug.crush (exits 7 while the bug
   reproduces). Found while testing `$users.me.do` job control.
-* `pause` on a `$users.me.do`/`users[...].do` job has gaps (see `control_child` in
-  src/builtins/users.rs). (a) When sudo had to prompt for a password, it shares
-  crush's foreground process group and nothing reaches the command: sudo ignores a
-  `SIGTSTP` there, and a `SIGSTOP` would stop only sudo, so pause is a no-op.
-  (b) Pause never reaches an external command the closure started (`cmd`, in its own
-  process group): it stops the remote crush, not its children. A fix for (b) could
-  have pup mode catch `SIGTSTP` (the relayed form) and pause its own jobs, the way
-  `install_pup_shutdown` terminates them on SIGTERM. (a) needs sudo in a background
-  group to be handed the terminal while it prompts, the way `cmd` does for foreground
-  commands.
 * Native commands (`crush-lang/src/command/native.rs`'s `wait_for_native_child`)
   signal only the child's own pid on terminate/pause, like `cmd` did before it switched
   to `killpg` (tests/cmd_terminate_kills_process_tree.crush). A native command that
@@ -211,9 +175,10 @@
   having prompted for a password, runs the command in a session of its own on its pty),
   so the terminal's SIGHUP never gets there. See
   tests/pty_users_do_orphaned_on_terminal_hangup_bug.crush (exits 7 while the bug
-  reproduces). Fix direction (2) of the `$remote.exec`/OpenSSH entry above fixes this
-  too: pup mode treating stdin EOF/hangup as "parent gone, terminate my own jobs and
-  exit". Alternatively, crush could terminate its own jobs on SIGHUP before dying.
+  reproduces). Fix direction: pup mode could treat stdin EOF/hangup as "parent gone:
+  terminate my own jobs and exit" (today `pup_inner`'s disconnect handler in
+  crush-lang/src/execute.rs only cancels stream credit). Alternatively, crush could
+  terminate its own jobs on SIGHUP before dying.
 * Smaller items deferred out of that same plan, not yet acted on:
   - A credited reader still accepts a top-level Table/Binary header (instead of the
     Value header do/$remote.exec always send) and would queue it unbounded -- cheap
@@ -229,34 +194,6 @@
   - Credit ledger entries leak for a stream registered but never pumped (low
     severity, bounded by the exchange's own lifetime); `Credit::grant_credit`/`forget`
     wake every waiter via notify_all (a throughput cost, not a correctness issue).
-* Fixed (the crash; the underlying stack-depth ceiling itself is not lifted, by
-  design -- see below): a left-nested chain of binary-operator/method calls
-  (`1+1+1+...`, since `+` desugars to repeated `.__add__`) used to overflow the stack
-  around a couple hundred terms, in the recursive compile/eval of that same
-  left-nested AST shape -- plain, non-tail recursion with no elimination, one stack
-  frame per chain level (`crush-lang/src/value/value_definition.rs`'s
-  `ValueDefinition::GetAttr::eval`, `crush-lang/src/ast/node.rs`'s
-  `JobNode`/`JobListNode::compile`). Found while fixing the exponential-time
-  validation bug in tests/validate_long_operator_chain_does_not_blow_up.crush --
-  that fix (memoizing `checks::job_output_type` on `TypeEnv`) made a chain long
-  enough to hit this overflow reachable in practice for the first time, where
-  before it would have taken longer than anyone would wait for anyway.
-  Fixed by rejecting anything nesting deeper than 64 levels with a clean,
-  compile-time error instead of letting compile/validate/eval ever recurse into
-  it -- `crush-lang/src/ast/mod.rs`'s `check_nesting_depth`/`MAX_NESTING_DEPTH`,
-  called once from `Parser::parse` right after parsing, before `.compile()` ever
-  runs (see that function's own doc comment for why checking the raw parse tree
-  once, there, is sufficient to also bound compile/validate/eval downstream, and
-  exactly what "one level" counts as). Deliberately the cheap fix, not the
-  general one: a script that legitimately needs more than ~64 levels of real
-  nesting (not just reachable by scripted generation) still can't run -- rewriting
-  the actual recursive compile/eval functions as iterative, explicit-work-stack
-  algorithms would lift the ceiling entirely, but is a substantially larger,
-  riskier change to code this central, and wasn't judged worth it for a case this
-  unlikely to occur legitimately. Regression test:
-  tests/deeply_nested_expression_is_a_clean_error.crush (+ matching
-  `.crush.status`, since parse-time failure can't be caught by an in-script
-  try/catch).
 * `trust-dns-client`/`trust-dns-proto` (0.23.2, used by `src/builtins/dns.rs`'s `$dns`
   command) are at their final-ever published version -- that project renamed itself to
   `hickory-dns` and stopped publishing under the old name. Not yet migrated: this
@@ -326,67 +263,3 @@
   whether that boundary can be made to fail loudly (a compile error) rather
   than silently (an unflagged new variant quietly available in restricted
   mode) if someone adds a new case without thinking about it.
-* `terminate` on a backgrounded `$users.me.do {...} &` job doesn't reliably kill the
-  remote process -- found while investigating why several `users_do_*`/`pup_closure_*`
-  system tests were hanging for minutes (up to ~74 real minutes in one measured case)
-  under `docker/sudo-test.Dockerfile` rather than failing promptly. `terminate $job_id`
-  can return successfully with the remote process left running regardless (confirmed:
-  `$host.procs` still shows it alive afterward) -- and the exact same setup without a
-  surrounding try/catch instead fails outright with a catchable `Unknown job \`<id>\``.
-  Both point at `$job_id`, once captured right after backgrounding, not reliably
-  continuing to refer to the live job driving the remote process -- exact mechanism not
-  yet found. Confirmed NOT a generic backgrounding/job-table bug: a plain `cmd sleep
-  ... &` job terminates correctly and promptly. Likely area: `src/builtins/users.rs`'s
-  `r#do` (the `create_nested_job_handle` call) and job id assignment/reuse around
-  backgrounding in `crush-lang/src/state/global_state.rs`'s `next_id`/`get_job`. Repro:
-  `tests/users_do_terminate_background_job_reports_unknown_job_bug.crush`. This likely
-  explains most of the "90s hang" class of `cargo test` failures seen under
-  `docker/sudo-test.Dockerfile` (`timeout`'s own termination path is documented, in
-  `users_do_terminate_kills_child.crush`'s own comments, as going through the same
-  mechanism) -- not yet confirmed for every one of those tests individually. (Note: the
-  job itself is now fixed -- see `src/builtins/users.rs`'s "sudo:control" thread holding
-  a `JobHandle` clone -- but a separate, still-open issue below explains several of the
-  remaining hangs instead.)
-* An unread (or only partially read) unbounded stream assigned to a variable inside a
-  nested block/closure scope can keep the whole crush process from exiting -- root
-  cause found: a reference cycle, structurally identical to a classic `Rc`/`Arc` cycle
-  in a language with no cycle-collecting GC. A command whose own result is a stream and
-  that gets spawned onto its own thread (`can_block = true`) was unconditionally handed
-  a clone of the *calling* scope as its own `CommandContext::scope` -- even when, as for
-  most such commands, it's never actually read -- and that same scope's own variable map
-  can hold the very value (the stream) whose disconnection is what the thread needs to
-  see before it can finish and release its own clone of the scope. Neither side resolves
-  without external help. Confirmed directly via instrumentation (`Clone`/`Drop` tracing
-  on `TableInputStream`, and per-row `seq` send tracing): no extra clone of the stream
-  value itself ever existed; the extra reference was the spawned thread's own,
-  structurally incidental hold on the scope.
-  Fixed via a new, permanent per-command property: `needs_scope` (`#[signature(...,
-  needs_scope = false, ...)]`, mirroring `can_block`'s existing shape -- parsed in
-  `signature/src/lib.rs`, stored on `SimpleCommand`/the `CrushCommand` trait in
-  `crush-lang/src/command/mod.rs`, consulted only in `crush-lang/src/
-  command_invocation.rs`'s `eval_command`, for the thread-spawned path, where a
-  `needs_scope = false` command's spawned thread gets a fresh, disconnected scope
-  instead of a clone of the real one). Defaults conservatively to `true` (today's exact
-  behavior) for every command unless explicitly audited. A full audit of all 352
-  `#[signature(...)]`-declared commands found 117 (across 65 files) safe to mark
-  `false` -- confirmed by checking not just for a direct `context.scope` read but also,
-  critically, for any command that accepts and `.eval()`s a `Command`/closure argument
-  (`Closure::eval_inner` stores the caller's scope as the new scope's own parent, so
-  that's a transitive dependency even when the accepting command's own code never
-  mentions `.scope` at all -- this caught `stream.each`/`where`/`tee`/`group`/`fold`/
-  `any_match`/`all_match`, every `control/` flow command, `types.like`, and others that
-  a naive grep would have wrongly marked safe). Verified via two independent full
-  Docker system-suite runs plus the `crush-lang`/`signature` unit suites: no
-  regressions. See `tests/local_unbounded_stream_in_nested_block_releases_producer.crush`.
-  **Does not, and structurally cannot, cover `do`/`users.r#do` itself**: it's one of
-  the commands that genuinely needs real scope (to resolve/evaluate the closure
-  argument it's given), so it stays `needs_scope = true`, and a `do`-returned stream
-  held in a nested scope still hangs exactly as before -- confirmed:
-  `tests/users_do_unbounded_result_stream_prefix_read_returns_promptly.crush` is still
-  failing. Possible future direction, not attempted: refactor `do` to resolve/serialize
-  its closure argument synchronously, using the real scope, before spawning its own
-  long-lived threads -- which, unlike `seq`'s simple case, never read scope -- rather
-  than holding the real scope for the whole call. This plausibly still explains most of
-  the remaining "90s hang"/`timeout`-firing failures under `docker/sudo-test.Dockerfile`
-  that the terminate fix above doesn't cover, since nearly all of them hold their `do`
-  result in a `timeout {...}` or similar nested scope -- not yet confirmed individually.
