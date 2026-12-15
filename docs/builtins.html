@@ -3907,6 +3907,11 @@ directly, to see the alias itself instead of following it.</p>
 exactly as given -- unlike most system resolvers, this does not consult
 <code>/etc/resolv.conf</code>&#39;s search domains (see <code>$dns.search_paths</code>) to expand an
 unqualified name.</p>
+<h1>Examples</h1>
+<pre><code><span class="tok-command">$dns.query</span> <span class="tok-string_literal">&quot;www.google.com&quot;</span> <span class="tok-string_literal">AAAA</span>
+<span class="tok-command">$dns.query</span> <span class="tok-string_literal">&quot;example.com&quot;</span> <span class="tok-string_literal">MX</span>
+<span class="tok-comment"># See the alias itself instead of transparently following it</span>
+<span class="tok-command">$dns.query</span> <span class="tok-string_literal">&quot;www.example.com&quot;</span> <span class="tok-string_literal">CNAME</span></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -3940,6 +3945,8 @@ a plain, forward IP address, not already reversed. Returns the hostname as a
 plain string, or nothing if no <code>PTR</code> record exists for that address. Unlike
 <code>$dns.query</code>, this never follows a <code>CNAME</code>; a reverse zone is not expected to
 contain one.</p>
+<h1>Examples</h1>
+<pre><code><span class="tok-command">$dns.query_reverse</span> <span class="tok-string_literal">&quot;127.0.0.1&quot;</span></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -4704,6 +4711,11 @@ restricts that to the super-user, and this command would otherwise make
 it trivially available to any local user via its own setuid bit.
 <code>interval</code> therefore has a hard floor of 0.1s (100ms); any smaller
 value is rejected rather than silently clamped.</p>
+<h1>Examples</h1>
+<pre><code><span class="tok-command">$io.ping</span> <span class="tok-file_literal">example.com</span> <span class="tok-string_literal">count</span><span class="tok-operator">=</span><span class="tok-numeric_literal">10</span> <span class="tok-string_literal">interval</span><span class="tok-operator">=</span><span class="tok-numeric_literal">500ms</span>
+<span class="tok-command">$io.ping</span> <span class="tok-file_literal">example.com</span> <span class="tok-operator">|</span> <a href="#stream-head"><span class="tok-command">head</span></a> <span class="tok-numeric_literal">5</span>
+<span class="tok-comment"># Count the lost packets</span>
+<span class="tok-command">$io.ping</span> <span class="tok-file_literal">example.com</span> <span class="tok-string_literal">count</span><span class="tok-operator">=</span><span class="tok-numeric_literal">20</span> <span class="tok-operator">|</span> <a href="#stream-where"><span class="tok-command">where</span></a> <span class="tok-operator">{</span><span class="tok-operator">(</span><a href="#types-time"><span class="tok-identifier">$time</span></a> <span class="tok-operator">==</span> <a href="#types-empty"><span class="tok-identifier">$empty</span></a><span class="tok-operator">)</span><span class="tok-operator">}</span> <span class="tok-operator">|</span> <a href="#stream-count"><span class="tok-command">count</span></a></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
