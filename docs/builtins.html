@@ -810,6 +810,12 @@ footer {
     "kind": "namespace"
   },
   {
+    "path": "$host.battery",
+    "anchor": "host-battery",
+    "short": "List all batteries in the system and their status.",
+    "kind": "command"
+  },
+  {
     "path": "$host.cpu",
     "anchor": "host-cpu",
     "short": "Metadata about the CPUs of this host.",
@@ -2549,7 +2555,7 @@ document.addEventListener('DOMContentLoaded', function () {
 <input id="search-input" type="text" placeholder="Search commands and namespaces... (press /)" autocomplete="off">
 <ul id="search-results"></ul>
 </div>
-<div class="count">296 commands &middot; 45 namespaces</div>
+<div class="count">297 commands &middot; 45 namespaces</div>
 </header>
 <div class="layout">
 <nav class="sidebar"><ul><li><a href="#comp"><code>$comp</code></a></li><li><a href="#cond"><code>$cond</code></a></li><li><a href="#constants"><code>$constants</code></a></li><li><a href="#control"><code>$control</code></a></li><li><a href="#crush"><code>$crush</code></a></li><li><a href="#dns"><code>$dns</code></a></li><li><a href="#fs"><code>$fs</code></a></li><li><a href="#groups"><code>$groups</code></a></li><li><a href="#grpc"><code>$grpc</code></a></li><li><a href="#host"><code>$host</code></a></li><li><a href="#io"><code>$io</code></a></li><li><a href="#math"><code>$math</code></a></li><li><a href="#pty"><code>$pty</code></a></li><li><a href="#random"><code>$random</code></a></li><li><a href="#remote"><code>$remote</code></a></li><li><a href="#sockets"><code>$sockets</code></a></li><li><a href="#stream"><code>$stream</code></a></li><li><a href="#term"><code>$term</code></a></li><li><a href="#types"><code>$types</code></a></li><li><a href="#users"><code>$users</code></a></li><li><a href="#var"><code>$var</code></a></li></ul></nav>
@@ -3871,8 +3877,9 @@ first one listed).</p>
 </article>
 <article class="cmd" id="dns-query">
 <h3 class="cmd-title"><code>$dns.query</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$dns.query</span> <span class="tok-string_literal">name</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span> <span class="tok-operator">[</span><span class="tok-string_literal">record_type</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--tcp</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">nameserver</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> \
-  <span class="tok-operator">[</span><span class="tok-string_literal">port</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--no_follow_cname</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">timeout</span><span class="tok-operator">=</span><span class="tok-string_literal">duration</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$dns.query</span> <span class="tok-identifier">$name</span><span class="tok-operator">:</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <span class="tok-identifier">$record_type</span><span class="tok-operator">:</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <span class="tok-operator">=</span> <span class="tok-string_literal">&quot;A&quot;</span> <span class="tok-identifier">$tcp</span><span class="tok-operator">:</span> <a href="#types-bool"><span class="tok-identifier">$bool</span></a> <span class="tok-operator">=</span> <span class="tok-identifier">$false</span> \
+  <span class="tok-identifier">$nameserver</span><span class="tok-operator">:</span> <span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-empty"><span class="tok-identifier">$empty</span></a><span class="tok-operator">)</span> <span class="tok-operator">=</span> <a href="#types-empty"><span class="tok-identifier">$empty</span></a> <span class="tok-identifier">$port</span><span class="tok-operator">:</span> <a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-operator">=</span> <span class="tok-numeric_literal">53</span> \
+  <span class="tok-identifier">$no_follow_cname</span><span class="tok-operator">:</span> <a href="#types-bool"><span class="tok-identifier">$bool</span></a> <span class="tok-operator">=</span> <span class="tok-identifier">$false</span> <a href="#control-timeout"><span class="tok-identifier">$timeout</span></a><span class="tok-operator">:</span> <a href="#types-duration"><span class="tok-identifier">$duration</span></a> <span class="tok-operator">=</span> <span class="tok-numeric_literal">5s</span></code></pre>
 <p>Look up a DNS record.</p>
 <p>The columns of the returned table depend on <code>record_type</code>:</p>
 <ul>
@@ -3900,11 +3907,6 @@ directly, to see the alias itself instead of following it.</p>
 exactly as given -- unlike most system resolvers, this does not consult
 <code>/etc/resolv.conf</code>&#39;s search domains (see <code>$dns.search_paths</code>) to expand an
 unqualified name.</p>
-<h1>Examples</h1>
-<pre><code><span class="tok-command">$dns.query</span> <span class="tok-string_literal">&quot;www.google.com&quot;</span> <span class="tok-string_literal">AAAA</span>
-<span class="tok-command">$dns.query</span> <span class="tok-string_literal">&quot;example.com&quot;</span> <span class="tok-string_literal">MX</span>
-<span class="tok-comment"># See the alias itself instead of transparently following it</span>
-<span class="tok-command">$dns.query</span> <span class="tok-string_literal">&quot;www.example.com&quot;</span> <span class="tok-string_literal">CNAME</span></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -3914,7 +3916,7 @@ unqualified name.</p>
 </li>
 <li><p><code>tcp</code> (default: <code>$false</code>) use TCP as the transport instead of UDP.</p>
 </li>
-<li><p><code>nameserver</code> (string) the nameserver to talk to. If none is given, use the nameservers configured in <code>/etc/resolv.conf</code>.</p>
+<li><p><code>nameserver</code> (default: <code>$empty</code>) the nameserver to talk to. If none is given, use the nameservers configured in <code>/etc/resolv.conf</code>.</p>
 </li>
 <li><p><code>port</code> (default: <code>53</code>) port to talk to the nameserver on.</p>
 </li>
@@ -3927,8 +3929,9 @@ unqualified name.</p>
 </article>
 <article class="cmd" id="dns-query_reverse">
 <h3 class="cmd-title"><code>$dns.query_reverse</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$dns.query_reverse</span> <span class="tok-string_literal">address</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span> <span class="tok-operator">[</span><span class="tok-named_argument">--tcp</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">nameserver</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">port</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span> \
-  <span class="tok-operator">[</span><span class="tok-string_literal">timeout</span><span class="tok-operator">=</span><span class="tok-string_literal">duration</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$dns.query_reverse</span> <span class="tok-identifier">$address</span><span class="tok-operator">:</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <span class="tok-identifier">$tcp</span><span class="tok-operator">:</span> <a href="#types-bool"><span class="tok-identifier">$bool</span></a> <span class="tok-operator">=</span> <span class="tok-identifier">$false</span> \
+  <span class="tok-identifier">$nameserver</span><span class="tok-operator">:</span> <span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-empty"><span class="tok-identifier">$empty</span></a><span class="tok-operator">)</span> <span class="tok-operator">=</span> <a href="#types-empty"><span class="tok-identifier">$empty</span></a> <span class="tok-identifier">$port</span><span class="tok-operator">:</span> <a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-operator">=</span> <span class="tok-numeric_literal">53</span> \
+  <a href="#control-timeout"><span class="tok-identifier">$timeout</span></a><span class="tok-operator">:</span> <a href="#types-duration"><span class="tok-identifier">$duration</span></a> <span class="tok-operator">=</span> <span class="tok-numeric_literal">5s</span></code></pre>
 <p>Perform a reverse DNS lookup on a given IP address.</p>
 <p>Looks up the hostname associated with <code>address</code> via a <code>PTR</code> record,
 automatically building the reverse-lookup name DNS uses for this (e.g. under
@@ -3937,8 +3940,6 @@ a plain, forward IP address, not already reversed. Returns the hostname as a
 plain string, or nothing if no <code>PTR</code> record exists for that address. Unlike
 <code>$dns.query</code>, this never follows a <code>CNAME</code>; a reverse zone is not expected to
 contain one.</p>
-<h1>Examples</h1>
-<pre><code><span class="tok-command">$dns.query_reverse</span> <span class="tok-string_literal">&quot;127.0.0.1&quot;</span></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -3946,7 +3947,7 @@ contain one.</p>
 </li>
 <li><p><code>tcp</code> (default: <code>$false</code>) use TCP connection instead of UDP.</p>
 </li>
-<li><p><code>nameserver</code> (string) override the nameserver to talk to.</p>
+<li><p><code>nameserver</code> (default: <code>$empty</code>) override the nameserver to talk to.</p>
 </li>
 <li><p><code>port</code> (default: <code>53</code>) DNS port.</p>
 </li>
@@ -4407,7 +4408,41 @@ The grpc methods support tab completion of argument names. They also come with h
 <p>Information about the host this crush session is running on.</p>
 <p>Information about the machine this Crush session is running on: memory, battery, uptime, process and thread tables, and (nested further) <code>$host.os</code> and <code>$host.cpu</code> for operating-system and CPU-specific metadata. Contrast with <a href="#crush"><code>crush</code></a>, which is about the Crush process itself, not the machine underneath it.</p>
 </div>
-<nav class="ns-index"><ul><li class="idx-ns"><a href="#host-cpu"><code>$host.cpu</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#host-os"><code>$host.os</code></a> <span class="idx-tag">namespace</span></li><li class="idx-cmd"><a href="#host-memory"><code>$host.memory</code></a></li><li class="idx-cmd"><a href="#host-name"><code>$host.name</code></a></li><li class="idx-cmd"><a href="#host-procs"><code>$host.procs</code></a></li><li class="idx-cmd"><a href="#host-signal"><code>$host.signal</code></a></li><li class="idx-cmd"><a href="#host-threads"><code>$host.threads</code></a></li><li class="idx-cmd"><a href="#host-uptime"><code>$host.uptime</code></a></li></ul></nav>
+<nav class="ns-index"><ul><li class="idx-ns"><a href="#host-cpu"><code>$host.cpu</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#host-os"><code>$host.os</code></a> <span class="idx-tag">namespace</span></li><li class="idx-cmd"><a href="#host-battery"><code>$host.battery</code></a></li><li class="idx-cmd"><a href="#host-memory"><code>$host.memory</code></a></li><li class="idx-cmd"><a href="#host-name"><code>$host.name</code></a></li><li class="idx-cmd"><a href="#host-procs"><code>$host.procs</code></a></li><li class="idx-cmd"><a href="#host-signal"><code>$host.signal</code></a></li><li class="idx-cmd"><a href="#host-threads"><code>$host.threads</code></a></li><li class="idx-cmd"><a href="#host-uptime"><code>$host.uptime</code></a></li></ul></nav>
+<article class="cmd" id="host-battery">
+<h3 class="cmd-title"><code>$host.battery</code></h3>
+<div class="cmd-doc"><pre><code><span class="tok-command">$host.battery</span></code></pre>
+<p>List all batteries in the system and their status.</p>
+<p>$host.battery accepts no arguments and returns one row per battery in
+this host. A host without batteries returns no rows.</p>
+<h2>Output signature</h2>
+<p>A table input stream with the following columns</p>
+<ul>
+<li><p><code>vendor</code> (one_of $string $empty) the battery&#39;s manufacturer, if known.</p>
+</li>
+<li><p><code>model</code> (one_of $string $empty) the battery&#39;s model name, if known.</p>
+</li>
+<li><p><code>technology</code> (string) the battery&#39;s chemistry, e.g. lithium-ion.</p>
+</li>
+<li><p><code>cycle_count</code> (one_of $integer $empty) the number of charge cycles the battery has gone through, if known.</p>
+</li>
+<li><p><code>temperature</code> (one_of $float $empty) the battery&#39;s current temperature, if known.</p>
+</li>
+<li><p><code>voltage</code> (float) the battery&#39;s current voltage.</p>
+</li>
+<li><p><code>health</code> (float) the battery&#39;s remaining capacity relative to when it was new.</p>
+</li>
+<li><p><code>state</code> (string) the battery&#39;s current charging state, e.g. charging or discharging.</p>
+</li>
+<li><p><code>charge</code> (float) the battery&#39;s current charge level.</p>
+</li>
+<li><p><code>time_to_full</code> (one_of $duration $empty) how long until the battery is fully charged, if known.</p>
+</li>
+<li><p><code>time_to_empty</code> (one_of $duration $empty) how long until the battery is fully depleted, if known.</p>
+</li>
+</ul>
+</div>
+</article>
 <article class="cmd" id="host-memory">
 <h3 class="cmd-title"><code>$host.memory</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$host.memory</span></code></pre>
