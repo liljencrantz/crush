@@ -38,7 +38,8 @@ assert ($load.fifteen >= 0.0) "$host.cpu.load fifteen-minute average should be n
 # coverage now (a real, compiled binary, not a builtin, so it isn't exercised here
 # alongside host.rs's own remaining builtins).
 
-# $host.battery is legitimately empty on hosts with no battery (desktops, most CI
+# $host.battery is a native command too (native-battery/), but has no test of its own:
+# it's covered here. It's legitimately empty on hosts with no battery (desktops, most CI
 # runners) -- only check that it doesn't error and reports the right column shape when
 # it does return rows.
 $battery_columns := $($host.battery | members | select name | $list.collect name)

@@ -1,0 +1,18 @@
+[package]
+name = "native-battery"
+version = "0.1.0"
+edition = "2024"
+authors = ["Axel Liljencrantz <liljencrantz@gmail.com>"]
+publish = false
+description = "The standalone native-command binary implementing $host.battery, a listing of the host's batteries. Replaces the old builtin of the same name (formerly in src/builtins/host.rs), so crush itself no longer depends on the battery crate. Built on crush-restricted-lang, like native-procs and native-threads: every column is a scalar, so the restricted value set covers it. Never installed setuid, so it does no privilege hardening."
+
+# See native-procs/Cargo.toml's own comment on this table.
+[package.metadata.native-command]
+namespace = "host"
+
+[dependencies]
+battery = "0.7"
+chrono = "0.4"
+
+[dependencies.crush-restricted-lang]
+path = "../crush-restricted-lang"

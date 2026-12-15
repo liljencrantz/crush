@@ -1,0 +1,26 @@
+{
+  "short_help": "List all batteries in the system and their status.",
+  "long_help": [
+    "$host.battery accepts no arguments and returns one row per battery in",
+    "this host. A host without batteries returns no rows."
+  ],
+  "output": {
+    "kind": "known",
+    "type": {
+      "table_input_stream": [
+        {"name": "vendor", "type": {"one_of": ["string", "empty"]}, "description": "the battery's manufacturer, if known."},
+        {"name": "model", "type": {"one_of": ["string", "empty"]}, "description": "the battery's model name, if known."},
+        {"name": "technology", "type": "string", "description": "the battery's chemistry, e.g. lithium-ion."},
+        {"name": "cycle_count", "type": {"one_of": ["integer", "empty"]}, "description": "the number of charge cycles the battery has gone through, if known."},
+        {"name": "temperature", "type": {"one_of": ["float", "empty"]}, "description": "the battery's current temperature, if known."},
+        {"name": "voltage", "type": "float", "description": "the battery's current voltage."},
+        {"name": "health", "type": "float", "description": "the battery's remaining capacity relative to when it was new."},
+        {"name": "state", "type": "string", "description": "the battery's current charging state, e.g. charging or discharging."},
+        {"name": "charge", "type": "float", "description": "the battery's current charge level."},
+        {"name": "time_to_full", "type": {"one_of": ["duration", "empty"]}, "description": "how long until the battery is fully charged, if known."},
+        {"name": "time_to_empty", "type": {"one_of": ["duration", "empty"]}, "description": "how long until the battery is fully depleted, if known."}
+      ]
+    }
+  },
+  "parameters": []
+}

@@ -26,8 +26,6 @@ pub mod pty;
 mod random;
 mod remote;
 mod stream;
-#[cfg(target_os = "linux")]
-mod systemd;
 mod term;
 pub mod types;
 mod users;
@@ -53,8 +51,6 @@ pub fn declare(root: &Scope, global_state: &GlobalState) -> CrushResult<()> {
     random::declare(root)?;
     remote::declare(root)?;
     stream::declare(root)?;
-    #[cfg(target_os = "linux")]
-    systemd::declare(root)?;
     term::declare(root)?;
     types::declare(root)?;
     users::declare(root)?;

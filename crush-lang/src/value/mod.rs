@@ -177,7 +177,7 @@ impl Repr for Value {
             | Value::TableOutputStream(_)
             | Value::Table(_)
             | Value::BinaryInputStream(_) => panic!(),
-            Value::Empty => panic!(),
+            Value::Empty => f.write_str("$empty"),
         }
     }
 }

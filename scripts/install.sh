@@ -385,6 +385,14 @@ while IFS= read -r member; do
     setuid=$(toml_get "$manifest" "package.metadata.native-command" "setuid")
     name=$(command_name_of "$member_dir")
 
+    # `os` (optional) restricts a command to one platform, e.g. "linux" for one that
+    # reads the systemd journal; compared against `uname -s`, lowercased.
+    os=$(toml_get "$manifest" "package.metadata.native-command" "os")
+    if [ -n "$os" ] && [ "$os" != "$(uname -s | tr '[:upper:]' '[:lower:]')" ]; then
+        info "skipping \$$namespace.$name: it's only for $os"
+        continue
+    fi
+
     install_user "$member_dir" "$namespace" ""
     installed=$((installed + 1))
 

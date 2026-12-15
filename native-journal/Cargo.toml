@@ -1,0 +1,23 @@
+[package]
+name = "native-journal"
+version = "0.1.0"
+edition = "2024"
+authors = ["Axel Liljencrantz <liljencrantz@gmail.com>"]
+publish = false
+description = "The standalone native-command binary implementing $systemd.journal, which reads the systemd journal. Replaces the old builtin of the same name (formerly src/builtins/systemd.rs), so crush itself no longer links libsystemd. Unlike the restricted native commands (native-procs, native-threads, native-ping), this one is built on crush-lang's full value system: each journal entry is a struct, which the restricted value set deliberately has no room for. It is never installed setuid, so the restricted set's narrower attack surface buys nothing here."
+
+# See native-procs/Cargo.toml's own comment on this table. `os` limits
+# scripts/install.sh to installing this command on Linux, the only platform
+# with a systemd journal to read.
+[package.metadata.native-command]
+namespace = "systemd"
+os = "linux"
+
+[dependencies]
+chrono = "0.4"
+
+[dependencies.crush-lang]
+path = "../crush-lang"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+systemd = "0.10.0"

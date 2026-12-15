@@ -1,0 +1,16 @@
+# `$systemd.journal` is a native command (native-journal/), not a builtin, so crush
+# itself doesn't link libsystemd. Off Linux it's still discoverable, but only reports
+# that there's no journal to read -- as an ordinary, catchable error.
+if ($($host.os.name) != "linux") {
+    $failed := $false
+    try { $systemd.journal | head 1 } catch { |$e| $failed = $true }
+    assert $failed "off Linux, $systemd.journal should fail cleanly"
+    exit
+}
+
+# On Linux: filters, `seek` and the flags all bind, and the stream has the declared
+# `time` and `data` columns. A container may have no journal entries at all, so this
+# looks at the stream's columns rather than its rows.
+$columns := $($systemd.journal seek=$($time.now) local_only=$true _PID="1" | members | select name | $list.collect name)
+assert ($($columns | any_match {($value == "time")})) "the journal should have a time column"
+assert ($($columns | any_match {($value == "data")})) "the journal should have a data column"

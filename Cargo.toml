@@ -48,6 +48,8 @@ members = [
     "native-threads",
     "native-ping",
     "native-fault",
+    "native-journal",
+    "native-battery",
     "crush-restricted-lang",
     "crush-interactive",
 ]
@@ -107,7 +109,6 @@ prost = "0.14"
 float-ord = "0.3"
 ssh2 = "0.9"
 rand = "0.10"
-battery = "0.7"
 nix = { version = "0.32", features = ["process", "user", "signal", "fs", "hostname", "term", "poll", "resource"] }
 sysinfo = "0.39"
 num-format = { version = "0.4", features = ["with-system-locale"] }
@@ -137,7 +138,6 @@ ctor = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9.7"
 roxmltree = "0.20.0"
-systemd = "0.10.0"
 
 [[test]]
 name = "system"

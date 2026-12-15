@@ -10,7 +10,9 @@
 //! "The signature file" section defines:
 //!
 //! - Every scalar `ValueType` (`string`, `integer`, `float`, `bool`, `duration`, `time`,
-//!   `file`, `glob`, `regex`, `binary`, `any`, `empty`) is its own bare JSON string, spelled
+//!   `file`, `glob`, `regex`, `binary`, `any`, `empty`), and `struct` (any struct, with
+//!   no declared fields, the same as the builtin `$struct` type), is its own bare JSON
+//!   string, spelled
 //!   the same way `ValueType`'s own `Display` impl spells it. Note this means the regex type
 //!   is spelled `"re"`, not `"regex"` -- that's `ValueType::Regex`'s actual `Display`/
 //!   `simple_name()` output (and the real name of the builtin type, `$re`), even though the
@@ -22,7 +24,7 @@
 //!   (optional)}`.
 //! - `{"one_of": [<value-type>...]}`, mirroring `ValueType::OneOf`.
 //!
-//! Anything else (`Type`, `Scope`, `Command`, `Struct`, `BinaryInputStream`, ...) is simply
+//! Anything else (`Type`, `Scope`, `Command`, `BinaryInputStream`, ...) is simply
 //! unsupported: `value_type_from_json` returns a `CrushResult::Err` for it, since its input
 //! is untrusted file content and must never panic. `value_type_to_json` only needs to handle
 //! the variants above -- nothing in this feature ever constructs one of the unsupported
@@ -46,7 +48,9 @@
 //! literal syntax anywhere in crush (no `Node::Time`/`Token::Time` exists at all -- unlike
 //! duration/glob/file/regex, a `time` value is only ever produced by running `$time.parse`/
 //! `$time.now` for real), so a `time`-typed `default`/`allowed` is simply rejected with a
-//! `CrushResult::Err` rather than inventing a one-off format to parse.
+//! `CrushResult::Err` rather than inventing a one-off format to parse. JSON `null` is
+//! `$empty`, for an optional parameter of such a type: e.g. a
+//! `{"one_of": ["time", "empty"]}` parameter defaulting to `null` is simply not given.
 
 use crate::lang::any_str::AnyStr;
 use crate::lang::ast::expand_user;
@@ -77,6 +81,7 @@ pub fn value_type_to_json(t: &ValueType) -> Json {
         ValueType::Binary => Json::String("binary".to_string()),
         ValueType::Any => Json::String("any".to_string()),
         ValueType::Empty => Json::String("empty".to_string()),
+        ValueType::Struct => Json::String("struct".to_string()),
         ValueType::List(element) => {
             let mut map = serde_json::Map::new();
             map.insert("list".to_string(), value_type_to_json(element));
@@ -151,6 +156,7 @@ pub fn value_type_from_json(v: &Json) -> CrushResult<ValueType> {
             "binary" => Ok(ValueType::Binary),
             "any" => Ok(ValueType::Any),
             "empty" => Ok(ValueType::Empty),
+            "struct" => Ok(ValueType::Struct),
             other => data_error(format!(
                 "Unknown value type `{}` in native command signature",
                 other
@@ -448,6 +454,7 @@ fn value_literal_from_json(value_type: &ValueType, v: &Json) -> CrushResult<Valu
         }
     }
     match v {
+        Json::Null => Ok(Value::Empty),
         Json::String(s) => Ok(Value::from(s.clone())),
         Json::Bool(b) => Ok(Value::from(*b)),
         Json::Number(n) => {
@@ -460,7 +467,8 @@ fn value_literal_from_json(value_type: &ValueType, v: &Json) -> CrushResult<Valu
             }
         }
         _ => data_error(
-            "A parameter's `default`/`allowed` value must be a JSON string, number, or boolean",
+            "A parameter's `default`/`allowed` value must be a JSON string, number, boolean \
+             or null",
         ),
     }
 }
@@ -549,6 +557,19 @@ mod tests {
         assert!(parse_signature(json).is_err());
     }
 
+    /// `null` is the one way to give an optional `time` parameter (which has no literal
+    /// syntax of its own) a default: `$empty`, meaning "not given".
+    #[test]
+    fn a_null_default_is_empty() {
+        let json = r#"{"short_help": "x", "parameters": [
+            {"name": "since", "type": {"one_of": ["time", "empty"]}, "default": null}
+        ]}"#;
+        let sig = parse_signature(json).unwrap();
+        assert!(sig.parameters[0].default == Some(Value::Empty));
+        // The command's help shows the default as a literal a caller could type.
+        assert!(sig.parameters[0].to_string().ends_with("= $empty"), "{}", sig.parameters[0]);
+    }
+
     #[test]
     fn scalar_types_round_trip() {
         for t in [
@@ -564,6 +585,7 @@ mod tests {
             ValueType::Binary,
             ValueType::Any,
             ValueType::Empty,
+            ValueType::Struct,
         ] {
             let json = value_type_to_json(&t);
             assert_eq!(value_type_from_json(&json).unwrap(), t);

@@ -31,7 +31,8 @@ See the script's own `--help` for the full flag set, including `--setuid-upgrade
 yourself (never as root), it checks/bootstraps a Rust toolchain against this
 project's own `rust-version`, builds+installs `crush` itself, then discovers every
 `[workspace]` member whose own `Cargo.toml` has a `[package.metadata.native-command]`
-table (`namespace`, and optionally `setuid`) and installs each one, per-user, without
+table (`namespace`, and optionally `setuid` and `os` -- the latter, e.g. `"linux"`,
+skips the command on any other platform) and installs each one, per-user, without
 the setuid bit even if one declares `setuid = true` (so it works immediately even if
 the next step fails or is declined). For any such command it then shells out to
 `sudo` itself (prompting for a password if needed) to also install that one command
@@ -148,9 +149,10 @@ precisely and won't get lost or need rediscovering later.
 
 ### Testing Linux-only code from a non-Linux dev machine
 
-Several modules only exist on Linux (`dbus`, `systemd`, `sockets.unix`, each gated with
-`#[cfg(target_os = "linux")]`) and can't be built or exercised at all on a macOS/BSD dev
-machine — a build there simply compiles them out, and golden tests for them use the
+Several modules only exist on Linux (`dbus`, `sockets.unix`, each gated with
+`#[cfg(target_os = "linux")]`, and the `native-journal` native command behind
+`$systemd.journal`, which only reports an error elsewhere) and can't be built or exercised
+at all on a macOS/BSD dev machine — a build there simply compiles them out, and golden tests for them use the
 `if ($($host.os.name) != "linux") { exit }` guard (see `tests/dbus.crush`) to skip
 cleanly rather than fail. That's enough to keep the suite green elsewhere, but it means
 this code's *actual behavior* goes unverified until it runs on real Linux.
@@ -285,8 +287,10 @@ Cargo workspace with the main `crush` crate plus these local crates:
   tree, physically split out into its own crate so a future, lean native-command binary
   can depend on just this crate — to construct real `Value`s and speak the wire protocol
   — without pulling in every heavy, optional dependency (`tonic`, `ssh2`,
-  `trust-dns-client`, `reqwest`, `battery`, `dbus`, `systemd`, ...) that only `crush`'s
-  own `builtins` need. `crush`'s `src/main.rs` (its only compiled target) brings this
+  `trust-dns-client`, `reqwest`, `dbus`, ...) that only `crush`'s
+  own `builtins` need. `native-journal` (`$systemd.journal`) is a native command built
+  this way; the restricted, setuid-capable ones (`native-procs`, ...) use
+  `crush-restricted-lang` instead. `crush`'s `src/main.rs` (its only compiled target) brings this
   crate's content back into scope under its traditional module name via `use crush_lang
   as lang;`, so every existing `crate::lang::...` reference throughout `src/builtins/`
   keeps resolving unchanged. Method dispatch (`ValueType::fields()`, `$value.method()`)
@@ -383,8 +387,8 @@ mirror this pattern recursively (e.g. `builtins/fs/mod.rs`, `builtins/stream/mod
 `stream/` holds the SQL-like pipeline commands (`where`, `sort`, `group`, `join`, `zip`,
 `aggregation`, `uniq`, ...) that operate on table streams. `control/` holds language
 control-flow builtins (`if`, `for`, `while`, `loop`, `cmd`, `help`, `schedule`, `timeit`).
-Some modules are gated with `#[cfg(target_os = "linux")]` (`dbus`, `systemd`) since they
-wrap Linux-only system APIs.
+Some modules are gated with `#[cfg(target_os = "linux")]` (`dbus`) since they wrap
+Linux-only system APIs.
 
 ### Writing a new builtin command
 

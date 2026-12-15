@@ -810,12 +810,6 @@ footer {
     "kind": "namespace"
   },
   {
-    "path": "$host.battery",
-    "anchor": "host-battery",
-    "short": "List all batteries in the system and their status",
-    "kind": "command"
-  },
-  {
     "path": "$host.cpu",
     "anchor": "host-cpu",
     "short": "Metadata about the CPUs of this host.",
@@ -1124,19 +1118,19 @@ footer {
   {
     "path": "$math.acos",
     "anchor": "math-acos",
-    "short": "The arc cosine of number.",
+    "short": "The arc cosine of number, in radians.",
     "kind": "command"
   },
   {
     "path": "$math.asin",
     "anchor": "math-asin",
-    "short": "The arc sine of number.",
+    "short": "The arc sine of number, in radians.",
     "kind": "command"
   },
   {
     "path": "$math.atan",
     "anchor": "math-atan",
-    "short": "The arc tangent of number.",
+    "short": "The arc tangent of number, in radians.",
     "kind": "command"
   },
   {
@@ -1184,7 +1178,7 @@ footer {
   {
     "path": "$math.pow",
     "anchor": "math-pow",
-    "short": "Raise the number to n.",
+    "short": "Raise base to n.",
     "kind": "command"
   },
   {
@@ -2537,7 +2531,7 @@ document.addEventListener('DOMContentLoaded', function () {
 <input id="search-input" type="text" placeholder="Search commands and namespaces... (press /)" autocomplete="off">
 <ul id="search-results"></ul>
 </div>
-<div class="count">294 commands &middot; 45 namespaces</div>
+<div class="count">293 commands &middot; 45 namespaces</div>
 </header>
 <div class="layout">
 <nav class="sidebar"><ul><li><a href="#comp"><code>$comp</code></a></li><li><a href="#cond"><code>$cond</code></a></li><li><a href="#constants"><code>$constants</code></a></li><li><a href="#control"><code>$control</code></a></li><li><a href="#crush"><code>$crush</code></a></li><li><a href="#dns"><code>$dns</code></a></li><li><a href="#fs"><code>$fs</code></a></li><li><a href="#groups"><code>$groups</code></a></li><li><a href="#grpc"><code>$grpc</code></a></li><li><a href="#host"><code>$host</code></a></li><li><a href="#io"><code>$io</code></a></li><li><a href="#math"><code>$math</code></a></li><li><a href="#pty"><code>$pty</code></a></li><li><a href="#random"><code>$random</code></a></li><li><a href="#remote"><code>$remote</code></a></li><li><a href="#sockets"><code>$sockets</code></a></li><li><a href="#stream"><code>$stream</code></a></li><li><a href="#term"><code>$term</code></a></li><li><a href="#types"><code>$types</code></a></li><li><a href="#users"><code>$users</code></a></li><li><a href="#var"><code>$var</code></a></li></ul></nav>
@@ -4395,39 +4389,7 @@ The grpc methods support tab completion of argument names. They also come with h
 <p>Information about the host this crush session is running on.</p>
 <p>Information about the machine this Crush session is running on: memory, battery, uptime, process and thread tables, and (nested further) <code>$host.os</code> and <code>$host.cpu</code> for operating-system and CPU-specific metadata. Contrast with <a href="#crush"><code>crush</code></a>, which is about the Crush process itself, not the machine underneath it.</p>
 </div>
-<nav class="ns-index"><ul><li class="idx-ns"><a href="#host-cpu"><code>$host.cpu</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#host-os"><code>$host.os</code></a> <span class="idx-tag">namespace</span></li><li class="idx-cmd"><a href="#host-battery"><code>$host.battery</code></a></li><li class="idx-cmd"><a href="#host-memory"><code>$host.memory</code></a></li><li class="idx-cmd"><a href="#host-name"><code>$host.name</code></a></li><li class="idx-cmd"><a href="#host-signal"><code>$host.signal</code></a></li><li class="idx-cmd"><a href="#host-uptime"><code>$host.uptime</code></a></li></ul></nav>
-<article class="cmd" id="host-battery">
-<h3 class="cmd-title"><code>$host.battery</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$host.battery</span></code></pre>
-<p>List all batteries in the system and their status</p>
-<h2>Output signature</h2>
-<p>A table input stream with the following columns</p>
-<ul>
-<li><p><code>vendor</code> (one_of $string $empty) the battery&#39;s manufacturer, if known.</p>
-</li>
-<li><p><code>model</code> (one_of $string $empty) the battery&#39;s model name, if known.</p>
-</li>
-<li><p><code>technology</code> (string) the battery&#39;s chemistry, e.g. lithium-ion.</p>
-</li>
-<li><p><code>cycle_count</code> (one_of $integer $empty) the number of charge cycles the battery has gone through, if known.</p>
-</li>
-<li><p><code>temperature</code> (one_of $float $empty) the battery&#39;s current temperature, if known.</p>
-</li>
-<li><p><code>voltage</code> (float) the battery&#39;s current voltage.</p>
-</li>
-<li><p><code>health</code> (float) the battery&#39;s remaining capacity relative to when it was new.</p>
-</li>
-<li><p><code>state</code> (string) the battery&#39;s current charging state, e.g. charging or discharging.</p>
-</li>
-<li><p><code>charge</code> (float) the battery&#39;s current charge level.</p>
-</li>
-<li><p><code>time_to_full</code> (one_of $duration $empty) how long until the battery is fully charged, if known.</p>
-</li>
-<li><p><code>time_to_empty</code> (one_of $duration $empty) how long until the battery is fully depleted, if known.</p>
-</li>
-</ul>
-</div>
-</article>
+<nav class="ns-index"><ul><li class="idx-ns"><a href="#host-cpu"><code>$host.cpu</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#host-os"><code>$host.os</code></a> <span class="idx-tag">namespace</span></li><li class="idx-cmd"><a href="#host-memory"><code>$host.memory</code></a></li><li class="idx-cmd"><a href="#host-name"><code>$host.name</code></a></li><li class="idx-cmd"><a href="#host-signal"><code>$host.signal</code></a></li><li class="idx-cmd"><a href="#host-uptime"><code>$host.uptime</code></a></li></ul></nav>
 <article class="cmd" id="host-memory">
 <h3 class="cmd-title"><code>$host.memory</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$host.memory</span></code></pre>
@@ -5200,7 +5162,7 @@ itself) shouldn&#39;t rely on <code>$pup.to</code> delivering bytes promptly.</p
 <article class="cmd" id="math-acos">
 <h3 class="cmd-title"><code>$math.acos</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$math.acos</span> <span class="tok-string_literal">number</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-float"><span class="tok-identifier">$float</span></a> <a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">)</span></code></pre>
-<p>The arc cosine of number.</p>
+<p>The arc cosine of number, in radians.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -5214,7 +5176,7 @@ itself) shouldn&#39;t rely on <code>$pup.to</code> delivering bytes promptly.</p
 <article class="cmd" id="math-asin">
 <h3 class="cmd-title"><code>$math.asin</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$math.asin</span> <span class="tok-string_literal">number</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-float"><span class="tok-identifier">$float</span></a> <a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">)</span></code></pre>
-<p>The arc sine of number.</p>
+<p>The arc sine of number, in radians.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -5228,7 +5190,7 @@ itself) shouldn&#39;t rely on <code>$pup.to</code> delivering bytes promptly.</p
 <article class="cmd" id="math-atan">
 <h3 class="cmd-title"><code>$math.atan</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$math.atan</span> <span class="tok-string_literal">number</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-float"><span class="tok-identifier">$float</span></a> <a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">)</span></code></pre>
-<p>The arc tangent of number.</p>
+<p>The arc tangent of number, in radians.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -5345,7 +5307,7 @@ more numerically precise than going through a general-purpose <code>pow</code>.<
 <ul>
 <li><p><code>number</code> (one_of $integer $float) the number to take the logarithm of.</p>
 </li>
-<li><p><code>base</code> (one_of $integer $float) the base of the logarithm.</p>
+<li><p><code>base</code> (default: <code>2.718281828459045</code>) the base of the logarithm. Uses Eulers number if nothing else is provided.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -5354,14 +5316,14 @@ more numerically precise than going through a general-purpose <code>pow</code>.<
 </article>
 <article class="cmd" id="math-pow">
 <h3 class="cmd-title"><code>$math.pow</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$math.pow</span> <span class="tok-string_literal">base</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-float"><span class="tok-identifier">$float</span></a> <a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">)</span> <span class="tok-string_literal">n</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-float"><span class="tok-identifier">$float</span></a> <a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">)</span></code></pre>
-<p>Raise the number to n.</p>
+<div class="cmd-doc"><pre><code><span class="tok-command">$math.pow</span> <span class="tok-string_literal">exponent</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-float"><span class="tok-identifier">$float</span></a> <a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">)</span> <span class="tok-string_literal">base</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-float"><span class="tok-identifier">$float</span></a> <a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">)</span></code></pre>
+<p>Raise <code>base</code> to <code>n</code>.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>base</code> (one_of $integer $float) the base to raise to a power.</p>
+<li><p><code>exponent</code> (one_of $integer $float) the exponent to raise the base to.</p>
 </li>
-<li><p><code>n</code> (one_of $integer $float) the exponent to raise the base to.</p>
+<li><p><code>base</code> (default: <code>2.718281828459045</code>) the base number to raise to a power. Uses Eulers number if nothing else is provided.</p>
 </li>
 </ul>
 <h2>Output signature</h2>

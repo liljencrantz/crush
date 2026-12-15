@@ -25,7 +25,8 @@ use std::fmt;
 
 /// Mirrors the two `crush_lang::errors::CrushErrorType` variants this
 /// crate's own error path actually needs to tell apart -- see this module's
-/// own top doc comment. `code()` returns the exact same string
+/// own top doc comment -- plus `External`, for a wrapped library's own named
+/// error type. `code()` returns the exact same string
 /// `crush_lang::errors::CrushErrorType`'s own type name would produce for
 /// the matching variant (`"InvalidData"`/`"IOError"`), so a caller that
 /// forwards this error's code onward (e.g. into a `model::Error{code,
@@ -40,6 +41,11 @@ pub enum RestrictedError {
     /// doc comment for why this can't instead be re-derived later from
     /// `message` alone.
     IoError { message: String, broken_pipe: bool },
+    /// A failure reported by some other library the command wraps, under that
+    /// library's own stable error type name (e.g. `"BatteryError"`) -- the same label
+    /// the equivalent builtin reported as `$e.type` before moving out of crush, which
+    /// crush's own side keeps as-is (`crush_error_type_from_code`'s catch-all arm).
+    External { code: &'static str, message: String },
 }
 
 impl RestrictedError {
@@ -47,6 +53,7 @@ impl RestrictedError {
         match self {
             RestrictedError::InvalidData(s) => s.clone(),
             RestrictedError::IoError { message, .. } => message.clone(),
+            RestrictedError::External { message, .. } => message.clone(),
         }
     }
 
@@ -59,6 +66,7 @@ impl RestrictedError {
         match self {
             RestrictedError::InvalidData(_) => "InvalidData",
             RestrictedError::IoError { .. } => "IOError",
+            RestrictedError::External { code, .. } => code,
         }
     }
 
@@ -157,6 +165,19 @@ pub fn io_error<T>(message: impl Into<String>) -> RestrictedResult<T> {
     Err(RestrictedError::IoError { message: message.into(), broken_pipe: false })
 }
 
+/// Converts a wrapped library's own `Result` into a `RestrictedResult`, labelled with
+/// that library's stable error type name -- this crate's counterpart to crush's own
+/// `.to_crush(type_name)` (`src/builtins/external_error.rs`).
+pub trait ToRestrictedError<T> {
+    fn to_restricted(self, code: &'static str) -> RestrictedResult<T>;
+}
+
+impl<T, E: fmt::Display> ToRestrictedError<T> for Result<T, E> {
+    fn to_restricted(self, code: &'static str) -> RestrictedResult<T> {
+        self.map_err(|e| RestrictedError::External { code, message: e.to_string() })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +190,14 @@ mod tests {
     #[test]
     fn io_error_code_matches_crush_langs_real_iocase() {
         assert_eq!(RestrictedError::IoError { message: "x".into(), broken_pipe: false }.code(), "IOError");
+    }
+
+    #[test]
+    fn external_error_keeps_its_own_code_and_message() {
+        let e = Err::<(), _>("no battery").to_restricted("BatteryError").unwrap_err();
+        assert_eq!(e.code(), "BatteryError");
+        assert_eq!(e.message(), "no battery");
+        assert!(!e.is_broken_pipe());
     }
 
     #[test]

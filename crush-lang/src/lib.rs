@@ -9,8 +9,9 @@
 //! `src/crush.proto` and implemented in `crush_lang::serialization`
 //! (`read_native_request`/`write_native_request`/`read_native_response`/
 //! `write_native_response`) -- without pulling in every heavy, optional dependency
-//! (`tonic`, `ssh2`, `trust-dns-client`, `reqwest`, `battery`, `dbus`, `systemd`,
-//! ...) that only `crush`'s own `builtins` actually need. This crate's own
+//! (`tonic`, `ssh2`, `trust-dns-client`, `reqwest`, `dbus`, ...) that only `crush`'s
+//! own `builtins` actually need. `native-journal` (`$systemd.journal`) is such a
+//! binary. This crate's own
 //! `Cargo.toml` lists only the dependencies this code actually uses.
 //!
 //! `crush`'s `src/main.rs` (its only compiled target -- this crate's own purpose

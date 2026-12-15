@@ -1,13 +1,10 @@
 use crate::lang::command::OutputType::Known;
 use crate::lang::data::r#struct::Struct;
-use crate::lang::data::table::ColumnFormat;
-use crate::lang::data::table::ColumnType;
-use crate::builtins::external_error::ToCrushError;
 use crate::lang::errors::CrushResult;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
-use crate::{data::table::Row, lang::value::Value, lang::value::ValueType};
+use crate::{lang::value::Value, lang::value::ValueType};
 use chrono::Duration;
 use nix::sys::signal;
 use nix::unistd::Pid;
@@ -40,55 +37,6 @@ fn uptime(context: CommandContext) -> CrushResult<()> {
     context.output.send(Value::Duration(Duration::seconds(
         sysinfo::System::uptime() as i64,
     )))
-}
-
-static BATTERY_OUTPUT_TYPE: [ColumnType; 11] = [
-    ColumnType::new("vendor", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::String, ValueType::Empty])), "the battery's manufacturer, if known."),
-    ColumnType::new("model", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::String, ValueType::Empty])), "the battery's model name, if known."),
-    ColumnType::new("technology", ValueType::String, "the battery's chemistry, e.g. lithium-ion."),
-    ColumnType::new("cycle_count", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::Integer, ValueType::Empty])), "the number of charge cycles the battery has gone through, if known."),
-    ColumnType::new_with_format("temperature", ColumnFormat::Temperature, ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::Float, ValueType::Empty])), "the battery's current temperature, if known."),
-    ColumnType::new("voltage", ValueType::Float, "the battery's current voltage."),
-    ColumnType::new_with_format("health", ColumnFormat::Percentage, ValueType::Float, "the battery's remaining capacity relative to when it was new."),
-    ColumnType::new("state", ValueType::String, "the battery's current charging state, e.g. charging or discharging."),
-    ColumnType::new_with_format("charge", ColumnFormat::Percentage, ValueType::Float, "the battery's current charge level."),
-    ColumnType::new("time_to_full", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::Duration, ValueType::Empty])), "how long until the battery is fully charged, if known."),
-    ColumnType::new("time_to_empty", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::Duration, ValueType::Empty])), "how long until the battery is fully depleted, if known."),
-];
-
-#[signature(
-    host.battery,
-    can_block = true,
-    needs_scope = false,
-    output = Known(ValueType::table_input_stream(&BATTERY_OUTPUT_TYPE)),
-    short = "List all batteries in the system and their status")]
-struct Battery {}
-
-fn time_to_duration(tm: Option<battery::units::Time>) -> Value {
-    tm.map(|t| Value::from(Duration::seconds(t.value as i64)))
-        .unwrap_or(Value::Empty)
-}
-
-fn battery(context: CommandContext) -> CrushResult<()> {
-    let manager = battery::Manager::new().to_crush("BatteryError")?;
-    let output = context.initialize_output(&BATTERY_OUTPUT_TYPE)?;
-    for battery in manager.batteries().to_crush("BatteryError")? {
-        let battery = battery.to_crush("BatteryError")?;
-        output.send(Row::new(vec![
-            battery.vendor().map(Value::from).unwrap_or(Value::Empty),
-            battery.model().map(Value::from).unwrap_or(Value::Empty),
-            Value::from(battery.technology().to_string()),
-            battery.cycle_count().map(Value::from).unwrap_or(Value::Empty),
-            battery.temperature().map(|t| Value::from(t.value as f64)).unwrap_or(Value::Empty),
-            Value::from(battery.voltage().value as f64),
-            Value::from(battery.state_of_health().value as f64),
-            Value::from(battery.state().to_string()),
-            Value::from(battery.state_of_charge().value as f64),
-            time_to_duration(battery.time_to_full()),
-            time_to_duration(battery.time_to_empty()),
-        ]))?;
-    }
-    Ok(())
 }
 
 #[signature(
@@ -243,7 +191,6 @@ static CPU_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
 };
 
 static HOST_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {
-    "battery" => Entry::Value(|| Ok(Value::Command(Battery::create_command()))),
     "memory" => Entry::Value(|| Ok(Value::Command(Memory::create_command()))),
     "name" => Entry::Value(|| Ok(Value::Command(Name::create_command()))),
     "uptime" => Entry::Value(|| Ok(Value::Command(Uptime::create_command()))),

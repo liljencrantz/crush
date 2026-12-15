@@ -47,8 +47,9 @@ fn drain_to_string(mut pipe: impl std::io::Read) -> String {
 /// own doc comment for the full story).
 ///
 /// Computed from each script's own source text rather than a hand-maintained
-/// allowlist: every script that calls `$host.procs`, `$host.threads` or the test-only
-/// `$test.fault` (see `host_native_xdg_config_home`) directly, or
+/// allowlist: every script that calls `$host.procs`, `$host.threads`, `$host.battery`,
+/// `$systemd.journal` or the test-only `$test.fault` (see
+/// `host_native_xdg_config_home`) directly, or
 /// `source`s `tests/pty_test_helpers.crush` (whether or not it actually calls that
 /// file's `pty_child_pid`, which does), needs this. The `source` case isn't optional
 /// for a script that merely defines-but-never-calls `pty_child_pid`: `$host` already
@@ -88,6 +89,8 @@ fn test_needs_host_native_xdg_config(path: &Path) -> bool {
         Ok(contents) => {
             contents.contains("$host.procs")
                 || contents.contains("$host.threads")
+                || contents.contains("$host.battery")
+                || contents.contains("$systemd.journal")
                 || contents.contains("$test.fault")
                 || contents.contains("source tests/pty_test_helpers.crush")
         }
@@ -309,9 +312,9 @@ fn build_siblings_and_locate(name: &str) -> std::path::PathBuf {
     // procs.exec) -- is built here too, on demand, for exactly the same reason as the
     // three test-fixture servers: it's a workspace member with its own plain `[[bin]]`
     // target and no `#[test]`s of its own, so nothing else would build it as a side
-    // effect of `cargo test`/`cargo llvm-cov --workspace`. `native-threads` and the
-    // test-only `native-fault` (`$test.fault`, see `host_native_xdg_config_home`) are
-    // built here for the same reason.
+    // effect of `cargo test`/`cargo llvm-cov --workspace`. `native-threads`,
+    // `native-battery`, `native-journal` and the test-only `native-fault` (`$test.fault`, see
+    // `host_native_xdg_config_home`) are built here for the same reason.
     let status = Command::new("cargo")
         .args([
             "build",
@@ -327,16 +330,20 @@ fn build_siblings_and_locate(name: &str) -> std::path::PathBuf {
             "native-threads",
             "-p",
             "native-fault",
+            "-p",
+            "native-journal",
+            "-p",
+            "native-battery",
         ])
         .arg("--target-dir")
         .arg(target_dir)
         .status()
         .expect(
-            "failed to invoke cargo to build dns-service/grpc-service/ssh-service/native-procs/native-threads/native-fault",
+            "failed to invoke cargo to build dns-service/grpc-service/ssh-service and the native commands",
         );
     assert!(
         status.success(),
-        "cargo build -p dns-service -p grpc-service -p ssh-service -p native-procs -p native-threads -p native-fault failed"
+        "cargo build of dns-service/grpc-service/ssh-service and the native commands failed"
     );
 
     crush_bin.with_file_name(name)
@@ -386,6 +393,15 @@ fn host_native_xdg_config_home() -> std::path::PathBuf {
 
     write_native_command_fixture(&modules_dir, "procs", "NATIVE_PROCS_BIN", &Path::new(env!("CARGO_MANIFEST_DIR")).join("native-procs").join("procs.signature"));
     write_native_command_fixture(&modules_dir, "threads", "NATIVE_THREADS_BIN", &Path::new(env!("CARGO_MANIFEST_DIR")).join("native-threads").join("threads.signature"));
+    write_native_command_fixture(&modules_dir, "battery", "NATIVE_BATTERY_BIN", &Path::new(env!("CARGO_MANIFEST_DIR")).join("native-battery").join("battery.signature"));
+
+    // `$systemd.journal`, in its real namespace. There's no builtin `$systemd` for it to
+    // merge into any more, so the module system creates the namespace. Off Linux the
+    // binary just reports that there's no journal to read.
+    let systemd_modules_dir = dir.join("crush").join("modules").join("systemd");
+    fs::create_dir_all(&systemd_modules_dir)
+        .unwrap_or_else(|e| panic!("failed to create {}: {}", systemd_modules_dir.display(), e));
+    write_native_command_fixture(&systemd_modules_dir, "journal", "NATIVE_JOURNAL_BIN", &Path::new(env!("CARGO_MANIFEST_DIR")).join("native-journal").join("journal.signature"));
 
     // The test-only `native-fault` fixture, as `$test.fault`: deliberately its own
     // `test/` namespace, never a real one (`$host`/`$io`) a real user would see --
@@ -470,6 +486,8 @@ fn start_test_servers() {
     let native_procs = target_dir.join("native-procs");
     let native_threads = target_dir.join("native-threads");
     let native_fault = target_dir.join("native-fault");
+    let native_journal = target_dir.join("native-journal");
+    let native_battery = target_dir.join("native-battery");
 
     let (dns_child, dns_port) = spawn_and_read_port(dns_service.to_str().unwrap(), &[]);
     children.push(dns_child);
@@ -512,6 +530,8 @@ fn start_test_servers() {
         std::env::set_var("NATIVE_PROCS_BIN", &native_procs);
         std::env::set_var("NATIVE_THREADS_BIN", &native_threads);
         std::env::set_var("NATIVE_FAULT_BIN", &native_fault);
+        std::env::set_var("NATIVE_JOURNAL_BIN", &native_journal);
+        std::env::set_var("NATIVE_BATTERY_BIN", &native_battery);
         std::env::set_var(
             "HOST_NATIVE_XDG_CONFIG_HOME",
             host_native_xdg_config_home(),

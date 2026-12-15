@@ -508,6 +508,7 @@ fn report_hardening_failure(context: &str, error: RestrictedError, destination: 
         RestrictedError::IoError { message, broken_pipe } => {
             RestrictedError::IoError { message: format!("{context}: {message}"), broken_pipe }
         }
+        RestrictedError::External { code, message } => RestrictedError::External { code, message: format!("{context}: {message}") },
     };
     write_restricted_response_minimal(&[], Err(contextualized), destination)
 }

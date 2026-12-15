@@ -7,8 +7,7 @@ use prost::DecodeError;
 ///
 /// Not every third-party error type gets its own dedicated variant, though: this type lives
 /// in the `crush-lang` crate, which is deliberately kept free of the heavy, optional
-/// dependencies (`tonic`, `ssh2`, `trust-dns-client`, `reqwest`, `battery`, `dbus`,
-/// `systemd`, ...) that only `crush`'s own `builtins` actually need -- see that crate's own
+/// dependencies (`tonic`, `ssh2`, `trust-dns-client`, `reqwest`, `dbus`, ...) that only `crush`'s own `builtins` actually need -- see that crate's own
 /// docs. A third-party error type whose crate isn't otherwise needed here uses the generic
 /// `External` variant instead of a dedicated one -- see `external_error`/`to_crush_error`.
 use crate::lang::ast::location::Location;
