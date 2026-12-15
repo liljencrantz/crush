@@ -7,6 +7,11 @@ reports round-trip timing. Requires a raw socket, which is why this
 command is installed setuid-root rather than requiring crush itself to
 run with elevated privilege.
 
+# Examples
+
+    # Ping a host 10 times, 500ms apart
+    $io.ping example.com count=10 interval=500ms
+
 ## Input signature
 
 This command accepts the following arguments:

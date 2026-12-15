@@ -352,7 +352,21 @@ impl NativeCommand {
         // ask for an actual paragraph break, exactly like a builtin's own `long = ""`.
         // Joining with `"\n\n"` here previously rendered every wrapped line as its own
         // paragraph.
-        let long_help = signature.long_help.join("\n");
+        let mut long_help = signature.long_help.join("\n");
+        // Examples are rendered exactly as `#[signature(..., example = "...")]`
+        // renders a builtin's (`signature/src/lib.rs`): after the description and a
+        // blank line, a "# Examples" heading, a blank line, then one line per
+        // example, indented four spaces so it renders as a code block.
+        if !signature.examples.is_empty() {
+            if !long_help.is_empty() {
+                long_help.push_str("\n\n");
+            }
+            long_help.push_str("# Examples\n");
+            for example in &signature.examples {
+                long_help.push_str("\n    ");
+                long_help.push_str(example);
+            }
+        }
         NativeCommand {
             name,
             signature_data: signature.parameters,
@@ -1206,5 +1220,41 @@ mod tests {
         // No test enables the session pool.
         assert!(completing_command(true).custom_completions(Some("mode"), "e", &[]).is_none());
         assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    fn long_help_of(json: &str) -> Option<String> {
+        let sig = parse_signature(json).unwrap();
+        NativeCommand::native_command(AnyStr::from("t"), sig, PathBuf::from("t.exec"), vec![], None)
+            .long_help()
+    }
+
+    #[test]
+    fn long_help_renders_examples_like_a_builtin() {
+        // Same text a `#[signature(..., long = "...", example = "...")]` builtin
+        // produces: description, a blank line, "# Examples", a blank line, then
+        // each example indented by four spaces.
+        let help = long_help_of(
+            r##"{"short_help": "t", "long_help": ["First line.", "Second line."],
+                "examples": ["$t 1", "# a comment", "$t 2"], "parameters": []}"##,
+        )
+        .unwrap();
+        assert!(
+            help.starts_with("First line.\nSecond line.\n\n# Examples\n\n    $t 1\n    # a comment\n    $t 2"),
+            "{}",
+            help
+        );
+    }
+
+    #[test]
+    fn long_help_renders_examples_without_a_description() {
+        let help = long_help_of(r#"{"short_help": "t", "examples": ["$t 1"], "parameters": []}"#).unwrap();
+        assert!(help.starts_with("# Examples\n\n    $t 1"), "{}", help);
+    }
+
+    #[test]
+    fn long_help_without_examples_has_no_examples_section() {
+        let help = long_help_of(r#"{"short_help": "t", "long_help": ["Only."], "parameters": []}"#).unwrap();
+        assert!(help.starts_with("Only."), "{}", help);
+        assert!(!help.contains("# Examples"), "{}", help);
     }
 }
