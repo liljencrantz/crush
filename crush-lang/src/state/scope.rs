@@ -1259,6 +1259,33 @@ impl Scope {
         Ok(None)
     }
 
+    /// A member of this namespace: one in its own mapping, or in a `use`d scope that is
+    /// part of this same namespace, i.e. one with the same full path. That's how
+    /// `crate::modules::merge_into_existing_namespace` attaches module entries merged
+    /// into an existing namespace (native commands under `modules/host/`, say), so they
+    /// count as members. A `use`d namespace with a path of its own, like the root's
+    /// `use fs`, is an import rather than part of this namespace, so unlike
+    /// `get_locally_visible` this doesn't look inside it. Backs `$scope[name]`.
+    pub fn get_member(&self, name: &str) -> CrushResult<Option<Value>> {
+        let data = self.lock_for_lookup(name)?;
+        if let Some(v) = lookup(name, &data) {
+            return Ok(Some(v));
+        }
+        let uses = uses_snapshot(&data.uses);
+        drop(data);
+        let Ok(my_path) = self.full_path() else {
+            return Ok(None);
+        };
+        for used in &uses {
+            if used.full_path().ok().as_ref() == Some(&my_path) {
+                if let Some(v) = used.get_member(name)? {
+                    return Ok(Some(v));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Like `get`, but also reports whether the scope frame that actually answered the
     /// lookup is read-only. Used by the static validator's early-binding rewrite
     /// (`crate::lang::validate::rewrite::bake_reference`) to decide
@@ -1766,6 +1793,41 @@ mod tests {
 
         assert!(loader_entered.load(Ordering::SeqCst));
         assert!(matches!(loading_thread.join().unwrap(), Ok(Some(Value::Integer(42)))));
+    }
+
+    #[test]
+    fn get_member_sees_a_merged_subtree_but_not_an_import() -> CrushResult<()> {
+        let root = Scope::create_root();
+        let ns = root.create_namespace(
+            "test_member_ns",
+            "short description",
+            None,
+            Box::new(|env| env.declare("own", Value::from(1))),
+        )?;
+        // Built the way `modules::merge_into_existing_namespace` builds one: same
+        // calling scope and name as `ns`, so the same full path.
+        let merged = root.create_detached_namespace(
+            "test_member_ns",
+            "short description",
+            None,
+            Box::new(|env| env.declare("merged", Value::from(2))),
+        );
+        ns.r#use(&merged);
+        // A namespace with a path of its own, `use`d the way the root uses `fs`.
+        let imported = root.create_namespace(
+            "test_member_imported",
+            "short description",
+            None,
+            Box::new(|env| env.declare("imported", Value::from(3))),
+        )?;
+        ns.r#use(&imported);
+
+        assert!(matches!(ns.get_member("own")?, Some(Value::Integer(1))));
+        assert!(matches!(ns.get_member("merged")?, Some(Value::Integer(2))));
+        assert!(ns.get_member("imported")?.is_none());
+        // ...while it's still visible, the way `dir` and `$ns.imported` see it.
+        assert!(ns.get_locally_visible("imported")?.is_some());
+        Ok(())
     }
 
     #[test]

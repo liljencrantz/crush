@@ -42,10 +42,13 @@ struct GetItem {
     name: String,
 }
 
+/// Finds members merged into an existing namespace (such as native commands discovered
+/// under `modules/host/`) as well as declared ones, but not names a namespace merely
+/// imports with `use`: see `Scope::get_member`.
 fn __getitem__(mut context: CommandContext) -> CrushResult<()> {
     let val = context.this.scope()?;
     let cfg: GetItem = GetItem::parse(context.remove_arguments(), &context.global_state.printer())?;
-    context.output.send(val.get_local(&cfg.name)?.ok_or(format!(
+    context.output.send(val.get_member(&cfg.name)?.ok_or(format!(
         "Unknown member `${}` in scope `{}`.",
         &cfg.name,
         val.name().unwrap_or(AnyStr::Borrowed("<Anonymous>"))

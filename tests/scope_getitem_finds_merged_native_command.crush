@@ -1,0 +1,14 @@
+# `$host.procs` is a native command merged into the builtin `host` namespace, through a
+# `use`d scope. `dir $host` and `$host.procs` both found it, but `$host["procs"]`
+# reported it as an unknown member -- which is how generate_docs.crush looks members
+# up, so every merged native command silently went missing from docs/builtins.html.
+assert ($($(dir $host) | any_match {($value == "procs")})) "dir $host should list procs"
+$procs := $($host["procs"])
+assert ($(typeof $procs) == $command) "$host[\"procs\"] should be the procs command"
+
+# A namespace the root merely `use`s isn't part of the root, though: `$global.files`
+# resolves, but `files` is a member of `$fs`, not `$global`. generate_docs.crush relies
+# on this to document each command once, under its own namespace.
+$imported := $false
+try { $global["files"] } catch { |$e| $imported = $true }
+assert $imported "$global[\"files\"] should not find $fs.files"
