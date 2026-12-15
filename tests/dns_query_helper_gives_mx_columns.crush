@@ -1,0 +1,5 @@
+# `$dns.query`'s helper reports the MX columns for a literal MX record type, so
+# selecting `preference` passes the check and works.
+$port := $(convert $integer $($crush.env["DNS_PORT"]))
+$mx := $($dns.query "mx.test" MX nameserver="127.0.0.1" port=$port | select preference | materialize)
+assert ($($mx[0]).preference == 10) "MX record should carry its preference"

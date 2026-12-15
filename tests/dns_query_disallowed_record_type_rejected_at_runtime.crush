@@ -1,0 +1,12 @@
+# A record type the check can't see is still held to `record_type`'s allowed values
+# when `$dns.query` runs, with the same message a builtin's signature gives.
+$port := $(convert $integer $($crush.env["DNS_PORT"]))
+$rt := "BOG"
+$msg := ""
+try {
+    $dns.query "a.test" $rt nameserver="127.0.0.1" port=$port | materialize
+} catch {
+    |$e| $msg = $e.message
+}
+assert ($msg == "Only the following values are allowed: [\"A\", \"AAAA\", \"CNAME\", \"MX\", \"NS\", \"PTR\", \"SOA\", \"SRV\", \"TXT\"]") \
+    "a disallowed record type should be rejected before the command runs"

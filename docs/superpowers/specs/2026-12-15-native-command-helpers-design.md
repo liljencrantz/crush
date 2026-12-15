@@ -310,8 +310,11 @@ single-command crate can still have a helper the same way).
   default from `/etc/resolv.conf`, and timeouts. They're built on the full
   `crush-lang` (their rows are plain scalars, but `query`'s output types and error
   handling are simplest there).
-- `query.signature` declares the `A`-record columns as its static `output` (what the
-  builtin declares today), plus `helper`, `dynamic_output: true`.
+- `query.signature` declares an unknown static `output`, plus `helper`,
+  `dynamic_output: true`. The helper answers the `A`-record columns itself when
+  `record_type` is absent; whenever it can't answer (a record type the check can't
+  see, or no helper) the output stays unknown, as the builtin's did, so a valid
+  script never fails its check.
 - `dns.helper` answers `output` requests for `query` with the same logic as today's
   `query_dynamic_output`: record type from the named `record_type` argument or the
   second positional argument; unknown if it isn't resolved; `A` if absent; an error

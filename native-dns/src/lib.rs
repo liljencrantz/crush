@@ -43,7 +43,6 @@ impl<T, E: std::fmt::Display> ToCrushError<T> for Result<T, E> {
     }
 }
 
-/// Also `query.signature`'s static `output`.
 pub static A_STREAM_OUTPUT_TYPE: [ColumnType; 2] = [
     ColumnType::new("target", ValueType::String, "the IP address the record resolves to."),
     ColumnType::new("ttl", ValueType::Duration, "how long this record may be cached."),
@@ -107,8 +106,12 @@ pub fn record_columns(record_type: &str) -> CrushResult<&'static [ColumnType]> {
 /// which depends entirely on `record_type`. `record_type` can be given either by name
 /// or positionally (`$dns.query NAME RECORD_TYPE`), so both are checked -- the second
 /// unnamed argument is `record_type` the same way the real parser would bind it, since
-/// `name` is the first positional parameter. Returns `$empty` (use the static output)
-/// when the record type isn't known yet.
+/// `name` is the first positional parameter. When `record_type` is absent it is the
+/// default, `A`, so the `A` columns are answered explicitly. When it is given but its
+/// value isn't known yet, this returns `$empty`, falling back to `query.signature`'s
+/// static output, which is unknown -- as the old builtin's was in that case. (Without
+/// the helper at all the output is unknown too, so a valid script never fails its
+/// check just because the helper is missing.)
 ///
 /// One thing this can never predict: if the response's first answer is itself a `CNAME`
 /// and `no_follow_cname` is set (or `record_type` is already `CNAME`), the query emits
@@ -647,6 +650,24 @@ mod tests {
         }
     }
 
+    /// Absent means the default, `A`: answered explicitly. Present but not known yet
+    /// (named or positional) means `$empty`, i.e. the unknown static output.
+    #[test]
+    fn absent_record_type_is_a_but_unknown_record_type_falls_back() {
+        assert_eq!(column_names(&[]), vec!["target", "ttl"]);
+        assert_eq!(
+            column_names(&[unnamed(string("a.test")), named("tcp", Knowledge::Value(Value::Bool(true)))]),
+            vec!["target", "ttl"]
+        );
+        for args in [
+            vec![unnamed(string("a.test")), unnamed(Knowledge::Unknown)],
+            vec![unnamed(string("a.test")), unnamed(Knowledge::Type(ValueType::String))],
+            vec![unnamed(string("a.test")), named("record_type", Knowledge::Unknown)],
+        ] {
+            assert!(matches!(query_output_type(&args), Ok(Value::Empty)));
+        }
+    }
+
     #[test]
     fn non_string_record_type_is_an_error() {
         let args = [named("record_type", Knowledge::Value(Value::Integer(1)))];
@@ -669,12 +690,12 @@ mod tests {
         assert_eq!(column_names(&args), vec!["target", "ttl"]);
     }
 
-    /// The static output in `query.signature` must stay the `A` columns.
+    /// The static output in `query.signature` must be unknown: it's what crush uses
+    /// whenever the helper can't answer, and `record_type` may then be anything.
     #[test]
-    fn query_signature_output_is_the_a_columns() {
+    fn query_signature_output_is_unknown() {
         let sig = parse_signature(include_str!("../query.signature")).unwrap();
-        let expected = ValueType::table_input_stream(&A_STREAM_OUTPUT_TYPE);
-        assert!(matches!(&sig.output, OutputType::Known(t) if t == &expected));
+        assert!(matches!(&sig.output, OutputType::Unknown));
         assert_eq!(sig.helper.as_deref(), Some("dns.helper"));
         assert!(sig.dynamic_output);
     }

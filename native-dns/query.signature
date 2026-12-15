@@ -25,21 +25,7 @@
     "unqualified name."
   ],
   "output": {
-    "kind": "known",
-    "type": {
-      "table_input_stream": [
-        {
-          "name": "target",
-          "type": "string",
-          "description": "the IP address the record resolves to."
-        },
-        {
-          "name": "ttl",
-          "type": "duration",
-          "description": "how long this record may be cached."
-        }
-      ]
-    }
+    "kind": "unknown"
   },
   "helper": "dns.helper",
   "dynamic_output": true,

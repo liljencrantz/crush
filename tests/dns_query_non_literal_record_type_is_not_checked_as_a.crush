@@ -1,0 +1,6 @@
+# A record type the check can't see (a variable) leaves `$dns.query`'s output type
+# unknown rather than the `A` columns, so selecting an MX column still passes the check.
+$port := $(convert $integer $($crush.env["DNS_PORT"]))
+$rt := "MX"
+$mx := $($dns.query "mx.test" $rt nameserver="127.0.0.1" port=$port | select preference | materialize)
+assert ($($mx[0]).preference == 10) "MX record should carry its preference"

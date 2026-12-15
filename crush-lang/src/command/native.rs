@@ -41,7 +41,7 @@ use crate::lang::command::native_exec::{spawn_native_command, verify_exec_file};
 use crate::lang::command::{CrushCommand, NativeSignature, OutputType, Parameter, PipeInputType};
 use crate::lang::data::r#struct::Struct;
 use crate::lang::errors::{
-    CrushError, CrushResult, error, serialization_error, terminate,
+    CrushError, CrushResult, argument_error, error, serialization_error, terminate,
 };
 use crate::lang::help::Help;
 use crate::lang::helper::HelperSpec;
@@ -111,7 +111,10 @@ pub fn bind_native_arguments(
     let mut fields = Vec::with_capacity(signature_data.len());
     for param in signature_data {
         match eval_context.env.get(&param.name)? {
-            Some(value) => fields.push((param.name.clone(), value)),
+            Some(value) => {
+                check_allowed(param, &value, source)?;
+                fields.push((param.name.clone(), value))
+            }
             None => {
                 return error(format!(
                     "`{}`: Internal error: parameter `{}` was not bound.",
@@ -122,6 +125,35 @@ pub fn bind_native_arguments(
     }
 
     Ok(Value::Struct(Struct::new(fields, None)))
+}
+
+/// Enforces a parameter's `allowed` list on its bound value, the way a builtin's
+/// `#[signature]`-generated parser does, with the same message. The default is never
+/// rejected, whether or not it is in the list.
+fn check_allowed(param: &Parameter, value: &Value, source: &Source) -> CrushResult<()> {
+    let Some(allowed) = &param.allowed else {
+        return Ok(());
+    };
+    if allowed.contains(value) || param.default.as_ref() == Some(value) {
+        return Ok(());
+    }
+    argument_error(
+        format!("Only the following values are allowed: {}", allowed_text(allowed)),
+        source,
+    )
+}
+
+/// Renders an `allowed` list the way the `#[signature]` macro's `{:?}` of its Rust array
+/// does: strings quoted, everything else as displayed, e.g. `["A", "AAAA"]` or `[1, 2]`.
+fn allowed_text(allowed: &[Value]) -> String {
+    let items = allowed
+        .iter()
+        .map(|v| match v {
+            Value::String(s) => format!("{:?}", s.to_string()),
+            other => other.to_string(),
+        })
+        .collect::<Vec<_>>();
+    format!("[{}]", items.join(", "))
 }
 
 /// True exactly for a `std::io::ErrorKind::BrokenPipe` wrapped as a plain
@@ -907,6 +939,86 @@ mod tests {
             }
             other => panic!("expected a struct, got {:?}", other.value_type()),
         }
+    }
+
+    /// Binds `args` against a signature with parameters `x` (required string), `y`
+    /// (string, default "y0", allowed "y0"/"y1") and `n` (integer, default 1, allowed
+    /// 1/2).
+    fn bind_xyn(args: Vec<Argument>) -> CrushResult<Value> {
+        let root = Scope::create_root();
+        let global_state = test_global_state();
+        let sig = parse_signature(
+            r#"{"short_help": "t", "parameters": [
+            {"name": "x", "type": "string"},
+            {"name": "y", "type": "string", "default": "y0", "allowed": ["y0", "y1"]},
+            {"name": "n", "type": "integer", "default": 1, "allowed": [1, 2]}
+        ]}"#,
+        )
+        .unwrap();
+        let source = Source::new(SourceType::Input, Arc::from(""));
+        bind_native_arguments(&sig.parameters, &AnyStr::from("t"), &source, args, &root, &global_state)
+    }
+
+    fn src() -> Source {
+        Source::new(SourceType::Input, Arc::from(""))
+    }
+
+    #[test]
+    fn too_many_positional_arguments_are_rejected() {
+        let s = src();
+        let args = vec![
+            Argument::unnamed(Value::from("x1"), &s),
+            Argument::unnamed(Value::from("y1"), &s),
+            Argument::unnamed(Value::from(2i128), &s),
+            Argument::unnamed(Value::from("extra"), &s),
+        ];
+        let err = bind_xyn(args).err().expect("a fourth positional should be rejected");
+        assert!(err.message().contains("Stray unnamed argument"), "{}", err.message());
+    }
+
+    #[test]
+    fn a_positional_of_the_wrong_type_in_a_defaulted_slot_is_rejected() {
+        let s = src();
+        let args = vec![
+            Argument::unnamed(Value::from("x1"), &s),
+            Argument::unnamed(Value::from(5i128), &s),
+        ];
+        let err = bind_xyn(args).err().expect("an integer can't bind to string `y`");
+        assert!(err.message().contains("Wrong type"), "{}", err.message());
+    }
+
+    #[test]
+    fn a_value_outside_allowed_is_rejected_with_the_builtin_message() {
+        let s = src();
+        let err = bind_xyn(vec![
+            Argument::unnamed(Value::from("x1"), &s),
+            Argument::named("y", Value::from("bogus"), &s),
+        ])
+        .err()
+        .unwrap();
+        assert_eq!(err.message(), r#"Only the following values are allowed: ["y0", "y1"]"#);
+
+        let err = bind_xyn(vec![
+            Argument::unnamed(Value::from("x1"), &s),
+            Argument::named("n", Value::from(7i128), &s),
+        ])
+        .err()
+        .unwrap();
+        assert_eq!(err.message(), "Only the following values are allowed: [1, 2]");
+    }
+
+    #[test]
+    fn allowed_values_and_defaults_are_accepted() {
+        let s = src();
+        assert!(bind_xyn(vec![Argument::unnamed(Value::from("x1"), &s)]).is_ok());
+        assert!(
+            bind_xyn(vec![
+                Argument::unnamed(Value::from("x1"), &s),
+                Argument::unnamed(Value::from("y1"), &s),
+                Argument::unnamed(Value::from(2i128), &s),
+            ])
+            .is_ok()
+        );
     }
 
     #[test]

@@ -1,0 +1,7 @@
+# `$dns.query`'s helper reports the MX columns for a literal MX record type, so selecting
+# a column MX doesn't have fails the check before anything runs: "before" is never
+# printed. Without the helper the output type would be unknown, and this would only fail
+# at runtime, after printing "before".
+echo "before"
+$port := $(convert $integer $($crush.env["DNS_PORT"]))
+$dns.query "mx.test" MX nameserver="127.0.0.1" port=$port | select no_such_column
