@@ -64,6 +64,7 @@ use crate::lang::command_invocation::{
 use crate::lang::data::table::ColumnType;
 use crate::lang::errors::CrushErrorType::ValidationError as ValidationErrorType;
 use crate::lang::errors::{CrushError, CrushResult};
+use crate::lang::helper::pool::{HelperAccess, HelperPool};
 use crate::lang::job::Job;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::value_type::ValueTypeExt;
@@ -175,18 +176,23 @@ fn bareword_type(name: &str, type_env: &TypeEnv, env: &Scope) -> Option<ValueTyp
 /// Stateless and not cached: a `ValueDefinition` already carries enough structure to
 /// re-derive its type on demand wherever it's consulted (here, and by
 /// `resolve_command`'s own `GetAttr` branch below).
-fn static_type_of(value_def: &ValueDefinition, type_env: &TypeEnv, env: &Scope) -> Option<ValueType> {
+fn static_type_of(
+    value_def: &ValueDefinition,
+    type_env: &TypeEnv,
+    env: &Scope,
+    access: &HelperAccess,
+) -> Option<ValueType> {
     match value_def {
         ValueDefinition::Value(v, _) | ValueDefinition::Bound { value: v, .. } => Some(v.value_type()),
         ValueDefinition::Identifier(name, _) => bareword_type(name.text().as_ref(), type_env, env),
         ValueDefinition::GetAttr(parent, entry) => {
-            let parent_ty = member_parent_type(parent, type_env, env)?;
+            let parent_ty = member_parent_type(parent, type_env, env, access)?;
             parent_ty.fields().get(entry.text().as_ref() as &str)?;
             Some(ValueType::Command)
         }
-        ValueDefinition::JobDefinition(job) => checks::job_output_type(job, type_env, env),
+        ValueDefinition::JobDefinition(job) => checks::job_output_type(job, type_env, env, access),
         ValueDefinition::JobListDefinition(jobs, _) => {
-            checks::job_output_type(jobs.last()?, type_env, env)
+            checks::job_output_type(jobs.last()?, type_env, env, access)
         }
         _ => None,
     }
@@ -200,14 +206,19 @@ fn static_type_of(value_def: &ValueDefinition, type_env: &TypeEnv, env: &Scope) 
 /// method types as that method's declared output type; any other parent whose own type
 /// is `command` (a closure-valued variable, say) types as unknown, since what invoking
 /// it returns isn't statically knowable here.
-fn member_parent_type(parent: &ValueDefinition, type_env: &TypeEnv, env: &Scope) -> Option<ValueType> {
+fn member_parent_type(
+    parent: &ValueDefinition,
+    type_env: &TypeEnv,
+    env: &Scope,
+    access: &HelperAccess,
+) -> Option<ValueType> {
     match parent {
         ValueDefinition::GetAttr(grand_parent, entry) => {
-            let grand_parent_ty = member_parent_type(grand_parent, type_env, env)?;
+            let grand_parent_ty = member_parent_type(grand_parent, type_env, env, access)?;
             let method = grand_parent_ty.fields().get(entry.text().as_ref() as &str)?;
             method.output_type(&OutputType::Unknown)
         }
-        other => match static_type_of(other, type_env, env)? {
+        other => match static_type_of(other, type_env, env, access)? {
             ValueType::Command => None,
             t => Some(t),
         },
@@ -563,6 +574,7 @@ fn resolve_command(
     command: &ValueDefinition,
     type_env: &TypeEnv,
     env: &Scope,
+    access: &HelperAccess,
     past_dynamic_scope_mutation: bool,
     known_module_siblings: &[String],
     errors: &mut Vec<ValidationError>,
@@ -663,7 +675,7 @@ fn resolve_command(
                 }
                 return;
             }
-            if let Some(parent_ty) = member_parent_type(parent, type_env, env) {
+            if let Some(parent_ty) = member_parent_type(parent, type_env, env, access) {
                 // `ValueType::Struct`'s own `fields()` table is never exhaustive --
                 // unlike every other type, whose methods are all declared up front via
                 // `#[signature]`, a real struct instance (especially one created by
@@ -791,6 +803,9 @@ struct ValidationContext {
     /// command" error, which would otherwise make `warn_load_failure` drop the whole
     /// referencing command permanently.
     known_module_siblings: Vec<String>,
+    /// The helpers this pass started (see `HelperAccess::Validation`). Dropped, and so
+    /// shut down, when `validate()` returns.
+    helpers: HelperPool,
 }
 
 /// Pushes a fresh child frame seeded with `seeds` -- `TypeEnv::enter_strict_child_with`
@@ -1101,6 +1116,7 @@ fn walk_closure(
     let ValueDefinition::ClosureDefinition { jobs, signature, .. } = value_def else {
         unreachable!("walk_closure called on a non-closure ValueDefinition")
     };
+    let access = &HelperAccess::Validation(&ctx.helpers);
     let mut mode = base.with_inherited_suppression(inherited);
     let mut own_past_dynamic_scope_mutation = past_dynamic_scope_mutation;
     match caller {
@@ -1130,7 +1146,7 @@ fn walk_closure(
             }
             let mut collected = Vec::new();
             for (depth, level_jobs) in levels.iter().enumerate().rev() {
-                let declarations = collect_top_level_declarations(level_jobs, type_env, env);
+                let declarations = collect_top_level_declarations(level_jobs, type_env, env, access);
                 if depth == 0 {
                     // A declaration's type is only what this closure will see when the
                     // name is declared exactly once in this list, and textually before
@@ -1303,6 +1319,7 @@ fn collect_top_level_declarations(
     jobs: &[Job],
     type_env: &TypeEnv,
     env: &Scope,
+    access: &HelperAccess,
 ) -> Vec<(AnyStr, Option<ValueType>, usize)> {
     let mut result = Vec::new();
     for (job_idx, job) in jobs.iter().enumerate() {
@@ -1310,7 +1327,7 @@ fn collect_top_level_declarations(
             match as_declaration(invocation, env) {
                 Some(DeclarationKind::Let(pairs)) => {
                     for (name, value_def) in pairs {
-                        let ty = static_type_of(&value_def, type_env, env);
+                        let ty = static_type_of(&value_def, type_env, env, access);
                         result.push((name, ty, job_idx));
                     }
                 }
@@ -1733,6 +1750,7 @@ fn walk_jobs(
     past_dynamic_scope_mutation: &mut bool,
     errors: &mut Vec<ValidationError>,
 ) -> Option<Vec<Job>> {
+    let access = &HelperAccess::Validation(&ctx.helpers);
     let mut new_jobs: Vec<Option<Job>> = Vec::with_capacity(jobs.len());
     let owns_scope_chain_level = std::ptr::eq(jobs.as_ptr(), scope_chain.jobs.as_ptr());
     for (job_idx, job) in jobs.iter().enumerate() {
@@ -1753,9 +1771,9 @@ fn walk_jobs(
         // difference there. In a suppressed body any command name may be one of the
         // body's invisible bindings, so its errors are discarded there.
         let (pipe_inputs, _) = if mode.suppress_resolution {
-            checks::compute_pipe_inputs(job, type_env, env, &mut Vec::new())
+            checks::compute_pipe_inputs(job, type_env, env, access, &mut Vec::new())
         } else {
-            checks::compute_pipe_inputs(job, type_env, env, errors)
+            checks::compute_pipe_inputs(job, type_env, env, access, errors)
         };
 
         let mut new_commands: Vec<Option<CommandInvocation>> = Vec::with_capacity(job.commands().len());
@@ -1817,7 +1835,7 @@ fn walk_jobs(
                                 value_def.source(),
                             ));
                         }
-                        let ty = static_type_of(value_def, type_env, env);
+                        let ty = static_type_of(value_def, type_env, env, access);
                         type_env.declare(name.clone(), ty);
                     }
                     for ((_, value_def), arg_idx) in pairs.iter().zip(named_argument_indices(invocation)) {
@@ -1841,7 +1859,7 @@ fn walk_jobs(
                     if !mode.suppress_resolution {
                         for (name, value_def) in &pairs {
                             if let Some(Some(existing_ty)) = type_env.lookup(name.as_ref()) {
-                                if let Some(new_ty) = static_type_of(value_def, type_env, env) {
+                                if let Some(new_ty) = static_type_of(value_def, type_env, env, access) {
                                     if *existing_ty != new_ty {
                                         errors.push(ValidationError::new(
                                             format!(
@@ -1988,6 +2006,7 @@ fn walk_jobs(
                             invocation.command(),
                             type_env,
                             env,
+                            access,
                             // `ctx.env_mutated` is ORed in here, not folded into
                             // `past_dynamic_scope_mutation` itself -- see
                             // `env_mutating_commands`'s own doc comment for why a
@@ -2011,8 +2030,8 @@ fn walk_jobs(
                         // resolves to a local variable/external process simply isn't
                         // checked any further here -- reduced coverage, never a second,
                         // redundant error on top of `resolve_command`'s own.
-                        if let Some(cmd) = checks::resolve_command_value(invocation.command(), type_env, env) {
-                            checks::check_arguments_flat(&cmd, invocation.arguments(), type_env, env, errors);
+                        if let Some(cmd) = checks::resolve_command_value(invocation.command(), type_env, env, access) {
+                            checks::check_arguments_flat(&cmd, invocation.arguments(), type_env, env, access, errors);
                         }
                     }
                     // Both deliberately detected even in a suppressed body, where nothing
@@ -2189,7 +2208,7 @@ pub(crate) fn static_type_of_in_scope(
     env: &Scope,
     seeds: Vec<(AnyStr, Option<ValueType>)>,
 ) -> Option<ValueType> {
-    static_type_of(value_def, &scope_seeded_type_env(seeds), env)
+    static_type_of(value_def, &scope_seeded_type_env(seeds), env, &HelperAccess::RunningOnly)
 }
 
 /// `job`'s own statically-known final output type, resolved purely against a real
@@ -2201,7 +2220,7 @@ pub(crate) fn job_output_type_in_scope(
     env: &Scope,
     seeds: Vec<(AnyStr, Option<ValueType>)>,
 ) -> Option<ValueType> {
-    checks::job_output_type(job, &scope_seeded_type_env(seeds), env)
+    checks::job_output_type(job, &scope_seeded_type_env(seeds), env, &HelperAccess::RunningOnly)
 }
 
 pub fn validate(
@@ -2223,6 +2242,7 @@ pub fn validate(
         env_mutated: Cell::new(false),
         carve_out_cmds: carve_out_commands(env),
         known_module_siblings: known_module_siblings.to_vec(),
+        helpers: HelperPool::new(),
     };
     // Once a top-level `source <file>` or `eval <string>` call is seen, an
     // *otherwise-unresolved* bareword/command name in every *later* invocation in this

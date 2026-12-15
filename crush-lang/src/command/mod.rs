@@ -21,6 +21,7 @@ use crate::lang::completion::Completion;
 use crate::lang::completion::parse::PartialCommandResult;
 use crate::lang::errors::{CrushResult, CrushResultExtra, error};
 use crate::lang::help::Help;
+use crate::lang::helper::pool::HelperAccess;
 use crate::lang::job::Job;
 use crate::lang::serialization::model;
 use crate::lang::serialization::model::{Element, element};
@@ -226,6 +227,23 @@ pub trait CrushCommand: Help + Display {
     /// didn't.
     fn dynamic_output(&self) -> Option<DynamicOutputFn> {
         None
+    }
+    /// Whether `dynamic_output_with` can give anything but `None`, so a caller can
+    /// skip working out the receiver and arguments when it can't.
+    fn has_dynamic_output(&self) -> bool {
+        self.dynamic_output().is_some()
+    }
+    /// This command's real output type for this invocation, if it computes one: by
+    /// default through `dynamic_output`, and for a native command by asking its helper,
+    /// as far as `access` allows. `None` means the static `output_type` applies.
+    fn dynamic_output_with(
+        &self,
+        _access: &HelperAccess,
+        receiver: Option<ArgumentValue>,
+        pipe_input: PipeInputType,
+        arguments: &[ValidationArgument],
+    ) -> Option<CrushResult<OutputType>> {
+        self.dynamic_output().map(|f| f(receiver, pipe_input, arguments))
     }
     /// A function that completes this command's own invocation as a whole, if it
     /// declared one via `#[signature(..., complete = some_fn)]` -- `None` for every
@@ -885,6 +903,20 @@ impl CrushCommand for BoundCommand {
 
     fn dynamic_output(&self) -> Option<DynamicOutputFn> {
         self.command.dynamic_output()
+    }
+
+    fn has_dynamic_output(&self) -> bool {
+        self.command.has_dynamic_output()
+    }
+
+    fn dynamic_output_with(
+        &self,
+        access: &HelperAccess,
+        receiver: Option<ArgumentValue>,
+        pipe_input: PipeInputType,
+        arguments: &[ValidationArgument],
+    ) -> Option<CrushResult<OutputType>> {
+        self.command.dynamic_output_with(access, receiver, pipe_input, arguments)
     }
 }
 

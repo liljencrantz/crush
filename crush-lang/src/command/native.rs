@@ -34,17 +34,22 @@
 //! the streaming case defers this to the stream's completion step without racing it.
 
 use crate::lang::any_str::AnyStr;
-use crate::lang::argument::{Argument, ArgumentDefinition};
+use crate::lang::argument::{Argument, ArgumentDefinition, ArgumentValue, ValidationArgument};
 use crate::lang::ast::source::Source;
 use crate::lang::command::closure::bind_arguments;
 use crate::lang::command::native_exec::{spawn_native_command, verify_exec_file};
-use crate::lang::command::{CrushCommand, NativeSignature, OutputType, Parameter};
+use crate::lang::command::{CrushCommand, NativeSignature, OutputType, Parameter, PipeInputType};
 use crate::lang::data::r#struct::Struct;
 use crate::lang::errors::{
     CrushError, CrushResult, error, serialization_error, terminate,
 };
 use crate::lang::help::Help;
 use crate::lang::helper::HelperSpec;
+use crate::lang::helper::client::{HelperOutcome, OUTPUT_TIMEOUT};
+use crate::lang::helper::pool::{HelperAccess, session_pool};
+use crate::lang::helper::protocol::{
+    self, HelperRequest, HelperRequestKind, OutputAnswer, helper_argument, helper_receiver, output_answer,
+};
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::serialization::SerializationState;
 use crate::lang::serialization::model::Element;
@@ -711,6 +716,63 @@ impl CrushCommand for NativeCommand {
     fn kind(&self) -> &'static str {
         "native"
     }
+
+    fn has_dynamic_output(&self) -> bool {
+        self.helper.as_ref().is_some_and(|h| h.dynamic_output)
+    }
+
+    /// Asks this command's helper, if its signature declares `dynamic_output`. Anything
+    /// short of an answer -- no helper allowed or running, a timeout, a dead helper, an
+    /// `$empty` or malformed answer, or for highlighting no reply yet -- gives the
+    /// static output. Only an error reply is passed on as an error.
+    fn dynamic_output_with(
+        &self,
+        access: &HelperAccess,
+        receiver: Option<ArgumentValue>,
+        pipe_input: PipeInputType,
+        arguments: &[ValidationArgument],
+    ) -> Option<CrushResult<OutputType>> {
+        let helper = self.helper.as_ref().filter(|h| h.dynamic_output)?;
+        let fallback = Some(Ok(self.output.clone()));
+        let Some(client) = access.client(&helper.path) else {
+            return fallback;
+        };
+        let request = HelperRequest {
+            id: 0,
+            command: self.name.to_string(),
+            arguments: arguments.iter().map(helper_argument).collect(),
+            kind: HelperRequestKind::Output {
+                input: protocol::pipe_input(&pipe_input),
+                receiver: receiver.as_ref().map(helper_receiver),
+            },
+        };
+        let reply = match access {
+            HelperAccess::Highlight => {
+                // A request that can't be serialized would kill the helper if sent.
+                if request.key().is_none() {
+                    return fallback;
+                }
+                match session_pool().and_then(|p| p.highlight_lookup(&helper.path, &request)) {
+                    Some(reply) => reply,
+                    None => return fallback,
+                }
+            }
+            _ => match client
+                .send(&request.command, request.arguments, request.kind)
+                .wait(OUTPUT_TIMEOUT)
+            {
+                HelperOutcome::Reply(reply) => reply,
+                HelperOutcome::TimedOut | HelperOutcome::Failed => return fallback,
+            },
+        };
+        match reply {
+            Ok(value) => match output_answer(value) {
+                Ok(OutputAnswer::Type(t)) => Some(Ok(OutputType::Known(t))),
+                Ok(OutputAnswer::Fallback) | Err(_) => fallback,
+            },
+            Err(e) => Some(Err(e)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -779,5 +841,49 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn running_only_never_starts_a_helper() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir()
+            .join(format!("crush_native_running_only_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("started");
+        let _ = std::fs::remove_file(&marker);
+        let helper = dir.join("t.helper");
+        std::fs::write(&helper, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let sig = parse_signature(
+            r#"{"short_help": "t", "parameters": [], "output": {"kind": "known", "type": "integer"},
+                "helper": "t.helper", "dynamic_output": true}"#,
+        )
+        .unwrap();
+        let cmd = NativeCommand::native_command(
+            AnyStr::from("t"),
+            sig,
+            dir.join("t.exec"),
+            vec![],
+            Some(HelperSpec {
+                path: helper.clone(),
+                dynamic_output: true,
+                custom_completion: false,
+            }),
+        );
+        let is_static = |r: Option<CrushResult<OutputType>>| {
+            matches!(r, Some(Ok(OutputType::Known(ValueType::Integer))))
+        };
+
+        let result = cmd.dynamic_output_with(&HelperAccess::RunningOnly, None, PipeInputType::None, &[]);
+        assert!(is_static(result));
+        assert!(!marker.exists());
+
+        // The same helper is started when the caller may start one.
+        let pool = crate::lang::helper::pool::HelperPool::new();
+        let result =
+            cmd.dynamic_output_with(&HelperAccess::Validation(&pool), None, PipeInputType::None, &[]);
+        assert!(is_static(result));
+        assert!(marker.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

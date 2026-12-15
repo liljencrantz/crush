@@ -1,0 +1,10 @@
+# A helper that crashes, hangs, writes garbage or has no answer leaves the command's
+# static output type in place, so each pipeline still passes the check, runs, and
+# gives its one row. All four are top-level jobs of one script, so one validation
+# pass asks the helper about each of them, once. "garbage" comes last: the helper
+# can't be told apart from a hung one after it, so anything asked later would wait
+# out the timeout too.
+$test.shape mode="crash" | sort | count | echo
+$test.shape mode="hang" | sort | count | echo
+$test.shape mode="empty" | sort | count | echo
+$test.shape mode="garbage" | sort | count | echo

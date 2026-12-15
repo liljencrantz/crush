@@ -22,6 +22,10 @@ use std::time::{Duration, Instant};
 
 /// How long validation waits for an `output` reply.
 pub const OUTPUT_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long starting a helper waits for its handshake. Longer than a request's
+/// timeout: a process's startup varies a lot more than a running helper's answer does
+/// (a busy machine, a first exec of a new binary).
+pub const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long completion waits for a `complete` reply.
 pub const COMPLETE_TIMEOUT: Duration = Duration::from_millis(500);
 /// This many timed-out waits in a row, with no reply of any kind in between, kill the
@@ -292,7 +296,7 @@ impl HelperClient {
     }
 
     /// Runs a client over already-open streams: performs the handshake (giving up
-    /// after `OUTPUT_TIMEOUT`) and starts the reader thread. `child`, if given, is
+    /// after `START_TIMEOUT`) and starts the reader thread. `child`, if given, is
     /// killed if the handshake fails and is owned by the client from then on.
     pub fn from_streams(
         write: Box<dyn Write + Send>,
@@ -320,7 +324,7 @@ impl HelperClient {
             kill_child(child);
             return Err(e.into());
         }
-        let (write, read) = match receiver.recv_timeout(OUTPUT_TIMEOUT) {
+        let (write, read) = match receiver.recv_timeout(START_TIMEOUT) {
             Ok(Ok(streams)) => streams,
             Ok(Err(e)) => {
                 kill_child(child);

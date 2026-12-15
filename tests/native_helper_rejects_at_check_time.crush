@@ -1,0 +1,4 @@
+# `$test.shape`'s helper replies with an error for mode "reject", which the static
+# pass reports before anything runs, so "before" is never printed.
+echo "before"
+$test.shape mode="reject"

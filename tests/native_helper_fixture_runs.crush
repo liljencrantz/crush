@@ -1,3 +1,3 @@
-$n := 0
-for row=$($test.shape mode="empty" | materialize | where {($value == "ok")}) { $n = ($n + 1) }
-assert ($n == 1) $("expected 1 row with value ok, got {}".format $n)
+$t := $($test.shape mode="empty" | materialize)
+assert ($($t | count) == 1)
+assert ($t[0].value == "ok")

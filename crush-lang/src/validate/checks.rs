@@ -29,6 +29,7 @@ use super::env::TypeEnv;
 use crate::lang::argument::{ArgumentDefinition, ArgumentType, ArgumentValue, ValidationArgument};
 use crate::lang::command::{Command, CrushCommand, OutputType, Parameter, PipeInputType};
 use crate::lang::command_invocation::resolve_through_namespace;
+use crate::lang::helper::pool::HelperAccess;
 use crate::lang::job::Job;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::value_type::ValueTypeExt;
@@ -57,6 +58,7 @@ pub(super) fn resolve_command_value(
     command: &ValueDefinition,
     type_env: &TypeEnv,
     env: &Scope,
+    access: &HelperAccess,
 ) -> Option<Command> {
     match command {
         ValueDefinition::Identifier(name, _) => {
@@ -92,7 +94,7 @@ pub(super) fn resolve_command_value(
                     .or_else(|| wrapped.fields().get(method_name.as_ref() as &str))
                     .cloned();
             }
-            let parent_ty = super::member_parent_type(parent, type_env, env)?;
+            let parent_ty = super::member_parent_type(parent, type_env, env, access)?;
             parent_ty.fields().get(method_name.as_ref() as &str).cloned()
         }
         _ => None,
@@ -112,6 +114,7 @@ pub(super) fn value_def_to_argument_value(
     value_def: &ValueDefinition,
     type_env: &TypeEnv,
     env: &Scope,
+    access: &HelperAccess,
 ) -> ArgumentValue {
     match value_def {
         ValueDefinition::Value(v, _) | ValueDefinition::Bound { value: v, .. } => ArgumentValue::Value(v.clone()),
@@ -162,7 +165,7 @@ pub(super) fn value_def_to_argument_value(
             Some(cmd) => ArgumentValue::Value(Value::Command(cmd)),
             None => ArgumentValue::Unknown,
         },
-        other => match super::static_type_of(other, type_env, env) {
+        other => match super::static_type_of(other, type_env, env, access) {
             Some(t) => ArgumentValue::Type(t),
             None => ArgumentValue::Unknown,
         },
@@ -176,12 +179,13 @@ pub(super) fn to_validation_argument(
     arg: &ArgumentDefinition,
     type_env: &TypeEnv,
     env: &Scope,
+    access: &HelperAccess,
 ) -> ValidationArgument {
     let argument_type = match &arg.argument_type {
         ArgumentType::Named(name) => Some(name.text().to_string()),
         _ => None,
     };
-    let value = value_def_to_argument_value(&arg.value, type_env, env);
+    let value = value_def_to_argument_value(&arg.value, type_env, env, access);
     ValidationArgument {
         argument_type,
         switch_style: arg.switch_style,
@@ -270,9 +274,10 @@ fn check_argument_type(
     arg: &ArgumentDefinition,
     type_env: &TypeEnv,
     env: &Scope,
+    access: &HelperAccess,
     errors: &mut Vec<ValidationError>,
 ) {
-    let converted = to_validation_argument(arg, type_env, env);
+    let converted = to_validation_argument(arg, type_env, env, access);
     let actual = match &converted.value {
         ArgumentValue::Value(v) => Some(v.value_type()),
         ArgumentValue::Type(t) => Some(t.clone()),
@@ -377,6 +382,7 @@ pub(super) fn check_arguments_flat(
     args: &[ArgumentDefinition],
     type_env: &TypeEnv,
     env: &Scope,
+    access: &HelperAccess,
     errors: &mut Vec<ValidationError>,
 ) {
     let params = cmd.completion_data();
@@ -409,7 +415,7 @@ pub(super) fn check_arguments_flat(
             let name_str = name.text().to_string();
             named_given.insert(name_str.clone());
             match params.iter().find(|p| p.name.to_string() == name_str) {
-                Some(param) => check_argument_type(param, arg, type_env, env, errors),
+                Some(param) => check_argument_type(param, arg, type_env, env, access, errors),
                 None if accepts_arbitrary_named => {}
                 None => {
                     errors.push(ValidationError::new(
@@ -452,7 +458,7 @@ pub(super) fn check_arguments_flat(
             // `named` is *also* true would wrongly reject that as "too many positional
             // arguments" (confirmed by a real regression: `files | select file`).
             for arg in &positional[idx..] {
-                check_argument_type(param, arg, type_env, env, errors);
+                check_argument_type(param, arg, type_env, env, access, errors);
             }
             idx = positional.len();
             past_variadic = true;
@@ -471,7 +477,7 @@ pub(super) fn check_arguments_flat(
             continue;
         }
         if idx < positional.len() {
-            check_argument_type(param, positional[idx], type_env, env, errors);
+            check_argument_type(param, positional[idx], type_env, env, access, errors);
             idx += 1;
         }
     }
@@ -563,6 +569,7 @@ pub(super) fn compute_pipe_inputs(
     job: &Job,
     type_env: &TypeEnv,
     env: &Scope,
+    access: &HelperAccess,
     errors: &mut Vec<ValidationError>,
 ) -> (PipeInputs, PipeInputType) {
     let mut result = PipeInputs::new();
@@ -570,61 +577,67 @@ pub(super) fn compute_pipe_inputs(
 
     for invocation in job.commands() {
         result.push(pipe_input.clone());
-        let resolved = resolve_command_value(invocation.command(), type_env, env);
+        let resolved = resolve_command_value(invocation.command(), type_env, env, access);
         pipe_input = match &resolved {
-            Some(cmd) => match cmd.dynamic_output() {
-                // A spread's arguments can't be known statically (see
-                // `has_spread_argument`), so neither can the output they produce.
-                Some(_) if super::has_spread_argument(invocation) => PipeInputType::Unknown,
-                Some(f) => {
+            // A spread's arguments can't be known statically (see
+            // `has_spread_argument`), so neither can the output they produce.
+            Some(cmd) if cmd.has_dynamic_output() && super::has_spread_argument(invocation) => {
+                PipeInputType::Unknown
+            }
+            Some(cmd) => {
+                let dynamic = if cmd.has_dynamic_output() {
                     // A method call's `GetAttr` parent is this invocation's own
                     // receiver (`this`) -- the only way `dynamic_output` can see it,
                     // since it's never one of `invocation.arguments()`.
                     let receiver = match invocation.command() {
                         ValueDefinition::GetAttr(parent, _) => {
-                            Some(value_def_to_argument_value(parent, type_env, env))
+                            Some(value_def_to_argument_value(parent, type_env, env, access))
                         }
                         _ => None,
                     };
                     let args: smallvec::SmallVec<[ValidationArgument; 4]> = invocation
                         .arguments()
                         .iter()
-                        .map(|a| to_validation_argument(a, type_env, env))
+                        .map(|a| to_validation_argument(a, type_env, env, access))
                         .collect();
                     let dynamic_input = match &pipe_input {
                         PipeInputType::Known(t) if is_extra_streamable(t) => PipeInputType::Unknown,
                         other => other.clone(),
                     };
-                    match f(receiver, dynamic_input.clone(), &args) {
-                        Ok(output) => resolve_output(&output, &dynamic_input),
-                        Err(e) => {
-                            // `e` may already carry a more precise location than this
-                            // whole invocation's own `source()` -- e.g. `sort`'s own
-                            // unknown-column case (`sort_dynamic_output`) builds its
-                            // error via `arg.error(...)`, which attaches that one
-                            // argument's own `Source`. Falling back to the
-                            // invocation's source only when the error itself didn't
-                            // attach a more specific one of its own.
-                            let location = e
-                                .source()
-                                .clone()
-                                .unwrap_or_else(|| invocation.source().clone());
-                            errors.push(ValidationError::new(e.message(), &location));
-                            PipeInputType::Unknown
+                    cmd.dynamic_output_with(access, receiver, dynamic_input.clone(), &args)
+                        .map(|result| (result, dynamic_input))
+                } else {
+                    None
+                };
+                match dynamic {
+                    Some((Ok(output), dynamic_input)) => resolve_output(&output, &dynamic_input),
+                    Some((Err(e), _)) => {
+                        // `e` may already carry a more precise location than this
+                        // whole invocation's own `source()` -- e.g. `sort`'s own
+                        // unknown-column case (`sort_dynamic_output`) builds its
+                        // error via `arg.error(...)`, which attaches that one
+                        // argument's own `Source`. Falling back to the
+                        // invocation's source only when the error itself didn't
+                        // attach a more specific one of its own.
+                        let location = e
+                            .source()
+                            .clone()
+                            .unwrap_or_else(|| invocation.source().clone());
+                        errors.push(ValidationError::new(e.message(), &location));
+                        PipeInputType::Unknown
+                    }
+                    None => {
+                        let as_output = match &pipe_input {
+                            PipeInputType::None | PipeInputType::Unknown => OutputType::Unknown,
+                            PipeInputType::Known(t) => OutputType::Known(t.clone()),
+                        };
+                        match cmd.output_type(&as_output) {
+                            Some(t) => PipeInputType::Known(t),
+                            None => PipeInputType::Unknown,
                         }
                     }
                 }
-                None => {
-                    let as_output = match &pipe_input {
-                        PipeInputType::None | PipeInputType::Unknown => OutputType::Unknown,
-                        PipeInputType::Known(t) => OutputType::Known(t.clone()),
-                    };
-                    match cmd.output_type(&as_output) {
-                        Some(t) => PipeInputType::Known(t),
-                        None => PipeInputType::Unknown,
-                    }
-                }
-            },
+            }
             None => {
                 // `static_type_of` subsumes the old, narrower `Value`/`Bound`-only
                 // match: it handles those identically, plus a `$(...)`/`(...)`
@@ -632,7 +645,7 @@ pub(super) fn compute_pipe_inputs(
                 // arguments (e.g. `$(echo 3) | sort`'s first stage) -- see
                 // `job_output_type`'s own doc comment.
                 let literal_output = if invocation.arguments().is_empty() {
-                    super::static_type_of(invocation.command(), type_env, env)
+                    super::static_type_of(invocation.command(), type_env, env, access)
                 } else {
                     None
                 };
@@ -655,7 +668,12 @@ pub(super) fn compute_pipe_inputs(
 /// recursive walk over this same job (see `recurse_into_argument_value`'s own
 /// `JobDefinition`/`JobListDefinition` arms) -- this is purely a type lookup, run
 /// again, possibly from a different call site, for `static_type_of`'s own purposes.
-pub(super) fn job_output_type(job: &Job, type_env: &TypeEnv, env: &Scope) -> Option<ValueType> {
+pub(super) fn job_output_type(
+    job: &Job,
+    type_env: &TypeEnv,
+    env: &Scope,
+    access: &HelperAccess,
+) -> Option<ValueType> {
     // Memoized (see `TypeEnv::job_output_type_cache`'s own doc comment): a left-nested
     // chain of method calls (`1+1+1+...`) makes `static_type_of`'s `GetAttr` arm
     // recurse into this same `job`'s own type from two independent call paths at every
@@ -673,7 +691,7 @@ pub(super) fn job_output_type(job: &Job, type_env: &TypeEnv, env: &Scope) -> Opt
         if job.is_background() {
             return Some(ValueType::Integer);
         }
-        match compute_pipe_inputs(job, type_env, env, &mut Vec::new()).1 {
+        match compute_pipe_inputs(job, type_env, env, access, &mut Vec::new()).1 {
             PipeInputType::Known(t) => Some(t),
             PipeInputType::None | PipeInputType::Unknown => None,
         }

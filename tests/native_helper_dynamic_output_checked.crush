@@ -1,0 +1,5 @@
+# The static pass rejects the whole job list before any of it runs, so "before" is
+# never printed. `$test.shape`'s helper answers `integer` for mode "integer", which
+# `sort` rejects as its input.
+echo "before"
+$test.shape mode="integer" | sort

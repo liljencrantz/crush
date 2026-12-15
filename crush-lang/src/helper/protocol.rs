@@ -284,14 +284,24 @@ fn plain(v: &Value, depth: usize) -> bool {
     }
 }
 
-pub fn helper_argument(arg: &ValidationArgument) -> HelperArgument {
-    let knowledge = match &arg.value {
+/// What a helper is told about `value`: a value only if it's plain data, otherwise just
+/// its type.
+pub fn knowledge(value: &ArgumentValue) -> Knowledge {
+    match value {
         ArgumentValue::Unknown => Knowledge::Unknown,
         ArgumentValue::Type(t) => Knowledge::Type(t.clone()),
         ArgumentValue::Value(v) if is_plain_data(v) => Knowledge::Value(v.clone()),
         ArgumentValue::Value(v) => Knowledge::Type(v.value_type()),
-    };
-    HelperArgument { name: arg.argument_type.clone(), knowledge }
+    }
+}
+
+pub fn helper_argument(arg: &ValidationArgument) -> HelperArgument {
+    HelperArgument { name: arg.argument_type.clone(), knowledge: knowledge(&arg.value) }
+}
+
+/// A method call's receiver, as sent to a helper: unnamed.
+pub fn helper_receiver(receiver: &ArgumentValue) -> HelperArgument {
+    HelperArgument { name: None, knowledge: knowledge(receiver) }
 }
 
 pub fn pipe_input(p: &PipeInputType) -> PipeInput {
