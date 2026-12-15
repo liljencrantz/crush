@@ -220,17 +220,14 @@ impl HelperRequest {
     }
 
     /// Identifies the request's content, ignoring its id: the pup bytes of `to_value()`
-    /// with the id set to 0.
-    pub fn key(&self) -> Vec<u8> {
+    /// with the id set to 0. `None` means the request couldn't be serialized and so
+    /// can't be cached.
+    pub fn key(&self) -> Option<Vec<u8>> {
         let mut copy = self.clone();
         copy.id = 0;
         let mut buf = Vec::new();
-        // Serializing plain data into memory can only fail for data that's already
-        // unrepresentable; an empty key then simply never matches anything useful.
-        if serialize_writer_sync(copy.to_value(), &mut buf).is_err() {
-            buf.clear();
-        }
-        buf
+        serialize_writer_sync(copy.to_value(), &mut buf).ok()?;
+        Some(buf)
     }
 }
 
@@ -264,10 +261,22 @@ fn plain(v: &Value, depth: usize) -> bool {
             .elements()
             .iter()
             .all(|(k, e)| plain(k, depth + 1) && plain(e, depth + 1)),
-        Value::Struct(s) => s
-            .keys()
-            .iter()
-            .all(|k| s.get(k.as_ref()).map(|e| plain(&e, depth + 1)).unwrap_or(false)),
+        Value::Struct(s) => {
+            // A struct's parent (prototype) is part of what gets serialized, so every
+            // level of the chain, including shadowed fields, must be plain.
+            let mut cur = Some(s.clone());
+            let mut levels = 0;
+            while let Some(st) = cur {
+                if levels > MAX_DEPTH
+                    || !st.local_elements().iter().all(|(_, e)| plain(e, depth + 1))
+                {
+                    return false;
+                }
+                levels += 1;
+                cur = st.parent();
+            }
+            true
+        }
         Value::Table(t) => t
             .iter()
             .all(|row| row.cells().iter().all(|c| plain(c, depth + 1))),
@@ -350,8 +359,12 @@ pub fn complete_answer(v: Value) -> CrushResult<Option<Vec<Candidate>>> {
             let mut res = Vec::new();
             for e in l.iter() {
                 let s = as_struct(e, "completion candidate")?;
+                let value = field(&s, "value")?;
+                if !is_plain_data(&value) {
+                    return data_error("Helper's completion candidate must be plain data");
+                }
                 res.push(Candidate {
-                    value: field(&s, "value")?,
+                    value,
                     description: field_opt_string(&s, "description")?,
                 });
             }
@@ -427,6 +440,7 @@ mod tests {
             }
             _ => panic!(),
         }
+        assert!(output_request().key().is_some());
         assert_eq!(output_request().key(), {
             let mut o = output_request();
             o.id = 77;
@@ -510,5 +524,40 @@ mod tests {
         assert!(c[1].description.is_none());
         assert!(complete_answer(Value::Empty).unwrap().is_none());
         assert!(complete_answer(Value::from("x")).is_err());
+    }
+
+    #[test]
+    fn plainness_of_containers() {
+        let scope = Value::Scope(Scope::create_root());
+        let plain_s = Struct::new(vec![("a", Value::Integer(1))], None);
+        assert!(is_plain_data(&Value::Struct(plain_s.clone())));
+        let bad_s = Struct::new(vec![("a", scope.clone())], None);
+        assert!(!is_plain_data(&Value::Struct(bad_s.clone())));
+        // A parent counts, even when its field is shadowed by the child.
+        let child = Struct::new(vec![("a", Value::Integer(2))], Some(bad_s));
+        assert!(!is_plain_data(&Value::Struct(child)));
+        let ok_child = Struct::new(vec![("b", Value::Integer(2))], Some(plain_s));
+        assert!(is_plain_data(&Value::Struct(ok_child)));
+
+        let dict = |k: Value, v: Value| {
+            let d = crate::lang::data::dict::Dict::new(ValueType::Any, ValueType::Any).unwrap();
+            d.insert(k, v).unwrap();
+            Value::Dict(Arc::new(d))
+        };
+        assert!(is_plain_data(&dict(Value::from("k"), Value::Integer(1))));
+        assert!(!is_plain_data(&dict(Value::from("k"), scope)));
+    }
+
+    #[test]
+    fn a_non_plain_completion_candidate_is_rejected() {
+        let cand = Value::Struct(Struct::new(
+            vec![
+                ("value", Value::Scope(Scope::create_root())),
+                ("description", Value::Empty),
+            ],
+            None,
+        ));
+        let list = Value::List(Arc::new(List::new(ValueType::Any, vec![cand])));
+        assert!(complete_answer(list).is_err());
     }
 }
