@@ -218,6 +218,15 @@ pub struct VerifiedExec {
     path: PathBuf,
 }
 
+impl VerifiedExec {
+    /// Whether the opened file itself -- `fstat` on the verified descriptor, i.e. what
+    /// would actually be exec'd, not a fresh lookup of its path -- has the setuid or
+    /// setgid bit set. For callers that must never exec anything privileged (helpers).
+    pub fn has_setuid_or_setgid_bit(&self) -> CrushResult<bool> {
+        Ok(self.file.metadata()?.mode() & 0o6000 != 0)
+    }
+}
+
 /// Is `uid` root? Split out from `is_root_owned_and_not_group_world_writable`
 /// purely so it has its own, trivially-testable identity that doesn't require a
 /// real root-owned fixture file to exercise (see that function's own doc
@@ -673,7 +682,7 @@ pub fn spawn_verified(verified: VerifiedExec, stderr: Stdio) -> CrushResult<Chil
     #[cfg(any(target_os = "linux", target_os = "android"))]
     if has_setuid_bit && !is_setuid_eligible {
         return error(
-            "refusing to exec native command: its executable has the setuid bit set, but it \
+            "refusing to exec: the executable has the setuid bit set, but it \
              (or one of its ancestor directories) is not root-owned and free of group/world \
              write permission -- this looks like a misconfigured, attacker-writable install \
              location",
@@ -686,7 +695,7 @@ pub fn spawn_verified(verified: VerifiedExec, stderr: Stdio) -> CrushResult<Chil
     // stdin pipe via the existing wire protocol, not as argv strings.
     let argv = ExecArgs::new(vec![c_string("crush-native-command")?]);
 
-    // Always this process's own inherited environment -- see this function's
+    // Always this process's own inherited environment -- see `spawn_native_command`'s
     // own doc comment for why a setuid-eligible target is no longer handed a
     // fixed, narrowed one.
     let env_strings: Vec<CString> = std::env::vars()
@@ -698,7 +707,7 @@ pub fn spawn_verified(verified: VerifiedExec, stderr: Stdio) -> CrushResult<Chil
     // is available; otherwise, for a setuid-eligible target, the verified,
     // fully-resolved path itself -- never the original, possibly symlink-
     // containing path passed into `verify_exec_file` (see `VerifiedExec`'s
-    // and this function's own doc comments for why using the SAME resolved
+    // and `spawn_native_command`'s doc comments for why using the SAME resolved
     // path here, not a fresh re-resolution of the original, is what keeps a
     // path-based exec safe here despite normally reopening the TOCTOU gap
     // this module exists to close); otherwise (an ordinary, non-setuid-
@@ -712,7 +721,7 @@ pub fn spawn_verified(verified: VerifiedExec, stderr: Stdio) -> CrushResult<Chil
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let exec_target = if is_setuid_eligible {
         drop(file); // No longer needed: the resolved path is what gets exec'd.
-        c_string(path.to_str().ok_or("native command exec path is not valid UTF-8")?)?
+        c_string(path.to_str().ok_or("exec path is not valid UTF-8")?)?
     } else {
         let copy_path = copy_verified_file_to_fresh_exec_path(&file)?;
         drop(file); // No longer needed: the copy is what actually gets exec'd.

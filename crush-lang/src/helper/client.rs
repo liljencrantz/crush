@@ -4,7 +4,7 @@
 //! "The helper client in crush" in
 //! `docs/superpowers/specs/2026-12-15-native-command-helpers-design.md`.
 
-use crate::lang::command::native_exec::{spawn_verified, verify_exec_file};
+use crate::lang::command::native_exec::{VerifiedExec, spawn_verified, verify_exec_file};
 use crate::lang::errors::{CrushResult, error};
 use crate::lang::helper::check_helper_file;
 use crate::lang::helper::protocol::{HelperArgument, HelperRequest, HelperRequestKind, read_reply};
@@ -13,7 +13,7 @@ use crate::lang::state::scope::Scope;
 use crate::lang::value::Value;
 use crossbeam::channel::{Receiver, RecvTimeoutError, Sender, TryRecvError, bounded};
 use std::collections::HashMap;
-use std::io::{BufReader, Read, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,6 +29,17 @@ pub const COMPLETE_TIMEOUT: Duration = Duration::from_millis(500);
 pub const MAX_CONSECUTIVE_TIMEOUTS: usize = 3;
 /// How long `shutdown` lets a helper exit on its own after closing its stdin.
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
+
+/// Refuses a helper whose opened file -- the descriptor that will actually be exec'd,
+/// not its path -- is setuid or setgid. `check_helper_file` refuses that too, but by
+/// path, and the file may have been swapped since; `spawn_verified` would exec a
+/// setuid-eligible target with its privilege, and Linux `fexecve` honours setgid.
+fn refuse_privileged(verified: &VerifiedExec) -> CrushResult<()> {
+    if verified.has_setuid_or_setgid_bit()? {
+        return error("refusing to run a helper with the setuid or setgid bit set");
+    }
+    Ok(())
+}
 
 /// What became of one request.
 pub enum HelperOutcome {
@@ -214,6 +225,16 @@ impl PendingReply {
 
 /// One running helper. Shared behind an `Arc`; any number of threads may send
 /// requests and wait for their replies concurrently. Dropping it shuts the helper down.
+impl Drop for PendingReply {
+    /// Forgets the request if no reply has arrived yet, so a caller that stops caring
+    /// (e.g. a superseded highlighting request) doesn't leave its slot and hook behind.
+    fn drop(&mut self) {
+        if let Some(shared) = &self.shared {
+            lock(&shared.state).slots.remove(&self.id);
+        }
+    }
+}
+
 pub struct HelperClient {
     shared: Arc<Shared>,
     next_id: AtomicU64,
@@ -230,6 +251,7 @@ impl HelperClient {
     pub fn start(path: &Path) -> CrushResult<Arc<HelperClient>> {
         let path = check_helper_file(path, false)?;
         let verified = verify_exec_file(&path)?;
+        refuse_privileged(&verified)?;
         let mut child = spawn_verified(verified, Stdio::inherit())?;
         let streams = match (child.stdin.take(), child.stdout.take()) {
             (Some(stdin), Some(stdout)) => Ok((stdin, stdout)),
@@ -243,7 +265,11 @@ impl HelperClient {
                 return Err(e);
             }
         };
-        HelperClient::from_streams(Box::new(stdin), Box::new(stdout), Some(child))
+        HelperClient::from_streams(
+            Box::new(BufWriter::new(stdin)),
+            Box::new(stdout),
+            Some(child),
+        )
     }
 
     /// Runs a client over already-open streams: performs the handshake (giving up
@@ -321,7 +347,9 @@ impl HelperClient {
 
     /// Like `send`, but calls `on_reply` (on the reader thread, after the reply has been
     /// made available to `try_get`) when the reply arrives. It is not called if the
-    /// request times out or the helper dies.
+    /// request times out or the helper dies, or if the `PendingReply` is dropped first.
+    /// Timeouts only count towards `MAX_CONSECUTIVE_TIMEOUTS` through
+    /// `PendingReply::wait`; a request only ever polled with `try_get` never times out.
     pub fn send_with_hook(
         &self,
         command: &str,
@@ -419,6 +447,7 @@ mod tests {
         PUP_SUPPORTED_LIVE_VERSIONS, deserialize_reader_sync, negotiate_as_responder,
     };
     use crate::lang::state::scope::Scope;
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::net::UnixStream;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -624,6 +653,40 @@ mod tests {
         client.shutdown();
         assert!(client.is_dead());
         assert!(matches!(p.wait(LONG), HelperOutcome::Failed));
+    }
+
+    #[test]
+    fn a_dropped_pending_reply_forgets_its_slot() {
+        let client = fake(|_, _resp| {});
+        let p = client.send_with_hook("c", vec![], kind(), Box::new(|| {}));
+        assert_eq!(lock(&client.shared.state).slots.len(), 1);
+        drop(p);
+        assert!(lock(&client.shared.state).slots.is_empty());
+        assert!(!client.is_dead());
+    }
+
+    #[test]
+    fn the_opened_file_is_refused_if_setuid_or_setgid() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("crush_helper_client_suid_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("helper");
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        for (mode, refused) in [(0o755, false), (0o4755, true), (0o2755, true)] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o7777, mode);
+            let verified = verify_exec_file(&path).unwrap();
+            match refuse_privileged(&verified) {
+                Ok(()) => assert!(!refused, "mode {:o} accepted", mode),
+                Err(e) => {
+                    assert!(refused, "mode {:o} refused", mode);
+                    assert!(e.message().contains("setuid or setgid"), "{}", e.message());
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
