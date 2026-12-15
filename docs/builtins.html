@@ -810,12 +810,6 @@ footer {
     "kind": "namespace"
   },
   {
-    "path": "$host.battery",
-    "anchor": "host-battery",
-    "short": "List all batteries in the system and their status.",
-    "kind": "command"
-  },
-  {
     "path": "$host.cpu",
     "anchor": "host-cpu",
     "short": "Metadata about the CPUs of this host.",
@@ -1515,18 +1509,6 @@ footer {
     "path": "$stream.zip",
     "anchor": "stream-zip",
     "short": "Combine two streams of data into one containing one row of each input stream in each row of output.",
-    "kind": "command"
-  },
-  {
-    "path": "$systemd",
-    "anchor": "systemd",
-    "short": "The systemd module namespace.",
-    "kind": "namespace"
-  },
-  {
-    "path": "$systemd.journal",
-    "anchor": "systemd-journal",
-    "short": "Show the systemd journal.",
     "kind": "command"
   },
   {
@@ -2567,10 +2549,10 @@ document.addEventListener('DOMContentLoaded', function () {
 <input id="search-input" type="text" placeholder="Search commands and namespaces... (press /)" autocomplete="off">
 <ul id="search-results"></ul>
 </div>
-<div class="count">298 commands &middot; 46 namespaces</div>
+<div class="count">296 commands &middot; 45 namespaces</div>
 </header>
 <div class="layout">
-<nav class="sidebar"><ul><li><a href="#comp"><code>$comp</code></a></li><li><a href="#cond"><code>$cond</code></a></li><li><a href="#constants"><code>$constants</code></a></li><li><a href="#control"><code>$control</code></a></li><li><a href="#crush"><code>$crush</code></a></li><li><a href="#dns"><code>$dns</code></a></li><li><a href="#fs"><code>$fs</code></a></li><li><a href="#groups"><code>$groups</code></a></li><li><a href="#grpc"><code>$grpc</code></a></li><li><a href="#host"><code>$host</code></a></li><li><a href="#io"><code>$io</code></a></li><li><a href="#math"><code>$math</code></a></li><li><a href="#pty"><code>$pty</code></a></li><li><a href="#random"><code>$random</code></a></li><li><a href="#remote"><code>$remote</code></a></li><li><a href="#sockets"><code>$sockets</code></a></li><li><a href="#stream"><code>$stream</code></a></li><li><a href="#systemd"><code>$systemd</code></a></li><li><a href="#term"><code>$term</code></a></li><li><a href="#types"><code>$types</code></a></li><li><a href="#users"><code>$users</code></a></li><li><a href="#var"><code>$var</code></a></li></ul></nav>
+<nav class="sidebar"><ul><li><a href="#comp"><code>$comp</code></a></li><li><a href="#cond"><code>$cond</code></a></li><li><a href="#constants"><code>$constants</code></a></li><li><a href="#control"><code>$control</code></a></li><li><a href="#crush"><code>$crush</code></a></li><li><a href="#dns"><code>$dns</code></a></li><li><a href="#fs"><code>$fs</code></a></li><li><a href="#groups"><code>$groups</code></a></li><li><a href="#grpc"><code>$grpc</code></a></li><li><a href="#host"><code>$host</code></a></li><li><a href="#io"><code>$io</code></a></li><li><a href="#math"><code>$math</code></a></li><li><a href="#pty"><code>$pty</code></a></li><li><a href="#random"><code>$random</code></a></li><li><a href="#remote"><code>$remote</code></a></li><li><a href="#sockets"><code>$sockets</code></a></li><li><a href="#stream"><code>$stream</code></a></li><li><a href="#term"><code>$term</code></a></li><li><a href="#types"><code>$types</code></a></li><li><a href="#users"><code>$users</code></a></li><li><a href="#var"><code>$var</code></a></li></ul></nav>
 <main>
 <section class="ns" id="comp" data-depth="0">
 <h2 class="ns-title"><code>$comp</code></h2>
@@ -4425,41 +4407,7 @@ The grpc methods support tab completion of argument names. They also come with h
 <p>Information about the host this crush session is running on.</p>
 <p>Information about the machine this Crush session is running on: memory, battery, uptime, process and thread tables, and (nested further) <code>$host.os</code> and <code>$host.cpu</code> for operating-system and CPU-specific metadata. Contrast with <a href="#crush"><code>crush</code></a>, which is about the Crush process itself, not the machine underneath it.</p>
 </div>
-<nav class="ns-index"><ul><li class="idx-ns"><a href="#host-cpu"><code>$host.cpu</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#host-os"><code>$host.os</code></a> <span class="idx-tag">namespace</span></li><li class="idx-cmd"><a href="#host-battery"><code>$host.battery</code></a></li><li class="idx-cmd"><a href="#host-memory"><code>$host.memory</code></a></li><li class="idx-cmd"><a href="#host-name"><code>$host.name</code></a></li><li class="idx-cmd"><a href="#host-procs"><code>$host.procs</code></a></li><li class="idx-cmd"><a href="#host-signal"><code>$host.signal</code></a></li><li class="idx-cmd"><a href="#host-threads"><code>$host.threads</code></a></li><li class="idx-cmd"><a href="#host-uptime"><code>$host.uptime</code></a></li></ul></nav>
-<article class="cmd" id="host-battery">
-<h3 class="cmd-title"><code>$host.battery</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$host.battery</span></code></pre>
-<p>List all batteries in the system and their status.</p>
-<p>$host.battery accepts no arguments and returns one row per battery in
-this host. A host without batteries returns no rows.</p>
-<h2>Output signature</h2>
-<p>A table input stream with the following columns</p>
-<ul>
-<li><p><code>vendor</code> (one_of $string $empty) the battery&#39;s manufacturer, if known.</p>
-</li>
-<li><p><code>model</code> (one_of $string $empty) the battery&#39;s model name, if known.</p>
-</li>
-<li><p><code>technology</code> (string) the battery&#39;s chemistry, e.g. lithium-ion.</p>
-</li>
-<li><p><code>cycle_count</code> (one_of $integer $empty) the number of charge cycles the battery has gone through, if known.</p>
-</li>
-<li><p><code>temperature</code> (one_of $float $empty) the battery&#39;s current temperature, if known.</p>
-</li>
-<li><p><code>voltage</code> (float) the battery&#39;s current voltage.</p>
-</li>
-<li><p><code>health</code> (float) the battery&#39;s remaining capacity relative to when it was new.</p>
-</li>
-<li><p><code>state</code> (string) the battery&#39;s current charging state, e.g. charging or discharging.</p>
-</li>
-<li><p><code>charge</code> (float) the battery&#39;s current charge level.</p>
-</li>
-<li><p><code>time_to_full</code> (one_of $duration $empty) how long until the battery is fully charged, if known.</p>
-</li>
-<li><p><code>time_to_empty</code> (one_of $duration $empty) how long until the battery is fully depleted, if known.</p>
-</li>
-</ul>
-</div>
-</article>
+<nav class="ns-index"><ul><li class="idx-ns"><a href="#host-cpu"><code>$host.cpu</code></a> <span class="idx-tag">namespace</span></li><li class="idx-ns"><a href="#host-os"><code>$host.os</code></a> <span class="idx-tag">namespace</span></li><li class="idx-cmd"><a href="#host-memory"><code>$host.memory</code></a></li><li class="idx-cmd"><a href="#host-name"><code>$host.name</code></a></li><li class="idx-cmd"><a href="#host-procs"><code>$host.procs</code></a></li><li class="idx-cmd"><a href="#host-signal"><code>$host.signal</code></a></li><li class="idx-cmd"><a href="#host-threads"><code>$host.threads</code></a></li><li class="idx-cmd"><a href="#host-uptime"><code>$host.uptime</code></a></li></ul></nav>
 <article class="cmd" id="host-memory">
 <h3 class="cmd-title"><code>$host.memory</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$host.memory</span></code></pre>
@@ -6430,52 +6378,6 @@ the second stream, and so on. All streams must have identical column types.</p>
 <li><p><code>first</code> (any) the first stream.</p>
 </li>
 <li><p><code>second</code> (any) the second stream.</p>
-</li>
-</ul>
-</div>
-</article>
-</section>
-<section class="ns" id="systemd" data-depth="0">
-<h2 class="ns-title"><code>$systemd</code></h2>
-<div class="ns-prose"><pre><code><span class="tok-command">$global.systemd</span></code></pre>
-<p>The systemd module namespace.</p>
-</div>
-<nav class="ns-index"><ul><li class="idx-cmd"><a href="#systemd-journal"><code>$systemd.journal</code></a></li></ul></nav>
-<article class="cmd" id="systemd-journal">
-<h3 class="cmd-title"><code>$systemd.journal</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$systemd.journal</span> <span class="tok-identifier">$follow</span><span class="tok-operator">:</span> <a href="#types-bool"><span class="tok-identifier">$bool</span></a> <span class="tok-operator">=</span> <span class="tok-identifier">$false</span> <span class="tok-identifier">$skip_system_files</span><span class="tok-operator">:</span> <a href="#types-bool"><span class="tok-identifier">$bool</span></a> <span class="tok-operator">=</span> <span class="tok-identifier">$false</span> \
-  <span class="tok-identifier">$skip_user_files</span><span class="tok-operator">:</span> <a href="#types-bool"><span class="tok-identifier">$bool</span></a> <span class="tok-operator">=</span> <span class="tok-identifier">$false</span> <span class="tok-identifier">$runtime_only</span><span class="tok-operator">:</span> <a href="#types-bool"><span class="tok-identifier">$bool</span></a> <span class="tok-operator">=</span> <span class="tok-identifier">$false</span> \
-  <span class="tok-identifier">$local_only</span><span class="tok-operator">:</span> <a href="#types-bool"><span class="tok-identifier">$bool</span></a> <span class="tok-operator">=</span> <span class="tok-identifier">$false</span> <span class="tok-identifier">$seek</span><span class="tok-operator">:</span> <span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-time"><span class="tok-identifier">$time</span></a> <a href="#types-empty"><span class="tok-identifier">$empty</span></a><span class="tok-operator">)</span> <span class="tok-operator">=</span> <a href="#types-empty"><span class="tok-identifier">$empty</span></a> \
-  <span class="tok-operator">@@</span> <span class="tok-identifier">$filters</span><span class="tok-operator">:</span> <a href="#types-string"><span class="tok-identifier">$string</span></a></code></pre>
-<p>Show the systemd journal.</p>
-<p>Linux-only. Reads the systemd journal, the structured log every
-systemd-managed service writes to -- the same data <code>journalctl</code> reads.
-Every named argument not listed below is a filter: only entries whose
-field of that name has exactly that value are shown.</p>
-<h2>Input signature</h2>
-<p>This command accepts the following arguments:</p>
-<ul>
-<li><p><code>follow</code> (default: <code>$false</code>) wait indefinitely for more data once the end of the journal is reached.</p>
-</li>
-<li><p><code>skip_system_files</code> (default: <code>$false</code>) ignore system logs.</p>
-</li>
-<li><p><code>skip_user_files</code> (default: <code>$false</code>) ignore the user specific logs of this user.</p>
-</li>
-<li><p><code>runtime_only</code> (default: <code>$false</code>) only show logs from the current boot&#39;s volatile storage, not persistent storage.</p>
-</li>
-<li><p><code>local_only</code> (default: <code>$false</code>) only show logs generated by localhost.</p>
-</li>
-<li><p><code>seek</code> (default: <code>$empty</code>) only show logs emitted after the specified timestamp.</p>
-</li>
-<li><p><code>filters</code> (string) filter to only show journal entries with the specified key-value pairs.</p>
-</li>
-</ul>
-<h2>Output signature</h2>
-<p>A table input stream with the following columns</p>
-<ul>
-<li><p><a href="#types-time"><code>time</code></a> (time) when the journal entry was recorded.</p>
-</li>
-<li><p><code>data</code> (struct) the journal entry&#39;s fields.</p>
 </li>
 </ul>
 </div>

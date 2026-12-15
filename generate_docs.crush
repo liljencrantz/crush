@@ -4,10 +4,9 @@
 # introspecting the running binary's own root scope: one documented, indexed
 # section per namespace (nested to match the real namespace tree), plus a
 # client-side search box with autocomplete over every command and namespace.
-# Run it through scripts/generate_docs.sh, which makes every native command in the
-# workspace discoverable first and writes docs/builtins.html:
+# Run it with the crush binary you want documented, e.g.:
 #
-#   cargo build && scripts/generate_docs.sh
+#   crush generate_docs.crush > docs/builtins.html
 
 $dot_re := $($re.new "\\.")
 $backtick_re := $($re.new "`")
