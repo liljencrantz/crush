@@ -1,0 +1,5 @@
+# `$dns.query`'s helper (`dns.helper`, from native-dns) rejects an unknown record type
+# when the script is checked, before anything runs, so "before" is never printed.
+$port := $(convert $integer $($crush.env["DNS_PORT"]))
+echo "before"
+$dns.query "a.test" BOGUS nameserver="127.0.0.1" port=$port

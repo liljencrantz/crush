@@ -1,0 +1,38 @@
+[package]
+name = "native-dns"
+version = "0.1.0"
+edition = "2024"
+authors = ["Axel Liljencrantz <liljencrantz@gmail.com>"]
+publish = false
+description = "The standalone native-command binaries implementing $dns.query and $dns.query_reverse, plus dns.helper, the helper that computes $dns.query's output type from its record type. Replaces the old builtins of the same names (formerly in src/builtins/dns.rs), so crush itself no longer links trust-dns-client. $dns.nameserver, $dns.search_paths and $dns.domain stay builtins; these commands merge into that builtin $dns namespace. Built on crush-lang's full value system and never installed setuid."
+
+# See native-procs/Cargo.toml's own comment on this table. `commands` lists every
+# command this crate provides: each has its own `<name>.signature` in this directory
+# and its own `native-dns-<name>` binary. The helper is the `native-dns-helper` binary,
+# installed as the file every signature's `"helper"` key names (`dns.helper`).
+[package.metadata.native-command]
+namespace = "dns"
+commands = ["query", "query_reverse"]
+
+[dependencies]
+chrono = "0.4"
+trust-dns-client = "0.23.2"
+resolv-conf = "0.7"
+
+[dependencies.crush-lang]
+path = "../crush-lang"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "native-dns-query"
+path = "src/bin/query.rs"
+
+[[bin]]
+name = "native-dns-query_reverse"
+path = "src/bin/query_reverse.rs"
+
+[[bin]]
+name = "native-dns-helper"
+path = "src/bin/helper.rs"

@@ -48,7 +48,7 @@ fn drain_to_string(mut pipe: impl std::io::Read) -> String {
 ///
 /// Computed from each script's own source text rather than a hand-maintained
 /// allowlist: every script that calls `$host.procs`, `$host.threads`, `$host.battery`,
-/// `$systemd.journal` or the test-only `$test.fault` (see
+/// `$systemd.journal`, `$dns.query`/`$dns.query_reverse` or the test-only `$test.fault` (see
 /// `host_native_xdg_config_home`) directly, or
 /// `source`s `tests/pty_test_helpers.crush` (whether or not it actually calls that
 /// file's `pty_child_pid`, which does), needs this. The `source` case isn't optional
@@ -93,6 +93,7 @@ fn test_needs_host_native_xdg_config(path: &Path) -> bool {
                 || contents.contains("$systemd.journal")
                 || contents.contains("$test.fault")
                 || contents.contains("$test.shape")
+                || contents.contains("$dns.query")
                 || contents.contains("source tests/pty_test_helpers.crush")
         }
         Err(_) => false,
@@ -335,6 +336,8 @@ fn build_siblings_and_locate(name: &str) -> std::path::PathBuf {
         "native-helper-fixture",
         "-p",
         "native-battery",
+        "-p",
+        "native-dns",
     ];
     if cfg!(target_os = "linux") {
         packages.extend(["-p", "native-journal"]);
@@ -411,6 +414,17 @@ fn host_native_xdg_config_home() -> std::path::PathBuf {
         write_native_command_fixture(&systemd_modules_dir, "journal", "NATIVE_JOURNAL_BIN", &Path::new(env!("CARGO_MANIFEST_DIR")).join("native-journal").join("journal.signature"));
     }
 
+    // `$dns.query`/`$dns.query_reverse` and their helper, merged into the builtin `$dns`
+    // namespace (which still declares `nameserver`/`search_paths`/`domain` itself). The
+    // helper is a sibling file named by `query.signature`'s `"helper"` key.
+    let dns_modules_dir = dir.join("crush").join("modules").join("dns");
+    fs::create_dir_all(&dns_modules_dir)
+        .unwrap_or_else(|e| panic!("failed to create {}: {}", dns_modules_dir.display(), e));
+    let native_dns_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("native-dns");
+    write_native_command_fixture(&dns_modules_dir, "query", "NATIVE_DNS_QUERY_BIN", &native_dns_dir.join("query.signature"));
+    write_native_command_fixture(&dns_modules_dir, "query_reverse", "NATIVE_DNS_QUERY_REVERSE_BIN", &native_dns_dir.join("query_reverse.signature"));
+    write_helper_fixture(&dns_modules_dir.join("dns.helper"), "NATIVE_DNS_HELPER_BIN");
+
     // The test-only `native-fault` fixture, as `$test.fault`: deliberately its own
     // `test/` namespace, never a real one (`$host`/`$io`) a real user would see --
     // `native-fault` is never installed anywhere (it has no
@@ -424,19 +438,27 @@ fn host_native_xdg_config_home() -> std::path::PathBuf {
     // The test-only `native-helper-fixture`, as `$test.shape`, plus its helper: the helper
     // is a sibling file of `shape.exec`, named by `shape.signature`'s `"helper"` key.
     write_native_command_fixture(&test_modules_dir, "shape", "NATIVE_HELPER_FIXTURE_BIN", &Path::new(env!("CARGO_MANIFEST_DIR")).join("native-helper-fixture").join("shape.signature"));
-    let helper_path = test_modules_dir.join("shape.helper");
+    write_helper_fixture(&test_modules_dir.join("shape.helper"), "NATIVE_HELPER_FIXTURE_HELPER_BIN");
+
+    dir
+}
+
+/// Writes an executable `sh` wrapper at `helper_path` that delegates to the just-built
+/// helper binary named by `bin_env_var`, the way `write_native_command_fixture`'s
+/// `.exec` wrappers do for commands.
+fn write_helper_fixture(helper_path: &Path, bin_env_var: &str) {
     fs::write(
-        &helper_path,
-        "#!/bin/sh\n# Written fresh by tests/system.rs: delegates to the just-built helper binary.\nexec \"$NATIVE_HELPER_FIXTURE_HELPER_BIN\"\n",
+        helper_path,
+        format!(
+            "#!/bin/sh\n# Written fresh by tests/system.rs: delegates to the just-built helper binary.\nexec \"${bin_env_var}\"\n"
+        ),
     )
     .unwrap_or_else(|e| panic!("failed to write {}: {}", helper_path.display(), e));
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&helper_path, fs::Permissions::from_mode(0o755))
+        fs::set_permissions(helper_path, fs::Permissions::from_mode(0o755))
             .unwrap_or_else(|e| panic!("failed to chmod {}: {}", helper_path.display(), e));
     }
-
-    dir
 }
 
 /// Writes one `<name>.exec`/`<name>.signature` pair into `modules_dir`, shared by
@@ -513,6 +535,9 @@ fn start_test_servers() {
     let native_helper_fixture_helper = target_dir.join("native-helper-fixture-helper");
     let native_journal = target_dir.join("native-journal");
     let native_battery = target_dir.join("native-battery");
+    let native_dns_query = target_dir.join("native-dns-query");
+    let native_dns_query_reverse = target_dir.join("native-dns-query_reverse");
+    let native_dns_helper = target_dir.join("native-dns-helper");
 
     let (dns_child, dns_port) = spawn_and_read_port(dns_service.to_str().unwrap(), &[]);
     children.push(dns_child);
@@ -559,6 +584,9 @@ fn start_test_servers() {
         std::env::set_var("NATIVE_HELPER_FIXTURE_HELPER_BIN", &native_helper_fixture_helper);
         std::env::set_var("NATIVE_JOURNAL_BIN", &native_journal);
         std::env::set_var("NATIVE_BATTERY_BIN", &native_battery);
+        std::env::set_var("NATIVE_DNS_QUERY_BIN", &native_dns_query);
+        std::env::set_var("NATIVE_DNS_QUERY_REVERSE_BIN", &native_dns_query_reverse);
+        std::env::set_var("NATIVE_DNS_HELPER_BIN", &native_dns_helper);
         std::env::set_var(
             "HOST_NATIVE_XDG_CONFIG_HOME",
             host_native_xdg_config_home(),

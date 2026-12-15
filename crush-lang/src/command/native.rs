@@ -36,7 +36,7 @@
 use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{Argument, ArgumentDefinition, ArgumentValue, ValidationArgument};
 use crate::lang::ast::source::Source;
-use crate::lang::command::closure::bind_arguments;
+use crate::lang::command::closure::{PositionalBinding, bind_arguments};
 use crate::lang::command::native_exec::{spawn_native_command, verify_exec_file};
 use crate::lang::command::{CrushCommand, NativeSignature, OutputType, Parameter, PipeInputType};
 use crate::lang::data::r#struct::Struct;
@@ -70,8 +70,10 @@ use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::sync::Arc;
 
-/// Binds `arguments` against `signature_data` exactly the way a closure call would (via
-/// `bind_arguments`, shared with `Closure`), inside a fresh, throwaway child scope of
+/// Binds `arguments` against `signature_data` the way a closure call would (via
+/// `bind_arguments`, shared with `Closure`) -- except that unnamed arguments fill every
+/// parameter not given by name in order, defaulted or not, the way a builtin's
+/// `#[signature]` binds them (`PositionalBinding::InOrder`) -- inside a fresh, throwaway child scope of
 /// `parent_scope` -- then reads every one of `signature_data`'s own parameter names back
 /// out of that scope and assembles them into a single `Value::Struct`.
 ///
@@ -97,7 +99,14 @@ pub fn bind_native_arguments(
 ) -> CrushResult<Value> {
     let child_scope = parent_scope.create_child(parent_scope, ScopeType::Block);
     let mut eval_context = EvalContext::new(child_scope, global_state.clone(), None);
-    bind_arguments(signature_data, name, source, arguments, &mut eval_context)?;
+    bind_arguments(
+        signature_data,
+        name,
+        source,
+        arguments,
+        &mut eval_context,
+        PositionalBinding::InOrder,
+    )?;
 
     let mut fields = Vec::with_capacity(signature_data.len());
     for param in signature_data {
@@ -854,6 +863,47 @@ mod tests {
             Value::Struct(s) => {
                 assert!(s.get("x") == Some(Value::from(5i128)));
                 assert!(s.get("y") == Some(Value::from("hi")));
+            }
+            other => panic!("expected a struct, got {:?}", other.value_type()),
+        }
+    }
+
+    /// Like a builtin's `#[signature]`, and unlike a closure: unnamed arguments fill
+    /// defaulted parameters too, in order, skipping any given by name.
+    #[test]
+    fn unnamed_arguments_fill_defaulted_parameters_in_order() {
+        let root = Scope::create_root();
+        let global_state = test_global_state();
+        let sig = parse_signature(
+            r#"{"short_help": "t", "parameters": [
+            {"name": "x", "type": "string"},
+            {"name": "y", "type": "string", "default": "y0"},
+            {"name": "z", "type": "string", "default": "z0"},
+            {"name": "w", "type": "string", "default": "w0"}
+        ]}"#,
+        )
+        .unwrap();
+        let source = Source::new(SourceType::Input, Arc::from(""));
+        let args = vec![
+            Argument::unnamed(Value::from("x1"), &source),
+            Argument::named("y", Value::from("y1"), &source),
+            Argument::unnamed(Value::from("z1"), &source),
+        ];
+        let result = bind_native_arguments(
+            &sig.parameters,
+            &AnyStr::from("t"),
+            &source,
+            args,
+            &root,
+            &global_state,
+        )
+        .unwrap();
+        match result {
+            Value::Struct(s) => {
+                assert!(s.get("x") == Some(Value::from("x1")));
+                assert!(s.get("y") == Some(Value::from("y1")));
+                assert!(s.get("z") == Some(Value::from("z1")));
+                assert!(s.get("w") == Some(Value::from("w0")));
             }
             other => panic!("expected a struct, got {:?}", other.value_type()),
         }

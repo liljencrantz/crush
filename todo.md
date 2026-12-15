@@ -187,16 +187,16 @@
   - Credit ledger entries leak for a stream registered but never pumped (low
     severity, bounded by the exchange's own lifetime); `Credit::grant_credit`/`forget`
     wake every waiter via notify_all (a throughput cost, not a correctness issue).
-* `trust-dns-client`/`trust-dns-proto` (0.23.2, used by `src/builtins/dns.rs`'s `$dns`
-  command) are at their final-ever published version -- that project renamed itself to
+* `trust-dns-client`/`trust-dns-proto` (0.23.2, used by `native-dns/src/lib.rs`'s `$dns.query`/
+  `$dns.query_reverse`, and by the `dns-service` test fixture) are at their final-ever published version -- that project renamed itself to
   `hickory-dns` and stopped publishing under the old name. Not yet migrated: this
-  isn't a drop-in rename. `dns.rs` uses the fully synchronous API (`SyncClient`,
+  isn't a drop-in rename. `native-dns` uses the fully synchronous API (`SyncClient`,
   `ClientConnection`, `TcpClientConnection`, `UdpClientConnection`); `hickory-client`
   (the direct successor, 0.25.2) is async-only, with no sync client at all, and its
   own 0.26 line has already folded it into a not-yet-stable `hickory-net` crate, with
   hickory-client's own maintainers saying no further releases of it are expected.
-  Migrating now would mean either rewriting dns.rs's query code to run under a Tokio
-  runtime (crush's builtin dispatch isn't async-aware) onto a crate that's itself
+  Migrating now would mean either rewriting native-dns's query code to run under a Tokio
+  runtime onto a crate that's itself
   already being superseded again, or waiting for hickory-net to stabilize and
   migrating once, or finding a different crate that still offers a sync DNS client
   (not checked). trust-dns-client isn't yanked and still works fine as-is; held off on

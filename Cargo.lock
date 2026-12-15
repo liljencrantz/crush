@@ -751,7 +751,6 @@ dependencies = [
  "toml",
  "tonic",
  "tonic-reflection",
- "trust-dns-client",
  "types",
  "vt100",
 ]
@@ -2402,6 +2401,16 @@ dependencies = [
  "battery",
  "chrono",
  "crush-restricted-lang",
+]
+
+[[package]]
+name = "native-dns"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crush-lang",
+ "resolv-conf",
+ "trust-dns-client",
 ]
 
 [[package]]

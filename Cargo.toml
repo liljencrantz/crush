@@ -51,6 +51,7 @@ members = [
     "native-helper-fixture",
     "native-journal",
     "native-battery",
+    "native-dns",
     "crush-restricted-lang",
     "crush-interactive",
 ]
@@ -115,7 +116,6 @@ sysinfo = "0.39"
 num-format = { version = "0.4", features = ["with-system-locale"] }
 vt100 = "0.16"
 os_pipe = "1.2"
-trust-dns-client = "0.23.2"
 resolv-conf = "0.7"
 itertools = "0.14"
 mountpoints = "0.2"

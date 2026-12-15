@@ -130,10 +130,29 @@ impl ClosureType {
                 Ok(())
             }
             ClosureType::Command { signature_data, .. } => {
-                bind_arguments(signature_data, &self.name(), source, arguments, context)
+                bind_arguments(
+                    signature_data,
+                    &self.name(),
+                    source,
+                    arguments,
+                    context,
+                    PositionalBinding::RequiredOnly,
+                )
             }
         }
     }
+}
+
+/// Which parameters unnamed arguments are bound to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PositionalBinding {
+    /// Only parameters without a default, in order: a closure's own rule.
+    RequiredOnly,
+    /// Every parameter not given by name, in order, defaults or not, a parameter
+    /// keeping its default once the unnamed arguments run out: a builtin's
+    /// `#[signature]` rule, which native commands follow too (`$dns.query NAME
+    /// RECORD_TYPE` binds `record_type` even though it has a default).
+    InOrder,
 }
 
 pub(crate) fn bind_arguments(
@@ -142,6 +161,7 @@ pub(crate) fn bind_arguments(
     source: &Source,
     mut arguments: Vec<Argument>,
     context: &mut EvalContext,
+    positional: PositionalBinding,
 ) -> CrushResult<()> {
     let mut named = None;
     let mut unnamed = VecDeque::new();
@@ -285,7 +305,14 @@ pub(crate) fn bind_arguments(
     }
 
     for data in arg_data {
-        match (data.1.value, data.1.default) {
+        // In order, a positional argument, if any is left, takes precedence over the
+        // default.
+        let default = if positional == PositionalBinding::InOrder && !unnamed.is_empty() {
+            None
+        } else {
+            data.1.default
+        };
+        match (data.1.value, default) {
             (Some(v), _) => {
                 context.env.redeclare(data.0, v)?;
             }

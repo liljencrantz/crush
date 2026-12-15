@@ -288,8 +288,8 @@ Cargo workspace with the main `crush` crate plus these local crates:
   can depend on just this crate — to construct real `Value`s and speak the wire protocol
   — without pulling in every heavy, optional dependency (`tonic`, `ssh2`,
   `trust-dns-client`, `reqwest`, `dbus`, ...) that only `crush`'s
-  own `builtins` need. `native-journal` (`$systemd.journal`) is a native command built
-  this way; the restricted, setuid-capable ones (`native-procs`, ...) use
+  own `builtins` need. `native-journal` (`$systemd.journal`) and `native-dns` (below)
+  are native commands built this way; the restricted, setuid-capable ones (`native-procs`, ...) use
   `crush-restricted-lang` instead. `crush`'s `src/main.rs` (its only compiled target) brings this
   crate's content back into scope under its traditional module name via `use crush_lang
   as lang;`, so every existing `crate::lang::...` reference throughout `src/builtins/`
@@ -320,9 +320,18 @@ Cargo workspace with the main `crush` crate plus these local crates:
 - `ordered_map/` — small insertion-ordered map type used by `OrderedStringMap` and struct values.
 - `test_finder/` — proc-macro crate providing `test_finder!()`, which discovers the
   `tests/*.crush` golden files described above.
+- `native-dns/` — `$dns.query` and `$dns.query_reverse` as native commands (one crate,
+  `commands = ["query", "query_reverse"]`, binaries `native-dns-query`/
+  `native-dns-query_reverse`), merged into the builtin `$dns` namespace, which keeps
+  `nameserver`/`search_paths`/`domain`; crush itself no longer links
+  `trust-dns-client`. A native command can have a *helper*: a separate, never-setuid
+  binary (here `native-dns-helper`, installed as `dns.helper`, named by the signature's
+  `"helper"` key) that crush asks over pup for an invocation's output type and
+  completions — here, `$dns.query`'s columns from its record type. See
+  `docs/superpowers/specs/2026-12-15-native-command-helpers-design.md`.
 - `grpc-service/`, `ssh-service/`, `dns-service/` — standalone test-fixture server
   binaries, each with its own `[[bin]]`, built on demand by `tests/system.rs` (not part
-  of `default-members`) to exercise the gRPC/SSH/DNS client builtins against something
+  of `default-members`) to exercise the gRPC/SSH/DNS clients against something
   real.
 
 ## Architecture

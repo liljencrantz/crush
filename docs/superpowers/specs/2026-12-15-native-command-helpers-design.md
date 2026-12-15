@@ -291,9 +291,12 @@ Today a native crate holds exactly one command, named after the crate
 root. `[package.metadata.native-command]` gains an optional `commands` array listing
 the command names the crate provides. Each named command has its own
 `<name>.signature` in the crate root and its own binary, produced by the crate as a
-`[[bin]]` target named after the command. The crate's helper, if it has one, is a
-`[[bin]]` target named `helper`; every signature in the crate that declares a helper
-must name the same file, and `install.sh` installs the helper binary under that name.
+`[[bin]]` target named `<package>-<command>` (e.g. `native-dns-query`). The crate's
+helper, if it has one, is a `[[bin]]` target named `<package>-helper` (e.g.
+`native-dns-helper`). The package prefix keeps binary names unique in the workspace's
+shared target directory, where a bare `query` or `helper` from two crates would
+collide. Every signature in the crate that declares a helper must name the same file,
+and `install.sh` installs the helper binary under that name.
 `install.sh` installs every listed command plus the helper into the namespace's
 module directory. Without `commands`, a crate behaves exactly as today (and a
 single-command crate can still have a helper the same way).

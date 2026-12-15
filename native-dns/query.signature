@@ -1,0 +1,111 @@
+{
+  "short_help": "Look up a DNS record.",
+  "long_help": [
+    "The columns of the returned table depend on `record_type`:",
+    "",
+    " * `A`, `AAAA`, `NS`, `PTR`, and `CNAME`: `target` (string) and `ttl` (duration).",
+    " * `MX`: `target`, `preference` (integer), and `ttl`.",
+    " * `SRV`: `target`, `priority`, `weight`, `port` (all integer), and `ttl`.",
+    " * `TXT`: `text` (binary) and `ttl`.",
+    " * `SOA`: `mname`, `rname` (strings), `serial` (integer), and `refresh`,",
+    "   `retry`, `expire`, and `ttl` (all durations).",
+    "",
+    "If a response's first answer is a `CNAME` record, it's followed",
+    "transparently and the query is retried against the alias's target -- up to 8",
+    "hops, after which a chain that still hasn't resolved is a hard error rather",
+    "than being followed forever (a spoofed or compromised nameserver could",
+    "otherwise cause unbounded recursion, since plain UDP DNS has no cryptographic",
+    "integrity). Set `no_follow_cname=$true`, or query for the `CNAME` record type",
+    "directly, to see the alias itself instead of following it.",
+    "",
+    "If `nameserver` isn't given, the first nameserver listed in",
+    "`/etc/resolv.conf` is used (see `$dns.nameserver`). `name` is always looked up",
+    "exactly as given -- unlike most system resolvers, this does not consult",
+    "`/etc/resolv.conf`'s search domains (see `$dns.search_paths`) to expand an",
+    "unqualified name."
+  ],
+  "output": {
+    "kind": "known",
+    "type": {
+      "table_input_stream": [
+        {
+          "name": "target",
+          "type": "string",
+          "description": "the IP address the record resolves to."
+        },
+        {
+          "name": "ttl",
+          "type": "duration",
+          "description": "how long this record may be cached."
+        }
+      ]
+    }
+  },
+  "helper": "dns.helper",
+  "dynamic_output": true,
+  "examples": [
+    "$dns.query \"www.google.com\" AAAA",
+    "$dns.query \"example.com\" MX",
+    "# See the alias itself instead of transparently following it",
+    "$dns.query \"www.example.com\" CNAME"
+  ],
+  "parameters": [
+    {
+      "name": "name",
+      "type": "string",
+      "description": "DNS record to look up."
+    },
+    {
+      "name": "record_type",
+      "type": "string",
+      "default": "A",
+      "allowed": [
+        "A",
+        "AAAA",
+        "CNAME",
+        "MX",
+        "NS",
+        "PTR",
+        "SOA",
+        "SRV",
+        "TXT"
+      ],
+      "description": "DNS record type."
+    },
+    {
+      "name": "tcp",
+      "type": "bool",
+      "default": false,
+      "description": "use TCP as the transport instead of UDP."
+    },
+    {
+      "name": "nameserver",
+      "type": {
+        "one_of": [
+          "string",
+          "empty"
+        ]
+      },
+      "default": null,
+      "description": "the nameserver to talk to. If none is given, use the nameservers configured in `/etc/resolv.conf`."
+    },
+    {
+      "name": "port",
+      "type": "integer",
+      "default": 53,
+      "description": "port to talk to the nameserver on."
+    },
+    {
+      "name": "no_follow_cname",
+      "type": "bool",
+      "default": false,
+      "description": "if a CNAME record is encountered, do not follow it. Show the actual CNAME record instead."
+    },
+    {
+      "name": "timeout",
+      "type": "duration",
+      "default": "5s",
+      "description": "connection timeout."
+    }
+  ]
+}

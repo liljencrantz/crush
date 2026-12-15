@@ -1,0 +1,55 @@
+{
+  "short_help": "Perform a reverse DNS lookup on a given IP address.",
+  "long_help": [
+    "Looks up the hostname associated with `address` via a `PTR` record,",
+    "automatically building the reverse-lookup name DNS uses for this (e.g. under",
+    "`in-addr.arpa` for IPv4, `ip6.arpa` for IPv6) -- `address` should be given as",
+    "a plain, forward IP address, not already reversed. Returns the hostname as a",
+    "plain string, or nothing if no `PTR` record exists for that address. Unlike",
+    "`$dns.query`, this never follows a `CNAME`; a reverse zone is not expected to",
+    "contain one."
+  ],
+  "output": {
+    "kind": "known",
+    "type": "string"
+  },
+  "examples": [
+    "$dns.query_reverse \"127.0.0.1\""
+  ],
+  "parameters": [
+    {
+      "name": "address",
+      "type": "string",
+      "description": "IP address to look up. Can be either IPv4 or IPv6."
+    },
+    {
+      "name": "tcp",
+      "type": "bool",
+      "default": false,
+      "description": "use TCP connection instead of UDP."
+    },
+    {
+      "name": "nameserver",
+      "type": {
+        "one_of": [
+          "string",
+          "empty"
+        ]
+      },
+      "default": null,
+      "description": "override the nameserver to talk to."
+    },
+    {
+      "name": "port",
+      "type": "integer",
+      "default": 53,
+      "description": "DNS port."
+    },
+    {
+      "name": "timeout",
+      "type": "duration",
+      "default": "5s",
+      "description": "connection timeout."
+    }
+  ]
+}
