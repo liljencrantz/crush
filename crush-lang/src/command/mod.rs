@@ -32,7 +32,7 @@ use crate::lang::util::repr::{Repr, ReprExt};
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueDefinition, ValueType};
 use closure::Closure;
-use native::NativeCommand;
+pub use native::NativeCommand;
 use std::fmt::{Display, Formatter};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -296,8 +296,9 @@ impl dyn CrushCommand {
         signature: NativeSignature,
         exec_path: PathBuf,
         path: Vec<String>,
+        helper: Option<crate::lang::helper::HelperSpec>,
     ) -> Command {
-        Arc::from(NativeCommand::native_command(name, signature, exec_path, path))
+        Arc::from(NativeCommand::native_command(name, signature, exec_path, path, helper))
     }
 
     /// `closure_command`'s side-effect-free sibling: resolves `signature`'s own

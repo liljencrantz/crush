@@ -44,6 +44,7 @@ use crate::lang::errors::{
     CrushError, CrushResult, error, serialization_error, terminate,
 };
 use crate::lang::help::Help;
+use crate::lang::helper::HelperSpec;
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::serialization::SerializationState;
 use crate::lang::serialization::model::Element;
@@ -258,6 +259,7 @@ pub struct NativeCommand {
     long_help: String,
     output: OutputType,
     exec_path: PathBuf,
+    helper: Option<HelperSpec>,
 }
 
 impl NativeCommand {
@@ -276,6 +278,7 @@ impl NativeCommand {
         signature: NativeSignature,
         exec_path: PathBuf,
         path: Vec<String>,
+        helper: Option<HelperSpec>,
     ) -> NativeCommand {
         let full_name = if path.is_empty() {
             name.to_string()
@@ -311,7 +314,13 @@ impl NativeCommand {
             long_help,
             output: signature.output,
             exec_path,
+            helper,
         }
+    }
+
+    /// The validated helper declared by this command's signature, if any.
+    pub fn helper(&self) -> Option<&HelperSpec> {
+        self.helper.as_ref()
     }
 }
 

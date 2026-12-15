@@ -56,7 +56,8 @@ use crate::lang::any_str::AnyStr;
 use crate::lang::ast::lexer::LanguageMode;
 use crate::lang::ast::source::{Source, SourceType};
 use crate::lang::command::native_exec::{has_setuid_bit, is_root_owned_and_not_group_world_writable};
-use crate::lang::command::{Command, CrushCommand};
+use crate::lang::command::{Command, CrushCommand, NativeCommand};
+use crate::lang::helper::{HelperSpec, check_helper_file};
 use crate::lang::errors::{CrushResult, error};
 use crate::util::config_dirs::{config_dir, sys_conf_dir};
 use crate::lang::state::global_state::GlobalState;
@@ -321,7 +322,26 @@ fn load_command_file(
 /// client-side understanding of a setuid binary's argument list/types/defaults, even
 /// though the setuid binary itself stays independently safe either way (Task 6's own
 /// restricted-deserialization check, unrelated to this).
-fn load_native_command_file(path: &[String], name: &str, exec: &Path, signature: &Path) -> CrushResult<Command> {
+fn load_native_command_file(
+    path: &[String],
+    name: &str,
+    exec: &Path,
+    signature: &Path,
+    global_state: &GlobalState,
+) -> CrushResult<Command> {
+    Ok(Arc::from(load_native_command(path, name, exec, signature, global_state)?))
+}
+
+/// The real work of `load_native_command_file`, returning the concrete `NativeCommand`.
+/// A helper named by the signature that is missing or refused only produces a warning;
+/// the command itself still loads, without a helper.
+fn load_native_command(
+    path: &[String],
+    name: &str,
+    exec: &Path,
+    signature: &Path,
+    global_state: &GlobalState,
+) -> CrushResult<NativeCommand> {
     let json_text = fs::read_to_string(signature)?;
     let parsed_signature = crate::lang::command::parse_signature(&json_text)?;
 
@@ -340,11 +360,38 @@ fn load_native_command_file(path: &[String], name: &str, exec: &Path, signature:
         }
     }
 
-    Ok(<dyn CrushCommand>::native_command(
+    let helper = match &parsed_signature.helper {
+        None => None,
+        Some(helper_name) => {
+            let helper_path = signature.parent().unwrap_or_else(|| Path::new(".")).join(helper_name);
+            match check_helper_file(&helper_path, has_setuid_bit(exec_meta.mode())) {
+                Ok(canonical) => Some(HelperSpec {
+                    path: canonical,
+                    dynamic_output: parsed_signature.dynamic_output,
+                    custom_completion: parsed_signature.custom_completion,
+                }),
+                Err(err) => {
+                    let report = error::<()>(format!(
+                        "Native command `{}` names helper `{}`, which will not be used: {}",
+                        name,
+                        helper_path.display(),
+                        err.message()
+                    ))
+                    .err()
+                    .unwrap();
+                    global_state.warn_always(&report);
+                    None
+                }
+            }
+        }
+    };
+
+    Ok(NativeCommand::native_command(
         AnyStr::from(name.to_string()),
         parsed_signature,
         exec.to_path_buf(),
         path.to_vec(),
+        helper,
     ))
 }
 
@@ -413,7 +460,7 @@ fn register_children(
                 Err(err) => warn_load_failure(global_state, &name, &path, &err),
             },
             ModuleEntry::Native { exec, signature } => {
-                match load_native_command_file(path, &name, &exec, &signature) {
+                match load_native_command_file(path, &name, &exec, &signature, global_state) {
                     Ok(command) => {
                         if loader.declare(name.clone(), Value::Command(command)).is_err() {
                             warn_shadowed(global_state, &name, &exec);
@@ -582,7 +629,7 @@ fn register_root_entry(root: &Scope, name: String, entry: ModuleEntry, global_st
                 warn_shadowed(global_state, &name, &exec);
                 return;
             }
-            match load_native_command_file(&[], &name, &exec, &signature) {
+            match load_native_command_file(&[], &name, &exec, &signature, global_state) {
                 Ok(command) => {
                     if root.declare(name.clone(), Value::Command(command)).is_err() {
                         warn_shadowed(global_state, &name, &exec);
@@ -1934,9 +1981,84 @@ mod tests {
         fs::write(&signature_path, br#"{"short_help": "t", "parameters": []}"#).unwrap();
         set_mode(&signature_path, 0o664); // group-writable
 
-        let result = load_native_command_file(&[], "ping", &exec_path, &signature_path);
+        let result = load_native_command_file(&[], "ping", &exec_path, &signature_path, &test_global_state());
         assert!(result.is_err());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn helper_fixture(test_name: &str, helper_mode: Option<u32>) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let dir = scratch_dir(test_name);
+        let exec = dir.join("x.exec");
+        fs::write(&exec, b"#!/bin/sh\n").unwrap();
+        set_mode(&exec, 0o755);
+        let sig = dir.join("x.signature");
+        fs::write(
+            &sig,
+            br#"{"short_help": "t", "parameters": [], "helper": "x.helper", "dynamic_output": true, "custom_completion": false}"#,
+        )
+        .unwrap();
+        let helper = dir.join("x.helper");
+        if let Some(mode) = helper_mode {
+            fs::write(&helper, b"#!/bin/sh\n").unwrap();
+            set_mode(&helper, mode);
+        }
+        (dir, exec, sig, helper)
+    }
+
+    #[test]
+    fn a_native_command_with_a_helper_records_it() {
+        let (dir, exec, sig, helper) = helper_fixture("helper_ok", Some(0o755));
+        let gs = test_global_state();
+        let cmd = load_native_command(&[], "x", &exec, &sig, &gs).unwrap();
+        let spec = cmd.helper().expect("helper recorded");
+        assert_eq!(spec.path, fs::canonicalize(&helper).unwrap());
+        assert!(spec.dynamic_output);
+        assert!(!spec.custom_completion);
+        assert!(gs.warnings().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_helper_loads_the_command_without_it() {
+        let (dir, exec, sig, _helper) = helper_fixture("helper_missing", None);
+        let gs = test_global_state();
+        let cmd = load_native_command(&[], "x", &exec, &sig, &gs).unwrap();
+        assert!(cmd.helper().is_none());
+        let warnings = gs.warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].message().contains("x.helper"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_setuid_helper_is_refused() {
+        let (dir, exec, sig, _helper) = helper_fixture("helper_setuid", Some(0o4755));
+        let gs = test_global_state();
+        let cmd = load_native_command(&[], "x", &exec, &sig, &gs).unwrap();
+        assert!(cmd.helper().is_none());
+        assert_eq!(gs.warnings().len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_world_writable_helper_is_refused() {
+        let (dir, exec, sig, _helper) = helper_fixture("helper_ww", Some(0o777));
+        let gs = test_global_state();
+        let cmd = load_native_command(&[], "x", &exec, &sig, &gs).unwrap();
+        assert!(cmd.helper().is_none());
+        assert_eq!(gs.warnings().len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_setuid_exec_requires_a_root_owned_helper() {
+        if nix::unistd::geteuid().is_root() {
+            return;
+        }
+        let (dir, _exec, _sig, helper) = helper_fixture("helper_not_root", Some(0o755));
+        assert!(check_helper_file(&helper, true).is_err());
+        assert!(check_helper_file(&helper, false).is_ok());
         let _ = fs::remove_dir_all(&dir);
     }
 }
