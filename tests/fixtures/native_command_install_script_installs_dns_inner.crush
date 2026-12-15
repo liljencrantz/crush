@@ -1,0 +1,15 @@
+# Run by tests/native_command_install_script_installs_dns.crush with
+# $XDG_CONFIG_HOME pointed at the real output of scripts/install.sh --install
+# native-dns. Checks that both installed commands resolve and work against the
+# local dns-service fixture, and that the installed helper was accepted: crush
+# reports a named helper it refuses (missing, setuid, ...) as a warning.
+$port := $(convert $integer $($crush.env["DNS_PORT"]))
+
+$mx := $($dns.query "mx.test" MX nameserver="127.0.0.1" port=$port | select preference | materialize)
+assert ($($mx[0]).preference == 10) "MX record should carry its preference"
+
+# Fails (and so exits nonzero) unless $dns.query_reverse resolved.
+help $dns.query_reverse format="markdown" | materialize
+
+$helper_warnings := $($crush.warn.list | where {($message =~ ^(.*helper.*))} | materialize)
+assert ($($helper_warnings | count) == 0) $("the installed helper should load without warnings, got {}".format $helper_warnings)

@@ -5,7 +5,10 @@
 # --path .), then builds and installs every native-command crate in the
 # workspace (any [workspace] member whose Cargo.toml has a
 # [package.metadata.native-command] table, e.g. { namespace = "host",
-# setuid = true }) into crush's per-user module directory.
+# setuid = true }) into crush's per-user module directory. A crate installs
+# one command named after itself (native-procs -> procs), or every command
+# its table's `commands` array lists (native-dns: query, query_reverse), plus
+# its helper binary if it has one -- never setuid, in either tier.
 #
 # Run as yourself, not root/sudo. Every native command is installed
 # per-user first, without the setuid bit, so it works immediately even if
@@ -21,9 +24,9 @@
 # .cargo/config.toml names (rustc-wrapper, custom linker) as whoever runs
 # the build -- so the build always happens as an unprivileged user (see
 # build_native_command below). The ONLY action this script ever performs as
-# root is install_setuid_copy: taking an already-built binary and signature
-# file and atomically installing them (chown root, chmod 4755, then rename
-# into place) -- no compilation, no script execution, nothing Turing-complete
+# root is install_setuid_copy: taking an already-built binary, signature or
+# helper file and atomically installing it (chown root, chmod 4755/644/755
+# respectively, then rename into place) -- no compilation, no script execution, nothing Turing-complete
 # runs as root. A --setuid-upgrade invoked as root (whether via `sudo` or a
 # literal root login) re-derives an unprivileged user to build as --
 # preferring $SUDO_USER when set, otherwise falling back to the target
@@ -124,12 +127,69 @@ version_ge() {
     return 0
 }
 
-# Default install name for a native-command crate: its package name with a
-# leading "native-" prefix stripped, e.g. native-procs -> procs.
-command_name_of() {
-    local pkg_name
-    pkg_name=$(toml_get "$1/Cargo.toml" "package" "name")
-    printf '%s\n' "${pkg_name#native-}"
+# The commands a native-command crate provides, one per line: its
+# [package.metadata.native-command] table's `commands` array if it has one
+# (e.g. native-dns: query, query_reverse), else the single command named after
+# the package with a leading "native-" prefix stripped (e.g. native-procs ->
+# procs). Each command has its own <command>.signature in the crate directory.
+commands_of() {
+    local manifest="$1/Cargo.toml" commands pkg_name
+    commands=$(toml_get_array "$manifest" "package.metadata.native-command" "commands")
+    if [ -n "$commands" ]; then
+        printf '%s\n' "$commands"
+    else
+        pkg_name=$(toml_get "$manifest" "package" "name")
+        printf '%s\n' "${pkg_name#native-}"
+    fi
+}
+
+# The cargo bin target that implements command $2 of the crate at $1: the
+# package itself for a crate without a `commands` array (today's single-command
+# crates), else <package>-<command>, e.g. native-dns-query. The package prefix
+# keeps bin names unique in the workspace's shared target directory.
+bin_name_of() {
+    local manifest="$1/Cargo.toml" pkg_name
+    pkg_name=$(toml_get "$manifest" "package" "name")
+    if [ -n "$(toml_get_array "$manifest" "package.metadata.native-command" "commands")" ]; then
+        printf '%s-%s\n' "$pkg_name" "$2"
+    else
+        printf '%s\n' "$pkg_name"
+    fi
+}
+
+# Dies unless $1 is a plain file name an install may create inside a module
+# directory: no slash, no leading dot, no "..", nothing exotic. Guards every
+# name used to build a destination path, including the helper name read from a
+# signature file below.
+check_file_name() {
+    case "$1" in
+        ""|.*|*/*|*[!A-Za-z0-9._-]*) die "refusing to install a file named '$1' -- not a plain file name" ;;
+    esac
+}
+
+# The file name a crate's helper is installed as: the "helper" key of its
+# commands' signature files (e.g. native-dns's query.signature names
+# "dns.helper"). Prints nothing if no signature names one; dies if two name
+# different helpers. This script has no JSON parser, so this is a narrow grep
+# for a top-level-looking `"helper": "<name>"` pair -- enough for the in-repo
+# signature files it reads, which are checked in alongside the crate (an
+# escaped \"helper\" inside a help string doesn't match, since the quote
+# after `helper` would be preceded by a backslash).
+helper_name_of() {
+    local crate_path="$1" command signature_path name helper=""
+    while IFS= read -r command; do
+        signature_path="$crate_path/$command.signature"
+        [ -f "$signature_path" ] || continue
+        name=$(grep -o '"helper"[[:space:]]*:[[:space:]]*"[^"]*"' "$signature_path" \
+            | sed -E 's/^"helper"[[:space:]]*:[[:space:]]*"//; s/"$//' | head -n1)
+        [ -n "$name" ] || continue
+        if [ -n "$helper" ] && [ "$helper" != "$name" ]; then
+            die "$crate_path: signatures name two different helpers, '$helper' and '$name' -- a crate has at most one helper, and every signature that names it must use the same file name"
+        fi
+        helper="$name"
+    done < <(commands_of "$crate_path")
+    [ -z "$helper" ] || check_file_name "$helper"
+    printf '%s' "$helper"
 }
 
 # Prints the owning username of path $1, trying GNU stat's syntax first
@@ -139,63 +199,106 @@ owner_of() {
     stat -c '%U' "$1" 2>/dev/null || stat -f '%Su' "$1" 2>/dev/null
 }
 
-# Builds one native-command crate's release binary and locates its
-# .signature file, entirely as the invoking user. This is the ONLY place in
+# Builds one native-command crate's release binaries and locates their
+# .signature files, entirely as the invoking user. This is the ONLY place in
 # this script that ever invokes `cargo build` (or anything else that runs
 # a crate's own build.rs/proc-macros/a project-local .cargo/config.toml's
 # rustc-wrapper) -- it refuses outright to run as root, so that property
-# holds everywhere else below too. On success, prints the built binary's
-# own path and the signature file's path, one per line, to stdout.
+# holds everywhere else below too. On success, prints one tab-separated line
+# per file to install, to stdout:
+#   command<TAB><name><TAB><built binary><TAB><signature file>
+# for each of the crate's commands (see commands_of), then, if the crate has a
+# <package>-helper bin target,
+#   helper<TAB><file name><TAB><built binary>
+# where <file name> is what its signatures' "helper" key names (helper_name_of).
 build_native_command() {
     local crate_path="$1"
     [ "$(id -u)" -ne 0 ] \
         || die "refusing to build $crate_path as root -- building a Rust project executes build.rs/proc-macros/a project-local .cargo/config.toml's rustc-wrapper as whoever runs the build; it must run as an unprivileged user"
     local manifest="$crate_path/Cargo.toml"
     [ -f "$manifest" ] || die "no Cargo.toml in $crate_path"
-    local pkg_name name signature_path
+    local pkg_name
     pkg_name=$(toml_get "$manifest" "package" "name")
-    name="${pkg_name#native-}"
-    signature_path="$crate_path/$name.signature"
-    # Checked after the build below, not here: most crates' own .signature
-    # file is a static, checked-in file that already exists either way, but
-    # a crate whose output schema genuinely differs by platform (e.g.
-    # native-threads, see its own build.rs) generates it fresh as part of
-    # that same build -- it may not exist yet on a clean checkout.
 
     info "building $pkg_name (release) as $(id -un)..."
-    # Ask cargo where it put the binary rather than guessing target/release/
-    # <pkg_name>: that guess ignores a non-default target-dir and can
-    # silently pick up a stale binary from an earlier build.
-    local json_file bin_path
+    # Ask cargo where it put each binary rather than guessing target/release/
+    # <bin>: that guess ignores a non-default target-dir and can silently
+    # pick up a stale binary from an earlier build. Only bin-kind artifact
+    # lines are kept; each is then looked up by its target's "name".
+    local json_file bin_lines
     json_file=$(mktemp)
     cargo build --release --manifest-path "$manifest" --message-format=json-render-diagnostics >"$json_file" \
         || { rm -f "$json_file"; die "cargo build --release --manifest-path $manifest failed -- see its own output above"; }
-    bin_path=$(grep '"reason":"compiler-artifact"' "$json_file" | grep '"kind":\[[^]]*"bin"[^]]*\]' \
-        | grep -o '"executable":"[^"]*"' | sed -E 's/^"executable":"//; s/"$//' | head -n1)
+    bin_lines=$(grep '"reason":"compiler-artifact"' "$json_file" | grep '"kind":\[[^]]*"bin"[^]]*\]' || true)
     rm -f "$json_file"
-    [ -n "$bin_path" ] || die "could not find a built \"bin\" target executable for $pkg_name in cargo's own output"
-    [ -f "$signature_path" ] || die "missing signature file: $signature_path (if this crate's own build.rs generates it, the build above should have just created it)"
+    # Prints the executable path of the bin target named $1, or nothing.
+    executable_of() {
+        printf '%s\n' "$bin_lines" | grep -F "\"name\":\"$1\"," \
+            | grep -o '"executable":"[^"]*"' | sed -E 's/^"executable":"//; s/"$//' | head -n1
+    }
 
-    printf '%s\n%s\n' "$bin_path" "$signature_path"
+    local command bin_name bin_path signature_path output=""
+    while IFS= read -r command; do
+        check_file_name "$command"
+        bin_name=$(bin_name_of "$crate_path" "$command")
+        bin_path=$(executable_of "$bin_name")
+        [ -n "$bin_path" ] || die "$pkg_name lists command '$command', but cargo built no \"bin\" target named $bin_name for it -- add a [[bin]] named $bin_name to $manifest"
+        # Checked after the build above, not before: most crates' own
+        # .signature file is a static, checked-in file that already exists
+        # either way, but a crate whose output schema genuinely differs by
+        # platform (e.g. native-threads, see its own build.rs) generates it
+        # fresh as part of that same build -- it may not exist yet on a clean
+        # checkout.
+        signature_path="$crate_path/$command.signature"
+        [ -f "$signature_path" ] || die "missing signature file: $signature_path (if this crate's own build.rs generates it, the build above should have just created it)"
+        output+=$(printf 'command\t%s\t%s\t%s' "$command" "$bin_path" "$signature_path")$'\n'
+    done < <(commands_of "$crate_path")
+
+    local helper_name helper_path
+    # `|| exit 1`: a die inside $(...) only exits that subshell, and this
+    # function itself always runs inside one, where set -e is not inherited.
+    helper_name=$(helper_name_of "$crate_path") || exit 1
+    helper_path=$(executable_of "$pkg_name-helper")
+    if [ -n "$helper_path" ]; then
+        [ -n "$helper_name" ] || die "$pkg_name has a $pkg_name-helper bin target, but none of its signatures name a helper file -- add a \"helper\" key to the signatures of the commands it serves"
+        output+=$(printf 'helper\t%s\t%s' "$helper_name" "$helper_path")$'\n'
+    else
+        [ -z "$helper_name" ] || die "$pkg_name's signatures name helper '$helper_name', but cargo built no \"bin\" target named $pkg_name-helper -- add one to $manifest"
+    fi
+
+    printf '%s' "$output"
 }
 
-# Copies an already-built binary+signature pair into
-# <module_dir>/<name>.exec and <name>.signature, as the invoking user --
-# no privilege change, no chown. Used for the per-user (non-setuid) tier,
-# where there is no privilege boundary to cross at all.
+# The mode each kind of installed file gets in the per-user ($1 = user) or
+# system-wide ($1 = setuid) tier. A helper is 755 in BOTH tiers: it is never
+# setuid or setgid, whatever its command is (crush refuses to run one that
+# is). Only a setuid-tier .exec gets 4755.
+mode_of() {
+    case "$1:$2" in
+        user:exec|user:helper|setuid:helper) echo 755 ;;
+        setuid:exec) echo 4755 ;;
+        user:signature|setuid:signature) echo 644 ;;
+        *) die "internal error: no mode for a $2 file in the $1 tier" ;;
+    esac
+}
+
+# Copies one already-built file ($1, of kind $4: exec, signature or helper)
+# to <module_dir>/<dest_name>, as the invoking user -- no privilege change,
+# no chown. Used for the per-user (non-setuid) tier, where there is no
+# privilege boundary to cross at all.
 install_user_copy() {
-    local bin_path="$1" signature_path="$2" module_dir="$3" name="$4"
-    local exec_dest="$module_dir/$name.exec" signature_dest="$module_dir/$name.signature"
-    cp "$bin_path" "$exec_dest"
-    cp "$signature_path" "$signature_dest"
-    chmod 755 "$exec_dest"
-    chmod 644 "$signature_dest"
+    local src="$1" module_dir="$2" dest_name="$3" kind="$4"
+    check_file_name "$dest_name"
+    cp "$src" "$module_dir/$dest_name"
+    chmod "$(mode_of user "$kind")" "$module_dir/$dest_name"
 }
 
 # The ONLY code in this script that ever runs as root, and the only
-# privileged step at all: takes an already-built binary+signature pair
-# (built unprivileged -- see build_native_command above) and installs it
-# into <module_dir>, root-owned and setuid, atomically. Never
+# privileged step at all: takes one already-built file ($1, of kind $4:
+# exec, signature or helper -- built unprivileged, see build_native_command
+# above) and installs it as <module_dir>/<dest_name>, root-owned, with the
+# setuid-tier mode for its kind (mode_of: 4755 for an .exec, 644 for a
+# .signature, 755 -- never setuid -- for a helper), atomically. Never
 # chmod/chown/overwrite the destination path in place -- that could hand a
 # torn, partially-written, or momentarily world-writable/setuid binary to
 # a concurrent reader (e.g. a process that already opened the old file via
@@ -207,21 +310,49 @@ install_user_copy() {
 # crush-lang/src/command/native_exec.rs for the shell's own, much more
 # careful exec-time checks).
 install_setuid_copy() {
-    local bin_path="$1" signature_path="$2" module_dir="$3" name="$4"
-    local exec_dest="$module_dir/$name.exec" signature_dest="$module_dir/$name.signature"
-    local exec_tmp signature_tmp
-    exec_tmp=$(mktemp "$module_dir/.$name.exec.XXXXXX")
-    signature_tmp=$(mktemp "$module_dir/.$name.signature.XXXXXX")
-    cp "$bin_path" "$exec_tmp"
-    cp "$signature_path" "$signature_tmp"
+    local src="$1" module_dir="$2" dest_name="$3" kind="$4"
+    check_file_name "$dest_name"
+    local mode tmp
+    mode=$(mode_of setuid "$kind")
+    tmp=$(mktemp "$module_dir/.$dest_name.XXXXXX")
+    cp "$src" "$tmp"
     # Owner only, not "root:root" -- not every platform has a group named
-    # "root" (macOS's is "wheel"). The mode below already excludes
+    # "root" (macOS's is "wheel"). The modes above already exclude
     # group/other write, so the group doesn't need to be root.
-    chown root "$exec_tmp" "$signature_tmp"
-    chmod 4755 "$exec_tmp"
-    chmod 644 "$signature_tmp"
-    mv -f "$exec_tmp" "$exec_dest"
-    mv -f "$signature_tmp" "$signature_dest"
+    chown root "$tmp"
+    chmod "$mode" "$tmp"
+    mv -f "$tmp" "$module_dir/$dest_name"
+}
+
+# Installs everything build_native_command's output ($1) lists into
+# $module_dir ($2) with the $3 tier's copy function (install_user_copy or
+# install_setuid_copy): each command's <name>.exec and <name>.signature, then
+# the helper, if any, under its own file name. Exec before signature, as
+# always. $4 is the namespace, $5 a suffix for the log lines.
+install_build_output() {
+    local build_output="$1" module_dir="$2" tier="$3" namespace="$4" note="$5"
+    local kind name bin_path signature_path count=0
+    while IFS=$'\t' read -r kind name bin_path signature_path; do
+        [ -n "$kind" ] || continue
+        [ -n "$bin_path" ] && [ -f "$bin_path" ] \
+            || die "internal error: the build did not report a usable binary path for $kind $name"
+        case "$kind" in
+            command)
+                [ -n "$signature_path" ] && [ -f "$signature_path" ] \
+                    || die "internal error: the build did not report a usable signature path for $name"
+                "install_${tier}_copy" "$bin_path" "$module_dir" "$name.exec" exec
+                "install_${tier}_copy" "$signature_path" "$module_dir" "$name.signature" signature
+                info "installed \$$namespace.$name -> $module_dir/$name.exec$note"
+                count=$((count + 1))
+                ;;
+            helper)
+                "install_${tier}_copy" "$bin_path" "$module_dir" "$name" helper
+                info "installed helper -> $module_dir/$name (never setuid)"
+                ;;
+            *) die "internal error: unexpected build output line kind '$kind'" ;;
+        esac
+    done <<<"$build_output"
+    [ "$count" -gt 0 ] || die "internal error: the build reported no commands to install"
 }
 
 # Builds (as the invoking user) and installs one native-command crate
@@ -233,16 +364,12 @@ install_user() {
     [ -n "$root" ] || root="${XDG_CONFIG_HOME:-$HOME/.config}/crush"
     [ "$(basename "$root")" != "modules" ] \
         || die "--root ($root) looks like a modules/ directory -- pass the directory that contains modules/ instead"
-    local name module_dir build_output bin_path signature_path
-    name=$(command_name_of "$crate_path")
+    local module_dir build_output
     module_dir="$root/modules/$namespace"
     mkdir -p "$module_dir" || die "could not create $module_dir -- check you have write access to $root"
 
     build_output=$(build_native_command "$crate_path") || die "build failed -- see its own output above"
-    bin_path=$(printf '%s\n' "$build_output" | sed -n '1p')
-    signature_path=$(printf '%s\n' "$build_output" | sed -n '2p')
-    install_user_copy "$bin_path" "$signature_path" "$module_dir" "$name"
-    info "installed \$$namespace.$name -> $module_dir/$name.exec"
+    install_build_output "$build_output" "$module_dir" user "$namespace" ""
 }
 
 # Builds (as an unprivileged user, NEVER as root -- see build_native_command)
@@ -271,8 +398,7 @@ install_setuid() {
     [ -n "$build_user" ] && [ "$build_user" != "root" ] \
         || die "could not determine an unprivileged user to build $crate_path as (neither \$SUDO_USER nor the crate directory's own owner give one that isn't root) -- building as root is refused; invoke this via sudo as the unprivileged user who should own the build, or make sure $crate_path is owned by that user"
 
-    local name module_dir build_output bin_path signature_path
-    name=$(command_name_of "$crate_path")
+    local module_dir build_output
     module_dir="$root/modules/$namespace"
 
     # Forward PATH always (so the de-escalated build can find cargo at
@@ -289,16 +415,9 @@ install_setuid() {
     info "building $(basename "$crate_path") (release) as $build_user, never as root..."
     build_output=$(sudo -u "$build_user" env "${env_args[@]}" "$script_path" --build-only "$crate_path") \
         || die "unprivileged build (as $build_user) failed -- see its own output above"
-    bin_path=$(printf '%s\n' "$build_output" | sed -n '1p')
-    signature_path=$(printf '%s\n' "$build_output" | sed -n '2p')
-    [ -n "$bin_path" ] && [ -f "$bin_path" ] \
-        || die "internal error: unprivileged build did not report a usable binary path"
-    [ -n "$signature_path" ] && [ -f "$signature_path" ] \
-        || die "internal error: unprivileged build did not report a usable signature path"
 
     mkdir -p "$module_dir" || die "could not create $module_dir"
-    install_setuid_copy "$bin_path" "$signature_path" "$module_dir" "$name"
-    info "installed \$$namespace.$name -> $module_dir/$name.exec (setuid-root)"
+    install_build_output "$build_output" "$module_dir" setuid "$namespace" " (setuid-root)"
 }
 
 # --install / --setuid-upgrade <crate-dir> --namespace <ns> [--root <dir>]:
@@ -383,21 +502,26 @@ while IFS= read -r member; do
     namespace=$(toml_get "$manifest" "package.metadata.native-command" "namespace")
     [ -n "$namespace" ] || die "$manifest: package.metadata.native-command.namespace is missing"
     setuid=$(toml_get "$manifest" "package.metadata.native-command" "setuid")
-    name=$(command_name_of "$member_dir")
+    # Every command this crate provides (see commands_of), for log lines,
+    # e.g. "$dns.query $dns.query_reverse".
+    commands=()
+    while IFS= read -r command; do commands+=("$command"); done < <(commands_of "$member_dir")
+    names=$(printf "\$$namespace.%s " "${commands[@]}")
+    names="${names% }"
 
     # `os` (optional) restricts a command to one platform, e.g. "linux" for one that
     # reads the systemd journal; compared against `uname -s`, lowercased.
     os=$(toml_get "$manifest" "package.metadata.native-command" "os")
     if [ -n "$os" ] && [ "$os" != "$(uname -s | tr '[:upper:]' '[:lower:]')" ]; then
-        info "skipping \$$namespace.$name: it's only for $os"
+        info "skipping $names: only for $os"
         continue
     fi
 
     install_user "$member_dir" "$namespace" ""
-    installed=$((installed + 1))
+    installed=$((installed + ${#commands[@]}))
 
     if [ "$setuid" = true ]; then
-        info "  \$$namespace.$name can also run setuid-root, so it can see every user's processes, not just yours -- installing that now (may prompt for your password via sudo)..."
+        info "  $names can also run setuid-root, so it can see every user's processes, not just yours -- installing that now (may prompt for your password via sudo)..."
         if sudo env "PATH=$PATH" "$script_path" --setuid-upgrade "$member_dir" --namespace "$namespace"; then
             # The per-user copy just installed above would otherwise
             # permanently SHADOW the system-wide, setuid copy that sudo call
@@ -409,10 +533,16 @@ while IFS= read -r member; do
             # Only removed AFTER the privileged install is confirmed to have
             # succeeded -- never before, so a failed upgrade never costs the
             # user their only working (non-setuid) copy.
-            user_root="${XDG_CONFIG_HOME:-$HOME/.config}/crush"
-            rm -f "$user_root/modules/$namespace/$name.exec" "$user_root/modules/$namespace/$name.signature"
+            # The per-user helper (if any) goes too: the system-wide
+            # signatures name the system-wide copy next to them.
+            user_dir="${XDG_CONFIG_HOME:-$HOME/.config}/crush/modules/$namespace"
+            for command in "${commands[@]}"; do
+                rm -f "$user_dir/$command.exec" "$user_dir/$command.signature"
+            done
+            helper=$(helper_name_of "$member_dir")
+            [ -z "$helper" ] || rm -f "$user_dir/$helper"
         else
-            info "  could not install \$$namespace.$name setuid-root (see sudo's own output above) -- it's still installed and working for you without that upgrade. Retry later with: sudo env \"PATH=\$PATH\" $script_path --setuid-upgrade '$member_dir' --namespace '$namespace'"
+            info "  could not install $names setuid-root (see sudo's own output above) -- it's still installed and working for you without that upgrade. Retry later with: sudo env \"PATH=\$PATH\" $script_path --setuid-upgrade '$member_dir' --namespace '$namespace'"
         fi
     fi
 done < <(toml_get_array "$root_manifest" "workspace" "members")

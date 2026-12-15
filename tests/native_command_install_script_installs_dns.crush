@@ -1,0 +1,45 @@
+# Proves `scripts/install.sh --install` handles a crate that provides several
+# native commands plus a helper: native-dns lists `commands = ["query",
+# "query_reverse"]` in its [package.metadata.native-command] table, builds one
+# `native-dns-<command>` binary per command, and a `native-dns-helper` binary that
+# every signature naming a helper calls `dns.helper`. The script must install each
+# command's `.exec`/`.signature` pair, plus the helper under the file name its
+# signatures give it -- and never with a setuid/setgid bit.
+#
+# Modelled on tests/native_command_install_script_installs_host_procs.crush (see
+# that file for why --root ends in "crush" and $XDG_CONFIG_HOME is its parent).
+$config_home := $(convert $file $("/tmp/.install_native_command_dns_test_{}".format $($random.integer 1000000000)))
+$root := $config_home["crush"]
+
+cmd "scripts/install.sh" "--install" "native-dns" "--namespace" "dns" "--root" $root
+
+$module_dir := $root["modules"]["dns"]
+
+for command=$($list.of query query_reverse) {
+    $exec_file := $module_dir[$("{}.exec".format $command)]
+    $signature_file := $module_dir[$("{}.signature".format $command)]
+    assert ($exec_file.exists()) $("install script should have created {}.exec".format $command)
+    assert ($signature_file.exists()) $("install script should have created {}.signature".format $command)
+
+    $exec_permissions := $($($fs.files $exec_file | select permissions | $list.collect permissions)[0])
+    assert ($exec_permissions == "rwxr-xr-x") $("installed {}.exec should be mode 755, got {}".format $command $exec_permissions)
+
+    $expected_signature := $(convert $string $($(convert $file $("native-dns/{}.signature".format $command)).read))
+    $actual_signature := $(convert $string $($signature_file.read))
+    assert ($actual_signature == $expected_signature) $("installed {}.signature should match native-dns/{}.signature exactly".format $command $command)
+}
+
+$helper_file := $module_dir["dns.helper"]
+assert ($helper_file.exists()) "install script should have installed the helper as dns.helper, the name query.signature gives it"
+# Exactly rwxr-xr-x: an "s"/"S" in either execute slot would mean a setuid or setgid
+# bit, which a helper must never have.
+$helper_permissions := $($($fs.files $helper_file | select permissions | $list.collect permissions)[0])
+assert ($helper_permissions == "rwxr-xr-x") $("installed dns.helper should be mode 755 and never setuid/setgid, got {}".format $helper_permissions)
+
+# The real proof: a nested crush process pointed at the install script's own output
+# resolves both commands, and loads the helper without complaint.
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = $(convert $string $config_home)
+cmd $crush_bin "tests/fixtures/native_command_install_script_installs_dns_inner.crush"
+
+cmd "rm" "-rf" $config_home
