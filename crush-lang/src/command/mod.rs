@@ -22,6 +22,7 @@ use crate::lang::completion::parse::PartialCommandResult;
 use crate::lang::errors::{CrushResult, CrushResultExtra, error};
 use crate::lang::help::Help;
 use crate::lang::helper::pool::HelperAccess;
+use crate::lang::helper::protocol::Candidate;
 use crate::lang::job::Job;
 use crate::lang::serialization::model;
 use crate::lang::serialization::model::{Element, element};
@@ -244,6 +245,19 @@ pub trait CrushCommand: Help + Display {
         arguments: &[ValidationArgument],
     ) -> Option<CrushResult<OutputType>> {
         self.dynamic_output().map(|f| f(receiver, pipe_input, arguments))
+    }
+    /// Candidate values for the word being completed, computed by the command itself:
+    /// for a native command, by asking its helper. `parameter` is the parameter being
+    /// completed, if known; `prefix` is the partial word; `arguments` are the
+    /// arguments before it. `Some` replaces the parameter's `allowed` values and file
+    /// name candidates for this word, even when empty; `None` means "no opinion".
+    fn custom_completions(
+        &self,
+        _parameter: Option<&str>,
+        _prefix: &str,
+        _arguments: &[ValidationArgument],
+    ) -> Option<Vec<Candidate>> {
+        None
     }
     /// A function that completes this command's own invocation as a whole, if it
     /// declared one via `#[signature(..., complete = some_fn)]` -- `None` for every
@@ -917,6 +931,15 @@ impl CrushCommand for BoundCommand {
         arguments: &[ValidationArgument],
     ) -> Option<CrushResult<OutputType>> {
         self.command.dynamic_output_with(access, receiver, pipe_input, arguments)
+    }
+
+    fn custom_completions(
+        &self,
+        parameter: Option<&str>,
+        prefix: &str,
+        arguments: &[ValidationArgument],
+    ) -> Option<Vec<Candidate>> {
+        self.command.custom_completions(parameter, prefix, arguments)
     }
 }
 

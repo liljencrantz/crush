@@ -256,3 +256,12 @@
   whether that boundary can be made to fail loudly (a compile error) rather
   than silently (an unflagged new variant quietly available in restricted
   mode) if someone adds a new case without thinking about it.
+* Tab completion forgets a finished argument once a space follows it: for
+  `$io.echo foo=bar <Tab>`, `completion::parse::parse` returns `previous_arguments`
+  without `foo=bar` (it takes `expressions[1..len-1]` and the finished argument is the
+  last expression), so `last_argument_description` maps the new word to the parameter
+  that argument already filled -- e.g. after `$test.shape mode=integer <Tab>` its
+  helper's `mode` values are offered again. Found while adding native-command helper
+  completion (Task 10). Repro: the ignored unit test
+  `a_finished_argument_before_the_cursor_is_a_previous_argument` in
+  `crush-lang/src/completion/parse.rs`.

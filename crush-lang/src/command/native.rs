@@ -45,10 +45,11 @@ use crate::lang::errors::{
 };
 use crate::lang::help::Help;
 use crate::lang::helper::HelperSpec;
-use crate::lang::helper::client::{HelperOutcome, OUTPUT_TIMEOUT};
+use crate::lang::helper::client::{COMPLETE_TIMEOUT, HelperOutcome, OUTPUT_TIMEOUT};
 use crate::lang::helper::pool::{HelperAccess, session_pool};
 use crate::lang::helper::protocol::{
-    self, HelperRequest, HelperRequestKind, OutputAnswer, helper_argument, helper_receiver, output_answer,
+    self, Candidate, HelperRequest, HelperRequestKind, OutputAnswer, complete_answer, helper_argument,
+    helper_receiver, output_answer,
 };
 use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::serialization::SerializationState;
@@ -771,6 +772,32 @@ impl CrushCommand for NativeCommand {
                 Ok(OutputAnswer::Fallback) | Err(_) => fallback,
             },
             Err(e) => Some(Err(e)),
+        }
+    }
+
+    /// Asks this command's helper, if its signature declares `custom_completion` and
+    /// this is an interactive session (the only place helpers are started for
+    /// completion). Anything short of a list of candidates -- a timeout, a dead
+    /// helper, an error reply, an `$empty` or malformed answer -- is `None`.
+    fn custom_completions(
+        &self,
+        parameter: Option<&str>,
+        prefix: &str,
+        arguments: &[ValidationArgument],
+    ) -> Option<Vec<Candidate>> {
+        let helper = self.helper.as_ref().filter(|h| h.custom_completion)?;
+        let client = session_pool()?.get_or_start(&helper.path)?;
+        let reply = client.send(
+            &self.name,
+            arguments.iter().map(helper_argument).collect(),
+            HelperRequestKind::Complete {
+                parameter: parameter.map(|p| p.to_string()),
+                prefix: prefix.to_string(),
+            },
+        );
+        match reply.wait(COMPLETE_TIMEOUT) {
+            HelperOutcome::Reply(Ok(value)) => complete_answer(value).ok().flatten(),
+            HelperOutcome::Reply(Err(_)) | HelperOutcome::TimedOut | HelperOutcome::Failed => None,
         }
     }
 }

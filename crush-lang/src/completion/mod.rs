@@ -1,5 +1,7 @@
 use crate::lang::any_sequence::AnySequence;
 use crate::lang::any_str::AnyStr;
+use crate::lang::argument::{ArgumentValue, SwitchStyle, ValidationArgument};
+use crate::lang::ast::source::{Source, SourceType};
 use crate::lang::ast::expand_user;
 use crate::lang::ast::node::TextLiteralStyle;
 use crate::lang::ast::node::TextLiteralStyle::Unquoted;
@@ -7,10 +9,11 @@ use crate::lang::command::Parameter;
 use crate::lang::command_invocation::is_runnable_as_command;
 use crate::lang::command_invocation::resolve_external_command;
 use crate::lang::completion::parse::{
-    CompletionCommand, LastArgument, ParseResult, PartialCommandResult, parse,
+    CompletionCommand, LastArgument, ParseResult, PartialCommandResult, PreviousArgumentValue, parse,
 };
 use crate::lang::errors::CrushResult;
 use crate::lang::help::Help;
+use crate::lang::helper::protocol::Candidate;
 use crate::lang::parser::Parser;
 /**
   Main entry point for tab completion code
@@ -19,7 +22,7 @@ use crate::lang::state::scope::Scope;
 use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::value::{Value, ValueType};
 use crate::util::directory_lister::DirectoryLister;
-use crate::util::escape::escape_without_quotes;
+use crate::util::escape::{escape, escape_without_quotes};
 use crate::util::file::cwd;
 use crate::util::glob::Glob;
 use nix::NixPath;
@@ -409,27 +412,52 @@ fn complete_argument_name(
     Ok(())
 }
 
-fn complete_argument_values(
-    allowed: &Vec<Value>,
+/// Whether `s` can be written as a bare, unquoted word and still read back as the
+/// same string. Deliberately conservative: a name-like word only.
+fn is_bareword(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Turns candidate values for the word being completed into completions, filtered by
+/// what has been typed of that word so far: a quoted string prefix (`"M`), an
+/// unquoted one (`M`), or nothing yet. Crush does the quoting, escaping and trailing
+/// space. Only string candidates are offered; an unquoted prefix only gets candidates
+/// that can be written unquoted, since the already typed part can't be quoted.
+fn complete_candidate_values(
+    candidates: &[Candidate],
     parse_result: &PartialCommandResult,
     cursor: usize,
     res: &mut Vec<Completion>,
-) -> CrushResult<()> {
-    for val in allowed {
-        match (val, &parse_result.last_argument) {
-            (Value::String(full), LastArgument::QuotedString(prefix)) => {
-                if prefix_match(prefix, full) {
-                    res.push(Completion::new(
-                        format!("{}\" ", escape_without_quotes(&full[prefix.len()..])),
-                        full.deref(),
-                        cursor,
-                    ));
-                }
+) {
+    for candidate in candidates {
+        let Value::String(full) = &candidate.value else {
+            continue;
+        };
+        let completion = match &parse_result.last_argument {
+            LastArgument::QuotedString(prefix) if prefix_match(prefix, full) => Completion::new(
+                format!("{}\" ", escape_without_quotes(&full[prefix.len()..])),
+                full.deref(),
+                cursor,
+            ),
+            LastArgument::Field(prefix) if prefix_match(prefix, full) && is_bareword(full) => {
+                Completion::new(format!("{} ", &full[prefix.len()..]), full.deref(), cursor)
             }
-            _ => {}
-        }
+            LastArgument::Unknown if prefix_match("", full) => {
+                let text = if is_bareword(full) { full.to_string() } else { escape(full) };
+                Completion::new(format!("{} ", text), full.deref(), cursor)
+            }
+            _ => continue,
+        };
+        res.push(match &candidate.description {
+            Some(d) => completion.with_description(d.clone()),
+            None => completion,
+        });
     }
-    Ok(())
 }
 
 fn complete_argument_description(
@@ -437,15 +465,55 @@ fn complete_argument_description(
     parse_result: &PartialCommandResult,
     cursor: usize,
     scope: &Scope,
+    use_allowed: bool,
     res: &mut Vec<Completion>,
 ) -> CrushResult<()> {
-    if let Some(allowed) = &argument_description.allowed {
-        complete_argument_values(allowed, parse_result, cursor, res)?;
+    if use_allowed {
+        if let Some(allowed) = &argument_description.allowed {
+            let candidates = allowed
+                .iter()
+                .map(|value| Candidate { value: value.clone(), description: None })
+                .collect::<Vec<_>>();
+            complete_candidate_values(&candidates, parse_result, cursor, res);
+        }
     }
     if let Some(cmd) = &argument_description.complete {
         cmd(&parse_result, cursor, scope, res)?;
     }
     Ok(())
+}
+
+/// Asks a known command for its own candidates for the word being completed (see
+/// `CrushCommand::custom_completions`), for the kinds of word a value can be
+/// completed in: nothing typed yet, an unquoted word, or a quoted string.
+fn custom_completions(parse_result: &PartialCommandResult) -> Option<Vec<Candidate>> {
+    let CompletionCommand::Known(cmd) = &parse_result.command else {
+        return None;
+    };
+    let prefix = match &parse_result.last_argument {
+        LastArgument::Unknown => "",
+        LastArgument::Field(prefix) | LastArgument::QuotedString(prefix) => prefix.as_str(),
+        _ => return None,
+    };
+    let parameter = parse_result
+        .last_argument_name
+        .clone()
+        .or_else(|| parse_result.last_argument_description().map(|p| p.name.to_string()));
+    let source = Source::new(SourceType::Input, "");
+    let arguments = parse_result
+        .previous_arguments
+        .iter()
+        .map(|arg| ValidationArgument {
+            argument_type: arg.name.clone(),
+            switch_style: SwitchStyle::None,
+            value: match &arg.value {
+                PreviousArgumentValue::Value(v) => ArgumentValue::Value(v.clone()),
+                PreviousArgumentValue::ValueType(_) => ArgumentValue::Unknown,
+            },
+            source: source.clone(),
+        })
+        .collect::<Vec<_>>();
+    cmd.custom_completions(parameter.as_deref(), prefix, &arguments)
 }
 
 /// Looks up `cmd`'s own whole-command completion hook (see `CrushCommand::complete`
@@ -493,9 +561,21 @@ fn complete_partial_argument(
     lister: &impl DirectoryLister,
     res: &mut Vec<Completion>,
 ) -> CrushResult<()> {
+    let helper_candidates = custom_completions(&parse_result);
     if let Some(desc) = parse_result.last_argument_description() {
-        complete_argument_description(desc, &parse_result, cursor, scope, res)?;
+        complete_argument_description(
+            desc,
+            &parse_result,
+            cursor,
+            scope,
+            helper_candidates.is_none(),
+            res,
+        )?;
     }
+    if let Some(candidates) = &helper_candidates {
+        complete_candidate_values(candidates, &parse_result, cursor, res);
+    }
+    let complete_files = helper_candidates.is_none();
 
     let argument_type = parse_result.last_argument_type();
     let dirs_only = parse_result.last_argument_dirs_only();
@@ -524,7 +604,9 @@ fn complete_partial_argument(
                 cursor,
                 res,
             )?;
-            complete_file(lister, "", Unquoted, &argument_type, dirs_only, cursor, res)?;
+            if complete_files {
+                complete_file(lister, "", Unquoted, &argument_type, dirs_only, cursor, res)?;
+            }
             if parse_result.last_argument_name.is_none() {
                 if let CompletionCommand::Known(cmd) = parse_result.command {
                     complete_argument_name(cmd.completion_data(), "", cursor, res, false)?;
@@ -545,7 +627,9 @@ fn complete_partial_argument(
 
         LastArgument::Field(label) => {
             if parse_result.last_argument_name.is_none() {
-                complete_file(lister, &label, Unquoted, &argument_type, dirs_only, cursor, res)?;
+                if complete_files {
+                    complete_file(lister, &label, Unquoted, &argument_type, dirs_only, cursor, res)?;
+                }
                 if let CompletionCommand::Known(cmd) = parse_result.command {
                     complete_argument_name(cmd.completion_data(), &label, cursor, res, false)?;
                 }
@@ -1626,5 +1710,186 @@ mod tests {
         sorted.sort();
         assert_eq!(displays, sorted);
         assert_eq!(displays, vec!["apple", "mango", "zebra"]);
+    }
+
+    fn partial(last_argument: LastArgument) -> PartialCommandResult {
+        PartialCommandResult {
+            command: CompletionCommand::Unknown,
+            previous_arguments: vec![],
+            last_argument_name: Some("record_type".to_string()),
+            last_argument,
+            command_name: None,
+            command_line_so_far: String::new(),
+        }
+    }
+
+    fn candidate(value: &str, description: Option<&str>) -> Candidate {
+        Candidate { value: Value::from(value), description: description.map(|d| d.to_string()) }
+    }
+
+    #[test]
+    fn candidate_values_complete_a_quoted_prefix() {
+        let line = "q record_type=\"M";
+        let mut res = Vec::new();
+        complete_candidate_values(
+            &[candidate("MX", None), candidate("NS", None)],
+            &partial(LastArgument::QuotedString("M".to_string())),
+            line.len(),
+            &mut res,
+        );
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].replacement(), "X\" ");
+        assert_eq!(res[0].display(), "MX");
+    }
+
+    #[test]
+    fn candidate_values_complete_an_unquoted_prefix() {
+        let line = "q record_type=M";
+        let mut res = Vec::new();
+        complete_candidate_values(
+            &[candidate("MX", None), candidate("NS", None), candidate("M Y", None)],
+            &partial(LastArgument::Field("M".to_string())),
+            line.len(),
+            &mut res,
+        );
+        // `M Y` can't be written unquoted, and the typed `M` can't be quoted after the
+        // fact, so only `MX` is offered.
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].complete(line), "q record_type=MX ");
+    }
+
+    #[test]
+    fn candidate_values_complete_an_empty_word() {
+        let line = "q record_type=";
+        let mut res = Vec::new();
+        complete_candidate_values(
+            &[candidate("MX", None), candidate("M Y", None)],
+            &partial(LastArgument::Unknown),
+            line.len(),
+            &mut res,
+        );
+        let mut lines: Vec<String> = res.iter().map(|c| c.complete(line)).collect();
+        lines.sort();
+        assert_eq!(lines, vec!["q record_type=\"M Y\" ", "q record_type=MX "]);
+    }
+
+    #[test]
+    fn candidate_descriptions_are_kept() {
+        let line = "q record_type=\"";
+        let mut res = Vec::new();
+        complete_candidate_values(
+            &[candidate("MX", Some("Mail exchange")), candidate("NS", None)],
+            &partial(LastArgument::QuotedString(String::new())),
+            line.len(),
+            &mut res,
+        );
+        assert_eq!(res.len(), 2);
+        assert_eq!(res[0].description(), Some("Mail exchange"));
+        assert_eq!(res[1].description(), None);
+    }
+
+    /// `allowed_cmd`, but its `argument` parameter is completed by a fake helper.
+    struct HelperCompletedCmd {
+        inner: crate::lang::command::Command,
+    }
+
+    impl std::fmt::Display for HelperCompletedCmd {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("helper_cmd")
+        }
+    }
+
+    impl Help for HelperCompletedCmd {
+        fn signature(&self) -> String {
+            self.inner.signature()
+        }
+        fn short_help(&self) -> String {
+            self.inner.short_help()
+        }
+        fn long_help(&self) -> Option<String> {
+            None
+        }
+    }
+
+    impl crate::lang::command::CrushCommand for HelperCompletedCmd {
+        fn eval(&self, _context: CommandContext) -> CrushResult<()> {
+            Ok(())
+        }
+        fn might_block(&self, _arguments: &[crate::lang::argument::ArgumentDefinition]) -> bool {
+            false
+        }
+        fn name(&self) -> AnyStr {
+            AnyStr::Borrowed("helper_cmd")
+        }
+        fn serialize(
+            &self,
+            _elements: &mut Vec<crate::lang::serialization::model::Element>,
+            _state: &mut crate::lang::serialization::SerializationState,
+        ) -> CrushResult<usize> {
+            crate::lang::errors::serialization_error("no")
+        }
+        fn output_type(&self, _input: &crate::lang::command::OutputType) -> Option<ValueType> {
+            None
+        }
+        fn completion_data(&self) -> &[Parameter] {
+            self.inner.completion_data()
+        }
+        fn definition(&self) -> Option<String> {
+            None
+        }
+        fn custom_completions(
+            &self,
+            parameter: Option<&str>,
+            prefix: &str,
+            arguments: &[ValidationArgument],
+        ) -> Option<Vec<Candidate>> {
+            if parameter != Some("argument") {
+                return None;
+            }
+            // Echoes what it was asked, so the test can see it.
+            Some(vec![
+                Candidate {
+                    value: Value::from(format!("{}helper", prefix)),
+                    description: Some(format!("{} previous", arguments.len())),
+                },
+                candidate("zzz", None),
+            ])
+        }
+    }
+
+    #[test]
+    fn helper_candidates_replace_allowed_values_and_files() {
+        let s = Scope::create_root();
+        s.declare(
+            "helper_cmd",
+            Value::Command(std::sync::Arc::new(HelperCompletedCmd {
+                inner: AllowedCmdSignature::create_command(),
+            })),
+        )
+        .unwrap();
+        let line = "helper_cmd x=\"a\" argument=\"f";
+        let completions = complete(line, line.len(), &s, &parser(), &lister()).unwrap();
+        assert_eq!(completions.len(), 1, "{:?}", completions.iter().map(|c| c.display()).collect::<Vec<_>>());
+        assert_eq!(completions[0].complete(line), "helper_cmd x=\"a\" argument=\"fhelper\" ");
+        assert_eq!(completions[0].description(), Some("1 previous"));
+    }
+
+    #[test]
+    fn helper_candidates_keep_argument_names() {
+        let s = Scope::create_root();
+        s.declare(
+            "helper_cmd",
+            Value::Command(std::sync::Arc::new(HelperCompletedCmd {
+                inner: AllowedCmdSignature::create_command(),
+            })),
+        )
+        .unwrap();
+        let line = "helper_cmd ";
+        let completions = complete(line, line.len(), &s, &parser(), &lister()).unwrap();
+        let displays: Vec<&str> = completions.iter().map(|c| c.display()).collect();
+        assert!(displays.contains(&"argument"), "{:?}", displays);
+        assert!(displays.contains(&"helper"), "{:?}", displays);
+        assert!(!displays.contains(&"foo"), "{:?}", displays);
+        assert!(!displays.iter().any(|d| d.starts_with("burrow")), "{:?}", displays);
     }
 }

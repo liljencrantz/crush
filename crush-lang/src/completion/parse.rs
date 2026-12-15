@@ -644,4 +644,22 @@ mod tests {
         let cmd = find_command_in_job_list(ast, 26).unwrap();
         assert_eq!(cmd.location, Location::new(22, 26))
     }
+
+    /// Known bug, found while adding helper completions: after a finished argument and
+    /// a space, the finished argument is missing from `previous_arguments`, so the new
+    /// word is mapped to the parameter that argument already filled (e.g. after
+    /// `$test.shape mode=integer `, Tab offers `mode`'s values again).
+    #[test]
+    #[ignore = "known bug: a finished argument followed by a space is dropped"]
+    fn a_finished_argument_before_the_cursor_is_a_previous_argument() {
+        let line = "$io.echo foo=bar ";
+        let scope = Scope::create_root();
+        match parse(line, line.len(), &scope, &Parser::new()).unwrap() {
+            ParseResult::PartialArgument(r) => {
+                assert_eq!(r.previous_arguments.len(), 1);
+                assert_eq!(r.previous_arguments[0].name.as_deref(), Some("foo"));
+            }
+            _ => panic!("expected a partial argument"),
+        }
+    }
 }
