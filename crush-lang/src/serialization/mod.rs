@@ -2435,6 +2435,23 @@ pub fn read_response_outcome(source: &mut dyn Read, context: &ResponseContext) -
     }
 }
 
+/// Like `read_response_outcome`, but for a protocol with no `Log` frames at all (the
+/// helper protocol): a `Log` frame, like end of input, is an outer error (protocol
+/// violation), while the peer's own `error` frame is the inner one.
+pub(crate) fn read_response_outcome_strict(source: &mut dyn Read) -> CrushResult<CrushResult<()>> {
+    let Some(response) = read_length_delimited::<model::NativeCommandResponse>(source, None)? else {
+        return data_error("Helper exited without writing a response");
+    };
+    match response.outcome {
+        Some(model::native_command_response::Outcome::Ok(_)) => Ok(Ok(())),
+        Some(model::native_command_response::Outcome::Error(e)) => Ok(Err(error_from_wire(e))),
+        Some(model::native_command_response::Outcome::Log(_)) => {
+            data_error("Helper sent a log frame where a reply was expected")
+        }
+        None => data_error("Helper response had neither an ok nor an error outcome"),
+    }
+}
+
 /// The receiving-side counterpart to `write_native_response` +
 /// `serialize_native_response_value`: reads the top-level outcome via
 /// `read_response_outcome`, then (only on `ok`) the result value itself -- this side
