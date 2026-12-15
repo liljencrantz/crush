@@ -852,7 +852,9 @@ mod tests {
         let marker = dir.join("started");
         let _ = std::fs::remove_file(&marker);
         let helper = dir.join("t.helper");
-        std::fs::write(&helper, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        // A redirection, not `touch`: tests elsewhere in this crate point the
+        // process-wide `PATH` at scratch directories, and the helper inherits it.
+        std::fs::write(&helper, format!("#!/bin/sh\n: > '{}'\n", marker.display())).unwrap();
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
         let sig = parse_signature(
             r#"{"short_help": "t", "parameters": [], "output": {"kind": "known", "type": "integer"},

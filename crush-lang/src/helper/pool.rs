@@ -126,6 +126,10 @@ struct Inner {
     /// How old an unanswered highlighting request may get before it is given up on.
     highlight_timeout: Mutex<Duration>,
     sink: Mutex<WarningSink>,
+    /// Called once a background start has a running helper: highlighting got no
+    /// answer while it started, and no reply will arrive to ask for a redraw.
+    /// `request_redraw` outside tests.
+    redraw_on_start: Arc<dyn Fn() + Send + Sync>,
     closed: AtomicBool,
 }
 
@@ -311,6 +315,7 @@ impl HelperPool {
                 highlights: Mutex::new(HashMap::new()),
                 highlight_timeout: Mutex::new(COMPLETE_TIMEOUT),
                 sink: Mutex::new(Arc::new(|message: String| eprintln!("{}", message))),
+                redraw_on_start: Arc::new(request_redraw),
                 closed: AtomicBool::new(false),
             }),
         }
@@ -336,7 +341,8 @@ impl HelperPool {
     }
 
     /// Starts the helper for `path` on another thread, unless it's running, being
-    /// started, or disabled. Returns immediately.
+    /// started, or disabled. Returns immediately. Once started, asks for a redraw,
+    /// so a line highlighted while the helper was starting gets asked about.
     pub fn start_in_background(&self, path: &Path) {
         if let Some(state) = lock(&self.inner.paths).get(path) {
             if state.disabled
@@ -351,13 +357,23 @@ impl HelperPool {
         let _ = std::thread::Builder::new()
             .name("helper-pool:start".to_string())
             .spawn(move || {
-                inner.get_or_start(&path);
+                // No pool lock is held once `get_or_start` returns.
+                if inner.get_or_start(&path).is_some() {
+                    (inner.redraw_on_start)();
+                }
             });
     }
 
     /// Shuts every helper in the pool down. The pool stays usable.
     pub fn shutdown_all(&self) {
         self.inner.shutdown_all();
+    }
+
+    /// Replaces `request_redraw` as what a finished background start calls, so a
+    /// test needn't touch the process-wide redraw hook. Only before the pool is shared.
+    #[cfg(test)]
+    fn set_redraw_on_start(&mut self, redraw: Arc<dyn Fn() + Send + Sync>) {
+        Arc::get_mut(&mut self.inner).unwrap().redraw_on_start = redraw;
     }
 
     #[cfg(test)]
@@ -704,6 +720,29 @@ mod tests {
         // Running: this returns without spawning anything.
         f.pool.start_in_background(path());
         assert_eq!(f.starts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_background_start_asks_for_a_redraw_once_started() {
+        let mut f = fake(|_, _| {});
+        let (tx, redraws) = unbounded::<()>();
+        f.pool.set_redraw_on_start(Arc::new(move || {
+            let _ = tx.send(());
+        }));
+        f.pool.start_in_background(path());
+        redraws.recv_timeout(LONG).unwrap();
+        // The helper was running by the time the redraw was asked for.
+        assert!(f.pool.running(path()).is_some());
+        assert!(redraws.try_recv().is_err());
+        // A start that fails asks for nothing.
+        let mut failing = HelperPool::with_starter(Box::new(|_: &Path| error("no such helper")));
+        failing.set_warning_sink(Box::new(|_| {}));
+        let (tx, redraws) = unbounded::<()>();
+        failing.set_redraw_on_start(Arc::new(move || {
+            let _ = tx.send(());
+        }));
+        failing.start_in_background(path());
+        assert!(redraws.recv_timeout(Duration::from_millis(200)).is_err());
     }
 
     #[test]
