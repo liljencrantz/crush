@@ -151,7 +151,7 @@ precisely and won't get lost or need rediscovering later.
 
 Several modules only exist on Linux (`dbus`, `sockets.unix`, each gated with
 `#[cfg(target_os = "linux")]`, and the `native-journal` native command behind
-`$systemd.journal`, which only reports an error elsewhere) and can't be built or exercised
+`$systemd.journal`, which refuses to build elsewhere) and can't be built or exercised
 at all on a macOS/BSD dev machine — a build there simply compiles them out, and golden tests for them use the
 `if ($($host.os.name) != "linux") { exit }` guard (see `tests/dbus.crush`) to skip
 cleanly rather than fail. That's enough to keep the suite green elsewhere, but it means

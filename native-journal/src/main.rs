@@ -22,6 +22,12 @@
 //!
 //! `terminate` and Ctrl-Z reach this process as `SIGKILL`/`SIGSTOP` from crush, so
 //! `follow=$true` can simply block waiting for the next entry.
+//!
+//! Linux only: there's no systemd journal anywhere else, so this crate refuses to
+//! build elsewhere, and scripts/install.sh skips it there (`os = "linux"`).
+
+#[cfg(not(target_os = "linux"))]
+compile_error!("native-journal reads the systemd journal, so it only builds on Linux");
 
 use crush_lang::data::table::ColumnType;
 use crush_lang::errors::{CrushResult, command_error};
@@ -45,8 +51,7 @@ fn column_types() -> Vec<ColumnType> {
     ]
 }
 
-/// The bound arguments, as declared in `journal.signature`. (Only read on Linux.)
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// The bound arguments, as declared in `journal.signature`.
 struct Config {
     follow: bool,
     skip_system_files: bool,
@@ -177,17 +182,6 @@ mod linux {
 
 #[cfg(target_os = "linux")]
 use linux::produce;
-
-/// Off Linux there's no journal to read, so this just reports that, as a normal error.
-#[cfg(not(target_os = "linux"))]
-fn produce(
-    _cfg: Config,
-    _output: crush_lang::pipe::TableOutputStream,
-    ready: std::sync::mpsc::SyncSender<CrushResult<()>>,
-) -> CrushResult<()> {
-    let _ = ready.send(command_error("The systemd journal is only available on Linux"));
-    Ok(())
-}
 
 /// Starts the producer thread and waits for it to say whether the journal could be
 /// opened; on success, returns the stream it's sending rows into.

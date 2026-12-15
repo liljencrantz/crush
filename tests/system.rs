@@ -313,28 +313,31 @@ fn build_siblings_and_locate(name: &str) -> std::path::PathBuf {
     // three test-fixture servers: it's a workspace member with its own plain `[[bin]]`
     // target and no `#[test]`s of its own, so nothing else would build it as a side
     // effect of `cargo test`/`cargo llvm-cov --workspace`. `native-threads`,
-    // `native-battery`, `native-journal` and the test-only `native-fault` (`$test.fault`, see
-    // `host_native_xdg_config_home`) are built here for the same reason.
+    // `native-battery`, `native-journal` (Linux only: it refuses to build elsewhere) and the
+    // test-only `native-fault` (`$test.fault`, see `host_native_xdg_config_home`) are built
+    // here for the same reason.
+    let mut packages = vec![
+        "build",
+        "-p",
+        "dns-service",
+        "-p",
+        "grpc-service",
+        "-p",
+        "ssh-service",
+        "-p",
+        "native-procs",
+        "-p",
+        "native-threads",
+        "-p",
+        "native-fault",
+        "-p",
+        "native-battery",
+    ];
+    if cfg!(target_os = "linux") {
+        packages.extend(["-p", "native-journal"]);
+    }
     let status = Command::new("cargo")
-        .args([
-            "build",
-            "-p",
-            "dns-service",
-            "-p",
-            "grpc-service",
-            "-p",
-            "ssh-service",
-            "-p",
-            "native-procs",
-            "-p",
-            "native-threads",
-            "-p",
-            "native-fault",
-            "-p",
-            "native-journal",
-            "-p",
-            "native-battery",
-        ])
+        .args(packages)
         .arg("--target-dir")
         .arg(target_dir)
         .status()
@@ -396,12 +399,14 @@ fn host_native_xdg_config_home() -> std::path::PathBuf {
     write_native_command_fixture(&modules_dir, "battery", "NATIVE_BATTERY_BIN", &Path::new(env!("CARGO_MANIFEST_DIR")).join("native-battery").join("battery.signature"));
 
     // `$systemd.journal`, in its real namespace. There's no builtin `$systemd` for it to
-    // merge into any more, so the module system creates the namespace. Off Linux the
-    // binary just reports that there's no journal to read.
-    let systemd_modules_dir = dir.join("crush").join("modules").join("systemd");
-    fs::create_dir_all(&systemd_modules_dir)
-        .unwrap_or_else(|e| panic!("failed to create {}: {}", systemd_modules_dir.display(), e));
-    write_native_command_fixture(&systemd_modules_dir, "journal", "NATIVE_JOURNAL_BIN", &Path::new(env!("CARGO_MANIFEST_DIR")).join("native-journal").join("journal.signature"));
+    // merge into any more, so the module system creates the namespace. Linux only, like
+    // the binary itself: elsewhere there's no `$systemd` at all.
+    if cfg!(target_os = "linux") {
+        let systemd_modules_dir = dir.join("crush").join("modules").join("systemd");
+        fs::create_dir_all(&systemd_modules_dir)
+            .unwrap_or_else(|e| panic!("failed to create {}: {}", systemd_modules_dir.display(), e));
+        write_native_command_fixture(&systemd_modules_dir, "journal", "NATIVE_JOURNAL_BIN", &Path::new(env!("CARGO_MANIFEST_DIR")).join("native-journal").join("journal.signature"));
+    }
 
     // The test-only `native-fault` fixture, as `$test.fault`: deliberately its own
     // `test/` namespace, never a real one (`$host`/`$io`) a real user would see --
