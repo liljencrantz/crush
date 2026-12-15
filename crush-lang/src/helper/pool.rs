@@ -83,6 +83,8 @@ struct InFlight {
 /// only records that text's key in `wanted`. When the in-flight reply arrives, its hook
 /// asks for a redraw, and the redraw's lookup brings the newest request with it and
 /// sends that. A give-up happens inside a lookup, which then sends its own request.
+/// So a hung request while the user is idle (no lookups) is only given up on at the
+/// next lookup; until then it only makes the highlighting stale, never blocks it.
 #[derive(Default)]
 struct Tracked {
     /// The key of the most recent lookup; only a reply for this key is kept.
@@ -742,6 +744,24 @@ mod tests {
         let bad = f.pool.highlight_lookup(path(), &request("bad")).unwrap();
         assert!(bad.err().unwrap().message().contains("bad text"));
         assert_eq!(requests.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn highlight_lookup_never_waits_for_a_helper() {
+        // Never replies; just drops the responder.
+        let f = fake(|_, _| {});
+        f.pool.get_or_start(path()).unwrap();
+        for i in 0..20 {
+            let r = request(&format!("k{}", i));
+            let start = Instant::now();
+            assert!(f.pool.highlight_lookup(path(), &r).is_none());
+            assert!(
+                start.elapsed() < Duration::from_millis(10),
+                "lookup {} took {:?}",
+                i,
+                start.elapsed()
+            );
+        }
     }
 
     #[test]

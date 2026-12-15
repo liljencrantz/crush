@@ -30,12 +30,14 @@ use lang::command::Command;
 use lang::command_invocation::CommandInvocation;
 use lang::errors::{CrushResult, data_error};
 use lang::execute;
+use lang::helper::pool::{enable_session_helpers, session_pool, set_redraw_hook};
 use lang::job::Job;
 use lang::pipe::{ValueSender, black_hole, empty_channel, pipe};
 use lang::state::contexts::JobContext;
 use lang::state::global_state::GlobalState;
 use lang::state::handles::JobType::{Background, Interactive};
 use lang::state::scope::Scope;
+use lang::state::warning::Warning;
 use lang::util::config_dirs::{config_dir, sys_conf_dir};
 use lang::value::{Value, ValueDefinition};
 use nix::libc::SIGTSTP;
@@ -392,7 +394,19 @@ pub fn run(
         ReedlineEvent::ExecuteHostCommand(SHOW_HELP_HOST_COMMAND.to_string()),
     );
 
-    let editor = Reedline::create()
+    // Highlighting asks native commands' helpers for output types through the
+    // session's own pool (see `HelperPool::highlight_lookup`). Its warnings go
+    // through the printer -- which routes them through reedline while `read_line`
+    // runs -- rather than its default `eprintln!` into a raw-mode terminal.
+    enable_session_helpers();
+    if let Some(pool) = session_pool() {
+        let warning_printer = printer.clone();
+        pool.set_warning_sink(Box::new(move |message| {
+            warning_printer.warning(Warning::new(message, None, None))
+        }));
+    }
+
+    let mut editor = Reedline::create()
         .with_completer(Box::new(reedline_helper::CrushCompleter::new(
             global_state.clone(),
             global_env.clone(),
@@ -415,6 +429,13 @@ pub fn run(
         // instead of) showing the menu for the remaining ambiguity.
         .with_quick_completions(true)
         .with_partial_completions(true);
+    // A helper's reply arrives on its client's reader thread after the line was
+    // highlighted without it; this asks reedline to repaint (re-running the
+    // highlighter) on its next poll, without printing anything. A request made while
+    // `read_line` isn't running is dropped by reedline itself at the next
+    // `read_line`, which paints fresh anyway.
+    let repaint = editor.repaint_signal();
+    set_redraw_hook(Box::new(move || repaint.request_repaint()));
     global_state.set_editor(Some(Box::new(editor)));
     // Set when Ctrl-D is pressed while jobs are still running, instead of exiting right
     // away (which would otherwise leave `main`'s final `threads().join(...)` blocked
@@ -602,6 +623,9 @@ pub fn run(
     }
     global_state.set_editor(None);
     global_state.printer().set_external_sender(None);
+    // The session pool is a never-dropped static, so its helpers would otherwise
+    // outlive the interactive loop.
+    session_pool().map(|p| p.shutdown_all());
     signal_handle.close();
     Ok(())
 }

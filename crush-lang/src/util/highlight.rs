@@ -9,6 +9,7 @@ use crate::lang::command::{Command, CrushCommand, OutputType, Parameter, PipeInp
 use crate::lang::command_invocation::{is_runnable_as_command, resolve_external_command};
 use crate::lang::errors::CrushResult;
 use crate::lang::help::Help;
+use crate::lang::helper::pool::HelperAccess;
 use crate::lang::serialization::SerializationState;
 use crate::lang::serialization::model::Element;
 use crate::lang::state::contexts::CommandContext as CrushCommandContext;
@@ -138,19 +139,33 @@ fn finalize_command(
             None,
         );
     };
-    match cmd.dynamic_output() {
-        // A spread (`@ $list`, `@@ $dict`) shows up in `args` as one ordinary positional
-        // argument, so they don't match what the command will really get -- mirrors
-        // `validate::has_spread_argument`'s use in `compute_pipe_inputs`.
-        Some(_) if has_spread => (PipeInputType::Unknown, None),
-        // `receiver` is only ever `Some` when `command_context`'s own resolution site
-        // (above) found it was a real value, not a namespace walk -- see
-        // `current_command_receiver`'s own doc comment for why. Any other argument
-        // whose own value isn't resolved yet is still `None`, same as before.
-        Some(f) => match f(receiver.map(ArgumentValue::Value), pipe_input.clone(), args) {
-            Ok(output) => (resolve_output(&output, pipe_input), None),
-            Err(_) => (PipeInputType::Unknown, Some("error")),
-        },
+    // A spread (`@ $list`, `@@ $dict`) shows up in `args` as one ordinary positional
+    // argument, so they don't match what the command will really get -- mirrors
+    // `validate::has_spread_argument`'s use in `compute_pipe_inputs`.
+    if cmd.has_dynamic_output() && has_spread {
+        return (PipeInputType::Unknown, None);
+    }
+    // `receiver` is only ever `Some` when `command_context`'s own resolution site
+    // (above) found it was a real value, not a namespace walk -- see
+    // `current_command_receiver`'s own doc comment for why. Any other argument
+    // whose own value isn't resolved yet is still `None`, same as before.
+    //
+    // A native command asks its session helper here, which never waits: with no
+    // reply yet this gives the static output, and the reply's arrival asks the
+    // editor to redraw (see `HelperPool::highlight_lookup`).
+    let dynamic = if cmd.has_dynamic_output() {
+        cmd.dynamic_output_with(
+            &HelperAccess::Highlight,
+            receiver.map(ArgumentValue::Value),
+            pipe_input.clone(),
+            args,
+        )
+    } else {
+        None
+    };
+    match dynamic {
+        Some(Ok(output)) => (resolve_output(&output, pipe_input), None),
+        Some(Err(_)) => (PipeInputType::Unknown, Some("error")),
         None => {
             let as_output = match pipe_input {
                 PipeInputType::None | PipeInputType::Unknown => OutputType::Unknown,
