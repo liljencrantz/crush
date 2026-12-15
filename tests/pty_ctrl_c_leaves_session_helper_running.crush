@@ -7,20 +7,31 @@
 # the background). Two builtin jobs are then interrupted with Ctrl-C, each followed by
 # another `$test.shape` line so a dead helper would be noticed (and replaced, then
 # disabled). The helper found before the interrupts must still be the one running.
+#
+# `pty_run`, but with a generous timeout: a `$test.shape` line starts a helper for its
+# check and execs the command, which can take well over `wait_for`'s default 5s on a
+# loaded machine.
 source tests/pty_test_helpers.crush
+$run_shape_line := {|$t $n|
+    $t.write "$test.shape mode=\"integer\"\n"
+    $next := ($n + 1)
+    $t.wait_for $("PROMPT {}#".format $next) timeout=60s
+    $next
+}
+
 $t := $(pty_spawn)
 $n := $(pty_enable_counted_prompt $t)
 
-$n = $(pty_run $t $n "$test.shape mode=\"integer\"")
+$n = $(run_shape_line $t $n)
 $helper := $(pty_child_pid $t ^(native-helper.*))
 
 $t.write "sleep 100s\n"
 $n = $(pty_send_control $t $n $pty.control.c)
-$n = $(pty_run $t $n "$test.shape mode=\"integer\"")
+$n = $(run_shape_line $t $n)
 
 $t.write "sleep 100s\n"
 $n = $(pty_send_control $t $n $pty.control.c)
-$n = $(pty_run $t $n "$test.shape mode=\"integer\"")
+$n = $(run_shape_line $t $n)
 
 $alive := $($host.procs | where {(($pid == $helper) and ($ppid == ($t.pid())))} | count)
 assert ($alive == 1) "the session helper was killed by the terminal's Ctrl-C"
