@@ -91,7 +91,6 @@ mod tests {
     use crate::lang::errors::command_error;
     use crate::lang::helper::protocol::{HelperRequestKind, PipeInput, read_reply};
     use crate::lang::serialization::{negotiate_as_initiator, serialize_writer_sync};
-    use crate::lang::value::ValueType;
     use std::os::unix::net::UnixStream;
 
     fn request(id: u64) -> HelperRequest {
@@ -181,7 +180,6 @@ mod tests {
         let (id, v) = read_reply(&mut r, &Scope::create_root()).unwrap();
         assert_eq!(id, 4);
         assert!(v.is_err());
-        let _ = ValueType::String;
         drop(a);
         drop(r);
         t.join().unwrap().unwrap();
