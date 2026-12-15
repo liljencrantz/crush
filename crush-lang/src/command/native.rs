@@ -832,8 +832,9 @@ impl CrushCommand for NativeCommand {
 
     /// Asks this command's helper, if its signature declares `custom_completion` and
     /// this is an interactive session (the only place helpers are started for
-    /// completion). Anything short of a list of candidates -- a timeout, a dead
-    /// helper, an error reply, an `$empty` or malformed answer -- is `None`.
+    /// completion). Anything short of a list of candidates -- no helper running yet
+    /// (one is then started in the background), a timeout, a dead helper, an error
+    /// reply, an `$empty` or malformed answer -- is `None`.
     fn custom_completions(
         &self,
         parameter: Option<&str>,
@@ -854,7 +855,17 @@ impl NativeCommand {
         arguments: &[ValidationArgument],
     ) -> Option<Vec<Candidate>> {
         let helper = self.helper.as_ref().filter(|h| h.custom_completion)?;
-        let client = pool?.get_or_start(&helper.path)?;
+        // Never waits for a helper to start (that can take up to `START_TIMEOUT`):
+        // with none running, one is started in the background and this Tab gets the
+        // static completion.
+        let pool = pool?;
+        let client = match pool.running(&helper.path) {
+            Some(client) => client,
+            None => {
+                pool.start_in_background(&helper.path);
+                return None;
+            }
+        };
         let reply = client.send(
             &self.name,
             arguments.iter().map(helper_argument).collect(),
@@ -1177,9 +1188,62 @@ mod tests {
         }]
     }
 
+    /// Starts the test command's helper in `pool`, as an earlier Tab or highlighting
+    /// would have: completion itself never waits for a start.
+    fn started(pool: HelperPool) -> HelperPool {
+        assert!(pool.get_or_start(std::path::Path::new("/fake/t.helper")).is_some());
+        pool
+    }
+
+    /// Spec anti-goal: a helper must never make Tab hang. With no helper running yet,
+    /// completion starts one in the background and gives static completion this time.
+    #[test]
+    fn completion_never_waits_for_a_helper_to_start() {
+        use crate::lang::helper::client::HelperClient;
+        use crate::lang::helper::serve::serve_on;
+        use std::os::unix::net::UnixStream;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        let starts = Arc::new(AtomicUsize::new(0));
+        let s = starts.clone();
+        let pool = HelperPool::with_starter(Box::new(move |_: &std::path::Path| {
+            s.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1500));
+            let (client_write, helper_read) = UnixStream::pair().unwrap();
+            let (helper_write, client_read) = UnixStream::pair().unwrap();
+            std::thread::spawn(move || {
+                let _ = serve_on(helper_read, helper_write, |req, resp| resp.reply(mode_candidates(&req)));
+            });
+            HelperClient::from_streams(Box::new(client_write), Box::new(client_read), None)
+        }));
+        let begun = Instant::now();
+        assert!(
+            completing_command(true)
+                .custom_completions_in(Some(&pool), Some("mode"), "e", &one_argument())
+                .is_none()
+        );
+        assert!(begun.elapsed() < Duration::from_millis(1000), "{:?}", begun.elapsed());
+        // The helper was started in the background, and answers once it's running.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let c = loop {
+            if let Some(c) = completing_command(true).custom_completions_in(
+                Some(&pool),
+                Some("mode"),
+                "e",
+                &one_argument(),
+            ) {
+                break c;
+            }
+            assert!(Instant::now() < deadline, "the background start never finished");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(c.len(), 1);
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn helper_completions_are_candidates() {
-        let (pool, _) = answering_pool(mode_candidates);
+        let pool = started(answering_pool(mode_candidates).0);
         let c = completing_command(true)
             .custom_completions_in(Some(&pool), Some("mode"), "e", &one_argument())
             .unwrap();
@@ -1190,13 +1254,13 @@ mod tests {
 
     #[test]
     fn a_malformed_or_error_completion_answer_is_none() {
-        let (pool, _) = answering_pool(|_| Ok(Value::from("not a list")));
+        let pool = started(answering_pool(|_| Ok(Value::from("not a list"))).0);
         assert!(
             completing_command(true)
                 .custom_completions_in(Some(&pool), Some("mode"), "e", &[])
                 .is_none()
         );
-        let (pool, _) = answering_pool(|_| crate::lang::errors::data_error("no"));
+        let pool = started(answering_pool(|_| crate::lang::errors::data_error("no")).0);
         assert!(
             completing_command(true)
                 .custom_completions_in(Some(&pool), Some("mode"), "e", &[])

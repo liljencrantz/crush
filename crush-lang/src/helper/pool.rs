@@ -332,6 +332,12 @@ impl HelperPool {
         self.inner.running(path)
     }
 
+    /// Whether `path` has been disabled in this pool: its helper failed or died
+    /// `MAX_KILLS` times, and won't be started again for the pool's life.
+    pub fn is_disabled(&self, path: &Path) -> bool {
+        lock(&self.inner.paths).get(path).is_some_and(|s| s.disabled)
+    }
+
     /// The live helper for `path`, starting it if needed. A dead helper is replaced,
     /// and counts as a kill; after `MAX_KILLS` kills the path is disabled for the
     /// pool's life (with one warning) and this returns `None` without starting anything.
@@ -478,7 +484,8 @@ pub fn request_redraw() {
 /// Which helpers a caller may use, and whether it may start one.
 pub enum HelperAccess<'a> {
     /// A validation pass: the session's running helper if any, otherwise the pass's
-    /// own, started if needed.
+    /// own, started if needed -- unless the session has disabled the helper, which
+    /// then isn't used at all.
     Validation(&'a HelperPool),
     /// Only a session helper that's already running.
     RunningOnly,
@@ -489,11 +496,23 @@ pub enum HelperAccess<'a> {
 
 impl HelperAccess<'_> {
     pub fn client(&self, path: &Path) -> Option<Arc<HelperClient>> {
-        let session = session_pool();
+        self.client_in(session_pool(), path)
+    }
+
+    /// `client`, with the session pool passed in.
+    fn client_in(&self, session: Option<&HelperPool>, path: &Path) -> Option<Arc<HelperClient>> {
         match self {
-            HelperAccess::Validation(pass) => session
-                .and_then(|s| s.running(path))
-                .or_else(|| pass.get_or_start(path)),
+            HelperAccess::Validation(pass) => {
+                if let Some(session) = session {
+                    if let Some(client) = session.running(path) {
+                        return Some(client);
+                    }
+                    if session.is_disabled(path) {
+                        return None;
+                    }
+                }
+                pass.get_or_start(path)
+            }
             HelperAccess::RunningOnly => session?.running(path),
             HelperAccess::Highlight => {
                 let session = session?;
@@ -753,6 +772,41 @@ mod tests {
         assert!(HelperAccess::Validation(&f.pool).client(path()).is_some());
         assert!(HelperAccess::RunningOnly.client(path()).is_none());
         assert_eq!(f.starts.load(Ordering::SeqCst), 1);
+    }
+
+    /// Once the session has disabled a helper, validation doesn't start a fresh one in
+    /// its own pass pool on every Enter.
+    #[test]
+    fn validation_skips_a_helper_the_session_disabled() {
+        let session = fake(|_, _| {});
+        let pass = fake(|_, _| {});
+        let access = HelperAccess::Validation(&pass.pool);
+        // A running session helper is used, and the pass starts none.
+        let running = session.pool.get_or_start(path()).unwrap();
+        assert!(Arc::ptr_eq(&access.client_in(Some(&session.pool), path()).unwrap(), &running));
+        assert_eq!(pass.starts.load(Ordering::SeqCst), 0);
+        // Killed once: not disabled yet, so the pass starts its own.
+        kill(&running);
+        assert!(access.client_in(Some(&session.pool), path()).is_some());
+        assert!(!session.pool.is_disabled(path()));
+        assert_eq!(pass.starts.load(Ordering::SeqCst), 1);
+        // Killed twice: disabled in the session, so validation uses no helper at all.
+        kill(&session.pool.get_or_start(path()).unwrap());
+        assert!(session.pool.get_or_start(path()).is_none());
+        assert!(session.pool.is_disabled(path()));
+        let other = fake(|_, _| {});
+        assert!(
+            HelperAccess::Validation(&other.pool)
+                .client_in(Some(&session.pool), path())
+                .is_none()
+        );
+        assert_eq!(other.starts.load(Ordering::SeqCst), 0);
+        // Without a session, the pass pool is used as before.
+        assert!(
+            HelperAccess::Validation(&other.pool)
+                .client_in(None, path())
+                .is_some()
+        );
     }
 
     #[test]
