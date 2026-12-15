@@ -46,7 +46,7 @@ use crate::lang::errors::{
 use crate::lang::help::Help;
 use crate::lang::helper::HelperSpec;
 use crate::lang::helper::client::{COMPLETE_TIMEOUT, HelperOutcome, OUTPUT_TIMEOUT};
-use crate::lang::helper::pool::{HelperAccess, session_pool};
+use crate::lang::helper::pool::{HelperAccess, HelperPool, session_pool};
 use crate::lang::helper::protocol::{
     self, Candidate, HelperRequest, HelperRequestKind, OutputAnswer, complete_answer, helper_argument,
     helper_receiver, output_answer,
@@ -785,8 +785,21 @@ impl CrushCommand for NativeCommand {
         prefix: &str,
         arguments: &[ValidationArgument],
     ) -> Option<Vec<Candidate>> {
+        self.custom_completions_in(session_pool(), parameter, prefix, arguments)
+    }
+}
+
+impl NativeCommand {
+    /// `custom_completions`, with the pool to get the helper from passed in.
+    fn custom_completions_in(
+        &self,
+        pool: Option<&HelperPool>,
+        parameter: Option<&str>,
+        prefix: &str,
+        arguments: &[ValidationArgument],
+    ) -> Option<Vec<Candidate>> {
         let helper = self.helper.as_ref().filter(|h| h.custom_completion)?;
-        let client = session_pool()?.get_or_start(&helper.path)?;
+        let client = pool?.get_or_start(&helper.path)?;
         let reply = client.send(
             &self.name,
             arguments.iter().map(helper_argument).collect(),
@@ -914,5 +927,122 @@ mod tests {
         assert!(is_static(result));
         assert!(marker.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn completing_command(custom_completion: bool) -> NativeCommand {
+        let sig = parse_signature(
+            r#"{"short_help": "t", "parameters": [{"name": "mode", "type": "string"}],
+                "helper": "t.helper", "dynamic_output": true}"#,
+        )
+        .unwrap();
+        NativeCommand::native_command(
+            AnyStr::from("t"),
+            sig,
+            PathBuf::from("/fake/t.exec"),
+            vec![],
+            Some(HelperSpec {
+                path: PathBuf::from("/fake/t.helper"),
+                dynamic_output: true,
+                custom_completion,
+            }),
+        )
+    }
+
+    /// A pool whose every helper answers each request with `answer(request)`, and
+    /// counts its starts.
+    fn answering_pool(
+        answer: impl Fn(&HelperRequest) -> CrushResult<Value> + Send + Sync + 'static,
+    ) -> (HelperPool, Arc<std::sync::atomic::AtomicUsize>) {
+        use crate::lang::helper::client::HelperClient;
+        use crate::lang::helper::serve::serve_on;
+        use std::os::unix::net::UnixStream;
+        let answer = Arc::new(answer);
+        let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let s = starts.clone();
+        let pool = HelperPool::with_starter(Box::new(move |_: &std::path::Path| {
+            s.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (client_write, helper_read) = UnixStream::pair().unwrap();
+            let (helper_write, client_read) = UnixStream::pair().unwrap();
+            let a = answer.clone();
+            std::thread::spawn(move || {
+                let _ = serve_on(helper_read, helper_write, move |req, resp| resp.reply(a(&req)));
+            });
+            HelperClient::from_streams(Box::new(client_write), Box::new(client_read), None)
+        }));
+        (pool, starts)
+    }
+
+    fn mode_candidates(req: &HelperRequest) -> CrushResult<Value> {
+        match &req.kind {
+            HelperRequestKind::Complete { parameter, prefix } => {
+                assert_eq!(parameter.as_deref(), Some("mode"));
+                assert_eq!(prefix, "e");
+                assert_eq!(req.command, "t");
+                assert_eq!(req.arguments.len(), 1);
+                let candidate = Value::Struct(Struct::new(
+                    vec![("value", Value::from("empty")), ("description", Value::from("d"))],
+                    None,
+                ));
+                Ok(Value::List(Arc::new(crate::lang::data::list::List::new(
+                    ValueType::Any,
+                    vec![candidate],
+                ))))
+            }
+            _ => panic!("expected a complete request"),
+        }
+    }
+
+    fn one_argument() -> Vec<ValidationArgument> {
+        vec![ValidationArgument {
+            argument_type: Some("x".to_string()),
+            switch_style: crate::lang::argument::SwitchStyle::None,
+            value: ArgumentValue::Value(Value::from("a")),
+            source: Source::new(SourceType::Input, Arc::from("")),
+        }]
+    }
+
+    #[test]
+    fn helper_completions_are_candidates() {
+        let (pool, _) = answering_pool(mode_candidates);
+        let c = completing_command(true)
+            .custom_completions_in(Some(&pool), Some("mode"), "e", &one_argument())
+            .unwrap();
+        assert_eq!(c.len(), 1);
+        assert!(c[0].value == Value::from("empty"));
+        assert_eq!(c[0].description.as_deref(), Some("d"));
+    }
+
+    #[test]
+    fn a_malformed_or_error_completion_answer_is_none() {
+        let (pool, _) = answering_pool(|_| Ok(Value::from("not a list")));
+        assert!(
+            completing_command(true)
+                .custom_completions_in(Some(&pool), Some("mode"), "e", &[])
+                .is_none()
+        );
+        let (pool, _) = answering_pool(|_| crate::lang::errors::data_error("no"));
+        assert!(
+            completing_command(true)
+                .custom_completions_in(Some(&pool), Some("mode"), "e", &[])
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn completion_asks_no_helper_without_custom_completion_or_a_session() {
+        let (pool, starts) = answering_pool(mode_candidates);
+        assert!(
+            completing_command(false)
+                .custom_completions_in(Some(&pool), Some("mode"), "e", &[])
+                .is_none()
+        );
+        assert!(
+            completing_command(true)
+                .custom_completions_in(None, Some("mode"), "e", &[])
+                .is_none()
+        );
+        // No test enables the session pool.
+        assert!(completing_command(true).custom_completions(Some("mode"), "e", &[]).is_none());
+        assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 }

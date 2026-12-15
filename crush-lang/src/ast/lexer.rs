@@ -654,24 +654,9 @@ impl<'input> Lexer<'input> {
                     let s = &self.full_str[i..end_idx + 1];
                     let loc = Location::new(i, end_idx + 1);
 
-                    return match s {
-                        "and" => Some(Token::LogicalOperator(AnyStr::Borrowed("and"), loc).into()),
-                        "or" => Some(Token::LogicalOperator(AnyStr::Borrowed("or"), loc).into()),
-                        "mod" => Some(Token::Mod(loc).into()),
-                        "rem" => Some(Token::Rem(loc).into()),
-                        "for" => Some(Token::For(loc).into()),
-                        "while" => Some(Token::While(loc).into()),
-                        "loop" => Some(Token::Loop(loc).into()),
-                        "if" => Some(Token::If(loc).into()),
-                        "else" => Some(Token::Else(loc).into()),
-                        "match" => Some(Token::Match(loc).into()),
-                        "default" => Some(Token::Default(loc).into()),
-                        "try" => Some(Token::Try(loc).into()),
-                        "catch" => Some(Token::Catch(loc).into()),
-                        "return" => Some(Token::Return(loc).into()),
-                        "break" => Some(Token::Break(loc).into()),
-                        "continue" => Some(Token::Continue(loc).into()),
-                        _ => Some(Token::String(self.text_at(loc), loc).into()),
+                    return match keyword_token(s, loc) {
+                        Some(token) => Some(token.into()),
+                        None => Some(Token::String(self.text_at(loc), loc).into()),
                     };
                 }
 
@@ -759,6 +744,34 @@ fn match_duration_suffix(
         }
     }
     None
+}
+
+/// The token for `s` if it is a keyword, i.e. a word that never lexes as a string.
+fn keyword_token(s: &str, loc: Location) -> Option<Token> {
+    Some(match s {
+        "and" => Token::LogicalOperator(AnyStr::Borrowed("and"), loc),
+        "or" => Token::LogicalOperator(AnyStr::Borrowed("or"), loc),
+        "mod" => Token::Mod(loc),
+        "rem" => Token::Rem(loc),
+        "for" => Token::For(loc),
+        "while" => Token::While(loc),
+        "loop" => Token::Loop(loc),
+        "if" => Token::If(loc),
+        "else" => Token::Else(loc),
+        "match" => Token::Match(loc),
+        "default" => Token::Default(loc),
+        "try" => Token::Try(loc),
+        "catch" => Token::Catch(loc),
+        "return" => Token::Return(loc),
+        "break" => Token::Break(loc),
+        "continue" => Token::Continue(loc),
+        _ => return None,
+    })
+}
+
+/// Whether `s` is a keyword, so a bare word spelled like it doesn't read as a string.
+pub fn is_keyword(s: &str) -> bool {
+    keyword_token(s, Location::new(0, 0)).is_some()
 }
 
 impl<'input> Iterator for Lexer<'input> {

@@ -6,7 +6,7 @@ use crate::lang::errors::{CrushResult, command_error, error};
 use crate::lang::parser::Parser;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
-use crate::util::escape::unescape;
+use crate::util::escape::{unescape, unescape_raw};
 use crate::util::glob::Glob;
 use regex::Regex;
 use std::cmp::min;
@@ -352,11 +352,28 @@ fn parse_previous_argument(arg: &Node) -> PreviousArgument {
             _ => {}
         },
 
-        _ => {}
+        _ => {
+            if let Some(value) = literal_value(arg) {
+                return PreviousArgument { name: None, value: PreviousArgumentValue::Value(value) };
+            }
+        }
     }
     PreviousArgument {
         name: None,
         value: PreviousArgumentValue::ValueType(ValueType::Any),
+    }
+}
+
+/// The value of a literal argument, evaluated the way `Node` evaluates it when it
+/// isn't in command position: a quoted or unquoted string, an integer or a float.
+/// `None` for anything that needs running or looking up.
+fn literal_value(node: &Node) -> Option<Value> {
+    match node {
+        Node::String(t, TextLiteralStyle::Quoted) => unescape(&t.string).ok().map(Value::from),
+        Node::String(t, TextLiteralStyle::Unquoted) => unescape_raw(&t.string).ok().map(Value::from),
+        Node::Integer(t) => t.string.replace("_", "").parse::<i128>().ok().map(Value::Integer),
+        Node::Float(t) => t.string.replace("_", "").parse::<f64>().ok().map(Value::Float),
+        _ => None,
     }
 }
 
@@ -661,5 +678,35 @@ mod tests {
             }
             _ => panic!("expected a partial argument"),
         }
+    }
+
+    fn previous_arguments(line: &str) -> Vec<PreviousArgument> {
+        let scope = Scope::create_root();
+        match parse(line, line.len(), &scope, &Parser::new()).unwrap() {
+            ParseResult::PartialArgument(r) => r.previous_arguments,
+            _ => panic!("expected a partial argument"),
+        }
+    }
+
+    fn known_value(arg: &PreviousArgument) -> Value {
+        match &arg.value {
+            PreviousArgumentValue::Value(v) => v.clone(),
+            PreviousArgumentValue::ValueType(t) => panic!("expected a value, got type {}", t),
+        }
+    }
+
+    #[test]
+    fn literal_previous_arguments_are_values() {
+        let args = previous_arguments("$io.echo x=\"a\\n\" n=3 f=1.5 b=word \"pos\" $y z");
+        assert_eq!(args.len(), 6);
+        assert_eq!(args[0].name.as_deref(), Some("x"));
+        assert!(known_value(&args[0]) == Value::from("a\n"));
+        assert_eq!(args[1].name.as_deref(), Some("n"));
+        assert!(known_value(&args[1]) == Value::Integer(3));
+        assert!(known_value(&args[2]) == Value::Float(1.5));
+        assert!(known_value(&args[3]) == Value::from("word"));
+        assert_eq!(args[4].name, None);
+        assert!(known_value(&args[4]) == Value::from("pos"));
+        assert!(matches!(args[5].value, PreviousArgumentValue::ValueType(_)));
     }
 }

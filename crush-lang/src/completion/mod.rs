@@ -3,6 +3,7 @@ use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{ArgumentValue, SwitchStyle, ValidationArgument};
 use crate::lang::ast::source::{Source, SourceType};
 use crate::lang::ast::expand_user;
+use crate::lang::ast::lexer::is_keyword;
 use crate::lang::ast::node::TextLiteralStyle;
 use crate::lang::ast::node::TextLiteralStyle::Unquoted;
 use crate::lang::command::Parameter;
@@ -413,14 +414,14 @@ fn complete_argument_name(
 }
 
 /// Whether `s` can be written as a bare, unquoted word and still read back as the
-/// same string. Deliberately conservative: a name-like word only.
+/// same string. Deliberately conservative: a name-like word that isn't a keyword.
 fn is_bareword(s: &str) -> bool {
     let mut chars = s.chars();
     match chars.next() {
         Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
         _ => return false,
     }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_') && !is_keyword(s)
 }
 
 /// Turns candidate values for the word being completed into completions, filtered by
@@ -1774,6 +1775,38 @@ mod tests {
     }
 
     #[test]
+    fn keywords_are_not_barewords() {
+        for keyword in [
+            "and", "or", "mod", "rem", "for", "while", "loop", "if", "else", "match", "default",
+            "try", "catch", "return", "break", "continue",
+        ] {
+            assert!(!is_bareword(keyword), "{}", keyword);
+        }
+        assert!(is_bareword("MX"));
+        assert!(is_bareword("defaults"));
+    }
+
+    #[test]
+    fn keyword_candidates_are_quoted_or_skipped() {
+        let candidates = [candidate("default", None), candidate("delta", None)];
+        let mut res = Vec::new();
+        complete_candidate_values(&candidates, &partial(LastArgument::Unknown), 0, &mut res);
+        let mut texts: Vec<&str> = res.iter().map(|c| c.replacement()).collect();
+        texts.sort();
+        assert_eq!(texts, vec!["\"default\" ", "delta "]);
+
+        let mut res = Vec::new();
+        complete_candidate_values(
+            &candidates,
+            &partial(LastArgument::Field("de".to_string())),
+            0,
+            &mut res,
+        );
+        let texts: Vec<&str> = res.iter().map(|c| c.replacement()).collect();
+        assert_eq!(texts, vec!["lta "]);
+    }
+
+    #[test]
     fn candidate_descriptions_are_kept() {
         let line = "q record_type=\"";
         let mut res = Vec::new();
@@ -1847,10 +1880,19 @@ mod tests {
                 return None;
             }
             // Echoes what it was asked, so the test can see it.
+            let previous = arguments
+                .iter()
+                .map(|a| match &a.value {
+                    ArgumentValue::Value(v) => format!("{:?}={}", a.argument_type, v),
+                    ArgumentValue::Type(t) => format!("{:?}:{}", a.argument_type, t),
+                    ArgumentValue::Unknown => format!("{:?}?", a.argument_type),
+                })
+                .collect::<Vec<_>>()
+                .join(",");
             Some(vec![
                 Candidate {
                     value: Value::from(format!("{}helper", prefix)),
-                    description: Some(format!("{} previous", arguments.len())),
+                    description: Some(previous),
                 },
                 candidate("zzz", None),
             ])
@@ -1871,7 +1913,7 @@ mod tests {
         let completions = complete(line, line.len(), &s, &parser(), &lister()).unwrap();
         assert_eq!(completions.len(), 1, "{:?}", completions.iter().map(|c| c.display()).collect::<Vec<_>>());
         assert_eq!(completions[0].complete(line), "helper_cmd x=\"a\" argument=\"fhelper\" ");
-        assert_eq!(completions[0].description(), Some("1 previous"));
+        assert_eq!(completions[0].description(), Some("Some(\"x\")=a"));
     }
 
     #[test]
