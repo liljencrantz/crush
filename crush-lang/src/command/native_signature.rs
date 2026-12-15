@@ -30,6 +30,11 @@
 //! the variants above -- nothing in this feature ever constructs one of the unsupported
 //! variants to encode -- so it reaches for `unreachable!()` on anything else instead.
 //!
+//! A signature may also name a helper: `"helper": "<file name>"` (a sibling binary of the
+//! command's own executable, never a path), plus `"dynamic_output": bool` and
+//! `"custom_completion": bool` (both default false) saying what the helper answers. A helper
+//! needs at least one flag, and a flag needs a helper.
+//!
 //! This module also parses the rest of a `.signature` file (command-level `short_help`/
 //! `long_help`/`output`/`examples`, plus the `parameters` array) into a `NativeSignature`,
 //! via `parse_signature`. The JSON is walked by hand into `NativeSignature`/`Parameter`/
@@ -270,6 +275,13 @@ pub struct NativeSignature {
     pub output: OutputType,
     pub examples: Vec<String>,
     pub parameters: Vec<Parameter>,
+    /// File name (no path separators) of a helper binary, in the same directory as the
+    /// command's own executable, that answers dynamic-output/completion requests.
+    pub helper: Option<String>,
+    /// Whether the helper computes this command's output type per invocation.
+    pub dynamic_output: bool,
+    /// Whether the helper supplies tab-completion for this command.
+    pub custom_completion: bool,
 }
 
 /// Parses a native command's `.signature` file content (see this module's own doc comment,
@@ -319,13 +331,50 @@ pub fn parse_signature(json_text: &str) -> CrushResult<NativeSignature> {
         }
         None => return data_error("A native command signature requires a `parameters` field"),
     };
+    let helper = match obj.get("helper") {
+        None => None,
+        Some(v) => match v.as_str() {
+            Some(h) if h.is_empty() || h == "." || h == ".." || h.contains(['/', '\\']) => {
+                return data_error(
+                    "The `helper` field must be a plain file name, without path separators",
+                );
+            }
+            Some(h) => Some(h.to_string()),
+            None => return data_error("The `helper` field must be a string"),
+        },
+    };
+    let dynamic_output = bool_flag(obj, "dynamic_output")?;
+    let custom_completion = bool_flag(obj, "custom_completion")?;
+    if helper.is_some() && !dynamic_output && !custom_completion {
+        return data_error(
+            "A `helper` requires at least one of `dynamic_output` or `custom_completion`",
+        );
+    }
+    if helper.is_none() && (dynamic_output || custom_completion) {
+        return data_error(
+            "`dynamic_output` and `custom_completion` require a `helper` to be declared",
+        );
+    }
     Ok(NativeSignature {
         short_help,
         long_help,
         output,
         examples,
         parameters,
+        helper,
+        dynamic_output,
+        custom_completion,
     })
+}
+
+fn bool_flag(obj: &serde_json::Map<String, Json>, field: &str) -> CrushResult<bool> {
+    match obj.get(field) {
+        None => Ok(false),
+        Some(v) => match v.as_bool() {
+            Some(b) => Ok(b),
+            None => data_error(format!("The `{}` field must be a boolean", field)),
+        },
+    }
 }
 
 fn strings_from_json_array(v: &Json, field: &str) -> CrushResult<Vec<String>> {
@@ -477,6 +526,56 @@ fn value_literal_from_json(value_type: &ValueType, v: &Json) -> CrushResult<Valu
 mod tests {
     use super::*;
     use chrono::Duration;
+
+    fn helper_sig(extra: &str) -> String {
+        format!(r#"{{"short_help":"x","parameters":[]{}}}"#, extra)
+    }
+
+    #[test]
+    fn helper_keys_are_parsed() {
+        let s = parse_signature(&helper_sig(
+            r#","helper":"dns.helper","dynamic_output":true,"custom_completion":true"#,
+        ))
+        .unwrap();
+        assert_eq!(s.helper.as_deref(), Some("dns.helper"));
+        assert!(s.dynamic_output);
+        assert!(s.custom_completion);
+    }
+
+    #[test]
+    fn helper_keys_default_off() {
+        let s = parse_signature(&helper_sig("")).unwrap();
+        assert_eq!(s.helper, None);
+        assert!(!s.dynamic_output);
+        assert!(!s.custom_completion);
+    }
+
+    #[test]
+    fn a_flag_without_a_helper_is_rejected() {
+        assert!(parse_signature(&helper_sig(r#","dynamic_output":true"#)).is_err());
+        assert!(parse_signature(&helper_sig(r#","custom_completion":true"#)).is_err());
+    }
+
+    #[test]
+    fn a_helper_without_a_flag_is_rejected() {
+        assert!(parse_signature(&helper_sig(r#","helper":"h""#)).is_err());
+    }
+
+    #[test]
+    fn a_helper_with_a_path_separator_is_rejected() {
+        for bad in ["../x", "a/b", "", ".", ".."] {
+            let extra = format!(r#","helper":"{}","dynamic_output":true"#, bad);
+            assert!(parse_signature(&helper_sig(&extra)).is_err(), "{:?}", bad);
+        }
+    }
+
+    #[test]
+    fn mistyped_helper_keys_are_rejected() {
+        assert!(parse_signature(&helper_sig(r#","helper":3,"dynamic_output":true"#)).is_err());
+        assert!(
+            parse_signature(&helper_sig(r#","helper":"h","dynamic_output":"yes""#)).is_err()
+        );
+    }
 
     /// Exact JSON from the design doc's "A full worked example" section
     /// (`docs/superpowers/specs/2026-11-22-native-commands-design.md`).
