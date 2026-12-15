@@ -189,6 +189,11 @@ helper_name_of() {
         helper="$name"
     done < <(commands_of "$crate_path")
     [ -z "$helper" ] || check_file_name "$helper"
+    # A helper named like a command's own files would overwrite one of them, or
+    # be discovered by crush as (half of) a command itself.
+    case "$helper" in
+        *.exec|*.signature) die "$crate_path: helper file name '$helper' ends in .exec or .signature -- those names are reserved for commands; pick another (e.g. <namespace>.helper)" ;;
+    esac
     printf '%s' "$helper"
 }
 

@@ -43,6 +43,13 @@ differ only in which of `install_user_copy`/`install_setuid_copy` places the res
 there is no separate script. Adding a new native-command crate to the workspace only
 requires adding that metadata table — no change to `scripts/install.sh` itself.
 
+A crate installs one command named after itself (`native-procs` -> `procs`), unless its
+table lists `commands` (e.g. `native-dns`'s `["query", "query_reverse"]`): then each
+command is its own `<package>-<command>` bin with its own `<command>.signature`. A
+crate may also have a helper, a `<package>-helper` bin, installed under the file name
+its signatures' `"helper"` key gives (all must agree; `dns.helper` for `native-dns`).
+A helper is never setuid in either tier — in the setuid tier it's root-owned, mode 755.
+
 This script is deliberately simple (a few hundred lines, in one file): a one-time
 admin tool installing a shell onto a machine does not need the same defense-in-depth
 as the shell's own runtime (which does — see `crush-lang/src/command/native_exec.rs`'s
@@ -60,9 +67,10 @@ directory's own owner for a literal root login with no `$SUDO_USER`, e.g. a
 container's default root user) and runs the build de-escalated via
 `sudo -u <that user> ... --build-only <crate-dir>` (an internal, undocumented
 sub-command) before touching anything as root. The ONLY thing that ever runs as
-root is `install_setuid_copy`: given an already-built binary+signature pair, it
-copies each into a temp file in the destination's own directory, `chown root` +
-`chmod 4755`/`644`s that temp file, then atomically renames it into place — never
+root is `install_setuid_copy`: given one already-built file at a time (an `.exec`,
+`.signature` or helper), it copies it into a temp file in the destination's own
+directory, `chown root` + `chmod 4755`/`644`/`755`s that temp file, then atomically
+renames it into place — never
 `chmod`/`chown`s the destination path in place, which could hand a torn or
 momentarily world-writable/setuid binary to a concurrent reader. None of this
 hardens `--root`'s ancestor directories or guards against a concurrent attacker
