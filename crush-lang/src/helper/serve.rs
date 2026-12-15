@@ -68,8 +68,11 @@ pub fn serve_on(
                 let responder = Responder { id: request.id, writer: writer.clone() };
                 handler(request, responder);
             }
-            Err(e) => match id {
-                Some(id) => Responder { id, writer: writer.clone() }.reply(Err(e)),
+            // A request this helper can't parse, perhaps a shape from a newer crush,
+            // gets `$empty` -- "no answer", so crush falls back -- rather than an
+            // error, which crush would report as a validation error.
+            Err(_) => match id {
+                Some(id) => Responder { id, writer: writer.clone() }.reply(Ok(Value::Empty)),
                 None => return data_error("Unreadable helper request: no usable id"),
             },
         }
@@ -149,9 +152,12 @@ mod tests {
         t.join().unwrap().unwrap();
     }
 
+    /// A request this helper can't parse (e.g. a shape from a newer crush) must not
+    /// fail anything: it gets `$empty`, which crush treats as "no answer" and falls
+    /// back on. The handler never sees it.
     #[test]
-    fn malformed_request_with_id_gets_error_reply() {
-        let (mut a, t) = connect(|_, resp| resp.reply(Ok(Value::Empty)));
+    fn malformed_request_with_id_gets_empty_reply() {
+        let (mut a, t) = connect(|_, resp| resp.reply(Ok(Value::from("handled"))));
         let mut r = a.try_clone().unwrap();
         negotiate_as_initiator(&mut a, &mut r, None).unwrap();
         let bad = Value::Struct(crate::lang::data::r#struct::Struct::new(
@@ -163,7 +169,7 @@ mod tests {
         let env = Scope::create_root();
         let (id, v) = read_reply(&mut r, &env).unwrap();
         assert_eq!(id, 7);
-        assert!(v.is_err());
+        assert!(matches!(v, Ok(Value::Empty)));
         // An unreadable id ends the loop with an error.
         serialize_writer_sync(Value::Integer(3), &mut a).unwrap();
         a.flush().unwrap();

@@ -104,9 +104,10 @@ pub fn record_columns(record_type: &str) -> CrushResult<&'static [ColumnType]> {
 
 /// The helper's answer to an `output` request for `$dns.query`: its real output type,
 /// which depends entirely on `record_type`. `record_type` can be given either by name
-/// or positionally (`$dns.query NAME RECORD_TYPE`), so both are checked -- the second
-/// unnamed argument is `record_type` the same way the real parser would bind it, since
-/// `name` is the first positional parameter. When `record_type` is absent it is the
+/// or positionally (`$dns.query NAME RECORD_TYPE`), so both are checked. Unnamed
+/// arguments fill the parameters not given by name, in declaration order, the way
+/// crush binds them (`bind_native_arguments`): `record_type` is the second unnamed
+/// argument, or the first if `name` was given by name. When `record_type` is absent it is the
 /// default, `A`, so the `A` columns are answered explicitly. When it is given but its
 /// value isn't known yet, this returns `$empty`, falling back to `query.signature`'s
 /// static output, which is unknown -- as the old builtin's was in that case. (Without
@@ -122,6 +123,16 @@ pub fn query_output_type(arguments: &[HelperArgument]) -> CrushResult<Value> {
     let mut record_type: Option<String> = None;
     let mut unresolved = false;
     let mut positional_index = 0usize;
+    // `name` is the only parameter declared before `record_type`. If `record_type` is
+    // itself given by name, no unnamed argument binds to it.
+    let named = |n: &str| arguments.iter().any(|a| a.name.as_deref() == Some(n));
+    let record_type_position = if named("record_type") {
+        None
+    } else if named("name") {
+        Some(0)
+    } else {
+        Some(1)
+    };
 
     let mut classify = |arg: &HelperArgument| -> CrushResult<()> {
         match &arg.knowledge {
@@ -142,7 +153,7 @@ pub fn query_output_type(arguments: &[HelperArgument]) -> CrushResult<Value> {
             Some(name) if name == "record_type" => classify(arg)?,
             Some(_) => {}
             None => {
-                if positional_index == 1 {
+                if Some(positional_index) == record_type_position {
                     classify(arg)?;
                 }
                 positional_index += 1;
@@ -621,6 +632,16 @@ mod tests {
     #[test]
     fn positional_record_type_is_respected() {
         let args = [unnamed(string("example.com")), unnamed(string("MX"))];
+        assert_eq!(column_names(&args), vec!["target", "preference", "ttl"]);
+    }
+
+    /// Unnamed arguments fill the parameters not given by name, in order, so with
+    /// `name` given by name the first unnamed argument is `record_type`.
+    #[test]
+    fn positional_record_type_after_a_named_name_is_respected() {
+        let args = [named("name", string("example.com")), unnamed(string("MX"))];
+        assert_eq!(column_names(&args), vec!["target", "preference", "ttl"]);
+        let args = [unnamed(string("MX")), named("name", string("example.com"))];
         assert_eq!(column_names(&args), vec!["target", "preference", "ttl"]);
     }
 

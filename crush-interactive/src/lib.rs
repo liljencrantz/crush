@@ -624,8 +624,11 @@ pub fn run(
     global_state.set_editor(None);
     global_state.printer().set_external_sender(None);
     // The session pool is a never-dropped static, so its helpers would otherwise
-    // outlive the interactive loop.
-    session_pool().map(|p| p.shutdown_all());
+    // outlive the interactive loop. This also closes it, so a background start still
+    // under way can't install a helper afterwards.
+    if let Some(pool) = session_pool() {
+        pool.shutdown_all();
+    }
     signal_handle.close();
     Ok(())
 }

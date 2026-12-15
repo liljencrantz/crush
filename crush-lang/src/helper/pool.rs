@@ -237,15 +237,23 @@ impl Inner {
         let guard = StartingGuard { inner: self, path };
         let result = match (self.starter)(path) {
             Ok(client) => {
-                if self.closed.load(Ordering::SeqCst) {
+                // `closed` is checked under the paths lock, which `shutdown_all` takes
+                // after setting it, so a client is either installed before
+                // `shutdown_all` collects the clients or not installed at all.
+                let installed = {
+                    let mut paths = lock(&self.paths);
+                    if self.closed.load(Ordering::SeqCst) {
+                        false
+                    } else {
+                        paths.entry(path.to_path_buf()).or_default().client = Some(client.clone());
+                        true
+                    }
+                };
+                if installed {
+                    Some(client)
+                } else {
                     client.shutdown();
                     None
-                } else {
-                    lock(&self.paths)
-                        .entry(path.to_path_buf())
-                        .or_default()
-                        .client = Some(client.clone());
-                    Some(client)
                 }
             }
             Err(e) => {
@@ -281,7 +289,9 @@ impl Inner {
         result
     }
 
+    /// Closes the pool, so nothing is started in it again, and shuts every helper down.
     fn shutdown_all(&self) {
+        self.closed.store(true, Ordering::SeqCst);
         let clients: Vec<Arc<HelperClient>> = lock(&self.paths)
             .values_mut()
             .filter_map(|s| s.client.take())
@@ -370,7 +380,8 @@ impl HelperPool {
             });
     }
 
-    /// Shuts every helper in the pool down. The pool stays usable.
+    /// Shuts every helper in the pool down and closes the pool: nothing is started in
+    /// it afterwards, not even by a background start already under way.
     pub fn shutdown_all(&self) {
         self.inner.shutdown_all();
     }
@@ -445,7 +456,6 @@ impl HelperPool {
 
 impl Drop for HelperPool {
     fn drop(&mut self) {
-        self.inner.closed.store(true, Ordering::SeqCst);
         self.inner.shutdown_all();
     }
 }
@@ -726,6 +736,25 @@ mod tests {
         drop(f.pool);
         f.ended.recv_timeout(LONG).unwrap();
         assert!(held.is_dead());
+    }
+
+    /// At shell exit the session pool (a never-dropped static) is shut down; a
+    /// background start still under way must not install a helper afterwards.
+    #[test]
+    fn shutdown_all_closes_the_pool_even_for_a_start_under_way() {
+        let f = fake(|_, _| {});
+        *f.delay.lock().unwrap() = Duration::from_millis(200);
+        f.pool.start_in_background(path());
+        poll(|| (f.starts.load(Ordering::SeqCst) == 1).then_some(()));
+        f.pool.shutdown_all();
+        // The start finishes; its helper is shut down rather than kept.
+        f.ended.recv_timeout(LONG).unwrap();
+        assert!(f.pool.running(path()).is_none());
+        // Nothing is started in a closed pool.
+        assert!(f.pool.get_or_start(path()).is_none());
+        f.pool.start_in_background(path());
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(f.starts.load(Ordering::SeqCst), 1);
     }
 
     #[test]

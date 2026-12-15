@@ -175,7 +175,10 @@ fn bareword_type(name: &str, type_env: &TypeEnv, env: &Scope) -> Option<ValueTyp
 ///
 /// Stateless and not cached: a `ValueDefinition` already carries enough structure to
 /// re-derive its type on demand wherever it's consulted (here, and by
-/// `resolve_command`'s own `GetAttr` branch below).
+/// `resolve_command`'s own `GetAttr` branch below). Its one effect beyond reading the
+/// AST is that a native command in a job inside may have its helper asked for its
+/// output type (through `access`); that happens within `checks::job_output_type`,
+/// whose result is cached per job (see `TypeEnv`'s `job_output_type_cache`).
 fn static_type_of(
     value_def: &ValueDefinition,
     type_env: &TypeEnv,

@@ -22,7 +22,9 @@ pub struct HelperSpec {
 /// Checks that `helper` is safe to ever execute and returns its canonical path. It must
 /// be a regular, executable file with neither setuid nor setgid bits and not group/world
 /// writable; and if the command's own `.exec` is setuid, the helper must additionally be
-/// root-owned, since it runs with that command's privileges' trust boundary.
+/// root-owned, since it's trusted to describe a privileged command and so must be as
+/// hard to replace as that command. The helper itself always runs as the user, never
+/// with the command's privileges.
 pub fn check_helper_file(helper: &Path, exec_is_setuid: bool) -> CrushResult<PathBuf> {
     let canonical = std::fs::canonicalize(helper)?;
     let meta = std::fs::metadata(&canonical)?;

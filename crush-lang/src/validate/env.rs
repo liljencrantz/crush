@@ -78,9 +78,13 @@ pub struct TypeEnv {
     /// every function `job_output_type` recurses into (`compute_pipe_inputs`,
     /// `resolve_command_value`, `value_def_to_argument_value`, `static_type_of`,
     /// `member_parent_type`) takes `&TypeEnv` and never calls `declare`/`undeclare`/
-    /// `enter_*`/`exit_*` on it -- this whole call graph is a pure, read-only
-    /// computation over the AST for whichever `TypeEnv` state was already in effect
-    /// when it started. The *outer* walk (`validate::walk_jobs`) is the only thing that
+    /// `enter_*`/`exit_*` on it -- this whole call graph is a read-only computation
+    /// over the AST for whichever `TypeEnv` state was already in effect when it
+    /// started. Its one effect outside the AST is that it may ask a native command's
+    /// helper for an output type (through the `HelperAccess` passed in, which may start
+    /// the helper). That request is built from the same job under the same `TypeEnv`
+    /// state, so the reasoning below holds for its answer too: a cached result is what
+    /// asking again would give. The *outer* walk (`validate::walk_jobs`) is the only thing that
     /// ever mutates a `TypeEnv`'s frames, strictly between separate top-level calls
     /// into this cycle, never during one -- and since a given `Job`/`ValueDefinition`
     /// node has exactly one position in the AST, every call that ever reaches it again

@@ -246,8 +246,6 @@ impl PendingReply {
     }
 }
 
-/// One running helper. Shared behind an `Arc`; any number of threads may send
-/// requests and wait for their replies concurrently. Dropping it shuts the helper down.
 impl Drop for PendingReply {
     /// Forgets the request if no reply has arrived yet, so a caller that stops caring
     /// (e.g. a superseded highlighting request) doesn't leave its slot and hook behind.
@@ -258,6 +256,8 @@ impl Drop for PendingReply {
     }
 }
 
+/// One running helper. Shared behind an `Arc`; any number of threads may send
+/// requests and wait for their replies concurrently. Dropping it shuts the helper down.
 pub struct HelperClient {
     shared: Arc<Shared>,
     next_id: AtomicU64,
