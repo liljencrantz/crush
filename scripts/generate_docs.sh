@@ -5,7 +5,8 @@
 # installed on the machine generating them (or which platform it is: the Linux-only
 # $systemd.journal is documented from macOS too).
 #
-# Native commands are documented from their .signature alone, so none is built: each
+# Native commands are documented from their .signature alone, so none is built (only
+# checked, where build.rs generates the signature): each
 # goes into a private module directory next to a placeholder .exec that is never run.
 # That directory stands in for the user's own ~/.config/crush, so modules installed
 # there stay out of the docs as well. (Anything under /etc/crush/modules is still seen.)
@@ -36,6 +37,11 @@ for manifest in */Cargo.toml; do
     [ -n "$namespace" ] || continue
     # Same naming as scripts/install.sh: the crate name without its native- prefix.
     name=${crate#native-}
+    # Some crates write their .signature from build.rs (it's derived from their
+    # argument struct); `cargo check` runs that without building the binary.
+    if [ -f "$crate/build.rs" ]; then
+        cargo check --quiet -p "$crate"
+    fi
     [ -f "$crate/$name.signature" ] || { echo "$0: missing $crate/$name.signature" >&2; exit 1; }
     module_dir="$config_home/crush/modules/$namespace"
     mkdir -p "$module_dir"
