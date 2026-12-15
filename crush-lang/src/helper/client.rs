@@ -185,28 +185,47 @@ impl PendingReply {
         match self.receiver.recv_timeout(timeout) {
             Ok(outcome) => self.take(outcome),
             Err(RecvTimeoutError::Disconnected) => self.take(HelperOutcome::Failed),
-            Err(RecvTimeoutError::Timeout) => {
-                let Some(shared) = &self.shared else {
-                    return self.take(HelperOutcome::Failed);
-                };
-                let mut state = lock(&shared.state);
-                if state.slots.remove(&self.id).is_none() {
-                    // Answered (or failed) between the timeout and taking the lock; the
-                    // outcome was sent under that lock, so it is in the channel.
-                    drop(state);
-                    let outcome = self.receiver.try_recv().unwrap_or(HelperOutcome::Failed);
-                    return self.take(outcome);
-                }
-                state.consecutive_timeouts += 1;
-                let kill = state.consecutive_timeouts >= MAX_CONSECUTIVE_TIMEOUTS;
-                drop(state);
-                *lock(&self.progress) = Progress::Abandoned;
-                if kill {
-                    shared.kill();
-                }
-                HelperOutcome::TimedOut
-            }
+            Err(RecvTimeoutError::Timeout) => self.abandon(),
         }
+    }
+
+    /// Gives up on the request now, without blocking: a reply that has already arrived
+    /// is returned, otherwise the request is abandoned exactly as if `wait` had timed
+    /// out, and counts towards `MAX_CONSECUTIVE_TIMEOUTS`. For callers that poll with
+    /// `try_get` and keep their own deadline (highlighting), so a helper that never
+    /// answers them is still killed.
+    pub fn give_up(&self) -> HelperOutcome {
+        if let Some(outcome) = self.finished() {
+            return outcome;
+        }
+        match self.receiver.try_recv() {
+            Ok(outcome) => self.take(outcome),
+            Err(TryRecvError::Disconnected) => self.take(HelperOutcome::Failed),
+            Err(TryRecvError::Empty) => self.abandon(),
+        }
+    }
+
+    /// The timeout path shared by `wait` and `give_up`.
+    fn abandon(&self) -> HelperOutcome {
+        let Some(shared) = &self.shared else {
+            return self.take(HelperOutcome::Failed);
+        };
+        let mut state = lock(&shared.state);
+        if state.slots.remove(&self.id).is_none() {
+            // Answered (or failed) between the timeout and taking the lock; the
+            // outcome was sent under that lock, so it is in the channel.
+            drop(state);
+            let outcome = self.receiver.try_recv().unwrap_or(HelperOutcome::Failed);
+            return self.take(outcome);
+        }
+        state.consecutive_timeouts += 1;
+        let kill = state.consecutive_timeouts >= MAX_CONSECUTIVE_TIMEOUTS;
+        drop(state);
+        *lock(&self.progress) = Progress::Abandoned;
+        if kill {
+            shared.kill();
+        }
+        HelperOutcome::TimedOut
     }
 
     /// Returns the outcome if it has already arrived, without blocking. Never counts
@@ -554,6 +573,30 @@ mod tests {
             client.send("late", vec![], kind()).wait(Duration::ZERO),
             HelperOutcome::Failed
         ));
+    }
+
+    #[test]
+    fn give_up_counts_as_a_timeout() {
+        let client = fake(|req, resp| {
+            if req.command != "hang" {
+                resp.reply(Ok(Value::from("here")));
+            }
+        });
+        // A reply that has already arrived is handed out, not given up on.
+        let p = client.send("ok", vec![], kind());
+        let start = std::time::Instant::now();
+        while lock(&client.shared.state).slots.contains_key(&p.id) {
+            assert!(start.elapsed() < LONG);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(reply_text(p.give_up()), "here");
+        for _ in 0..MAX_CONSECUTIVE_TIMEOUTS {
+            assert!(!client.is_dead());
+            let p = client.send("hang", vec![], kind());
+            assert!(matches!(p.give_up(), HelperOutcome::TimedOut));
+            assert!(matches!(p.give_up(), HelperOutcome::TimedOut));
+        }
+        assert!(client.is_dead());
     }
 
     #[test]

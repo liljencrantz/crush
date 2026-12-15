@@ -5,13 +5,14 @@
 //! `docs/superpowers/specs/2026-12-15-native-command-helpers-design.md`.
 
 use crate::lang::errors::{CrushError, CrushResult, crush_error_type_from_code};
-use crate::lang::helper::client::{HelperClient, HelperOutcome, PendingReply};
+use crate::lang::helper::client::{COMPLETE_TIMEOUT, HelperClient, HelperOutcome, PendingReply};
 use crate::lang::helper::protocol::HelperRequest;
 use crate::lang::value::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 /// After this many times a pool has found a path's helper dead, it stops using that
 /// helper for the rest of its life.
@@ -66,11 +67,52 @@ impl Stored {
     }
 }
 
-/// The one highlighting request tracked for a (path, command).
+/// A highlighting request sent and not yet answered. `key` is `None` for a request
+/// that can't be cached; its reply is discarded.
+struct InFlight {
+    key: Option<Vec<u8>>,
+    pending: PendingReply,
+    sent: Instant,
+}
+
+/// Highlighting state for one (path, command). At most one request is in flight at a
+/// time, so a helper that stops answering (or stops reading) gets at most one unread
+/// request per command between give-ups, and `send` can't fill its stdin pipe.
+///
+/// There is no stored "next" request: while one is in flight, a lookup for other text
+/// only records that text's key in `wanted`. When the in-flight reply arrives, its hook
+/// asks for a redraw, and the redraw's lookup brings the newest request with it and
+/// sends that. A give-up happens inside a lookup, which then sends its own request.
+#[derive(Default)]
 struct Tracked {
-    key: Vec<u8>,
-    pending: Option<PendingReply>,
-    reply: Option<Stored>,
+    /// The key of the most recent lookup; only a reply for this key is kept.
+    wanted: Option<Vec<u8>>,
+    /// The latest reply kept, and its key.
+    reply: Option<(Vec<u8>, Stored)>,
+    in_flight: Option<InFlight>,
+    /// A lookup has decided to send and is doing so with no lock held.
+    sending: bool,
+}
+
+impl Tracked {
+    /// Collects the in-flight request's reply if it has arrived, or gives up on it
+    /// (counting a timeout on its client) once it is older than `timeout`.
+    fn collect(&mut self, timeout: Duration) {
+        let Some(in_flight) = &self.in_flight else {
+            return;
+        };
+        let outcome = match in_flight.pending.try_get() {
+            Some(outcome) => outcome,
+            None if in_flight.sent.elapsed() >= timeout => in_flight.pending.give_up(),
+            None => return,
+        };
+        let in_flight = self.in_flight.take().unwrap();
+        if let (HelperOutcome::Reply(reply), Some(key)) = (outcome, in_flight.key) {
+            if self.wanted.as_ref() == Some(&key) {
+                self.reply = Some((key, Stored::new(reply)));
+            }
+        }
+    }
 }
 
 struct Inner {
@@ -79,6 +121,8 @@ struct Inner {
     /// Signalled whenever a path stops `starting`.
     started: Condvar,
     highlights: Mutex<HashMap<(PathBuf, String), Tracked>>,
+    /// How old an unanswered highlighting request may get before it is given up on.
+    highlight_timeout: Mutex<Duration>,
     sink: Mutex<WarningSink>,
     closed: AtomicBool,
 }
@@ -104,6 +148,14 @@ impl Inner {
         sink(message);
     }
 
+    fn disabled_message(path: &Path, failures: usize) -> String {
+        format!(
+            "The helper `{}` has failed or died {} times; it won't be used again",
+            path.display(),
+            failures
+        )
+    }
+
     /// If the path's client is dead, moves it to `dead` (to be dropped without the lock
     /// held) and counts a kill. Returns the warning to give if this disabled the path.
     fn reap(
@@ -118,11 +170,7 @@ impl Inner {
         state.kills += 1;
         if state.kills >= MAX_KILLS {
             state.disabled = true;
-            return Some(format!(
-                "The helper `{}` has died {} times; it won't be used again",
-                path.display(),
-                state.kills
-            ));
+            return Some(Inner::disabled_message(path, state.kills));
         }
         None
     }
@@ -195,10 +243,20 @@ impl Inner {
                 }
             }
             Err(e) => {
-                let first = {
+                // A failed start counts like a kill, so a broken helper is tried at
+                // most `MAX_KILLS` times per pool rather than on every keystroke.
+                let (first, disabled) = {
                     let mut paths = lock(&self.paths);
                     let state = paths.entry(path.to_path_buf()).or_default();
-                    !std::mem::replace(&mut state.warned_start_failure, true)
+                    state.kills += 1;
+                    let disabled = state.kills >= MAX_KILLS && !state.disabled;
+                    if disabled {
+                        state.disabled = true;
+                    }
+                    (
+                        !std::mem::replace(&mut state.warned_start_failure, true),
+                        disabled,
+                    )
                 };
                 if first {
                     self.warn(format!(
@@ -206,6 +264,9 @@ impl Inner {
                         path.display(),
                         e.message()
                     ));
+                }
+                if disabled {
+                    self.warn(Inner::disabled_message(path, MAX_KILLS));
                 }
                 None
             }
@@ -246,6 +307,7 @@ impl HelperPool {
                 paths: Mutex::new(HashMap::new()),
                 started: Condvar::new(),
                 highlights: Mutex::new(HashMap::new()),
+                highlight_timeout: Mutex::new(COMPLETE_TIMEOUT),
                 sink: Mutex::new(Arc::new(|message: String| eprintln!("{}", message))),
                 closed: AtomicBool::new(false),
             }),
@@ -266,7 +328,7 @@ impl HelperPool {
     /// The live helper for `path`, starting it if needed. A dead helper is replaced,
     /// and counts as a kill; after `MAX_KILLS` kills the path is disabled for the
     /// pool's life (with one warning) and this returns `None` without starting anything.
-    /// A failed start also returns `None`, warning the first time.
+    /// A failed start also returns `None`, warning the first time, and counts as a kill.
     pub fn get_or_start(&self, path: &Path) -> Option<Arc<HelperClient>> {
         self.inner.get_or_start(path)
     }
@@ -296,68 +358,63 @@ impl HelperPool {
         self.inner.shutdown_all();
     }
 
+    #[cfg(test)]
+    fn set_highlight_timeout(&self, timeout: Duration) {
+        *lock(&self.inner.highlight_timeout) = timeout;
+    }
+
     /// For highlighting: the latest reply received for a request with the same
-    /// `HelperRequest::key()` as `request`. If there is none yet, the request is sent
-    /// (once per key, and only if the helper is already running) with a hook that asks
-    /// for a redraw when the reply arrives, and this returns `None`. Never waits for a
-    /// helper. Only the most recent key per (path, command) is kept.
+    /// `HelperRequest::key()` as `request`, or `None`. Never waits for a helper.
+    ///
+    /// At most one request per (path, command) is in flight. If none is, and the
+    /// helper is already running, `request` is sent with a hook that asks for a redraw
+    /// when its reply arrives; while one is, nothing is sent (see `Tracked`). A request
+    /// unanswered for `COMPLETE_TIMEOUT` is given up on, which counts as a timeout on
+    /// its client, so a helper that stops answering is killed after
+    /// `MAX_CONSECUTIVE_TIMEOUTS` of them. A request whose key is `None` is sent the
+    /// same way but its reply is never kept. Only the reply for the most recently
+    /// looked-up key is kept.
     pub fn highlight_lookup(
         &self,
         path: &Path,
         request: &HelperRequest,
     ) -> Option<CrushResult<Value>> {
         let slot = (path.to_path_buf(), request.command.clone());
-        let mut highlights = lock(&self.inner.highlights);
-        let Some(key) = request.key() else {
-            // Can't be cached: the tracked reply is for other text, so it's stale.
-            highlights.remove(&slot);
-            drop(highlights);
-            if let Some(client) = self.running(path) {
-                drop(client.send(
-                    &request.command,
-                    request.arguments.clone(),
-                    request.kind.clone(),
-                ));
+        let key = request.key();
+        let timeout = *lock(&self.inner.highlight_timeout);
+        {
+            let mut highlights = lock(&self.inner.highlights);
+            let tracked = highlights.entry(slot.clone()).or_default();
+            tracked.wanted = key.clone();
+            tracked.collect(timeout);
+            match (&tracked.reply, &key) {
+                (Some((k, stored)), Some(key)) if k == key => return Some(stored.get()),
+                (Some(_), _) => tracked.reply = None,
+                _ => {}
             }
-            return None;
-        };
-        if let Some(tracked) = highlights.get_mut(&slot) {
-            if tracked.key == key {
-                if let Some(stored) = &tracked.reply {
-                    return Some(stored.get());
-                }
-                match tracked.pending.as_ref().and_then(|p| p.try_get()) {
-                    None => return None,
-                    Some(HelperOutcome::Reply(reply)) => {
-                        let stored = Stored::new(reply);
-                        let result = stored.get();
-                        tracked.reply = Some(stored);
-                        tracked.pending = None;
-                        return Some(result);
-                    }
-                    // The helper died before answering: forget it and send again below.
-                    Some(HelperOutcome::TimedOut) | Some(HelperOutcome::Failed) => {}
-                }
+            if tracked.sending || tracked.in_flight.is_some() {
+                return None;
             }
-            highlights.remove(&slot);
+            tracked.sending = true;
         }
-        // The lock is held across the send so a redraw triggered by a fast reply can't
-        // send the same key a second time before it's tracked.
-        let client = self.running(path)?;
-        let pending = client.send_with_hook(
-            &request.command,
-            request.arguments.clone(),
-            request.kind.clone(),
-            Box::new(request_redraw),
-        );
-        highlights.insert(
-            slot,
-            Tracked {
-                key,
-                pending: Some(pending),
-                reply: None,
-            },
-        );
+        // Sent with no pool lock held. `sending` keeps any other lookup for this
+        // (path, command) from sending meanwhile.
+        let pending = self.running(path).map(|client| {
+            client.send_with_hook(
+                &request.command,
+                request.arguments.clone(),
+                request.kind.clone(),
+                Box::new(request_redraw),
+            )
+        });
+        let mut highlights = lock(&self.inner.highlights);
+        let tracked = highlights.entry(slot).or_default();
+        tracked.sending = false;
+        tracked.in_flight = pending.map(|pending| InFlight {
+            key,
+            pending,
+            sent: Instant::now(),
+        });
         None
     }
 }
@@ -382,7 +439,12 @@ pub fn session_pool() -> Option<&'static HelperPool> {
     SESSION.get()
 }
 
-/// Sets what `request_redraw` does (ask the line editor to redraw).
+/// Sets what `request_redraw` does: ask the line editor to redraw.
+///
+/// The hook runs on a helper client's reader thread, while that thread could be
+/// reading the next reply. It must only signal the editor (e.g. wake it or queue a
+/// repaint) and return; it must never call into a pool, do a highlight lookup itself,
+/// or block.
 pub fn set_redraw_hook(hook: Box<dyn Fn() + Send + Sync>) {
     *lock(&REDRAW) = Some(Arc::from(hook));
 }
@@ -453,6 +515,8 @@ mod tests {
         /// Receives one message each time a fake helper's `serve_on` returns.
         ended: Receiver<()>,
         warnings: Arc<Mutex<Vec<String>>>,
+        /// How long each start takes.
+        delay: Arc<Mutex<Duration>>,
     }
 
     fn fake(handler: impl Fn(HelperRequest, Responder) + Send + Sync + 'static) -> Fake {
@@ -460,8 +524,11 @@ mod tests {
         let starts = Arc::new(AtomicUsize::new(0));
         let (ended_tx, ended) = unbounded();
         let s = starts.clone();
+        let delay = Arc::new(Mutex::new(Duration::ZERO));
+        let d = delay.clone();
         let pool = HelperPool::with_starter(Box::new(move |_path: &Path| {
             s.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(*d.lock().unwrap());
             let ((cw, cr), (hr, hw)) = pipes();
             let h = handler.clone();
             let tx = ended_tx.clone();
@@ -479,6 +546,7 @@ mod tests {
             starts,
             ended,
             warnings,
+            delay,
         }
     }
 
@@ -537,11 +605,22 @@ mod tests {
         let b = f.pool.get_or_start(path()).unwrap();
         assert!(Arc::ptr_eq(&a, &b));
         assert_eq!(f.starts.load(Ordering::SeqCst), 1);
-        std::thread::scope(|s| {
-            for _ in 0..4 {
-                s.spawn(|| assert!(f.pool.get_or_start(Path::new("/other")).is_some()));
-            }
+        // Concurrent callers, released together while the start is slow, all get the
+        // one client.
+        *f.delay.lock().unwrap() = Duration::from_millis(100);
+        let barrier = std::sync::Barrier::new(4);
+        let clients: Vec<Arc<HelperClient>> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    s.spawn(|| {
+                        barrier.wait();
+                        f.pool.get_or_start(Path::new("/other")).unwrap()
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
+        assert!(clients.iter().all(|c| Arc::ptr_eq(c, &clients[0])));
         assert_eq!(f.starts.load(Ordering::SeqCst), 2);
     }
 
@@ -567,8 +646,8 @@ mod tests {
         assert!(f.pool.get_or_start(path()).is_none());
         assert!(f.pool.get_or_start(path()).is_none());
         assert!(f.pool.running(path()).is_none());
+        // Disabled: this returns without spawning anything.
         f.pool.start_in_background(path());
-        std::thread::sleep(Duration::from_millis(50));
         assert_eq!(f.starts.load(Ordering::SeqCst), 2);
         let warnings = f.warnings.lock().unwrap();
         assert_eq!(warnings.len(), 1, "{:?}", warnings);
@@ -576,16 +655,30 @@ mod tests {
     }
 
     #[test]
-    fn a_start_failure_warns_once() {
-        let pool = HelperPool::with_starter(Box::new(|_: &Path| error("no such helper")));
+    fn a_helper_that_fails_to_start_is_tried_max_kills_times() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let pool = HelperPool::with_starter(Box::new(move |_: &Path| {
+            c.fetch_add(1, Ordering::SeqCst);
+            error("no such helper")
+        }));
         let warnings = Arc::new(Mutex::new(Vec::new()));
         let w = warnings.clone();
         pool.set_warning_sink(Box::new(move |m| w.lock().unwrap().push(m)));
-        assert!(pool.get_or_start(path()).is_none());
-        assert!(pool.get_or_start(path()).is_none());
+        for _ in 0..(MAX_KILLS + 2) {
+            assert!(pool.get_or_start(path()).is_none());
+        }
+        pool.start_in_background(path());
+        assert_eq!(calls.load(Ordering::SeqCst), MAX_KILLS);
         let warnings = warnings.lock().unwrap();
-        assert_eq!(warnings.len(), 1, "{:?}", warnings);
+        // One for the failure, one for disabling the path.
+        assert_eq!(warnings.len(), 2, "{:?}", warnings);
         assert!(warnings[0].contains("no such helper"), "{}", warnings[0]);
+        assert!(
+            warnings[1].contains("won't be used again"),
+            "{}",
+            warnings[1]
+        );
     }
 
     #[test]
@@ -601,12 +694,13 @@ mod tests {
     #[test]
     fn start_in_background_starts_once() {
         let f = fake(|_, _| {});
+        *f.delay.lock().unwrap() = Duration::from_millis(50);
         for _ in 0..3 {
             f.pool.start_in_background(path());
         }
         poll(|| f.pool.running(path()));
+        // Running: this returns without spawning anything.
         f.pool.start_in_background(path());
-        std::thread::sleep(Duration::from_millis(50));
         assert_eq!(f.starts.load(Ordering::SeqCst), 1);
     }
 
@@ -658,13 +752,18 @@ mod tests {
         });
         f.pool.get_or_start(path()).unwrap();
         assert!(f.pool.highlight_lookup(path(), &request("a")).is_none());
+        // "a" is in flight, so "b" is not sent yet.
         assert!(f.pool.highlight_lookup(path(), &request("b")).is_none());
         let (ta, ra) = rx.recv_timeout(LONG).unwrap();
-        let (tb, rb) = rx.recv_timeout(LONG).unwrap();
-        assert_eq!((ta.as_str(), tb.as_str()), ("a", "b"));
+        assert_eq!(ta, "a");
         ra.reply(Ok(Value::from("a")));
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(f.pool.highlight_lookup(path(), &request("b")).is_none());
+        // Once "a"'s reply is in, a lookup sends "b" -- the very next request the
+        // helper sees -- and never hands out "a"'s reply for it.
+        let (tb, rb) = poll(|| {
+            assert!(f.pool.highlight_lookup(path(), &request("b")).is_none());
+            rx.try_recv().ok()
+        });
+        assert_eq!(tb, "b");
         rb.reply(Ok(Value::from("b")));
         let reply = poll(|| f.pool.highlight_lookup(path(), &request("b")));
         assert_eq!(reply.unwrap().to_string(), "b");
@@ -672,5 +771,44 @@ mod tests {
         assert!(f.pool.highlight_lookup(path(), &request("a")).is_none());
         let (again, _) = rx.recv_timeout(LONG).unwrap();
         assert_eq!(again, "a");
+    }
+
+    #[test]
+    fn a_hung_helper_gets_one_request_at_a_time_and_give_ups_kill_it() {
+        let (tx, rx) = unbounded::<String>();
+        // Never replies; keeps reading.
+        let f = fake(move |req, _resp| {
+            let _ = tx.send(format!("{}:{}", req.command, text_of(&req)));
+        });
+        let client = f.pool.get_or_start(path()).unwrap();
+        f.pool.set_highlight_timeout(LONG * 100);
+        for i in 0..20 {
+            let r = request(&format!("k{}", i));
+            assert!(f.pool.highlight_lookup(path(), &r).is_none());
+        }
+        // A request for another command is its own slot, so it is sent; requests are
+        // read in order, so seeing it means nothing else was written before it.
+        let mut other = request("o");
+        other.command = "other".to_string();
+        assert!(f.pool.highlight_lookup(path(), &other).is_none());
+        assert_eq!(rx.recv_timeout(LONG).unwrap(), "cmd:k0");
+        assert_eq!(rx.recv_timeout(LONG).unwrap(), "other:o");
+
+        // Every lookup now finds the in-flight request too old, gives up on it (a
+        // timeout on the client) and sends its own. The third give-up in a row kills
+        // the client; nothing is sent to a dead one.
+        f.pool.set_highlight_timeout(Duration::ZERO);
+        for i in 0..MAX_CONSECUTIVE_TIMEOUTS {
+            assert!(!client.is_dead());
+            let r = request(&format!("late{}", i));
+            assert!(f.pool.highlight_lookup(path(), &r).is_none());
+        }
+        assert!(client.is_dead());
+        assert!(f.pool.running(path()).is_none());
+        for i in 0..(MAX_CONSECUTIVE_TIMEOUTS - 1) {
+            assert_eq!(rx.recv_timeout(LONG).unwrap(), format!("cmd:late{}", i));
+        }
+        f.ended.recv_timeout(LONG).unwrap();
+        assert!(rx.try_recv().is_err());
     }
 }
