@@ -174,7 +174,7 @@ use std::os::fd::RawFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 
 /// The result of `verify_exec_file`: an already-open file, plus whether *this
 /// specific file* (and every directory above it) looked safe enough to treat as
@@ -613,6 +613,36 @@ pub fn spawn_native_command(
         return terminate();
     }
 
+    let mut child = spawn_verified(verified, Stdio::inherit())?;
+    let pid = child.id();
+    let stdin = child.stdin.take().ok_or("Expected a piped stdin stream")?;
+    let stdout = child.stdout.take().ok_or("Expected a piped stdout stream")?;
+
+    // A plain, untracked thread reporting over a channel -- not
+    // `context.global_state.threads()` (the job-control-aware thread pool
+    // every other spawned-process wait in this codebase, e.g.
+    // `builtins/control/cmd.rs`'s `spawn_child_wait`, registers a controller
+    // with): registering a job-control controller against this job is
+    // deliberately left to Task 10, which is what actually wires this
+    // function's return value into job control. Doing it here too would risk
+    // two independent, conflicting registrations against the same command
+    // handle.
+    let (sender, receiver) = bounded(1);
+    std::thread::Builder::new()
+        .name("native-command:wait".to_string())
+        .spawn(move || {
+            let result = child.wait().map_err(CrushError::from);
+            let _ = sender.send(result);
+        })?;
+
+    Ok((pid, stdin, stdout, receiver))
+}
+
+/// The process-spawning half of `spawn_native_command` (see its doc comment for the
+/// exec mechanics and privilege handling), usable without a `CommandContext`: spawns
+/// `verified` with piped stdin/stdout and the given `stderr`, and returns the child.
+/// The caller owns reaping it.
+pub fn spawn_verified(verified: VerifiedExec, stderr: Stdio) -> CrushResult<Child> {
     let VerifiedExec {
         file,
         is_setuid_eligible,
@@ -695,7 +725,7 @@ pub fn spawn_native_command(
     let mut command = Command::new(PLACEHOLDER_PROGRAM);
     command.stdin(Stdio::piped());
     command.stdout(Stdio::piped());
-    command.stderr(Stdio::inherit());
+    command.stderr(stderr);
 
     // Safety: every captured value is either `Copy` (`fd_scan_upper_bound`), a
     // plain owned `CString`/`ExecArgs` never touched again outside this
@@ -706,9 +736,9 @@ pub fn spawn_native_command(
     // `CString` path, no different from the others.
     unsafe {
         command.pre_exec(move || {
-            // Stdin/stdout have already been dup'd onto fds 0/1 by `std` itself
-            // by this point (see `pre_exec`'s own documented guarantee), and
-            // stderr (fd 2) was never touched (`Stdio::inherit()` above) -- so
+            // Stdin/stdout/stderr have already been set up on fds 0-2 by `std`
+            // itself by this point (see `pre_exec`'s own documented guarantee;
+            // stderr as the caller chose, inherited or redirected) -- so
             // closing everything else except those three and (on the `fexecve`
             // path) the fd about to be exec'd through covers exactly "every fd
             // except stdin/stdout/stderr, plus the one being exec'd through".
@@ -760,29 +790,7 @@ pub fn spawn_native_command(
         });
     }
 
-    let mut child = command.spawn()?;
-    let pid = child.id();
-    let stdin = child.stdin.take().ok_or("Expected a piped stdin stream")?;
-    let stdout = child.stdout.take().ok_or("Expected a piped stdout stream")?;
-
-    // A plain, untracked thread reporting over a channel -- not
-    // `context.global_state.threads()` (the job-control-aware thread pool
-    // every other spawned-process wait in this codebase, e.g.
-    // `builtins/control/cmd.rs`'s `spawn_child_wait`, registers a controller
-    // with): registering a job-control controller against this job is
-    // deliberately left to Task 10, which is what actually wires this
-    // function's return value into job control. Doing it here too would risk
-    // two independent, conflicting registrations against the same command
-    // handle.
-    let (sender, receiver) = bounded(1);
-    std::thread::Builder::new()
-        .name("native-command:wait".to_string())
-        .spawn(move || {
-            let result = child.wait().map_err(CrushError::from);
-            let _ = sender.send(result);
-        })?;
-
-    Ok((pid, stdin, stdout, receiver))
+    Ok(command.spawn()?)
 }
 
 #[cfg(test)]

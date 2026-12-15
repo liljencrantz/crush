@@ -53,5 +53,6 @@ pub fn check_helper_file(helper: &Path, exec_is_setuid: bool) -> CrushResult<Pat
     }
     Ok(canonical)
 }
+pub mod client;
 pub mod protocol;
 pub mod serve;
