@@ -304,11 +304,24 @@ pub fn pipe_input(p: &PipeInputType) -> PipeInput {
 
 /// Writes one reply: the id, the outcome frame, and (only on success) the value.
 pub fn write_reply(dest: &mut dyn Write, id: u64, reply: CrushResult<Value>) -> CrushResult<()> {
+    // The value is serialized into a buffer first: if that fails, an error reply goes out
+    // instead, so the peer never sees an `ok` outcome with no value following it.
+    let reply = match reply {
+        Ok(v) => {
+            let mut buf = Vec::new();
+            match serialize_writer_sync(v, &mut buf) {
+                Ok(()) => Ok(buf),
+                Err(e) => Err(e),
+            }
+        }
+        Err(e) => Err(e),
+    };
     serialize_writer_sync(Value::Integer(id as i128), dest)?;
     match reply {
-        Ok(v) => {
+        Ok(bytes) => {
             write_native_response(Ok(Value::Empty), dest)?;
-            serialize_writer_sync(v, dest)
+            dest.write_all(&bytes)?;
+            Ok(())
         }
         Err(e) => write_native_response(Err(e), dest),
     }

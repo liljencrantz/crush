@@ -171,6 +171,33 @@ mod tests {
     }
 
     #[test]
+    fn unserializable_reply_becomes_error_and_stream_stays_in_sync() {
+        let (mut a, t) = connect(|req, resp| {
+            if req.id == 1 {
+                let (_o, i) = crate::lang::pipe::streams(vec![]).unwrap();
+                resp.reply(Ok(Value::TableInputStream(Arc::new(i))));
+            } else {
+                resp.reply(Ok(Value::from("fine")));
+            }
+        });
+        let mut r = a.try_clone().unwrap();
+        negotiate_as_initiator(&mut a, &mut r, None).unwrap();
+        serialize_writer_sync(request(1).to_value(), &mut a).unwrap();
+        serialize_writer_sync(request(2).to_value(), &mut a).unwrap();
+        a.flush().unwrap();
+        let env = Scope::create_root();
+        let (id, v) = read_reply(&mut r, &env).unwrap();
+        assert_eq!(id, 1);
+        assert!(v.is_err());
+        let (id, v) = read_reply(&mut r, &env).unwrap();
+        assert_eq!(id, 2);
+        assert_eq!(v.unwrap().to_string(), "fine");
+        drop(a);
+        drop(r);
+        t.join().unwrap().unwrap();
+    }
+
+    #[test]
     fn error_reply_is_delivered() {
         let (mut a, t) = connect(|_, resp| resp.reply(command_error("nope")));
         let mut r = a.try_clone().unwrap();
