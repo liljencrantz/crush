@@ -1,0 +1,28 @@
+# A session helper runs in its own process group, so the terminal's Ctrl-C (or
+# Ctrl-Z) meant for a foreground job never reaches it. It used to share crush's own
+# process group: each Ctrl-C killed it, and after two the helper was disabled for the
+# rest of the session ("won't be used again").
+#
+# Typing a `$test.shape` line starts the session's helper (highlighting starts it in
+# the background). Two builtin jobs are then interrupted with Ctrl-C, each followed by
+# another `$test.shape` line so a dead helper would be noticed (and replaced, then
+# disabled). The helper found before the interrupts must still be the one running.
+source tests/pty_test_helpers.crush
+$t := $(pty_spawn)
+$n := $(pty_enable_counted_prompt $t)
+
+$n = $(pty_run $t $n "$test.shape mode=\"integer\"")
+$helper := $(pty_child_pid $t ^(native-helper.*))
+
+$t.write "sleep 100s\n"
+$n = $(pty_send_control $t $n $pty.control.c)
+$n = $(pty_run $t $n "$test.shape mode=\"integer\"")
+
+$t.write "sleep 100s\n"
+$n = $(pty_send_control $t $n $pty.control.c)
+$n = $(pty_run $t $n "$test.shape mode=\"integer\"")
+
+$alive := $($host.procs | where {(($pid == $helper) and ($ppid == ($t.pid())))} | count)
+assert ($alive == 1) "the session helper was killed by the terminal's Ctrl-C"
+
+$t.close

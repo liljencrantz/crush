@@ -622,7 +622,7 @@ pub fn spawn_native_command(
         return terminate();
     }
 
-    let mut child = spawn_verified(verified, Stdio::inherit())?;
+    let mut child = spawn_verified(verified, Stdio::inherit(), false)?;
     let pid = child.id();
     let stdin = child.stdin.take().ok_or("Expected a piped stdin stream")?;
     let stdout = child.stdout.take().ok_or("Expected a piped stdout stream")?;
@@ -651,7 +651,16 @@ pub fn spawn_native_command(
 /// exec mechanics and privilege handling), usable without a `CommandContext`: spawns
 /// `verified` with piped stdin/stdout and the given `stderr`, and returns the child.
 /// The caller owns reaping it.
-pub fn spawn_verified(verified: VerifiedExec, stderr: Stdio) -> CrushResult<Child> {
+///
+/// With `own_process_group`, the child is put in a new process group of its own, so
+/// the terminal's job-control signals (Ctrl-C's SIGINT, Ctrl-Z's SIGTSTP), which go to
+/// the foreground process group, never reach it. That's for helpers, which aren't
+/// jobs; a native command is a job and must get them, so it stays in crush's group.
+pub fn spawn_verified(
+    verified: VerifiedExec,
+    stderr: Stdio,
+    own_process_group: bool,
+) -> CrushResult<Child> {
     let VerifiedExec {
         file,
         is_setuid_eligible,
@@ -735,6 +744,9 @@ pub fn spawn_verified(verified: VerifiedExec, stderr: Stdio) -> CrushResult<Chil
     command.stdin(Stdio::piped());
     command.stdout(Stdio::piped());
     command.stderr(stderr);
+    if own_process_group {
+        command.process_group(0);
+    }
 
     // Safety: every captured value is either `Copy` (`fd_scan_upper_bound`), a
     // plain owned `CString`/`ExecArgs` never touched again outside this

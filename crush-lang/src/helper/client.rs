@@ -275,7 +275,9 @@ impl HelperClient {
         let path = check_helper_file(path, false)?;
         let verified = verify_exec_file(&path)?;
         refuse_privileged(&verified)?;
-        let mut child = spawn_verified(verified, Stdio::inherit())?;
+        // In its own process group: the terminal's Ctrl-C/Ctrl-Z are for the
+        // foreground job, and must not kill or stop the session's helpers.
+        let mut child = spawn_verified(verified, Stdio::inherit(), true)?;
         let streams = match (child.stdin.take(), child.stdout.take()) {
             (Some(stdin), Some(stdout)) => Ok((stdin, stdout)),
             _ => error("Expected piped stdin and stdout for the helper"),
