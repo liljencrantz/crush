@@ -1,0 +1,18 @@
+[package]
+name = "native-helper-fixture"
+version = "0.1.0"
+edition = "2024"
+authors = ["Axel Liljencrantz <liljencrantz@gmail.com>"]
+publish = false
+description = "A deliberately test-only, NEVER-installed native-command fixture (discovered by tests/system.rs as $test.shape, in a private per-test-run XDG_CONFIG_HOME) that comes with a helper binary, so golden tests can exercise every helper behaviour: a good reply, an error, a fallback, a crash, a hang and garbage output. Like native-fault, it deliberately has NO [package.metadata.native-command] table, so scripts/install.sh never sees it. Do not add one."
+
+[dependencies.crush-lang]
+path = "../crush-lang"
+
+[[bin]]
+name = "native-helper-fixture"
+path = "src/main.rs"
+
+[[bin]]
+name = "native-helper-fixture-helper"
+path = "src/bin/native-helper-fixture-helper.rs"

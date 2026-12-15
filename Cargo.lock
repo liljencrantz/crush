@@ -2415,6 +2415,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "native-helper-fixture"
+version = "0.1.0"
+dependencies = [
+ "crush-lang",
+]
+
+[[package]]
 name = "native-journal"
 version = "0.1.0"
 dependencies = [

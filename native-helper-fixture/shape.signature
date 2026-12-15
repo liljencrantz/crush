@@ -1,0 +1,17 @@
+{
+  "short_help": "Test-only: emits one row, with an output type decided by a helper.",
+  "long_help": ["A never-installed test fixture for native-command helpers. The command itself", "always emits one row, `value` = \"ok\". Its helper answers questions about its output", "type and the completions of `mode`, depending on `mode`."],
+  "output": {
+    "kind": "known",
+    "type": {
+      "table_input_stream": [
+        {"name": "value", "type": "string", "description": "always \"ok\"."}
+      ]
+    }
+  },
+  "helper": "shape.helper",
+  "dynamic_output": true,
+  "custom_completion": true,
+  "examples": ["$test.shape mode=\"empty\""],
+  "parameters": [{"name": "mode", "type": "string", "description": "what the helper should do: \"integer\", \"reject\", \"empty\", \"crash\", \"hang\", \"garbage\" or \"other\"."}]
+}

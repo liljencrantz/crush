@@ -92,6 +92,7 @@ fn test_needs_host_native_xdg_config(path: &Path) -> bool {
                 || contents.contains("$host.battery")
                 || contents.contains("$systemd.journal")
                 || contents.contains("$test.fault")
+                || contents.contains("$test.shape")
                 || contents.contains("source tests/pty_test_helpers.crush")
         }
         Err(_) => false,
@@ -331,6 +332,8 @@ fn build_siblings_and_locate(name: &str) -> std::path::PathBuf {
         "-p",
         "native-fault",
         "-p",
+        "native-helper-fixture",
+        "-p",
         "native-battery",
     ];
     if cfg!(target_os = "linux") {
@@ -418,6 +421,21 @@ fn host_native_xdg_config_home() -> std::path::PathBuf {
         .unwrap_or_else(|e| panic!("failed to create {}: {}", test_modules_dir.display(), e));
     write_native_command_fixture(&test_modules_dir, "fault", "NATIVE_FAULT_BIN", &Path::new(env!("CARGO_MANIFEST_DIR")).join("native-fault").join("fault.signature"));
 
+    // The test-only `native-helper-fixture`, as `$test.shape`, plus its helper: the helper
+    // is a sibling file of `shape.exec`, named by `shape.signature`'s `"helper"` key.
+    write_native_command_fixture(&test_modules_dir, "shape", "NATIVE_HELPER_FIXTURE_BIN", &Path::new(env!("CARGO_MANIFEST_DIR")).join("native-helper-fixture").join("shape.signature"));
+    let helper_path = test_modules_dir.join("shape.helper");
+    fs::write(
+        &helper_path,
+        "#!/bin/sh\n# Written fresh by tests/system.rs: delegates to the just-built helper binary.\nexec \"$NATIVE_HELPER_FIXTURE_HELPER_BIN\"\n",
+    )
+    .unwrap_or_else(|e| panic!("failed to write {}: {}", helper_path.display(), e));
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&helper_path, fs::Permissions::from_mode(0o755))
+            .unwrap_or_else(|e| panic!("failed to chmod {}: {}", helper_path.display(), e));
+    }
+
     dir
 }
 
@@ -491,6 +509,8 @@ fn start_test_servers() {
     let native_procs = target_dir.join("native-procs");
     let native_threads = target_dir.join("native-threads");
     let native_fault = target_dir.join("native-fault");
+    let native_helper_fixture = target_dir.join("native-helper-fixture");
+    let native_helper_fixture_helper = target_dir.join("native-helper-fixture-helper");
     let native_journal = target_dir.join("native-journal");
     let native_battery = target_dir.join("native-battery");
 
@@ -535,6 +555,8 @@ fn start_test_servers() {
         std::env::set_var("NATIVE_PROCS_BIN", &native_procs);
         std::env::set_var("NATIVE_THREADS_BIN", &native_threads);
         std::env::set_var("NATIVE_FAULT_BIN", &native_fault);
+        std::env::set_var("NATIVE_HELPER_FIXTURE_BIN", &native_helper_fixture);
+        std::env::set_var("NATIVE_HELPER_FIXTURE_HELPER_BIN", &native_helper_fixture_helper);
         std::env::set_var("NATIVE_JOURNAL_BIN", &native_journal);
         std::env::set_var("NATIVE_BATTERY_BIN", &native_battery);
         std::env::set_var(

@@ -48,6 +48,7 @@ members = [
     "native-threads",
     "native-ping",
     "native-fault",
+    "native-helper-fixture",
     "native-journal",
     "native-battery",
     "crush-restricted-lang",
