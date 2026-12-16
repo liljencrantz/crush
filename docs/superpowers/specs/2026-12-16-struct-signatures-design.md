@@ -318,6 +318,28 @@ a callback. Compiling on each `bind` is acceptable for the prototype; it can be
 cached per class later. A mixin's members accessed directly (`$Ordered.max`) can
 only be called through `bind`, since they have no `$this` of their own.
 
+## Expression mode
+
+Everything here works in expression mode too. Calls (`$Point.new(1.0, 2.0)`,
+`$p.len()`, `cast($x, $Point)`, `$struct(x=$float)`, `$P.of(1, 2)`,
+`$Ordered.max.bind($this)`) need nothing new. Class and mixin literals do: an
+expression-mode closure body is parsed as expression statements, so `class` and
+`mixin` get dedicated grammar the way `match` does, desugaring to the same
+command-mode invocation:
+
+```shell script
+($Point := class {
+    |$x: $float $y: $float = 0.0|
+    len {|| $math.sqrt($this.x * $this.x + $this.y * $this.y)}
+})
+($Version := class(mixins=[$Ordered]) { |$major: $integer| cmp {|$o| ...} })
+($Ordered := mixin(requires={|$cmp: $command|}) { max {|$o: $Self| ...} })
+```
+
+`class` and `mixin` become keywords, as `match` is, but must keep working as
+ordinary words where a keyword can't appear: member access (`$x.class`), named
+arguments (`class=1`), and struct members or columns named `class`.
+
 ## Builtins returning structs
 
 Each gets an exact declared output, from a fixed signature or via
