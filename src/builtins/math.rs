@@ -175,7 +175,7 @@ math_fun!(floor, Floor, |x: f64| x.floor());
     math.ln,
     needs_scope=false,
     output = Known(ValueType::Float),
-    short = "The natural logarithm of number.")]
+    short = "The natural logarithm of `number`.")]
 pub struct Ln {
     #[description("the number to take the natural logarithm of.")]
     number: Number,
@@ -186,8 +186,8 @@ math_fun!(ln, Ln, |x: f64| x.ln());
     math.exp,
     needs_scope=false,
     output = Known(ValueType::Float),
-    short = "e (Euler's number) raised to the power of number.",
-    long = "The same result is available as `$math.pow $math.e number`, but `exp` doesn't \
+    short = "e (Euler's number) raised to the power of `number`.",
+    long = "The same result is available as `$math.pow base=$math.e exponent=number`, but `exp` doesn't \
     require knowing about the `e` constant, and its dedicated implementation is generally \
     more numerically precise than going through a general-purpose `pow`.",
     example = "# Returns 1, since e^0 is 1",
@@ -207,7 +207,7 @@ math_fun!(exp, Exp, |x: f64| x.exp());
 pub struct Log {
     #[description("the number to take the logarithm of.")]
     number: Number,
-    #[description("the base of the logarithm. Uses Eulers number if nothing else is provided.")]
+    #[description("the base of the logarithm. Uses Eulers number if no value is provided.")]
     #[default(Number::Float(core::f64::consts::E))]
     base: Number,
 }
@@ -223,11 +223,11 @@ fn log(mut context: CommandContext) -> CrushResult<()> {
     math.pow,
     needs_scope=false,
     output = Known(ValueType::Float),
-    short = "Raise `base` to `n`.")]
+    short = "Raise `base` to `exponent`.")]
 pub struct Pow {
     #[description("the exponent to raise the base to.")]
     exponent: Number,
-    #[description("the base number to raise to a power. Uses Eulers number if nothing else is provided.")]
+    #[description("the base number to raise to a power. Uses Eulers number if no value is provided.")]
     #[default(Number::Float(core::f64::consts::E))]
     base: Number,
 }
