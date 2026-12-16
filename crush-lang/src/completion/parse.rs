@@ -485,6 +485,22 @@ pub fn parse(
         _ => {
             let c = parse_command_node(&cmd.expressions[0], scope)?;
 
+            // With whitespace between the last argument and the cursor, that argument
+            // is finished: it's a previous argument, and a new one starts at the cursor.
+            if !cmd.expressions.last().unwrap().location().contains(cursor) {
+                return Ok(ParseResult::PartialArgument(PartialCommandResult {
+                    command: c,
+                    previous_arguments: cmd.expressions[1..]
+                        .iter()
+                        .map(|arg| parse_previous_argument(arg))
+                        .collect(),
+                    last_argument: LastArgument::Unknown,
+                    last_argument_name: None,
+                    command_name,
+                    command_line_so_far,
+                }));
+            }
+
             let previous_arguments = cmd.expressions[1..(cmd.expressions.len() - 1)]
                 .iter()
                 .map(|arg| parse_previous_argument(arg))
@@ -662,12 +678,11 @@ mod tests {
         assert_eq!(cmd.location, Location::new(22, 26))
     }
 
-    /// Known bug, found while adding helper completions: after a finished argument and
-    /// a space, the finished argument is missing from `previous_arguments`, so the new
-    /// word is mapped to the parameter that argument already filled (e.g. after
-    /// `$test.shape mode=integer `, Tab offers `mode`'s values again).
+    /// After a finished argument and a space, that argument is a previous argument
+    /// and the new word belongs to no parameter yet. The bug was dropping it, so the
+    /// new word was mapped to the parameter it had already filled (after
+    /// `$test.shape mode=integer `, Tab offered `mode`'s values again).
     #[test]
-    #[ignore = "known bug: a finished argument followed by a space is dropped"]
     fn a_finished_argument_before_the_cursor_is_a_previous_argument() {
         let line = "$io.echo foo=bar ";
         let scope = Scope::create_root();
@@ -675,9 +690,18 @@ mod tests {
             ParseResult::PartialArgument(r) => {
                 assert_eq!(r.previous_arguments.len(), 1);
                 assert_eq!(r.previous_arguments[0].name.as_deref(), Some("foo"));
+                assert_eq!(r.last_argument_name, None);
+                assert!(matches!(r.last_argument, LastArgument::Unknown));
             }
             _ => panic!("expected a partial argument"),
         }
+    }
+
+    #[test]
+    fn finished_positional_arguments_before_the_cursor_are_previous_arguments() {
+        let args = previous_arguments("$io.echo a b ");
+        assert_eq!(args.len(), 2);
+        assert!(known_value(&args[1]) == Value::from("b"));
     }
 
     fn previous_arguments(line: &str) -> Vec<PreviousArgument> {
