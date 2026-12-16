@@ -149,16 +149,18 @@ old one's fields (with accepted types), and an incompatible reassignment fails.
 `$list.push` uses the same rule against the list's element type. If this causes
 trouble in practice, revisit it.
 
-## Casting a struct to a class
+## Checked casts: `cast`
 
-`convert $s $Point` creates a `$Point` instance from the struct's members, exactly
-as `$Point.new` does when given those members as named arguments: the same type
-checks, defaults fill in missing fields, a missing field with no default is an
-error, a member that isn't a declared field is an error, and `__init__` runs.
-Converting a value that already is an instance of `$Point` returns it unchanged.
+`cast $x $Y` checks that `$x` is compatible with `$Y` and, if so, returns `$x`
+itself: the same value, not a copy or a conversion. If not, it fails with an error
+naming the first missing or mismatched field. Its only effect is on what the static
+checker knows: the result's type is `$Y`'s, so code after it can rely on that.
 
-At call sites, `@@` spreads a struct as named arguments, as it does a dict, so
-`$Point.new @@ $s` means the same thing.
+`$Y` is read exactly as a closure parameter's type annotation: a type
+(`$($struct x=$float)`, `$integer`, ...) or a struct value meaning "compatible with
+this struct" (`$Point` requires Point's members and instance fields). `cast` isn't
+limited to structs; it's equally useful for any value whose type the checker
+doesn't know, such as a `$json.from` result.
 
 ## Classes
 
@@ -328,7 +330,7 @@ Each gets an exact declared output, from a fixed signature or via
 | `$struct.of` | from the arguments' types (unparametrized), or `this` (parametrized) |
 | `$struct.join` | union of the argument structs' types, with the same `_2`/`_3` renaming the code applies |
 | `class`, `mixin` | the pattern type computed from the literal (see Classes) |
-| `convert` to a class | that class's instance type |
+| `cast` | the type its second argument denotes |
 | `bind` | `command` |
 | `new` | `this`'s pattern type, with its instance fields |
 
