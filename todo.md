@@ -113,8 +113,7 @@
   that makes a deserialized scope a command's `context.scope` (where `with_trace`
   calls `stack_trace`) -- they only appear as closure envs, i.e. parents -- so it's
   unreachable today; returning the trace so far on `None` would make it robust.
-  Found during the pup deserializer bounds sweep
-  (`security-fix-deserializer-bounds-sweep-report.md`).
+  Found during the pup deserializer bounds sweep.
 * A deserialized `Table` (pup `Arc<Table>::deserialize`) only has its rows' *width*
   checked against its columns, not each cell's type. A `TableInputStream` checks
   both on `recv` (`TableInputStream::validate`), but reading a `Table`
