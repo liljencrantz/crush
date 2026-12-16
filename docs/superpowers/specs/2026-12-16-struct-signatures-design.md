@@ -332,8 +332,8 @@ command-mode invocation:
     |$x: $float $y: $float = 0.0|
     len {|| $math.sqrt($this.x * $this.x + $this.y * $this.y)}
 })
-($Version := class(mixins=[$Ordered]) { |$major: $integer| cmp {|$o| ...} })
-($Ordered := mixin(requires={|$cmp: $command|}) { max {|$o: $Self| ...} })
+($Version := class mixins=[$Ordered] { |$major: $integer| cmp {|$o| ...} })
+($Ordered := mixin requires={|$cmp: $command|} { max {|$o: $Self| ...} })
 ```
 
 `class` and `mixin` become keywords, as `match` is, but must keep working as

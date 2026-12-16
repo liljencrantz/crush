@@ -323,13 +323,13 @@ In expression mode a closure body is parsed as expression-mode statements, so `l
       __add__ {|$other: $Self| $Self.new(x=$this.x + $other.x, y=$this.y + $other.y)}
       dimensions 2
   })
-  ($V := class(mixins=[$Ordered]) { |$major: $integer| cmp {|$o| $this.major - $o.major} })
-  ($Ordered := mixin(requires={|$cmp: $command|}) { max {|$o: $Self| ...} })
+  ($V := class mixins=[$Ordered] { |$major: $integer| cmp {|$o| $this.major - $o.major} })
+  ($Ordered := mixin requires={|$cmp: $command|} { max {|$o: $Self| ...} })
   ```
-  `class`/`mixin` optionally take a parenthesized named-argument list, then a block. The block's optional leading signature is the field list; each following statement is a member: a bareword name followed by one expression, mirroring a match arm's keyword-then-value shape. `Node::class_expr(keyword_location, kind: ClassKind /* Class | Mixin */, arguments: Vec<Node>, signature, members: Vec<(TrackedString, Node)>, end_location) -> Box<Node>` desugars to the same command-mode invocation of `global.types.class`/`global.types.mixin` that Task 9/10 read — the AST of a command-mode class literal — so `class` reads both identically.
+  `class`/`mixin` optionally take named arguments written as in command mode (`name=<expr>`, no parentheses), then a block. The block's optional leading signature is the field list; each following statement is a member: a bareword name followed by one expression, mirroring a match arm's keyword-then-value shape. `Node::class_expr(keyword_location, kind: ClassKind /* Class | Mixin */, arguments: Vec<Node>, signature, members: Vec<(TrackedString, Node)>, end_location) -> Box<Node>` desugars to the same command-mode invocation of `global.types.class`/`global.types.mixin` that Task 9/10 read — the AST of a command-mode class literal — so `class` reads both identically.
 - `class` and `mixin` become keywords via `keyword_token`, as `match` is. Command-mode `$(class {...})` must keep working (add the command-mode grammar rule `match` has, if `match` has one; otherwise make the keyword desugar to the same invocation in both modes), and these must keep working as ordinary words: member access `$x.class`, a named argument `class=1`, a column or field named `class`, and a quoted `"class"`. If any of them can't be kept, stop and report it as a ruling.
 
-- [ ] **Step 1: Write failing tests.** Parser unit tests (next to `match`'s): the class and mixin forms above parse, and desugar to the same AST as their command-mode forms. Golden `tests/expression_mode_classes.crush`, entirely in expression mode:
+- [ ] **Step 1: Write failing tests.** Parser unit tests (next to `match`'s): the class and mixin forms above parse, including with several named arguments (`mixin requires={...} mixins=[$A] {...}`), and desugar to the same AST as their command-mode forms. Golden `tests/expression_mode_classes.crush`, entirely in expression mode:
   - define `$Point` as above; `$p := $Point.new(1.0, 2.0)`; `$p.len()` is `sqrt(5)`; `($p + $Point.new(1.0)).x == 2.0`; `$Point.dimensions == 2`;
   - a class with `mixins=[$Ordered]` and `cmp`; `$a.max($b)` returns the larger; a super-call `$Ordered.max.bind($this)($o)` works — if expression mode can't call a call's result, assert the two-step form `$m := $Ordered.max.bind($this); $m($o)` and add the chained form to `todo.md` as a bug with this repro (CLAUDE.md);
   - `$P := $struct(x=$float, y=$float)`; `$P.of(1.0, 2.0)` and `$P.of(x=1.0, y=2.0)` work; `$P.of(x=1)` fails naming `x`;
