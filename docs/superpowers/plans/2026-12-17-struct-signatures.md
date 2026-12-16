@@ -16,7 +16,7 @@
 - Compatibility recurses through `List`, `Dict`, `Table`, `TableInputStream`, `TableOutputStream`, struct fields. The language does not enforce variance.
 - Equality of two struct types ignores field order.
 - A struct's fields are ordered class members first, then the struct's own, each in insertion order.
-- Bare `$struct` is the type with no fields; every struct satisfies it. Bare `$dict` is NOT changed (stays `Dict(Empty, Empty)`).
+- Bare `$struct` is just the struct type with no declared or known fields; nothing special-cases it (it accepts every struct only because it requires nothing). Name helpers accordingly (`empty_struct`), never "any struct". Bare `$dict` is NOT changed (stays `Dict(Empty, Empty)`).
 - Pup: bump `PUP_FILE_FORMAT_VERSION` from `0` to `1` and set `PUP_SUPPORTED_LIVE_VERSIONS` to `&[(1, 2)]` only. No attempt to read or write the old format, not even for struct-free data; old peers/files fail at the preamble or handshake with the existing version-mismatch error. Simple type 15 (`STRUCT`) is removed from the decoder.
 - `crush-restricted-lang` and `RESTRICTED_PUP_VERSION` are untouched (restricted values never contain structs); keep the `STRUCT = 15` number reserved in `crush.proto` so the two protos' numbering stays aligned.
 - No inheritance chains: only an instance has a `class` link; member lookup is instance, then class, at most one step.
@@ -68,21 +68,21 @@
   // PartialEq/Eq/Hash/PartialOrd/Ord implemented by hand: order-insensitive
   // (compare/hash each list sorted by field name).
   impl StructType {
-      pub const fn any() -> StructType;                       // both lists empty
+      pub const fn empty() -> StructType;                       // both lists empty
       pub fn new(fields: Vec<ColumnType>) -> StructType;      // instance_fields empty
       pub fn required(&self) -> impl Iterator<Item=&ColumnType>; // fields then instance_fields
       pub fn field(&self, name: &str) -> Option<&ColumnType>;   // searches `fields` only
       pub fn instance_type(&self) -> StructType;              // fields ++ instance_fields as `fields`, no instance_fields
   }
   ```
-  `ValueType::Struct(StructType)`; helpers `ValueType::any_struct() -> ValueType` (const) and `ValueType::struct_of(fields: &[ColumnType]) -> ValueType`.
+  `ValueType::Struct(StructType)`; helpers `ValueType::empty_struct() -> ValueType` (const) and `ValueType::struct_of(fields: &[ColumnType]) -> ValueType`.
 - Produces: `ValueType::is_compatible_with(&self, actual: &ValueType) -> bool` (self = expected), structural per Global Constraints. For struct: every `self.required()` field must be found in `actual`'s `fields` (not its `instance_fields`) with `expected_field.cell_type.is_compatible_with(&actual_field.cell_type)`. Tables/streams: same rule over columns.
 - Produces: `ValueType::may_accept(&self, actual: &ValueType) -> bool` — the static variant: identical, except an `actual` that is `Any` at any depth is accepted.
 - Display: `struct` when both lists empty; otherwise `struct` followed by each field rendered as `table` renders columns, then, if `instance_fields` is non-empty, ` instance` followed by those. `is_parametrized()` true when either list is non-empty; `simple_name()` returns `None` for `Struct`.
-- `SimpleSignature::Struct` → `ValueType::any_struct()`. `SimpleSignature::Dict` → `ValueType::Dict(Box::new(ValueType::Any), Box::new(ValueType::Any))` (a Rust `Dict` parameter accepts any dict; the spec's "the type `$dict` has today", `Dict(Empty, Empty)`, would make the strict checker reject every real dict argument). Remove `type_is_acceptable`'s `ValueType::Struct => matches!(actual, Dict)` arm.
-- `value_type_tokens.rs`: emit `ValueType::any_struct()` for an empty `StructType`; a non-empty one panics like `Table` does today.
-- Until Task 3, the serializer writes any struct type as simple type 15 and reads 15 as `any_struct()` (temporary; Task 3 replaces it).
-- `Value::Struct(_).value_type()` returns `ValueType::any_struct()` until Task 4.
+- `SimpleSignature::Struct` → `ValueType::empty_struct()`. `SimpleSignature::Dict` → `ValueType::Dict(Box::new(ValueType::Any), Box::new(ValueType::Any))` (a Rust `Dict` parameter accepts any dict; the spec's "the type `$dict` has today", `Dict(Empty, Empty)`, would make the strict checker reject every real dict argument). Remove `type_is_acceptable`'s `ValueType::Struct => matches!(actual, Dict)` arm.
+- `value_type_tokens.rs`: emit `ValueType::empty_struct()` for an empty `StructType`; a non-empty one panics like `Table` does today.
+- Until Task 3, the serializer writes any struct type as simple type 15 and reads 15 as `empty_struct()` (temporary; Task 3 replaces it).
+- `Value::Struct(_).value_type()` returns `ValueType::empty_struct()` until Task 4.
 
 - [ ] **Step 1: Write failing unit tests** in `types/src/value_type.rs` (or `struct_type.rs`):
   ```rust
@@ -90,7 +90,7 @@
   #[test] fn struct_accepts_superset() { assert!(st(&[("x", Float)]).is_compatible_with(&st(&[("x", Float), ("y", Float)]))) }
   #[test] fn struct_rejects_missing_field() { assert!(!st(&[("x", Float)]).is_compatible_with(&st(&[("y", Float)]))) }
   #[test] fn struct_rejects_wrong_field_type() { assert!(!st(&[("x", Float)]).is_compatible_with(&st(&[("x", Integer)]))) }
-  #[test] fn empty_struct_accepts_any_struct() { assert!(ValueType::any_struct().is_compatible_with(&st(&[("x", Float)]))) }
+  #[test] fn empty_struct_accepts_empty_struct() { assert!(ValueType::empty_struct().is_compatible_with(&st(&[("x", Float)]))) }
   #[test] fn struct_type_equality_ignores_order() { assert_eq!(st(&[("a", Integer), ("b", String)]), st(&[("b", String), ("a", Integer)])) }
   #[test] fn compatibility_recurses_through_lists() { /* List(st x) accepts List(st x,y) */ }
   #[test] fn compatibility_recurses_through_nested_struct_fields() { /* st(p: st(x)) accepts st(p: st(x,y)) */ }
@@ -102,7 +102,7 @@
   #[test] fn display_renders_fields() { assert_eq!(st(&[("x", Float)]).to_string(), /* same column render table uses */) }
   ```
 - [ ] **Step 2: Run** `cargo test -p types` — FAIL (doesn't compile).
-- [ ] **Step 3: Implement** `StructType`, the variant change, `is_compatible_with`, `may_accept`, Display, then fix every compile error across the workspace mechanically (`ValueType::Struct` → `ValueType::any_struct()` in expressions, `ValueType::Struct(_)` in patterns). `native_signature.rs` keeps rendering an empty struct as `"struct"`; a parametrized one errors until Task 3.
+- [ ] **Step 3: Implement** `StructType`, the variant change, `is_compatible_with`, `may_accept`, Display, then fix every compile error across the workspace mechanically (`ValueType::Struct` → `ValueType::empty_struct()` in expressions, `ValueType::Struct(_)` in patterns). `native_signature.rs` keeps rendering an empty struct as `"struct"`; a parametrized one errors until Task 3.
 - [ ] **Step 4: Run** `cargo build && cargo test -p types && cargo test -p signature && cargo test` — new tests PASS; the full suite has no new failures (the known pty/`do` failures listed in CLAUDE.md excepted).
 - [ ] **Step 5: Commit** `feat: give the struct type a field signature with structural compatibility`.
 
@@ -135,13 +135,13 @@
 - Test: unit tests in `crush-lang/src/data/struct.rs` and `crush-lang/src/value/value_type.rs`
 
 **Interfaces:**
-- Produces: `Struct::struct_type(&self) -> StructType` — fields from `keys()` order (Task 1), each `ColumnType` named after the member with the member value's `value_type()`, `ColumnFormat::None`. Cycle guard: a struct already on the current path contributes `ValueType::any_struct()` (track visited struct identities, e.g. `Arc::as_ptr`, in a set threaded through a private recursive helper that also covers lists/dicts holding structs). `Value::Struct(s).value_type() == ValueType::Struct(s.struct_type())`. (Task 8 adds a class's `instance_fields`.)
+- Produces: `Struct::struct_type(&self) -> StructType` — fields from `keys()` order (Task 1), each `ColumnType` named after the member with the member value's `value_type()`, `ColumnFormat::None`. Cycle guard: a struct already on the current path contributes `ValueType::empty_struct()` (track visited struct identities, e.g. `Arc::as_ptr`, in a set threaded through a private recursive helper that also covers lists/dicts holding structs). `Value::Struct(s).value_type() == ValueType::Struct(s.struct_type())`. (Task 8 adds a class's `instance_fields`.)
 - Produces: `ValueTypeExt::is(&self, value: &Value) -> bool`:
   - expected `Struct(t)`, value `Struct(s)`: for every `t.required()` field, `s.get(name)` is `Some(v)` and `field.cell_type.is(&v)`. Never builds `s`'s full type.
   - expected `List(e)`, value `List(l)`: `e.is_compatible_with(&l.element_type())`, or, if `l.element_type()` is `Any`, every element satisfies `e.is(elem)`. `Dict` likewise for keys and values.
   - everything else: unchanged (`is_compatible_with(&value.value_type())`).
 
-- [ ] **Step 1: Write failing unit tests:** `struct_value_type_lists_members` (`{a: 1, b: "x"}` → fields `a: integer, b: string` in that order); `self_referential_struct_type_terminates` (struct whose member `me` is a list containing the struct itself → `value_type()` returns, `me`'s element type is `any_struct()`); `is_checks_required_fields_only` (`{x: 1.0, y: 2.0}` is `struct x=$float`, isn't `struct z=$float`); `is_on_self_referential_struct_terminates`; `any_typed_list_is_checked_per_element` (list of `{a:1}` and `{a:1,b:2}` with element type `Any` is `list $(struct a=$integer)`; adding `{b:2}` makes it not).
+- [ ] **Step 1: Write failing unit tests:** `struct_value_type_lists_members` (`{a: 1, b: "x"}` → fields `a: integer, b: string` in that order); `self_referential_struct_type_terminates` (struct whose member `me` is a list containing the struct itself → `value_type()` returns, `me`'s element type is `empty_struct()`); `is_checks_required_fields_only` (`{x: 1.0, y: 2.0}` is `struct x=$float`, isn't `struct z=$float`); `is_on_self_referential_struct_terminates`; `any_typed_list_is_checked_per_element` (list of `{a:1}` and `{a:1,b:2}` with element type `Any` is `list $(struct a=$integer)`; adding `{b:2}` makes it not).
 - [ ] **Step 2: Run** `cargo test -p crush-lang struct_value_type self_referential is_checks any_typed_list` — FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** `cargo build && cargo test` — PASS, no new failures. If a golden test's printed output changes because it prints a struct's type, update its `.crush.output` and say so in the commit message.
@@ -204,7 +204,7 @@
 ### Task 7: Builtins declare their struct outputs; strict static checking
 
 **Files:**
-- Modify: `src/builtins/host.rs` (`memory`, `cpu.load`), `src/builtins/users.rs` (`me`, `__getitem__`), `src/builtins/groups.rs` (`__getitem__`), `src/builtins/pty/create.rs`, `src/builtins/types/table_input_stream.rs` (`__getitem__`, `pipe`), `src/builtins/types/table.rs` (`__getitem__`), `src/builtins/grpc/client.rs` (message types from descriptors), `native-journal/src/main.rs` (`data` column stays `any_struct()`)
+- Modify: `src/builtins/host.rs` (`memory`, `cpu.load`), `src/builtins/users.rs` (`me`, `__getitem__`), `src/builtins/groups.rs` (`__getitem__`), `src/builtins/pty/create.rs`, `src/builtins/types/table_input_stream.rs` (`__getitem__`, `pipe`), `src/builtins/types/table.rs` (`__getitem__`), `src/builtins/grpc/client.rs` (message types from descriptors), `native-journal/src/main.rs` (`data` column stays `empty_struct()`)
 - Modify: `crush-lang/src/validate/checks.rs` (`type_is_acceptable`)
 - Test: `tests/validate_struct_outputs.crush`, `src/lang_tests/validate_tests.rs`
 
@@ -269,9 +269,11 @@
 - `__setattr__`/`__setitem__` (`this` = target): allowed only when the target is an instance and the name is a declared instance field of its class and the value `is` that field's type; otherwise an error naming the name and class (assigning on a class: "classes are frozen").
 - Dynamic outputs: `class` → `Struct(pattern)` computed from the literal when the argument is `ArgumentValue::Value(Value::Command(c))` (member types: `command` for closure literals, a literal value's type, else `Any`), otherwise `Unknown`; `new` → `Struct(receiver.instance_type())`, `Unknown` if the receiver type is unknown.
 - Validator: `CarveOutKind::ClassBody` for `global.types.class` (and `global.types.mixin`, Task 10): a body statement's leading identifier is exempt from command resolution; closure-literal members are validated as closures with `this` and `Self` seeded as unknown.
+- Casting: `convert $s <class>` (`src/builtins/types/mod.rs`'s `convert`): when the target is a `Class`-kind struct and the value is a struct, behave exactly like `new` given the struct's members (`keys()` order) as named arguments — same binding, type checks, defaults, errors for missing/undeclared fields, `__init__`. An instance whose class is the target is returned unchanged. `convert`'s dynamic output: the target class's `instance_type()`.
+- `@@` at a call site spreads a struct's members (`keys()` order) as named arguments, as it spreads a dict (find the dict case where call-site `@@` arguments are expanded and add the struct case).
 - Self-referencing field types (`|$next: $Self|`) fail when the body closure is created; the error must name `Self` — make the existing unknown-variable error do so (no special case if it already does).
 
-- [ ] **Step 1: Write failing golden tests.** `tests/class.crush` (rewritten): the spec's `$Point` (`len`, `__add__ {|$other: $Self| ...}`, `from_polar`, `dimensions 2`); `$($Point.new 1.0)` gets `y == 0.0`; `+` works; `$Point.dimensions == 2`; `__init__` runs with no arguments and can set a field. `tests/class_frozen.crush`: `$Point.len = {...}` fails; `$p.z = 1.0` fails naming `z`; `$p.x = "s"` fails naming `x`; `$p.x = 5.0` works. `tests/class_instances.crush`: `|$q: $Point|` accepts a `$Point` instance and rejects `$($struct.of x=1.0 y=2.0)` (no `len`); reassigning `$p` to another instance after `$p.x = 9.0` succeeds (Review Focus 3); an instance round-trips through `$pup.to`/`$pup.from` and `$q.x = "s"` still fails on the copy (Review Focus 4). `tests/class_self_reference.crush`: `class {|$next: $Self|}` fails with a message containing `Self` (Review Focus 5). Plus a validate test: `$Point := $(class {...}); {|$p: $($struct x=$float)| ...} $($Point.new 1.0 2.0)` is not flagged, and `{|$p: $($struct zz=$float)|} $($Point.new 1.0 2.0)` is.
+- [ ] **Step 1: Write failing golden tests.** `tests/class.crush` (rewritten): the spec's `$Point` (`len`, `__add__ {|$other: $Self| ...}`, `from_polar`, `dimensions 2`); `$($Point.new 1.0)` gets `y == 0.0`; `+` works; `$Point.dimensions == 2`; `__init__` runs with no arguments and can set a field. `tests/class_frozen.crush`: `$Point.len = {...}` fails; `$p.z = 1.0` fails naming `z`; `$p.x = "s"` fails naming `x`; `$p.x = 5.0` works. `tests/class_instances.crush`: `|$q: $Point|` accepts a `$Point` instance and rejects `$($struct.of x=1.0 y=2.0)` (no `len`); reassigning `$p` to another instance after `$p.x = 9.0` succeeds (Review Focus 3); an instance round-trips through `$pup.to`/`$pup.from` and `$q.x = "s"` still fails on the copy (Review Focus 4). `tests/class_self_reference.crush`: `class {|$next: $Self|}` fails with a message containing `Self` (Review Focus 5). `tests/class_cast.crush`: `convert $($struct.of x=1.0 y=2.0) $Point` is a `$Point` instance (`$p.len` works); `convert $($struct.of x=1.0) $Point` gets `y == 0.0`; an extra member `q=1` fails naming `q`; `x="s"` fails naming `x`; converting a `$Point` instance returns it unchanged; `$Point.new @@ $($struct.of x=1.0 y=2.0)` works; spreading a struct into an ordinary closure works (`{|$a| $a} @@ $($struct.of a=1)` returns `1`). Plus a validate test: `$Point := $(class {...}); {|$p: $($struct x=$float)| ...} $($Point.new 1.0 2.0)` is not flagged, and `{|$p: $($struct zz=$float)|} $($Point.new 1.0 2.0)` is.
 - [ ] **Step 2: Run** `cargo build && cargo test --test system class` — FAIL.
 - [ ] **Step 3: Implement**, then migrate every remaining `class` user (golden tests, help examples, lang tests). `pup_round_trips_instance_of_deep_class_chain.crush` becomes `pup_round_trips_class_instance.crush` (an instance with a class whose members include a closure capturing another instance).
 - [ ] **Step 4: Run** `cargo build && cargo test` — PASS, no new failures.

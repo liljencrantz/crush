@@ -55,8 +55,9 @@ This is a prototype meant to land on master and be built on, not thrown away.
 
 ## The type
 
-`ValueType::Struct(Vec<ColumnType>)`: the required fields. `$struct` with no fields
-is `Struct(vec![])`, which every struct satisfies. Renders as `struct` when empty,
+`ValueType::Struct(Vec<ColumnType>)`: the required fields. `$struct` is simply the
+struct type with no declared or known fields. Nothing treats it specially: by the
+ordinary compatibility rule it accepts every struct, because it requires nothing. Renders as `struct` when empty,
 otherwise `struct foo=$integer bar=$string`, reading like `table`'s render.
 `is_parametrized()` is true for a non-empty signature. Equality of two struct types
 ignores field order.
@@ -147,6 +148,17 @@ old value's type. So a struct variable can be reassigned a struct with at least 
 old one's fields (with accepted types), and an incompatible reassignment fails.
 `$list.push` uses the same rule against the list's element type. If this causes
 trouble in practice, revisit it.
+
+## Casting a struct to a class
+
+`convert $s $Point` creates a `$Point` instance from the struct's members, exactly
+as `$Point.new` does when given those members as named arguments: the same type
+checks, defaults fill in missing fields, a missing field with no default is an
+error, a member that isn't a declared field is an error, and `__init__` runs.
+Converting a value that already is an instance of `$Point` returns it unchanged.
+
+At call sites, `@@` spreads a struct as named arguments, as it does a dict, so
+`$Point.new @@ $s` means the same thing.
 
 ## Classes
 
@@ -316,6 +328,7 @@ Each gets an exact declared output, from a fixed signature or via
 | `$struct.of` | from the arguments' types (unparametrized), or `this` (parametrized) |
 | `$struct.join` | union of the argument structs' types, with the same `_2`/`_3` renaming the code applies |
 | `class`, `mixin` | the pattern type computed from the literal (see Classes) |
+| `convert` to a class | that class's instance type |
 | `bind` | `command` |
 | `new` | `this`'s pattern type, with its instance fields |
 
@@ -324,8 +337,8 @@ Columns whose cells are structs of varying shape (the journal's `data`) declare
 sometimes keep `Unknown`. The `grpc` client knows its message types' fields from
 the descriptor and should use them where it builds a `ValueType` for one.
 
-Rust signatures declaring a `Struct` parameter (`SimpleSignature::Struct`) become
-`Struct(vec![])`, "any struct". `SimpleSignature::Dict` maps to `ValueType::Struct`
+Rust signatures declaring a `Struct` parameter (`SimpleSignature::Struct`) take
+`$struct`'s type. `SimpleSignature::Dict` maps to `ValueType::Struct`
 today by mistake; it becomes the dict type `$dict` has today, and the checker's
 exception for it (`type_is_acceptable`'s `ValueType::Struct =>
 matches!(actual, Dict)`) goes away.
