@@ -246,3 +246,8 @@
   whether that boundary can be made to fail loudly (a compile error) rather
   than silently (an unflagged new variant quietly available in restricted
   mode) if someone adds a new case without thinking about it.
+* Evaluate making bare `$dict` mean `Dict(Any, Any)` (any dict) instead of today's
+  `Dict(Empty, Empty)`, which makes `|$d: $dict|` reject every non-empty dict. This
+  would mirror bare `$struct` meaning any struct under struct signatures
+  (docs/superpowers/specs/2026-12-16-struct-signatures-design.md). Another option, for
+  more consistency: disallow unparametrized structs altogether.

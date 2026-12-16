@@ -1,0 +1,386 @@
+# Struct signatures, frozen classes and mixins — design
+
+## Intent
+
+Today every struct has the one type `struct`, so nothing — neither a closure's
+parameter list nor the static checker — can say "a struct with an `x` and a `y`".
+This gives the struct type a field signature, like a table's, and checks struct
+types by *compatibility* (structural typing) rather than identity, so code can declare
+what shape of struct it needs and have that checked: statically where the checker
+can see it, at runtime always.
+
+Making that checking trustworthy needs struct shapes that don't change behind the
+checker's back, so classes are redesigned at the same time: a class is declared all
+at once, in one literal, and is frozen from then on. Its instances have a fixed set
+of fields. There is no inheritance; mixins add reusable fields and behaviour to classes.
+
+This is a prototype meant to land on master and be built on, not thrown away.
+
+## Goals
+
+- `ValueType::Struct` carries a field signature, the same shape as
+  `ValueType::Table`'s.
+- A struct value's type is derived from its members, its own and its class's.
+- Struct types can be written in the language: `$struct foo=$integer bar=$string`.
+- `.of` on a parametrized struct type validates its arguments against it.
+- Closure parameters can be typed with a struct type, `typeof` something, or a
+  struct value standing for "compatible with this struct".
+- Classes are declared in one literal whose parameter list declares the instance
+  fields (and is `new`'s signature) and whose body declares the members. Classes
+  are frozen once created; instances can't gain members.
+- No inheritance chains: an instance refers to its class, and nothing else has a
+  parent. Reuse is through mixins: reusable bundles of instance fields and members,
+  with declared requirements on the host class, and `bind` to call a mixin's
+  version of a method a class overrides.
+- Every builtin that returns a struct declares which fields it returns.
+- The static checker checks struct compatibility strictly.
+
+## Non-goals
+
+- Changing `$dict`'s meaning (bare `$dict` is `Dict(Empty, Empty)` today). Recorded
+  in `todo.md` for later evaluation.
+- Overloadable comparison operators.
+- A `super` keyword (`bind` covers it; see Mixins).
+- Caching struct types (see "A struct value's type").
+
+## Anti-goals
+
+- A builtin whose struct output can't be described. A builtin that returns a struct
+  declares its fields; one that really can't know (the codecs, `dbus`, `grpc` calls)
+  declares `Unknown` output, as it already does. The checker gets no special case
+  for "a struct whose fields we don't know".
+- Exact-match struct typing anywhere. A struct type never means "exactly these
+  fields".
+- Keeping the old mutable `class` API alongside the new one.
+
+## The type
+
+`ValueType::Struct(Vec<ColumnType>)`: the required fields. `$struct` with no fields
+is `Struct(vec![])`, which every struct satisfies. Renders as `struct` when empty,
+otherwise `struct foo=$integer bar=$string`, reading like `table`'s render.
+`is_parametrized()` is true for a non-empty signature. Equality of two struct types
+ignores field order.
+
+## Compatibility
+
+`ValueType::is_compatible_with(&self, actual)` (self is the expected type, as
+today) becomes structural:
+
+- `Any` accepts everything; `OneOf` accepts if any member does (unchanged).
+- An expected `Struct(fields)` accepts an actual `Struct(actual_fields)` if every
+  expected field is present in `actual_fields` by name with a type the expected
+  field's type accepts. Extra fields are fine; order is irrelevant.
+- Compatibility recurses through every parametrized type: `List(e)` accepts
+  `List(a)` if `e` accepts `a`; `Dict` likewise for key and value; `Table`,
+  `TableInputStream` and `TableOutputStream` accept if every expected column is
+  present with an accepted type. (Deliberate: a list of wide structs is accepted
+  where a list of narrow ones is expected. The language doesn't enforce variance.)
+- Everything else stays `==`.
+
+Checking a *value* (`ValueTypeExt::is`) doesn't build the value's full type first:
+a struct value is checked against `Struct(fields)` by looking each expected field
+up on the value (`Struct::get`, so an instance's class members count) and checking that
+member recursively. This is cheap and terminates on self-referential structs,
+since recursion follows the finite expected type. A list or dict value is checked
+through its own declared element type.
+
+## A struct value's type
+
+`Value::Struct(s).value_type()` is computed on demand from the struct's current
+members, its own and its class's, each member contributing a field with its value's type.
+Fields are in a fixed order: the class's members before the instance's own, each in
+insertion order. `Struct::keys()` today collects into a `HashSet`; it switches to a
+new `OrderedSet` in the `ordered_map` crate, built directly on `OrderedMap` (a set of
+keys whose iteration preserves insertion order). A struct already being visited on
+the current path contributes `Struct(vec![])` (cycle guard).
+
+Computed on demand, not cached, because data structs from `$struct.of` can contain
+mutable values and a cache would need invalidation; a cache can come later if
+profiling calls for it. (Classes are frozen, so a class's own type is computed
+once, at creation — see Classes.)
+
+`List::new_without_type` keeps its rule (the common type if all elements' types are
+equal, else `Any`).
+
+## Writing struct types
+
+- `$struct` is the type value `Struct(vec![])`.
+- `$struct foo=$integer bar=$string` calls the type's `__call__` with named type
+  arguments, as `$list`/`$dict`/`$table` do, returning
+  `Struct([foo: integer, bar: string])`. Called with arguments on an
+  already-parametrized struct type it's an error; without arguments it returns the
+  type unchanged — `table.__call__`'s rules.
+- `typeof $v` on a struct gives its derived type.
+
+## `.of`
+
+`$struct.of` is a method on the struct type, called with `this` = the type.
+
+- Unparametrized (`$struct.of foo=3 "x"`): as today; unnamed values are `_1`, `_2`,
+  ... .
+- Parametrized (`$P := $($struct x=$integer y=$integer)`; `$P.of x=1 y=2` or
+  `$P.of 1 2`): unnamed arguments fill the type's fields positionally, in order,
+  then named arguments fill fields by name. Error to give a field twice, give one
+  the type lacks, leave one out, or give a value its field's type doesn't accept
+  (`$($struct foo=$float).of foo=3` fails: `3` is an `integer`). No coercion. The
+  result is a plain, immutable data struct.
+
+## Closure parameters
+
+A parameter's type expression (`|$p: <expr>|`) may evaluate to:
+
+- a `Value::Type` — as today, including parametrized struct types:
+  `|$p: $($struct x=$float)|`, `|$p: $(typeof $sample)|`;
+- a `Value::Struct` — new: "compatible with this struct". The parameter's type is
+  that struct's *pattern type*: its members' types (its own and its class's) plus, for a
+  class, its instance fields. So `|$first: $Point|` requires `$Point`'s methods and
+  shared values and its instance fields — i.e. accepts Point-like instances.
+
+Anything else stays an error. Applies to all three parameter kinds (normal, `@`,
+`@@`) and to `compile_signature_pure`.
+
+## Variable reassignment and `push`
+
+`Scope::set` (reassignment with `=`) today requires the new value's type to equal
+the old value's. It becomes compatibility: the new value must be accepted by the
+old value's type. So a struct variable can be reassigned a struct with at least the
+old one's fields (with accepted types), and an incompatible reassignment fails.
+`$list.push` uses the same rule against the list's element type. If this causes
+trouble in practice, revisit it.
+
+## Classes
+
+### Declaring
+
+```shell script
+$Point := $(class {
+    |$x: $float $y: $float = 0.0 "the y coordinate"|
+    len {|| ($math.sqrt($this.x*$this.x + $this.y*$this.y))}
+    __add__ {|$other: $Self| $Self.new x=($this.x+$other.x) y=($this.y+$other.y)}
+    from_polar {|$r: $float $theta: $float| $Self.new ...}
+    dimensions 2
+})
+```
+
+`class [mixins=<list of mixins>] <closure literal>`:
+
+- **The closure's parameter list declares the instance fields**: names, types,
+  defaults, doc strings. Only normal parameters are allowed (no `@`/`@@`).
+- **The closure's body declares the members**, read from its AST without running
+  it, the way `match` reads its arms: every statement must be a bareword name
+  followed by exactly one expression. A closure-literal expression becomes a method;
+  any other expression is evaluated to a shared value. A name given twice is an
+  error.
+- **`$Self`** refers to the class being defined, inside member expressions. Because
+  closure parameter types are evaluated when the closure is created, `class` works
+  in two passes:
+  1. Evaluate every member that isn't a closure literal, in order, in the
+     enclosing scope (where `$Self` isn't bound — a shared value can't use the
+     class being defined).
+  2. Create the class struct holding those values, and compute and store the
+     class's complete pattern type up front: mixin members, pass-1 members, the
+     closure-literal members (all of type `command`), and the instance fields.
+     Then create each method closure — the class's own and every mixin's — in a
+     child of its defining scope where `$Self` is bound to the class struct; a
+     `|$o: $Self|` annotation resolves through the stored pattern type, so it's
+     complete even though the closures are still being added. Insert the methods,
+     then freeze the class.
+- The class is frozen: it has no `__setattr__`, so `$Point.x = ...` fails, and no
+  member can be added after `class` returns.
+
+### No inheritance
+
+There are no inheritance chains. A struct's `parent` field is renamed `class` and
+restricted:
+
+- Only an instance has one, and it must be a frozen class. Classes, mixins and data
+  structs have none.
+- Member lookup is at most one step deep: the instance's own members (its fields),
+  then its class's members.
+- `class` has no `parent=` argument. What the root object provides today (`new`, the
+  default `__setattr__`, `__getitem__`/`__setitem__`) becomes a built-in mixin that
+  every class includes implicitly, first, so anything else overrides it.
+- Reuse is through mixins. Classes are leaves; "is-a" comes from structural typing:
+  a parameter typed with a mixin accepts an instance of any class that includes it.
+
+### `new`
+
+`$Point.new <args>` binds its arguments against the class's effective parameter
+list — the mixins' fields in `mixins=` order, then the class's own — exactly as a
+closure call binds arguments (positional, named, defaults, type checks), and
+creates the instance: a struct whose `class` is the class and whose own members are
+exactly the instance fields. If the class has an `__init__` member, it's then
+called with no arguments and `$this` bound to the instance, for validation or
+derived setup; it can assign declared fields. Constructors that take other
+arguments are ordinary shared methods (`from_polar` above).
+
+`new`'s declared output (dynamic output, from `this`) is the class's pattern type,
+which the checker can see: `class`'s own declared output is computed from its
+literal argument, so a variable holding a class has a static type that includes the
+instance fields. For that, a struct type carries a second, usually empty, list:
+`ValueType::Struct` holds `fields` and `instance_fields`. `instance_fields` is
+non-empty only for a class's (or mixin's) type; it doesn't affect whether the class
+itself is compatible with anything, and it's what `new`'s dynamic output and a
+struct-valued parameter type (`|$p: $Point|`, statically) read. (The builder may
+represent this differently, as long as a class's static type carries its instance
+fields.)
+
+### Instances
+
+- An instance can't gain members: assigning a name that isn't a declared field
+  fails.
+- Assigning a declared field checks the value against its declared type and fails
+  otherwise. This is the default `__setattr__` from the built-in root mixin. A class
+  may still define its own `__setattr__` member, which replaces it (as today).
+- Instances are compatible with their class as a type: they have its members
+  through `class` and its fields as their own members.
+
+### Migration
+
+The old form (`$(class)` or `$(class $parent)` followed by assigning members,
+`__init__` taking the constructor arguments) is removed. The 11 golden tests using
+`class`, `class`'s help examples, and `docs/language_reference.md` ("Creating custom
+types", "Special methods") are rewritten for the new form.
+
+## Mixins
+
+```shell script
+$Ordered := $(mixin requires={|$cmp: $command|} {
+    max {|$o: $Self| if ($($this.cmp $o) >= 0) {$this} else {$o}}
+    between {|$lo $hi| and ($($this.cmp $lo) >= 0) ($($this.cmp $hi) <= 0)}
+})
+
+$Depth := $(mixin {
+    |$z: $float = 0.0|
+    flatten {|| $Self.new x=$this.x y=$this.y}
+})
+
+$Version := $(class mixins=$(list.of $Ordered) {
+    |$major: $integer $minor: $integer $patch: $integer|
+    cmp {|$o| ...}
+})
+```
+
+`mixin [requires=<closure literal>] [mixins=<list of mixins>] <closure literal>`
+borrows `class`'s syntax and meaning:
+
+- **The parameter list declares the instance fields the mixin contributes**, as a
+  class's does.
+- **The body declares the members**, read exactly as `class` reads its body.
+- **`requires=` declares what the host must have**, as a closure literal whose
+  parameter list names members or instance fields by name and type. Its body must
+  be empty, and its parameters may not have defaults.
+- `$Self` in a mixin method means the *host* class, not the mixin. So a mixin keeps
+  its methods as definitions (each closure's own signature, body and defining
+  scope), and `class` compiles them into each host in pass 2 above.
+- A mixin is frozen. It can't be instantiated (no `new`). A mixin's own `mixins=`
+  flattens: their fields, members and requirements become this mixin's.
+- **In a class**, mixin members are copied in before the class's own, in `mixins=`
+  order, after the implicit root mixin. The class's own members override a mixin's.
+  Two mixins defining the same member is an error unless the class itself defines
+  it. A field declared by more than one of the class and its mixins must agree:
+  each later declaration's type must be accepted by the earlier one's (narrowing),
+  else `class` fails naming the field. After assembling the class, `class` checks
+  its pattern type against every mixin's requirements and fails naming the first
+  unmet one.
+- **Is-a** needs nothing extra: a parameter typed with a mixin (`|$x: $Ordered|`)
+  accepts anything with the mixin's members and fields, by the usual structural
+  typing. The mixin's pattern type is its members plus its fields.
+
+### Calling an overridden mixin method: `bind`
+
+There is no `super`. A class method that overrides a mixin's can call the mixin's
+version through the mixin itself, with a new general-purpose `bind` method on
+commands:
+
+```shell script
+max {|$o: $Self| echo "comparing"; $($Ordered.max.bind $this) $o}
+```
+
+`$cmd.bind $value` returns the command with `$this` bound to `$value`. For a mixin
+method definition, it's compiled with `$Self` set to `$value`'s class, which is the
+host. `bind` works on any closure that uses `$this`, e.g. to pass a method around as
+a callback. Compiling on each `bind` is acceptable for the prototype; it can be
+cached per class later. A mixin's members accessed directly (`$Ordered.max`) can
+only be called through `bind`, since they have no `$this` of their own.
+
+## Builtins returning structs
+
+Each gets an exact declared output, from a fixed signature or via
+`dynamic_output`:
+
+| Builtin | Declared output |
+| --- | --- |
+| `$host.memory`, `$host.cpu.load`, `$users.me`, `$users[...]`, `$groups[...]`, `$pty.create`, `table_input_stream.pipe` | fixed field list, matching what the code builds |
+| `table[...]`, `table_input_stream[...]` | `Struct` of `this`'s columns |
+| `$struct.of` | from the arguments' types (unparametrized), or `this` (parametrized) |
+| `$struct.join` | union of the argument structs' types, with the same `_2`/`_3` renaming the code applies |
+| `class`, `mixin` | the pattern type computed from the literal (see Classes) |
+| `bind` | `command` |
+| `new` | `this`'s pattern type, with its instance fields |
+
+Columns whose cells are structs of varying shape (the journal's `data`) declare
+`Struct(vec![])` — accurately, "some struct". Builtins whose output is a struct only
+sometimes keep `Unknown`. The `grpc` client knows its message types' fields from
+the descriptor and should use them where it builds a `ValueType` for one.
+
+Rust signatures declaring a `Struct` parameter (`SimpleSignature::Struct`) become
+`Struct(vec![])`, "any struct". `SimpleSignature::Dict` maps to `ValueType::Struct`
+today by mistake; it becomes the dict type `$dict` has today, and the checker's
+exception for it (`type_is_acceptable`'s `ValueType::Struct =>
+matches!(actual, Dict)`) goes away.
+
+## Static checker
+
+Strict: `type_is_acceptable` uses the structural `is_compatible_with`, so a struct
+type missing a required field, or with a field whose known type isn't accepted, is
+a static error. This is sound because no struct gains members after it's created:
+data structs are immutable, classes are frozen, instances have fixed fields. A field
+or value whose static type is `Any` (unknown) is treated as "might fit" at any depth
+— consistent with how the checker already treats unknown types, not a struct
+special case.
+
+## Serialization (wire format change)
+
+- `ValueType::Struct` is serialized like a table type: a new `StructType` message in
+  the pup model with its field column types (and instance fields), replacing simple
+  type 15.
+- This is a breaking pup version, handled purely by versioning: bump
+  `PUP_FILE_FORMAT_VERSION`, and make `PUP_SUPPORTED_LIVE_VERSIONS` contain only the
+  new version. No attempt is made to read or write the old format, not even for
+  data that contains no struct at all: an old file, or a live exchange with an
+  older peer (`do`, `$remote.exec`, a native command or helper built from older
+  source), fails fast at the preamble or version handshake with the existing
+  version-mismatch error. Simple type 15 is simply gone from the decoder.
+- Struct values gain whatever class and mixin state the design adds (`class` in
+  place of `parent`, instance fields, frozen flag, mixin requirements and method
+  definitions) in their serialized form.
+- Native-command signatures (`native_signature.rs`'s JSON) gain a form for a
+  parametrized struct type, mirroring a table type's columns. `crush-restricted-lang`
+  follows whatever its copy of the type serializer needs.
+- The `signature` proc macro's `value_type_tokens.rs` emits the new variant.
+
+## What's left to the builder
+
+- How `class`/`mixin`/instance state is stored on `StructData` (declared fields,
+  frozen flag, the class's precomputed pattern type, mixin requirements and method
+  definitions), and how a bound command is represented.
+- The exact render of struct types in errors and `help`, as long as it reads like
+  `table`'s; error message wording.
+- Which tests are unit tests and which golden tests, following CLAUDE.md:
+  compatibility rules, `OrderedSet` and the cycle guard as unit tests next to the
+  code; `$struct ...`, `.of`, closure parameters, reassignment, `class`, `mixin` and
+  the builtins' declared outputs as `.crush` golden tests.
+- Ordering the work into tasks. A natural split is: struct types, compatibility and
+  the wire format first; then the builtins' outputs and the checker; then classes;
+  then mixins and `bind`.
+- Regenerating `docs/builtins.html` and updating `docs/language_reference.md`.
+
+## Future directions
+
+- **Unify builtin and class-based types.** With frozen classes, declared fields and
+  structural typing, a class is close to a first-class type. Consider making the
+  non-struct types (`string`, `integer`, `file`, `list`, ...) indistinguishable from
+  struct-based ones: their methods and any fields described the same way a class's
+  are, usable as mixin hosts and in struct-typed parameters, so user-defined and
+  builtin types behave alike. Out of scope for this design.
