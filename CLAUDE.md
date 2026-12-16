@@ -168,12 +168,28 @@ this code's *actual behavior* goes unverified until it runs on real Linux.
 If Docker (or OrbStack, or any other Docker-API-compatible engine) is running locally,
 use it to get a real Linux kernel and build/test there directly — no CI run needed:
 
+The image is `docker/linux-test.Dockerfile`: `rust:latest` plus crush's Linux build
+dependencies, plus a non-root user (`builder`, with a real `/etc/passwd` entry, your
+own uid/gid, and passwordless sudo) that every build and test runs as. Don't run the
+suite as root on a bare `rust:latest`: ~48 system tests fail there for reasons unrelated
+to crush (no `sudo` for `do`; `scripts/install.sh` refuses to run `cargo build` as root;
+`native_hardening`'s unprivileged-path test assumes it isn't root). As `builder`, the
+system tests that still fail are `help_rendering` (no D-Bus session bus in the
+container), `chmod_follow_symlinks` (Linux can't chmod a symlink itself: `EOPNOTSUPP`),
+`ssh_exec_pause_resume_pauses_remote_process` (CPU-usage timing),
+`users_do_mid_stream_warnings_are_lost_bug` (the bug it pins doesn't reproduce here),
+and the two pty job-control tests that also fail on macOS. The image holds no source,
+so build it once and reuse it:
+
 ```bash
-# One-shot build + test, from the repo root. CARGO_TARGET_DIR points the container's
-# build at its own directory, outside the bind-mounted repo -- see the note below on
+# Build the image (from the repo root; rebuild only if the Dockerfile changes):
+docker build -t crush-linux-test -f docker/linux-test.Dockerfile \
+    --build-arg UID=$(id -u) --build-arg GID=$(id -g) docker
+
+# One-shot build + test against the bind-mounted checkout. The image sets
+# CARGO_TARGET_DIR=/target, outside the bind-mounted repo -- see the note below on
 # why sharing target/ with the host is actively dangerous.
-docker run --rm -v "$(pwd)":/work -w /work -e CARGO_TARGET_DIR=/target rust:latest bash -c '
-  apt-get update -qq && apt-get install -y -qq protobuf-compiler libssl-dev libdbus-1-dev libsystemd-dev pkg-config >/dev/null 2>&1
+docker run --rm -v "$(pwd)":/work crush-linux-test bash -c '
   cargo build 2>&1 | tail -5
   cargo test 2>&1 | tail -30
 '
@@ -184,8 +200,7 @@ check real output), write the script to a file and bind-mount just that file in 
 the container has no shell history or editor, so prepare the script on the host first:
 
 ```bash
-docker run --rm -v "$(pwd)":/work -v /path/to/scratch.crush:/scratch.crush -w /work -e CARGO_TARGET_DIR=/target rust:latest bash -c '
-  apt-get update -qq && apt-get install -y -qq protobuf-compiler libssl-dev libdbus-1-dev libsystemd-dev pkg-config >/dev/null 2>&1
+docker run --rm -v "$(pwd)":/work -v /path/to/scratch.crush:/scratch.crush crush-linux-test bash -c '
   cargo build 2>&1 | tail -1
   /target/debug/crush /scratch.crush
 '
@@ -199,14 +214,12 @@ Notes:
   `Finished ... in 0.6s` and do nothing — its fingerprint cache doesn't key on target
   platform, so it considers the (wrong-platform) binary already up to date, leaving a
   broken `exec format error` binary in place until something (`rm target/debug/crush`
-  first, or touching a source file) forces a real rebuild. `-e
-  CARGO_TARGET_DIR=/target` (a path that only exists inside the container) avoids this
+  first, or touching a source file) forces a real rebuild. The image's
+  `CARGO_TARGET_DIR=/target` (a path that only exists inside the container) avoids this
   entirely by keeping every build artifact off the bind-mounted path.
 - **Build and run in the *same* `docker run` invocation.** Each `docker run --rm` is a
-  fresh container with nothing installed; a binary built in one container and run in a
-  separate one will fail at startup with `error while loading shared libraries:
-  libdbus-1.so.3: ...` (the *runtime* `.so`, provided by the same `-dev` package, never
-  got installed in the second container).
+  fresh container whose `/target` starts empty, so a binary built in one container is
+  gone by the next.
 - **`docker pull` may fail** with `error getting credentials - err: exit status 1, out:
   One or more parameters passed to the function were not valid. (-50)` when invoked from
   a sandboxed process without proper macOS Keychain access — this is Docker's credential
@@ -216,10 +229,8 @@ Notes:
   already have around from prior work) and use one of those directly — running a
   *cached* image needs no registry contact at all, so the credential-helper lookup never
   happens. If nothing suitable is cached, the pull needs to happen from the user's own
-  terminal (outside the sandboxed process), not from here.
-- `crush`'s own OS dependencies (see the top of this file) need to be installed inside
-  the container every time, same as any fresh Linux machine — there's no way around the
-  `apt-get install` step short of baking/caching a custom image.
+  terminal (outside the sandboxed process), not from here. Building
+  `crush-linux-test` needs `rust:latest` cached the same way.
 
 ### Testing `do`/`$users.me`/sudo-dependent code
 
