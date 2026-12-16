@@ -10,7 +10,7 @@ use crate::lang::data::table::Row;
 use crate::lang::data::table::Table;
 use crate::lang::data::table::TableReader;
 use crate::lang::errors::CrushErrorType;
-use crate::lang::pipe::{TableInputStream, TableStreamReader, ValueSender, printer_pipe};
+use crate::lang::pipe::{PrintProgress, TableInputStream, TableStreamReader, ValueSender, printer_pipe};
 use crate::lang::printer::Printer;
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::handles::CommandHandle;
@@ -34,7 +34,7 @@ be turned into pretty human readable tables.
 */
 pub fn create_pretty_printer(printer: Printer, global_state: &GlobalState) -> ValueSender {
     let global_state = global_state.clone();
-    let (o, i) = printer_pipe();
+    let (o, i, progress) = printer_pipe();
     let printer_clone = global_state.printer().clone();
     let pp_global_state = global_state.clone();
     printer_clone.handle_error(
@@ -48,6 +48,16 @@ pub fn create_pretty_printer(printer: Printer, global_state: &GlobalState) -> Va
                     global_state: pp_global_state,
                 };
                 while let Ok(val) = i.recv() {
+                    // Reports the value printed even if printing it panics, so a
+                    // sender waiting on `ValueSender::printed_signal` isn't left
+                    // hanging.
+                    struct Printed<'a>(&'a PrintProgress);
+                    impl Drop for Printed<'_> {
+                        fn drop(&mut self) {
+                            self.0.note_printed();
+                        }
+                    }
+                    let _printed = Printed(&progress);
                     pp.format_data = global_state.format_data();
                     pp.print_value(val, &ColumnFormat::None);
                 }

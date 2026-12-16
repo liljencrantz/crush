@@ -238,6 +238,7 @@ impl Job {
         // had exited yet, give or take a timeout) was never going to be reliable:
         // *that* was always the wrong question to ask.
         let mut stream_wait: Option<Receiver<()>> = None;
+        let mut value_printed: Option<Receiver<()>> = None;
         match recv_result {
             Ok(Some(v)) => {
                 let v = if context.output.is_printer() {
@@ -278,7 +279,20 @@ impl Job {
                 } else {
                     v
                 };
+                let is_stream = matches!(
+                    v,
+                    Value::TableInputStream(_) | Value::BinaryInputStream(_)
+                );
                 context.output.send(v)?;
+                // Any other value is printed on the pretty-printer's own thread
+                // too, after `send` has already returned, so this statement isn't
+                // done until that has finished either: otherwise the next prompt
+                // can put the terminal into raw mode while a large value is still
+                // being written, and the rest of it comes out with bare newlines
+                // (a "staircase"). Read after `send`, so it covers this value.
+                if !is_stream {
+                    value_printed = context.output.printed_signal();
+                }
             }
             Ok(None) => {
                 // Paused. Treat exactly like an explicit `&`: the job is left running
@@ -359,6 +373,10 @@ impl Job {
                 // once this returns.
                 None => {
                     context.global_state.threads().join_job(context.handle.id())?;
+                    if let Some(printed) = value_printed {
+                        let control_receiver = register_control_receiver(&context.handle);
+                        wait_for_stream(&printed, &control_receiver)?;
+                    }
                 }
             }
             return res.map(|_| JobThreads::new());

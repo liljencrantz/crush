@@ -26,7 +26,7 @@ use crossbeam::select;
 #[derive(Clone)]
 enum SenderType {
     LastElement(Sender<Value>),
-    Printer(Sender<Value>),
+    Printer(Sender<Value>, Arc<PrintProgress>),
     Pipeline(Sender<Value>),
     BlackHole,
 }
@@ -39,8 +39,31 @@ pub struct ValueSender {
 impl ValueSender {
     pub fn send(&self, cell: Value) -> CrushResult<()> {
         match &self.sender_type {
-            LastElement(s) | Printer(s) | Pipeline(s) => Ok(s.send(cell)?),
+            LastElement(s) | Pipeline(s) => Ok(s.send(cell)?),
+            Printer(s, progress) => {
+                progress.note_sent();
+                s.send(cell).map_err(|e| {
+                    // Never reached the printer, so nothing will ever print it.
+                    progress.note_printed();
+                    CrushError::from(e)
+                })
+            }
             BlackHole => Ok(()),
+        }
+    }
+
+    /// For the printer pipe only: a receiver that fires once every value sent
+    /// through this pipe so far -- including the caller's own, if it has already
+    /// been sent -- has been fully printed. `None` for any other kind of pipe.
+    ///
+    /// The pretty-printer takes a value off this pipe and prints it on its own
+    /// thread, so a successful `send` only means it has *started*. Code that must
+    /// not race ahead of the output, like the interactive loop putting the
+    /// terminal back in raw mode for the next prompt, waits on this.
+    pub fn printed_signal(&self) -> Option<Receiver<()>> {
+        match &self.sender_type {
+            Printer(_, progress) => Some(progress.printed_signal()),
+            _ => None,
         }
     }
 
@@ -57,7 +80,7 @@ impl ValueSender {
     pub fn is_pipeline(&self) -> bool {
         match self.sender_type {
             LastElement(_) => false,
-            Printer(_) => false,
+            Printer(..) => false,
             Pipeline(_) => true,
             BlackHole => false,
         }
@@ -73,7 +96,7 @@ impl ValueSender {
     /// drains a value sent there, so a listener registered against it would
     /// wait forever for a notification that can never come.
     pub fn is_printer(&self) -> bool {
-        matches!(self.sender_type, Printer(_))
+        matches!(self.sender_type, Printer(..))
     }
 }
 
@@ -732,11 +755,69 @@ impl TableStreamReader for InterruptibleTableInputStream {
     }
 }
 
+/// Counts the values sent through a printer pipe and the values the
+/// pretty-printer has finished printing, so a sender can wait for its output to
+/// actually be on the screen (`ValueSender::printed_signal`).
+///
+/// The pipe is FIFO and every value is counted before it enters the channel, so
+/// once `printed` reaches the `sent` count read *after* a value was sent, that
+/// value is among those printed. Values other threads send meanwhile can only
+/// make the wait longer, never shorter, and are finite.
+#[derive(Default)]
+pub struct PrintProgress {
+    state: Mutex<PrintProgressState>,
+}
+
+#[derive(Default)]
+struct PrintProgressState {
+    sent: u64,
+    printed: u64,
+    waiters: Vec<(u64, Sender<()>)>,
+}
+
+impl PrintProgress {
+    fn note_sent(&self) {
+        self.state.lock().sent += 1;
+    }
+
+    /// Called by the pretty-printer once it has finished printing one value it
+    /// took off the pipe (and for a value that never made it onto the pipe).
+    pub fn note_printed(&self) {
+        let mut state = self.state.lock();
+        state.printed += 1;
+        let printed = state.printed;
+        state.waiters.retain(|(target, signal)| {
+            if *target <= printed {
+                let _ = signal.send(());
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    fn printed_signal(&self) -> Receiver<()> {
+        let (signal, done) = bounded(1);
+        let mut state = self.state.lock();
+        if state.printed >= state.sent {
+            let _ = signal.send(());
+        } else {
+            let target = state.sent;
+            state.waiters.push((target, signal));
+        }
+        done
+    }
+}
+
 /**
-A Sender/Receiver pair that is bounded to only one Value on the wire before blocking.
+A Sender/Receiver pair that is bounded to only one Value on the wire before blocking,
+plus the `PrintProgress` the receiving pretty-printer reports to.
  */
-pub fn printer_pipe() -> (ValueSender, ValueReceiver) {
-    bounded_value_pipe(Printer, false)
+pub fn printer_pipe() -> (ValueSender, ValueReceiver, Arc<PrintProgress>) {
+    let progress = Arc::new(PrintProgress::default());
+    let sender_progress = progress.clone();
+    let (sender, receiver) = bounded_value_pipe(move |s| Printer(s, sender_progress), false);
+    (sender, receiver, progress)
 }
 
 pub fn streams(signature: Vec<ColumnType>) -> CrushResult<(TableOutputStream, TableInputStream)> {
@@ -1037,5 +1118,54 @@ mod tests {
             let result = receiver.recv_or_pause(&control_receiver).unwrap();
             assert!(result.is_none());
         }
+    }
+
+    /// The interactive shell's pretty-printer receives a value, then formats and
+    /// prints it on its own thread. `printed_signal` must not fire until that thread
+    /// says the value is printed -- the regression was the next prompt putting the
+    /// terminal in raw mode while a large value was still being written.
+    #[test]
+    fn printed_signal_waits_for_the_value_to_be_printed() {
+        let (sender, receiver, progress) = printer_pipe();
+        let (printing_done_tx, printing_done_rx) = bounded::<()>(0);
+        let printer = std::thread::spawn(move || {
+            let _value = receiver.recv().unwrap();
+            printing_done_rx.recv().unwrap();
+            progress.note_printed();
+        });
+        sender.send(Value::from("a large value")).unwrap();
+        let printed = sender.printed_signal().unwrap();
+        assert!(
+            printed.recv_timeout(std::time::Duration::from_millis(100)).is_err(),
+            "signalled before the printer had printed the value"
+        );
+        printing_done_tx.send(()).unwrap();
+        printed
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("not signalled after the value was printed");
+        printer.join().unwrap();
+    }
+
+    #[test]
+    fn printed_signal_fires_at_once_when_nothing_is_pending() {
+        let (sender, _receiver, _progress) = printer_pipe();
+        let printed = sender.printed_signal().unwrap();
+        assert!(printed.try_recv().is_ok());
+    }
+
+    /// A send that fails (the printer is gone) must not leave a waiter hanging.
+    #[test]
+    fn printed_signal_does_not_wait_for_a_failed_send() {
+        let (sender, receiver, _progress) = printer_pipe();
+        drop(receiver);
+        assert!(sender.send(Value::from("lost")).is_err());
+        let printed = sender.printed_signal().unwrap();
+        assert!(printed.try_recv().is_ok());
+    }
+
+    #[test]
+    fn only_the_printer_pipe_has_a_printed_signal() {
+        let (sender, _receiver) = pipe();
+        assert!(sender.printed_signal().is_none());
     }
 }
