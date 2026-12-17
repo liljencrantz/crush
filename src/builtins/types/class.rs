@@ -683,11 +683,14 @@ fn new(mut context: CommandContext) -> CrushResult<()> {
         &context.scope,
         &context.global_state,
     )?;
+    // The class's own `__init__` member, never an instance field that happens to share
+    // its name.
+    let init = class.get("__init__");
     let instance = Struct::new_instance(fields, class)?;
     let output = context.output;
 
     // A failing `__init__` fails `new`: a half-initialized instance is worse than none.
-    if let Some(Value::Command(init)) = instance.get("__init__") {
+    if let Some(Value::Command(init)) = init {
         context.output = black_hole();
         context.this = Some(Value::Struct(instance.clone()));
         init.eval(context)?;

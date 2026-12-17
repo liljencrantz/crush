@@ -249,3 +249,14 @@
   struct types (past 100 levels) must become `Any` rather than an empty struct.
 * Dropping a struct nested about 20000 levels deep overflows the stack in the
   recursive `Drop` (pre-existing).
+* Struct `PartialEq` ignores class/kind: `$($Point.new 1.0 2.0) == $($struct.of x=1.0
+  y=2.0)` is true. An instance of a class should probably only equal another instance
+  of the same class.
+* Diamond mixins fail: if mixins A and B both include Base, `class mixins=[$A $B]`
+  errors "member `hello` is defined by both mixin 1 and mixin 2". Dedupe inherited
+  members by identity (the same member reached through two mixins) before reporting a
+  conflict.
+* A closure whose parameter is annotated with a huge derived type (`|$v: $(typeof
+  $big)|`, e.g. the type of a DAG of structs sharing members) builds its signature
+  string eagerly at creation, rendering the whole type: exponential for such a DAG.
+  Error messages render types with `ValueType::brief`; help text still uses `Display`.

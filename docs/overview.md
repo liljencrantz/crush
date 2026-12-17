@@ -100,7 +100,10 @@ crush# $list.of "carrot" "carrot" "acorn" | $json.to
 
 `pup`, Crush's own native format, is the only one of these that can losslessly represent
 every Crush value, including closures and class instances -- at the cost of being
-useless for sharing data with anything that isn't Crush.
+useless for sharing data with anything that isn't Crush. A `.pup` file records the
+version of the format it was written in: files written by Crush versions older than
+pup format version 1 (the version that introduced struct types and classes as they
+work today) can no longer be read.
 
 ## Expression mode and pattern matching
 

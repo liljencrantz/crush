@@ -228,6 +228,15 @@ pub fn value_type_from_json(v: &Json) -> CrushResult<ValueType> {
                             );
                         }
                     };
+                    // A misspelled key would otherwise silently make the struct type
+                    // require nothing at all.
+                    if let Some(key) = obj.keys().find(|k| *k != "fields" && *k != "instance_fields") {
+                        return data_error(format!(
+                            "Unknown key `{}` in a `struct` value-type: expected only `fields` \
+                             and `instance_fields`",
+                            key
+                        ));
+                    }
                     let fields = match obj.get("fields") {
                         Some(f) => columns_from_json(f)?,
                         None => Vec::new(),
@@ -772,6 +781,16 @@ mod tests {
         });
         assert_eq!(value_type_from_json(&value_type_to_json(&t)).unwrap(), t);
         assert_eq!(value_type_to_json(&ValueType::empty_struct()), serde_json::json!("struct"));
+    }
+
+    #[test]
+    fn struct_type_with_an_unknown_key_is_rejected() {
+        let typo = serde_json::json!({"struct": {"field": [{"name": "x", "type": "integer"}]}});
+        assert!(value_type_from_json(&typo).is_err());
+        let extra = serde_json::json!({"struct": {"fields": [], "instance": []}});
+        assert!(value_type_from_json(&extra).is_err());
+        let ok = serde_json::json!({"struct": {"fields": [], "instance_fields": []}});
+        assert!(value_type_from_json(&ok).is_ok());
     }
 
     #[test]
