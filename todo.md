@@ -263,6 +263,6 @@
 * Consider declared types for scope variables (a variable keeps its declared type
   across reassignment). Today a reassignment must match the current value's type; only
   an instance's declared class fields are typed by their declaration.
-* Class field types can't refer to `$Self` yet: `$next: $(one_of $Self $empty)` should
-  work (today: "Unknown variable `Self`", since field types are evaluated before the
+* Class field types can't refer to `$self` yet: `$next: $(one_of $self $empty)` should
+  work (today: "Unknown variable `self`", since field types are evaluated before the
   class exists; see `tests/class_self_reference.crush`).

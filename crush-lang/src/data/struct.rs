@@ -41,7 +41,7 @@ pub enum StructKind {
     },
     /// A mixin: members and instance fields a class can include. `requires` names what
     /// the host class must have. `methods` names the members that are methods (declared
-    /// as closure literals), which a class compiles again with `$Self` bound to itself;
+    /// as closure literals), which a class compiles again with `$self` bound to itself;
     /// any other member, even one holding a command, is copied as it is.
     Mixin {
         instance_fields: Vec<ColumnType>,

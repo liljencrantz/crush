@@ -1,5 +1,5 @@
 # A field can't have the class being defined as its type: field types are
 # evaluated when the class's closure literal is created, before the class exists.
 $msg := ""
-try { class {|$next: $Self| len 1} } catch {|$e| $msg = $e.message}
-assert ($(like $msg $($glob.new "*Self*")))
+try { class {|$next: $self| len 1} } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*self*")))

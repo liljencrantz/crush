@@ -1,13 +1,13 @@
-# A struct that contains itself -- `$s.self = $s` -- round-trips through pup, with
+# A struct that contains itself -- `$s.me = $s` -- round-trips through pup, with
 # the cycle intact. (This used to deadlock: `build_serialized_value` called
 # `Value::materialize` first, and `Struct::materialize` holds the struct's own mutex
-# while materializing each member, so the `self` member re-locked it. pup no longer
+# while materializing each member, so the `me` member re-locked it. pup no longer
 # materializes; the writer's identity dedup handles the cycle.)
-$Node := $(class {|$v: $integer $self: $any = 0|})
-$s := $($Node.new 1)
-$s.self = $s
+$node := $(class {|$v: $integer $me: $any = 0|})
+$s := $($node.new 1)
+$s.me = $s
 val $s | $pup.to ./.test_pup_round_trips_self_referential_struct
 $back := $($pup.from ./.test_pup_round_trips_self_referential_struct)
-assert ($back.self.self.v == 1) "the self-reference should survive the round trip"
-$back.self.v = 2
-assert ($back.v == 2) "the self member should be the very struct it's in, not a copy"
+assert ($back.me.me.v == 1) "the self-reference should survive the round trip"
+$back.me.v = 2
+assert ($back.v == 2) "the me member should be the very struct it's in, not a copy"

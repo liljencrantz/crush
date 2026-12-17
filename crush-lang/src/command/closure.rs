@@ -745,7 +745,7 @@ impl CrushCommand for Closure {
     }
 
     fn defining_self(&self) -> Option<Value> {
-        self.parent_scope.get("Self").ok().flatten()
+        self.parent_scope.get("self").ok().flatten()
     }
 
     fn recompile_with_self(
@@ -754,7 +754,7 @@ impl CrushCommand for Closure {
         state: &GlobalState,
     ) -> Option<CrushResult<Command>> {
         let scope = self.parent_scope.create_child(&self.parent_scope, ScopeType::Block);
-        if let Err(e) = scope.declare("Self", self_value.clone()) {
+        if let Err(e) = scope.declare("self", self_value.clone()) {
             return Some(Err(e));
         }
         Some(match &self.closure_type {
@@ -2566,13 +2566,13 @@ mod tests {
         .unwrap()
     }
 
-    /// `{|$o: $Self|}`, created in a scope where `$Self` is the type `integer`.
+    /// `{|$o: $self|}`, created in a scope where `$self` is the type `integer`.
     fn closure_typed_by_self(state: &GlobalState) -> Command {
         let env = Scope::create_root();
-        env.declare("Self", Value::from(ValueType::Integer)).unwrap();
+        env.declare("self", Value::from(ValueType::Integer)).unwrap();
         let signature: Vec<ParameterDefinition> = vec![ParameterDefinition::Normal(
             tracked("o"),
-            ValueDefinition::Identifier(Source::new(SourceType::Input, Arc::from("Self")), true),
+            ValueDefinition::Identifier(Source::new(SourceType::Input, Arc::from("self")), true),
             None,
             None,
         )];

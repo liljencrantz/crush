@@ -3,8 +3,8 @@
 $Point := $(class {
     |$x: $float $y: $float = 0.0 "the y coordinate"|
     len {|| ($math.sqrt($this.x*$this.x + $this.y*$this.y))}
-    __add__ {|$other: $Self| $Self.new x=($this.x+$other.x) y=($this.y+$other.y)}
-    from_polar {|$r: $float $theta: $float| $Self.new x=($r * $($math.cos $theta)) y=($r * $($math.sin $theta))}
+    __add__ {|$other: $self| $self.new x=($this.x+$other.x) y=($this.y+$other.y)}
+    from_polar {|$r: $float $theta: $float| $self.new x=($r * $($math.cos $theta)) y=($r * $($math.sin $theta))}
     dimensions 2
 })
 
@@ -16,7 +16,7 @@ assert ($o.y == 0.0)
 $p := $($Point.new x=3.0 y=4.0)
 assert ($($p.len) == 5.0)
 
-# `$Self` is the class itself, so `+` returns a new point.
+# `$self` is the class itself, so `+` returns a new point.
 $sum := ($o + $p)
 assert ($sum.x == 4.0)
 assert ($sum.y == 4.0)

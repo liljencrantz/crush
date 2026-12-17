@@ -177,8 +177,8 @@ doesn't know, such as a `$json.from` result.
 $Point := $(class {
     |$x: $float $y: $float = 0.0 "the y coordinate"|
     len {|| ($math.sqrt($this.x*$this.x + $this.y*$this.y))}
-    __add__ {|$other: $Self| $Self.new x=($this.x+$other.x) y=($this.y+$other.y)}
-    from_polar {|$r: $float $theta: $float| $Self.new ...}
+    __add__ {|$other: $self| $self.new x=($this.x+$other.x) y=($this.y+$other.y)}
+    from_polar {|$r: $float $theta: $float| $self.new ...}
     dimensions 2
 })
 ```
@@ -192,18 +192,18 @@ $Point := $(class {
   followed by exactly one expression. A closure-literal expression becomes a method;
   any other expression is evaluated to a shared value. A name given twice is an
   error.
-- **`$Self`** refers to the class being defined, inside member expressions. Because
+- **`$self`** refers to the class being defined, inside member expressions. Because
   closure parameter types are evaluated when the closure is created, `class` works
   in two passes:
   1. Evaluate every member that isn't a closure literal, in order, in the
-     enclosing scope (where `$Self` isn't bound — a shared value can't use the
+     enclosing scope (where `$self` isn't bound — a shared value can't use the
      class being defined).
   2. Create the class struct holding those values, and compute and store the
      class's complete pattern type up front: mixin members, pass-1 members, the
      closure-literal members (all of type `command`), and the instance fields.
      Then create each method closure — the class's own and every mixin's — in a
-     child of its defining scope where `$Self` is bound to the class struct; a
-     `|$o: $Self|` annotation resolves through the stored pattern type, so it's
+     child of its defining scope where `$self` is bound to the class struct; a
+     `|$o: $self|` annotation resolves through the stored pattern type, so it's
      complete even though the closures are still being added. Insert the methods,
      then freeze the class.
 - The class is frozen: it has no `__setattr__`, so `$Point.x = ...` fails, and no
@@ -278,13 +278,13 @@ types", "Special methods") are rewritten for the new form.
 
 ```shell script
 $Ordered := $(mixin requires={|$cmp: $command|} {
-    max {|$o: $Self| if ($($this.cmp $o) >= 0) {$this} else {$o}}
+    max {|$o: $self| if ($($this.cmp $o) >= 0) {$this} else {$o}}
     between {|$lo $hi| and ($($this.cmp $lo) >= 0) ($($this.cmp $hi) <= 0)}
 })
 
 $Depth := $(mixin {
     |$z: $float = 0.0|
-    flatten {|| $Self.new x=$this.x y=$this.y}
+    flatten {|| $self.new x=$this.x y=$this.y}
 })
 
 $Version := $(class mixins=$(list.of $Ordered) {
@@ -302,7 +302,7 @@ borrows `class`'s syntax and meaning:
 - **`requires=` declares what the host must have**, as a closure literal whose
   parameter list names members or instance fields by name and type. Its body must
   be empty, and its parameters may not have defaults.
-- `$Self` in a mixin method means the *host* class, not the mixin. So a mixin keeps
+- `$self` in a mixin method means the *host* class, not the mixin. So a mixin keeps
   its methods as definitions (each closure's own signature, body and defining
   scope), and `class` compiles them into each host in pass 2 above.
 - A mixin is frozen. It can't be instantiated (no `new`). A mixin's own `mixins=`
@@ -332,11 +332,11 @@ version through the mixin itself, with a new general-purpose `bind` method on
 commands:
 
 ```shell script
-max {|$o: $Self| echo "comparing"; $($Ordered.max.bind $this) $o}
+max {|$o: $self| echo "comparing"; $($Ordered.max.bind $this) $o}
 ```
 
 `$cmd.bind $value` returns the command with `$this` bound to `$value`. For a mixin
-method definition, it's compiled with `$Self` set to `$value`'s class, which is the
+method definition, it's compiled with `$self` set to `$value`'s class, which is the
 host. `bind` works on any closure that uses `$this`, e.g. to pass a method around as
 a callback. Compiling on each `bind` is acceptable for the prototype; it can be
 cached per class later. A mixin's members accessed directly (`$Ordered.max`) can
@@ -357,7 +357,7 @@ command-mode invocation:
     len {|| $math.sqrt($this.x * $this.x + $this.y * $this.y)}
 })
 ($Version := class mixins=[$Ordered] { |$major: $integer| cmp {|$o| ...} })
-($Ordered := mixin requires={|$cmp: $command|} { max {|$o: $Self| ...} })
+($Ordered := mixin requires={|$cmp: $command|} { max {|$o: $self| ...} })
 ```
 
 `class` and `mixin` become keywords, as `match` is, but must keep working as

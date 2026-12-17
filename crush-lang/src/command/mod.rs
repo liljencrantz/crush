@@ -221,9 +221,9 @@ pub trait CrushCommand: Help + Display {
         None
     }
     /// This command compiled again, in a child of the scope it was created in where
-    /// `$Self` is `self_value` -- how a mixin's methods become methods of each class
+    /// `$self` is `self_value` -- how a mixin's methods become methods of each class
     /// that includes it. `None` for a command that isn't compiled from source (and so
-    /// can't see `$Self` at all).
+    /// can't see `$self` at all).
     fn recompile_with_self(
         &self,
         _self_value: &Value,
@@ -231,9 +231,9 @@ pub trait CrushCommand: Help + Display {
     ) -> Option<CrushResult<Command>> {
         None
     }
-    /// What `$Self` is where this command was compiled -- the class or mixin a method
+    /// What `$self` is where this command was compiled -- the class or mixin a method
     /// was defined in. `None` for a command that isn't compiled from source, or that
-    /// was compiled where no `$Self` is visible.
+    /// was compiled where no `$self` is visible.
     fn defining_self(&self) -> Option<Value> {
         None
     }

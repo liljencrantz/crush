@@ -664,7 +664,7 @@ fn class_methods_are_still_checked() {
 
 #[test]
 fn class_methods_see_self_and_this() {
-    assert_validates("$P := $(class {|| m {|| $Self.new; $this.m}})");
+    assert_validates("$P := $(class {|| m {|| $self.new; $this.m}})");
 }
 
 #[test]

@@ -25,7 +25,7 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
     can_block = false,
     output = Known(ValueType::Command),
     short = "Return this command with `$this` bound to the specified value.",
-    long = "If this command is a method defined in a mixin and the value is an instance of a class, it is first compiled again with `$Self` bound to that class; any other command keeps its own `$Self`. This is how a class method that overrides a mixin's method calls the mixin's version: `$($Ordered.max.bind $this) $other`.",
+    long = "If this command is a method defined in a mixin and the value is an instance of a class, it is first compiled again with `$self` bound to that class; any other command keeps its own `$self`. This is how a class method that overrides a mixin's method calls the mixin's version: `$($Ordered.max.bind $this) $other`.",
     long = "",
     long = "Also useful to pass a method around as a callback, bound to the value it should be called on.",
     example = "$Greeter := $(class {|$name: $string| greet {|| \"hello, {}\".format $this.name}})",
@@ -44,7 +44,7 @@ fn bind(mut context: CommandContext) -> CrushResult<()> {
         _ => return command_error("`bind`: expected a command to bind."),
     };
     // Only a mixin's own method is compiled again for the host: any other command keeps
-    // the `$Self` it was compiled with.
+    // the `$self` it was compiled with.
     let command = match (&cfg.this, command.defining_self()) {
         (Value::Struct(instance), Some(Value::Struct(defined_in)))
             if matches!(defined_in.kind(), StructKind::Mixin { .. }) =>

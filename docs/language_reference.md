@@ -1390,8 +1390,8 @@ statement declares a *member*, a name followed by exactly one value:
 $Point := $(class {
     |$x: $float $y: $float = 0.0|
     len {|| $math.sqrt ($this.x * $this.x + $this.y * $this.y)}
-    __add__ {|$other: $Self| $Self.new x=($this.x + $other.x) y=($this.y + $other.y)}
-    from_polar {|$r: $float $theta: $float| $Self.new x=($r * $($math.cos $theta)) y=($r * $($math.sin $theta))}
+    __add__ {|$other: $self| $self.new x=($this.x + $other.x) y=($this.y + $other.y)}
+    from_polar {|$r: $float $theta: $float| $self.new x=($r * $($math.cos $theta)) y=($r * $($math.sin $theta))}
     dimensions 2
 })
 
@@ -1443,7 +1443,7 @@ Error: Can't set `z`: it isn't a field of this instance's class, whose fields ar
 
 A member can not have the same name as an instance field.
 
-`$Self` is available inside a class's members and means the class itself, so `__add__`
+`$self` is available inside a class's members and means the class itself, so `__add__`
 above takes and returns points. A class is also a type: a parameter declared `|$q: $Point|` accepts
 instances of `$Point`. Since an instance has its class's members, a plain struct
 without them is rejected, naming the first missing member.
@@ -1506,7 +1506,7 @@ with `mixins=`:
 
 ```shell script
 $Ordered := $(mixin requires={|$cmp: $command|} {
-    max {|$o: $Self| if ($($this.cmp $o) >= 0) {$this} else {$o}}
+    max {|$o: $self| if ($($this.cmp $o) >= 0) {$this} else {$o}}
 })
 
 $Version := $(class mixins=$($list.of $Ordered) {
@@ -1526,7 +1526,7 @@ In expression mode, `mixin` is a keyword too, and arguments such as `requires=` 
 ```shell script
 (
     $Ordered := mixin requires={|$cmp: $command|} {
-        max {|$o: $Self| if ($this.cmp($o) >= 0) {$this} else {$o}}
+        max {|$o: $self| if ($this.cmp($o) >= 0) {$this} else {$o}}
     }
     $Version := class mixins=[$Ordered] {
         |$major: $integer $minor: $integer|
@@ -1546,9 +1546,9 @@ In expression mode, `mixin` is a keyword too, and arguments such as `requires=` 
 * A class that includes a mixin is also accepted wherever the mixin is used as a
   parameter type.
 * A mixin can't be instantiated, and it is frozen like a class.
-* A mixin's methods are recompiled for each class that includes it, so `$Self` in
+* A mixin's methods are recompiled for each class that includes it, so `$self` in
   `max` above is `$Version` in `$Version`, and the host's own type in every other host.
-  Called directly on the mixin, `$Ordered.max ...`, `$this` is the mixin and `$Self` is
+  Called directly on the mixin, `$Ordered.max ...`, `$this` is the mixin and `$self` is
   the mixin's own type. A mixin member that isn't a method (a command taken from
   somewhere else, say) is copied into each class unchanged.
 
@@ -1558,7 +1558,7 @@ A class that overrides a mixin's method can still call the original through `bin
 $Loud := $(class mixins=$($list.of $Ordered) {
     |$n: $integer|
     cmp {|$o| ($this.n - $o.n)}
-    max {|$o: $Self| echo "comparing"; $($Ordered.max.bind $this) $o}
+    max {|$o: $self| echo "comparing"; $($Ordered.max.bind $this) $o}
 })
 $($($Loud.new 1).max $($Loud.new 2)).n
 ```

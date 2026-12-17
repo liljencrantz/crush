@@ -5,7 +5,7 @@
     $Point := class {
         |$x: $float $y: $float = 0.0|
         len {|| $math.sqrt($this.x * $this.x + $this.y * $this.y)}
-        __add__ {|$other: $Self| $Self.new(x=$this.x + $other.x, y=$this.y + $other.y)}
+        __add__ {|$other: $self| $self.new(x=$this.x + $other.x, y=$this.y + $other.y)}
         dimensions 2
     }
     # Like a closure call, `new` binds only the fields without a default by position.
@@ -16,7 +16,7 @@
 
     # A mixin with a requirement, and a class including it.
     $Ordered := mixin requires={|$cmp: $command|} {
-        max {|$o: $Self| if ($this.cmp($o) >= 0) {$this} else {$o}}
+        max {|$o: $self| if ($this.cmp($o) >= 0) {$this} else {$o}}
     }
     $V := class mixins=[$Ordered] {
         |$major: $integer|
@@ -31,7 +31,7 @@
     $W := class mixins=[$Ordered] {
         |$major: $integer|
         cmp {|$o| $this.major - $o.major}
-        max {|$o: $Self| $Ordered.max.bind($this)($o)}
+        max {|$o: $self| $Ordered.max.bind($this)($o)}
     }
     assert($W.new(1).max($W.new(3)).major == 3)
 

@@ -1420,7 +1420,7 @@ fn handle_match_body(
 /// literal argument; it reads its body off the AST (`src/builtins/types/class.rs`), where
 /// every statement is a member: a bare member name in command position -- not a command,
 /// so never resolved or baked -- followed by one value. A closure-literal value becomes a
-/// method, called at some unknown later time with `$this` and `$Self` bound
+/// method, called at some unknown later time with `$this` and `$self` bound
 /// (`Caller::Unknown`, seeded with both, their types unknown); any other value is
 /// evaluated by `class` itself in the body's enclosing scope, so it's walked as an
 /// ordinary argument of this invocation. The body's own parameters (the instance fields)
@@ -1456,7 +1456,7 @@ fn handle_class_body(
                                             &member_arg.value,
                                             Caller::Unknown,
                                             WalkMode::NORMAL,
-                                            vec![(AnyStr::from("this"), None), (AnyStr::from("Self"), None)],
+                                            vec![(AnyStr::from("this"), None), (AnyStr::from("self"), None)],
                                             scope_chain,
                                             type_env,
                                             env,

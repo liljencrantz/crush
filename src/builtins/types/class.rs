@@ -31,13 +31,13 @@ use types::struct_type::StructType;
     short = "Create a new class.",
     long = "The argument is a closure literal. Its parameter list declares the fields every instance has, with their types, defaults and descriptions; only plain parameters are allowed (no `@` or `@@`).",
     long = "",
-    long = "Its body is not run. Every statement in it declares one member of the class: a bare name followed by exactly one value. A closure literal becomes a method; any other expression is evaluated, in the scope the closure was written in, to a value shared by all instances. Inside a method, `$Self` is the class being declared and `$this` is the instance (or class) the method was called on.",
+    long = "Its body is not run. Every statement in it declares one member of the class: a bare name followed by exactly one value. A closure literal becomes a method; any other expression is evaluated, in the scope the closure was written in, to a value shared by all instances. Inside a method, `$self` is the class being declared and `$this` is the instance (or class) the method was called on.",
     long = "",
     long = "Every class starts out with the members of the root mixin, which its own members may override: `new` creates an instance (binding its arguments to the instance fields exactly like a closure call, then calling `__init__`, if the class has one, with no arguments), `__setattr__` and `__setitem__` assign a declared field of an instance (checking its type), and `__getitem__` reads a member by name.",
     long = "",
     long = "Classes are frozen: no member of a class can be assigned or added once it is created, and an instance can't gain members. There is no inheritance; reuse members through mixins.",
     long = "",
-    long = "The members of `mixins` are copied into the class, in order, and the class's own members override them; two mixins defining the same member is an error unless the class defines it too. Inside a mixin's methods, `$Self` is the class. The mixins' instance fields come first, in order, then the class's own; a field declared more than once must have a type the earlier declaration accepts. The class must have every member and field the mixins require.",
+    long = "The members of `mixins` are copied into the class, in order, and the class's own members override them; two mixins defining the same member is an error unless the class defines it too. Inside a mixin's methods, `$self` is the class. The mixins' instance fields come first, in order, then the class's own; a field declared more than once must have a type the earlier declaration accepts. The class must have every member and field the mixins require.",
     example = "# Create a class that represents a point in 2D space",
     example = "$Point := $(class {",
     example = "    |$x: $float $y: $float = 0.0 \"the y coordinate\"|",
@@ -45,9 +45,9 @@ use types::struct_type::StructType;
     example = "    # The distance from the origin",
     example = "    len {|| ($math.sqrt($this.x*$this.x + $this.y*$this.y))}",
     example = "    # Overload the `+` operator to add two points. (Only available in expression mode)",
-    example = "    __add__ {|$other: $Self| $Self.new x=($this.x+$other.x) y=($this.y+$other.y)}",
+    example = "    __add__ {|$other: $self| $self.new x=($this.x+$other.x) y=($this.y+$other.y)}",
     example = "    # A shared method, called on the class",
-    example = "    from_polar {|$r: $float $theta: $float| $Self.new x=($r * $($math.cos $theta)) y=($r * $($math.sin $theta))}",
+    example = "    from_polar {|$r: $float $theta: $float| $self.new x=($r * $($math.cos $theta)) y=($r * $($math.sin $theta))}",
     example = "    dimensions 2",
     example = "})",
     example = "$p := $($Point.new x=1.0 y=2.0)",
@@ -377,10 +377,10 @@ fn evaluate_members(
     Ok(values)
 }
 
-/// Pass 2: the methods of `target`, which `$Self` is in them: every inherited method is
-/// recompiled, and every own closure literal created, with `$Self` bound to `target`. An
+/// Pass 2: the methods of `target`, which `$self` is in them: every inherited method is
+/// recompiled, and every own closure literal created, with `$self` bound to `target`. An
 /// inherited member that isn't a method is left as it is, even if it holds a command (a
-/// method of some other class, say, whose `$Self` is that class).
+/// method of some other class, say, whose `$self` is that class).
 fn create_methods(declaration: &Declaration, target: &Struct, context: &CommandContext) -> CrushResult<()> {
     let self_value = Value::Struct(target.clone());
     for (name, (value, _, is_method)) in declaration.inherited.iter() {
@@ -394,7 +394,7 @@ fn create_methods(declaration: &Declaration, target: &Struct, context: &CommandC
         }
     }
     let self_scope = declaration.scope.create_child(&declaration.scope, ScopeType::Block);
-    self_scope.declare("Self", self_value)?;
+    self_scope.declare("self", self_value)?;
     let mut eval_context = EvalContext::from(context).with_scope(&self_scope);
     for member in &declaration.members {
         if let ValueDefinition::ClosureDefinition { .. } = member.value {
@@ -466,13 +466,13 @@ fn class(mut context: CommandContext) -> CrushResult<()> {
     short = "Create a new mixin: members and instance fields a class can include.",
     long = "The last argument is a closure literal, read exactly as `class` reads its argument: its parameter list declares the instance fields the mixin contributes, and every statement in its body declares one member.",
     long = "",
-    long = "Inside a mixin's methods, `$Self` is the class that includes the mixin. Called directly on the mixin, a method has the mixin as both `$Self` and `$this`, so it is only useful through `bind`, e.g. `$($Ordered.max.bind $this) $other` in a class that overrides `max`.",
+    long = "Inside a mixin's methods, `$self` is the class that includes the mixin. Called directly on the mixin, a method has the mixin as both `$self` and `$this`, so it is only useful through `bind`, e.g. `$($Ordered.max.bind $this) $other` in a class that overrides `max`.",
     long = "",
     long = "`requires` declares what a class including the mixin must have, as a closure literal with an empty body whose parameters name members or instance fields and their types. The members, instance fields and requirements of `mixins` become this mixin's own.",
     long = "",
     long = "A mixin is frozen, and can't be instantiated. A parameter typed with a mixin accepts an instance of any class that includes it.",
     example = "$Ordered := $(mixin requires={|$cmp: $command|} {",
-    example = "    max {|$o: $Self| if ($($this.cmp $o) >= 0) {$this} else {$o}}",
+    example = "    max {|$o: $self| if ($($this.cmp $o) >= 0) {$this} else {$o}}",
     example = "    between {|$lo $hi| and ($($this.cmp $lo) >= 0) ($($this.cmp $hi) <= 0)}",
     example = "})",
     example = "$Version := $(class mixins=$($list.of $Ordered) {",
@@ -538,7 +538,7 @@ fn mixin(mut context: CommandContext) -> CrushResult<()> {
     };
     let declaration = read_declaration(&cfg.body, &cfg.mixins, "mixin")?;
     // A mixin's type is derived from its members, so a method's placeholder is a command
-    // too, keeping the type that `$Self` has while the methods are being created right.
+    // too, keeping the type that `$self` has while the methods are being created right.
     let values = evaluate_members(&declaration, &Value::Command(cfg.body.clone()), &context)?;
     let requires = declaration
         .requires

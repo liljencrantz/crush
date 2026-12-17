@@ -1,7 +1,7 @@
 # A mixin declares members and instance fields a class can include, and what the
 # class must have for them to work.
 $Ordered := $(mixin requires={|$cmp: $command|} {
-    max {|$o: $Self| if ($($this.cmp $o) >= 0) {$this} else {$o}}
+    max {|$o: $self| if ($($this.cmp $o) >= 0) {$this} else {$o}}
     between {|$lo $hi| and ($($this.cmp $lo) >= 0) ($($this.cmp $hi) <= 0)}
 })
 
@@ -24,7 +24,7 @@ assert $(not $($v3.between $v1 $v2))
 $describe := {|$x: $Ordered| $x.major}
 assert ($($describe $v3) == 2)
 
-# `$Self` in a mixin method is the host class, compiled into each host: an instance of
+# `$self` in a mixin method is the host class, compiled into each host: an instance of
 # another class that includes the same mixin (so has `cmp`, `max` and `between` too) is
 # rejected, since it lacks Version's fields.
 $Named := $(class mixins=$($list.of $Ordered) {
@@ -35,13 +35,13 @@ $w := $($Named.new "a")
 $msg := ""
 try { $v1.max $w } catch {|$e| $msg = $e.message}
 assert ($(like $msg $($glob.new "*`o`*")))
-# Called directly on the mixin, `$Self` is the mixin, whose type `$w` has: the argument
+# Called directly on the mixin, `$self` is the mixin, whose type `$w` has: the argument
 # is accepted, and the call only fails in the body, since the mixin has no `cmp`.
 $msg = ""
 try { $Ordered.max $w } catch {|$e| $msg = $e.message}
 assert ($(like $msg $($glob.new "*cmp*")))
 assert ($(not $(like $msg $($glob.new "*`o`*"))))
-$Pick := $(mixin { pick {|$o: $Self| $o} })
+$Pick := $(mixin { pick {|$o: $self| $o} })
 $PA := $(class mixins=$($list.of $Pick) {|$a: $integer|})
 $PB := $(class mixins=$($list.of $Pick) {|$b: $string|})
 $a := $($PA.new 1)
@@ -54,7 +54,7 @@ assert ($($Pick.pick $b).b == "b")
 
 # Only a mixin's methods are compiled into its host. A member holding a command that
 # isn't one of its methods -- here a method of another class -- is copied as it is.
-$P := $(class {|$x: $integer| make {|| $Self.new 5}})
+$P := $(class {|$x: $integer| make {|| $self.new 5}})
 $M := $(mixin { helper $P.make })
 $HM := $(class mixins=$($list.of $M) {|$y: $integer|})
 $made := $($HM.helper)
@@ -69,7 +69,7 @@ assert ($($H2.helper).x == 5)
 # its arguments like a closure call: positionally to the fields without a default.
 $Depth := $(mixin {
     |$z: $float = 0.0|
-    flatten {|| $Self.new x=$this.x y=$this.y}
+    flatten {|| $self.new x=$this.x y=$this.y}
 })
 $C := $(class mixins=$($list.of $Depth) {|$x: $float $y: $float|})
 $c := $($C.new 2.0 3.0 z=1.0)

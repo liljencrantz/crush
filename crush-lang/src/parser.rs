@@ -309,8 +309,8 @@ mod tests {
     #[test]
     fn class_expr_desugars_to_the_command_mode_class_invocation() {
         assert_eq!(
-            shape("(class {|$x: $float $y: $float = 0.0| dimensions 2\n helper $A.make\n same {|$o: $Self|}})"),
-            shape("$($global.types.class {|$x: $float $y: $float = 0.0| dimensions 2\n helper $A.make\n same {|$o: $Self|}})"),
+            shape("(class {|$x: $float $y: $float = 0.0| dimensions 2\n helper $A.make\n same {|$o: $self|}})"),
+            shape("$($global.types.class {|$x: $float $y: $float = 0.0| dimensions 2\n helper $A.make\n same {|$o: $self|}})"),
         );
     }
 
@@ -325,8 +325,8 @@ mod tests {
     #[test]
     fn class_expr_mixin_with_several_named_arguments() {
         assert_eq!(
-            shape("(mixin requires={|$cmp: $command|} mixins=$A {\n max {|$o: $Self|}\n})"),
-            shape("$($global.types.mixin requires={|$cmp: $command|} mixins=$A {\n max {|$o: $Self|}\n})"),
+            shape("(mixin requires={|$cmp: $command|} mixins=$A {\n max {|$o: $self|}\n})"),
+            shape("$($global.types.mixin requires={|$cmp: $command|} mixins=$A {\n max {|$o: $self|}\n})"),
         );
     }
 

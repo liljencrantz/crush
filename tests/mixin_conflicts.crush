@@ -1,5 +1,5 @@
 $Ordered := $(mixin requires={|$cmp: $command|} {
-    max {|$o: $Self| if ($($this.cmp $o) >= 0) {$this} else {$o}}
+    max {|$o: $self| if ($($this.cmp $o) >= 0) {$this} else {$o}}
 })
 $Biggest := $(mixin {
     max {|$o| $this}
