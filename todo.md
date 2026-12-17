@@ -203,19 +203,6 @@
   pipe, and `$remote.exec`'s own preceding SSH connect/auth already has the same
   non-responsiveness, so this doesn't materially widen anything -- but it's a real
   inconsistency worth fixing the same way Task 7 did.
-* Consider giving `struct` a full signature instead of just a bag of named
-  values -- essentially making it a `table` with exactly one row: declared
-  column names, types, and ordering, the same metadata a `table`'s own
-  `ColumnType`s already carry, reused for a single-row shape. Would let
-  struct-typed values be checked/completed the same way table columns already
-  are (e.g. a command's `#[signature]`-declared struct argument could reject
-  an unknown or mistyped field before running, the same way bad arguments do
-  today), and could unify some of the current `Struct`/`Table` code that
-  already treats them as closely related (see `crush-lang/src/data/struct.rs`
-  vs `data/table.rs`). Not investigated: how much of today's `Struct` API
-  (dynamic field addition, structural rather than nominal typing in places)
-  would need to change, and whether every existing use of `struct` actually
-  wants a fixed schema rather than today's open-ended bag.
 * Consider unifying `crush-lang` and `crush-restricted-lang`'s codebases via
   feature flags instead of two independently-maintained implementations.
   `crush-restricted-lang` exists specifically to minimize the attack surface
@@ -247,7 +234,18 @@
   than silently (an unflagged new variant quietly available in restricted
   mode) if someone adds a new case without thinking about it.
 * Evaluate making bare `$dict` mean `Dict(Any, Any)` (any dict) instead of today's
-  `Dict(Empty, Empty)`, which makes `|$d: $dict|` reject every non-empty dict. This
-  would mirror bare `$struct` meaning any struct under struct signatures
+  `Dict(Empty, Empty)`, which makes `|$d: $dict|` reject every non-empty dict. Bare
+  `$struct` now accepts every struct simply because it requires nothing
   (docs/superpowers/specs/2026-12-16-struct-signatures-design.md). Another option, for
   more consistency: disallow unparametrized structs altogether.
+* The static checker never checks closure-call arguments against the closure's
+  parameter types: `$f := {|$p: $integer| $p}; $f "hello"` validates and only fails at
+  runtime.
+* Other keywords can't be used as named-argument names in expression mode:
+  `$struct.of(match=1)` is a parse error. (`class` and `mixin` are handled.)
+* Strict rejection of unknown members on struct types is planned next: `.name` reads,
+  `[]` via `__getitem__`, and assignment via `__setattr__`/`__setitem__` on a struct
+  type that doesn't declare the member. When that is done, depth-truncated derived
+  struct types (past 100 levels) must become `Any` rather than an empty struct.
+* Dropping a struct nested about 20000 levels deep overflows the stack in the
+  recursive `Drop` (pre-existing).

@@ -1009,8 +1009,20 @@ match $x {
     is $string {"a string"}
     default {"something else"}
 }
+
+class mixins=[$Ordered] {
+    |$major: $integer|
+    cmp {|$o| $this.major - $o.major}
+}
 )
 ```
+
+`class` and `mixin` (see [Creating custom types](#creating-custom-types)) are keywords in
+the same way: their arguments are written without parentheses, positional and named
+alike, followed by the block. A word directly after a `.` is never a keyword, so `$x.class`
+and `$x.match` are ordinary member accesses, and `class=1` and `mixin=2` still work as
+named arguments, as in `$struct.of(class=1)`. The other keywords can not currently be
+used as named argument names in expression mode.
 
 ### Operators in expression mode
 
@@ -1228,7 +1240,8 @@ cell can be any of these types:
 * `string`, `glob`, `re`, `file`, `binary` -- see `help $string` for how these five
   "sequence of stuff" types relate to and differ from each other,
 * `bool`, `integer`, `float`,
-* `struct`, a mapping from name to value with a fixed set of fields,
+* `struct`, a mapping from name to value, with a struct type that lists its fields
+  (see [Creating custom types](#creating-custom-types)),
 * `table`, essentially a list where every element is a struct with the same fields,
 * `table_input_stream`/`table_output_stream`, like a table but can only be traversed
   once (see [Streams](#streams) below),
@@ -1282,7 +1295,7 @@ almost certainly what was meant.
 
 Several types take a type parameter -- `list`'s element type, `dict`'s key and value
 types, a table-shaped type's (`table`/`table_input_stream`/`table_output_stream`)
-column schema, and `one_of`'s set of allowed types. You get the parameterized version
+column schema, `struct`'s fields, and `one_of`'s set of allowed types. You get the parameterized version
 by calling the type itself, the same `__call__` mechanism any other callable value
 uses:
 
@@ -1301,18 +1314,42 @@ table_input_stream x=$integer y=$string
 
 crush# $(one_of $integer $float)
 one_of $integer $float
+
+crush# $(struct x=$float y=$float)
+struct x=$float y=$float
 ```
 
 `list`/`dict`/`one_of` take their type parameters as unnamed arguments (`one_of`
-accepting any number of them, not just one or two); a table-shaped type takes its
-columns as named arguments, one `name=type` pair per column. Either way, the result is
+accepting any number of them, not just one or two); a table-shaped type or a `struct`
+takes its columns or fields as named arguments, one `name=type` pair each. Either way, the result is
 an ordinary `type` value -- usable as an argument to `.new`, in a closure parameter's
 type annotation (accepting any one of `one_of`'s listed types, and rejecting anything
 else with a clear error naming the type it got), or anywhere else a type is expected.
 
+#### Compatibility
+
+Types are checked by *compatibility*, not by exact match, and the check recurses through
+`list`, `dict`, the table types and struct fields. This matters most for struct types,
+which are structural: an expected struct type accepts any struct that has every field
+the type lists, by name, with a compatible type. Extra fields are fine, and field order
+never matters. Bare `$struct` lists no fields, so it accepts every struct:
+
+```shell script
+$f := {|$p: $($struct x=$float)| $p.x}
+$f $($struct.of x=1.5 w=1)
+# 1.5
+$f $($struct.of x=1)
+# Error: `f`: Wrong type for argument `p`: field `x`: expected `float`, got `integer`.
+```
+
+Two struct types are equal if they have the same fields, whatever their order. A
+`list $($struct x=$float)` accepts structs that have more fields than just `x`.
+
 ### Creating custom types
 
-Use `$struct.of` for a simple, immutable, ad-hoc mapping of names to values:
+#### Struct types and `$struct.of`
+
+`$struct.of` creates a simple, immutable, ad-hoc struct:
 
 ```shell script
 crush# $p := $($struct.of x=1 y=2)
@@ -1320,34 +1357,109 @@ crush# $p.x
 1
 ```
 
-Use `class` to define a real type with methods and (optionally) inheritance:
+A struct has a *struct type*, which lists its fields and their types. Calling `$struct`
+with `name=type` arguments gives you the struct type with those fields, and its `.of`
+checks that the values it is given match:
 
 ```shell script
-$Point := $(class)
+crush# $Point := $($struct x=$float y=$float)
+crush# $Point
+struct x=$float y=$float
+crush# $Point.of 1.0 y=2.0
+x: 1
+y: 2
+crush# $Point.of x=1
+Error: The field `x` must be of type float, but the value given was of type integer
+```
 
-$Point.__init__ = {
-    |$x:$float $y:$float|
-    $this.x = $x
-    $this.y = $y
-}
+Struct types are structural, as described under
+[Compatibility](#compatibility). The same rules apply wherever Crush checks a type:
+closure parameters, `$list.push`, reassignment, and the output of builtin commands,
+which declare their fields (try `typeof $($host.memory)`).
 
-$Point.len = {
-    ||
-    $math.sqrt (($this.x * $this.x) + ($this.y * $this.y))
-}
+In expression mode, the same thing reads `$struct(x=$float, y=$float)` and
+`$Point.of(1.0, y=2.0)`.
 
-$Point.__add__ = {
-    |$other|
-    $Point.new x=($this.x + $other.x) y=($this.y + $other.y)
-}
+#### Classes
 
-$p := $($Point.new x=1.0 y=2.0)
+Use `class` to define a real type with methods. A class is declared from a closure
+literal: its parameter list declares the *instance fields*, and every following
+statement declares a *member*, a name followed by exactly one value:
+
+```shell script
+$Point := $(class {
+    |$x: $float $y: $float = 0.0|
+    len {|| $math.sqrt ($this.x * $this.x + $this.y * $this.y)}
+    __add__ {|$other: $Self| $Self.new x=($this.x + $other.x) y=($this.y + $other.y)}
+    from_polar {|$r: $float $theta: $float| $Self.new x=($r * $($math.cos $theta)) y=($r * $($math.sin $theta))}
+    dimensions 2
+})
+
+$p := $($Point.new 3.0 y=4.0)
 $p.len
 ```
 
-`class` creates a struct with a `new` method; calling `new` creates an instance and
-calls `__init__` (if defined), passing along any arguments. Add methods by assigning to
-the class; add instance fields by assigning to `$this` inside `__init__`.
+In expression mode, `class` is a keyword just like `match`, and takes the closure
+literal without any parentheses:
+
+```shell script
+(
+    $Point := class {
+        |$x: $float $y: $float = 0.0|
+        len {|| $math.sqrt($this.x * $this.x + $this.y * $this.y)}
+        dimensions 2
+    }
+    $p := $Point.new(3.0, y=4.0)
+    $p.len()
+)
+```
+
+`new` creates an instance. It binds its arguments exactly like a closure call does: a
+positional argument fills only a field *without* a default, and a field with a default
+is set by name, so `$Point.new 1.0 y=2.0` above, and `$Point.new 1.0 2.0` is an error.
+Once the fields are bound, `__init__` (if the class declares one) runs. It takes no
+arguments, and can assign to the instance's fields through `$this`:
+
+```shell script
+$Counter := $(class {
+    |$start: $integer $doubled: $integer = 0|
+    __init__ {|| $this.doubled = ($this.start * 2)}
+})
+$c := $($Counter.new 4)
+$c.doubled
+```
+
+Classes are frozen once created: you can neither add nor replace a member afterwards.
+Instances can't gain members either, and assigning to an instance's declared field is
+type checked:
+
+```shell script
+crush# $p.x = 5.0
+crush# $p.x = "a"
+Error: Can't set field `x`: expected `float`, got `string`.
+crush# $p.z = 1.0
+Error: Can't set `z`: it isn't a field of this instance's class, whose fields are `x`, `y`.
+```
+
+A member can not have the same name as an instance field.
+
+`$Self` is available inside a class's members and means the class itself, so `__add__`
+above takes and returns points. A class is also a type: a parameter declared `|$q: $Point|` accepts
+instances of `$Point`. Since an instance has its class's members, a plain struct
+without them is rejected, naming the first missing member.
+
+A class literal's block is a signature and member declarations only. A field's type
+can't be the class being defined, as the field types are evaluated before the class
+exists.
+
+Every class also contains the members of the *root mixin*, `$types.root`: `new`,
+`__setattr__`, `__getitem__` and `__setitem__`. They are part of the class's type, which
+is why a plain data struct can never be passed as one. To accept anything with the
+right shape, use a plain struct type, such as `$($struct x=$float len=$command)`.
+
+The members of a class, as listed by `help` and by printing it, are the members of its
+mixins (in mixin order), then its own, then the root mixin's. When two define the same
+name, the class beats its mixins, which beat the root.
 
 #### `$this`
 
@@ -1361,57 +1473,129 @@ crush# $f
 Error: Unknown variable `this`
 ```
 
-so a method body only makes sense once it's attached to a class or struct and called
-through an instance of it.
+Calling a method on the class itself, like `$Point.from_polar` above, binds `$this` to
+the class.
 
-#### Inheritance
+#### Binding a command to another `$this`: `bind`
 
-Pass a parent class as `class`'s one argument to inherit its fields, methods, and
-constructor:
+`$command.bind $value` returns a copy of a command with `$this` bound to `$value`. This
+is how an overriding method calls the version it overrides, and how a method can be
+passed on as a callback for a different instance:
 
 ```shell script
-$Animal := $(class)
-$Animal.__init__ = {
-    |$name|
-    $this.name = $name
-}
-$Animal.speak = {
-    "{} makes a sound".format($this.name)
-}
-
-$Dog := $(class $Animal)
-$Dog.speak = {
-    "{} barks".format($this.name)
-}
-
-$a := $($Animal.new "Rex")
-$a.speak
-# Rex makes a sound
-
-$d := $($Dog.new "Rex")
-$d.speak
-# Rex barks
+$Greeter := $(class {
+    |$name: $string|
+    greet {|$greeting: $string| "{}, {}".format $greeting $this.name}
+})
+$g := $($Greeter.new "world")
+$h := $($Greeter.new "you")
+$callback := $($g.greet.bind $h)
+$callback "hello"
+# hello, you
 ```
 
-`$Dog` inherits `$Animal`'s `__init__` (it doesn't define its own), so `$Dog.new`
-works exactly like `$Animal.new` -- but it overrides `speak` with its own version
-instead of using the inherited one. With no parent given at all, `class` uses crush's
-own root object as the parent, which is where every class's default `__setattr__` (see
-[Special methods](#special-methods) below) comes from.
+`.bind` on a command refers to the command itself, not to the command's output. This is
+the one exception to member access automatically calling a command. To reach a
+`bind` field of a command's own output, write `$($cmd).bind`.
+
+#### Mixins
+
+A *mixin* is a bundle of fields and members that any number of classes can include.
+It is declared like a class, with `mixin`, and a class lists the mixins it includes
+with `mixins=`:
+
+```shell script
+$Ordered := $(mixin requires={|$cmp: $command|} {
+    max {|$o: $Self| if ($($this.cmp $o) >= 0) {$this} else {$o}}
+})
+
+$Version := $(class mixins=$($list.of $Ordered) {
+    |$major: $integer $minor: $integer|
+    cmp {|$o| (($this.major - $o.major) * 100 + ($this.minor - $o.minor))}
+})
+
+$v1 := $($Version.new 1 2)
+$v2 := $($Version.new 1 4)
+$m := $($v1.max $v2)
+$m.minor
+```
+
+In expression mode, `mixin` is a keyword too, and arguments such as `requires=` and
+`mixins=` are written without parentheses, before the block:
+
+```shell script
+(
+    $Ordered := mixin requires={|$cmp: $command|} {
+        max {|$o: $Self| if ($this.cmp($o) >= 0) {$this} else {$o}}
+    }
+    $Version := class mixins=[$Ordered] {
+        |$major: $integer $minor: $integer|
+        cmp {|$o| ($this.major - $o.major) * 100 + ($this.minor - $o.minor)}
+    }
+    $Version.new(1, 2).max($Version.new(1, 4)).minor
+)
+```
+
+* `requires=` takes a closure literal with an empty body and no defaults, whose
+  parameters name the members (with types) that a class including the mixin must have.
+  A class that doesn't is rejected when it is created.
+* A mixin's own fields come first in `new`'s parameter list, followed by the class's.
+  A field redeclared by the class must be accepted by the earlier declaration.
+* A mixin can include other mixins.
+* Two mixins may not define the same member, unless the class defines it itself.
+* A class that includes a mixin is also accepted wherever the mixin is used as a
+  parameter type.
+* A mixin can't be instantiated, and it is frozen like a class.
+* A mixin's methods are recompiled for each class that includes it, so `$Self` in
+  `max` above is `$Version` in `$Version`, and the host's own type in every other host.
+  Called directly on the mixin, `$Ordered.max ...`, `$this` is the mixin and `$Self` is
+  the mixin's own type. A mixin member that isn't a method (a command taken from
+  somewhere else, say) is copied into each class unchanged.
+
+A class that overrides a mixin's method can still call the original through `bind`:
+
+```shell script
+$Loud := $(class mixins=$($list.of $Ordered) {
+    |$n: $integer|
+    cmp {|$o| ($this.n - $o.n)}
+    max {|$o: $Self| echo "comparing"; $($Ordered.max.bind $this) $o}
+})
+$($($Loud.new 1).max $($Loud.new 2)).n
+```
+
+In expression mode that call reads `$Ordered.max.bind($this)($o)`.
+
+#### Casting with `cast`
+
+`cast $value $type` checks that `$value` is of the type `$type` and returns it, or fails
+with an error naming the first field or member that doesn't fit. The value is returned
+as is, not copied. It works for any type, and is the way to assert that a value has the type you expect:
+
+```shell script
+crush# $q := $(cast $($struct.of x=1.0) $($struct x=$float))
+crush# cast "a" $integer
+Error: `cast`: the value isn't of the specified type: expected `integer`, got `string`.
+crush# cast $($struct.of x=1.0) $Point
+Error: `cast`: the value isn't of the specified type: missing field `len`.
+```
+
+In expression mode, `cast($p, $Point)`.
 
 #### Documenting a class
 
-Four reserved names -- plain strings, not methods -- feed `help`: `__short_help__` is
-the one-line summary, `__long_help__` the longer description, `__signature__` the line
+Four reserved member names -- plain strings, not methods -- feed `help`: `__short_help__`
+is the one-line summary, `__long_help__` the longer description, `__signature__` the line
 shown in place of the type's own (usually unhelpful, auto-generated) one, and
-`__example__` example code shown under its own "Examples" heading:
+`__example__` example code shown under its own "Examples" heading. They are declared
+like any other member:
 
 ```shell script
-$Point.__short_help__ = "A point in 2D space"
-$Point.__signature__ = "class Point"
-$Point.__long_help__ = "Uses floating point numbers to represent the x and y coordinates"
-$Point.__example__ = "$p := ($Point.new(1.0, 2.0))"
-help $Point
+$Documented := $(class {
+    |$x: $float $y: $float|
+    __short_help__ "A point in 2D space"
+    __long_help__ "Uses floating point numbers to represent the x and y coordinates"
+})
+help $Documented
 ```
 
 This is the class-level counterpart to [documenting a
@@ -1427,7 +1611,7 @@ and `__add__` above:
 
 | Method | Called for |
 |---|---|
-| `__init__` | `$Type.new ...` -- initialize a new instance's fields. |
+| `__init__` | `$Type.new ...` -- runs after the arguments are bound to the new instance's fields; takes no arguments. |
 | `__add__`, `__sub__`, `__mul__`, `__div__`, `__mod__`, `__rem__`, `__neg__` | `+`, `-`, `*`, `/`, `mod`, `rem`, unary `-x`. |
 | `__getitem__`, `__setitem__` | `x[key]`, `x[key] = value`. |
 | `__setattr__` | `x.attr = value`. |
@@ -1438,15 +1622,10 @@ None of these are meant to be called directly -- they exist purely so the ordina
 syntax (`+`, `x[key]`, `x.attr = ...`, calling the instance, ...) has something to
 dispatch to.
 
-Extending the `$Point` example from [Creating custom types](#creating-custom-types)
-with an `__add__` method makes `+` work directly on two points:
+The `__add__` method of the `$Point` example from [Creating custom
+types](#creating-custom-types) makes `+` work directly on two points:
 
 ```shell script
-$Point.__add__ = {
-    |$other|
-    $Point.new x=($this.x + $other.x) y=($this.y + $other.y)
-}
-
 $p := $($Point.new x=1.0 y=2.0)
 $q := $($Point.new x=3.0 y=4.0)
 $r := ($p + $q)
@@ -1456,14 +1635,14 @@ $r.x
 
 `x[key] = value` is the write-side counterpart of `__getitem__`, calling
 `__setitem__(key, value)`. Plain member assignment, `x.attr = value`, works the same
-way, calling `__setattr__(attr, value)` -- which is what makes `$this.x = $x` inside
-`$Point.__init__` actually set a field: `class` gives every instance a default
-`__setattr__` that does exactly that. `$struct.of` gives its result no `__setattr__` at
-all, which is why it's immutable -- there's nothing for `x.attr = value` to call.
-Defining your own `__setattr__` on a class replaces that default entirely, including
-for assignments inside your own `__init__`, so a class that overrides it needs to
-implement real field storage itself (or delegate to the inherited one) if it still
-wants plain fields to work.
+way, calling `__setattr__(attr, value)`. Every class gets a default `__setattr__` (and
+`__setitem__`) from the root mixin, which assigns a *declared field* of the instance,
+checking the value against the field's type, and rejects anything else. A struct made
+with `$struct.of` has no `__setattr__` at all, which is why it's immutable --
+there's nothing for `x.attr = value` to call. Classes and mixins are frozen the same
+way. A class can declare its own `__setattr__` member, which then takes the place of the
+default, including for assignments inside its own `__init__`; it can still reach the
+default through `$types.root.__setattr__.bind($this)`.
 
 **Comparisons, `!`, and `and`/`or` are not overloadable.** `==`, `!=`, `<`, `<=`, `>`,
 `>=`, and `!` always use Crush's own built-in comparison and negation, regardless of any
@@ -1471,7 +1650,7 @@ wants plain fields to work.
 method, and defining one has no effect:
 
 ```shell script
-$Point.__eq__ = {|$other| $true}   # has no effect on == at all
+# Declaring `__eq__ {|$other| $true}` as a member of the class has no effect on == at all
 ($p == $q)
 $false
 ```
@@ -1589,14 +1768,36 @@ crush# $y = 5
 Error: Unknown variable y
 ```
 
-**Reassignment can never change a variable's type.** `=` checks the new value's type
-against the variable's current type and refuses the assignment if they differ:
+**Reassignment can never change a variable's type.** `=` checks the new value against
+the type of the variable's current value and refuses the assignment if it isn't
+compatible:
 
 ```shell script
 crush# $x := 5
 crush# $x = "hello"
 Error: Type mismatch when reassigning variable x. Use `$var.unset "x"` to remove the old variable if you want to reassign it.
 ```
+
+Compatible is not the same as identical. A struct can be replaced by any struct that has
+all the fields of the current value's type, with compatible types; extra fields are
+fine. The check is made against the *current* value, though, so the variable only gets
+narrower or stays the same shape over time:
+
+```shell script
+$s := $($struct.of a=1 b=2)
+$s = $($struct.of a=1 b=2 c=3)
+# Fine, the new value has an extra field.
+$s = $($struct.of a=1)
+# Error: Type mismatch when reassigning variable s.
+```
+
+(After the first reassignment the variable's current value has the fields `a`, `b` and
+`c`, so every later value needs all three.) This also means that walking a nested
+structure with `$w = $w.a` is rejected as soon as the nested structs' shapes differ.
+Hold the moving value in a `list $any` instead. The static checker (see [Checking code
+before it runs](#checking-code-before-it-runs)) tracks the type of the variable's *first*
+value, so it can accept or reject an assignment that the runtime check later decides
+differently.
 
 ### Dropping a variable
 
@@ -1879,6 +2080,20 @@ add 1.0
 The type can be a simple value such as `$integer` or `$string`, or it can be a command substitution that returns a type,
 such as `one_of $integer $float` (see [Parameterized types](#parameterized-types)). If the value provided is not a
 type, an error is emitted.
+
+A struct type is checked structurally (see [Compatibility](#compatibility)), so a parameter
+can require just the fields a closure uses. A class or mixin works as a type too, and
+accepts its instances:
+
+```shell script
+$f := {|$p: $($struct x=$float)| $p.x}
+# Outputs 1.5, the extra field w is fine
+f $($struct.of x=1.5 w=1)
+# Error, missing field `x`
+f $($struct.of w=1)
+# Error, field `x` has the wrong type
+f $($struct.of x=1)
+```
 
 **A parameter with a default can only be overridden by naming it, never positionally.**
 `add 5` above works precisely because there's no second positional argument competing

@@ -216,19 +216,21 @@ crush# $remote.pexec {$host.uptime} "popplar.meadow" "elm.meadow"
 ## Creating custom types
 
 Use `$struct.of` for a simple, immutable, ad-hoc value, or `class` for a real type with
-methods and (optional) inheritance:
+methods. A class is declared from a closure: its parameters are the instance fields, and
+each following statement is a member:
 
 ```shell script
-$Point := $(class)
-$Point.__init__ = {|$x:$float $y:$float| $this.x = $x; $this.y = $y}
-$Point.len = {|| $math.sqrt (($this.x * $this.x) + ($this.y * $this.y))}
+$Point := $(class {
+    |$x: $float $y: $float|
+    len {|| $math.sqrt (($this.x * $this.x) + ($this.y * $this.y))}
+})
 
 $p := $($Point.new x=1.0 y=2.0)
 $p.len
 ```
 
 See [Creating custom types](language_reference.md#creating-custom-types) for the full
-example, including operator overloading.
+example, including operator overloading, mixins and struct types.
 
 ## Summary
 

@@ -149,6 +149,13 @@ old one's fields (with accepted types), and an incompatible reassignment fails.
 `$list.push` uses the same rule against the list's element type. If this causes
 trouble in practice, revisit it.
 
+> **Implementation note.** The new value is checked against the type of the variable's
+> *current* value, not its original one, so a struct variable can only keep or grow its
+> shape: after `$s = {a b}`, assigning `{a}` fails, and walking a nested structure with
+> `$w = $w.a` is rejected when the nested shapes differ (hold the moving value in a
+> `list $any` instead). The static checker tracks the type of the variable's *first*
+> value, so static and runtime checks can differ.
+
 ## Checked casts: `cast`
 
 `cast $x $Y` checks that `$x` is compatible with `$Y` and, if so, returns `$x`
@@ -239,6 +246,17 @@ struct-valued parameter type (`|$p: $Point|`, statically) read. (The builder may
 represent this differently, as long as a class's static type carries its instance
 fields.)
 
+> **Implementation note.** `new` binds exactly like a closure call: positional
+> arguments fill only fields without a default; defaulted fields are set by name
+> (`$Point.new 1.0 y=2.0`). Field defaults are stored on the struct and serialized
+> (`ClassKind.defaults`, `MixinKind.defaults`), so a class keeps them through pup.
+> `__init__` takes no arguments and runs after binding. The root mixin's members
+> (`new`, `__setattr__`, `__getitem__`, `__setitem__`) stay in class types (user
+> decision), so a plain data struct can never be cast to or passed as a class type;
+> duck typing uses a plain struct type. Member listing order is: mixin members (in
+> mixin order), then the class's own, then the root mixin's; override precedence is
+> class, then mixins, then root.
+
 ### Instances
 
 - An instance can't gain members: assigning a name that isn't a declared field
@@ -300,6 +318,12 @@ borrows `class`'s syntax and meaning:
 - **Is-a** needs nothing extra: a parameter typed with a mixin (`|$x: $Ordered|`)
   accepts anything with the mixin's members and fields, by the usual structural
   typing. The mixin's pattern type is its members plus its fields.
+
+> **Implementation note.** A mixin records the names of its methods
+> (`MixinKind.methods`); only those are recompiled into each host, and any other
+> command-valued member is copied unchanged. `.bind` on a command refers to the command
+> itself rather than its output, the one exception to member access auto-invoking a
+> command; `$($cmd).bind` reaches an output's own `bind` field.
 
 ### Calling an overridden mixin method: `bind`
 

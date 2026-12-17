@@ -1202,7 +1202,7 @@ footer {
   {
     "path": "$math.pow",
     "anchor": "math-pow",
-    "short": "Raise base to n.",
+    "short": "Raise base to exponent.",
     "kind": "command"
   },
   {
@@ -1566,9 +1566,15 @@ footer {
     "kind": "type"
   },
   {
+    "path": "$types.cast",
+    "anchor": "types-cast",
+    "short": "Check that a value is of the specified type, and return it unchanged.",
+    "kind": "command"
+  },
+  {
     "path": "$types.class",
     "anchor": "types-class",
-    "short": "Create an empty new class.",
+    "short": "Create a new class.",
     "kind": "command"
   },
   {
@@ -1576,6 +1582,12 @@ footer {
     "anchor": "types-command",
     "short": "A piece fo code that can be called.",
     "kind": "type"
+  },
+  {
+    "path": "$types.command.bind",
+    "anchor": "types-command-bind",
+    "short": "Return this command with $this bound to the specified value.",
+    "kind": "command"
   },
   {
     "path": "$types.convert",
@@ -1926,6 +1938,12 @@ footer {
     "kind": "command"
   },
   {
+    "path": "$types.mixin",
+    "anchor": "types-mixin",
+    "short": "Create a new mixin: members and instance fields a class can include.",
+    "kind": "command"
+  },
+  {
     "path": "$types.one_of",
     "anchor": "types-one_of",
     "short": "One of ",
@@ -2206,6 +2224,12 @@ footer {
     "anchor": "types-struct",
     "short": "A mapping from name to value.",
     "kind": "type"
+  },
+  {
+    "path": "$types.struct.__call__",
+    "anchor": "types-struct-__call__",
+    "short": "Return the struct type with the specified fields.",
+    "kind": "command"
   },
   {
     "path": "$types.struct.join",
@@ -2555,7 +2579,7 @@ document.addEventListener('DOMContentLoaded', function () {
 <input id="search-input" type="text" placeholder="Search commands and namespaces... (press /)" autocomplete="off">
 <ul id="search-results"></ul>
 </div>
-<div class="count">297 commands &middot; 45 namespaces</div>
+<div class="count">301 commands &middot; 45 namespaces</div>
 </header>
 <div class="layout">
 <nav class="sidebar"><ul><li><a href="#comp"><code>$comp</code></a></li><li><a href="#cond"><code>$cond</code></a></li><li><a href="#constants"><code>$constants</code></a></li><li><a href="#control"><code>$control</code></a></li><li><a href="#crush"><code>$crush</code></a></li><li><a href="#dns"><code>$dns</code></a></li><li><a href="#fs"><code>$fs</code></a></li><li><a href="#groups"><code>$groups</code></a></li><li><a href="#grpc"><code>$grpc</code></a></li><li><a href="#host"><code>$host</code></a></li><li><a href="#io"><code>$io</code></a></li><li><a href="#math"><code>$math</code></a></li><li><a href="#pty"><code>$pty</code></a></li><li><a href="#random"><code>$random</code></a></li><li><a href="#remote"><code>$remote</code></a></li><li><a href="#sockets"><code>$sockets</code></a></li><li><a href="#stream"><code>$stream</code></a></li><li><a href="#term"><code>$term</code></a></li><li><a href="#types"><code>$types</code></a></li><li><a href="#users"><code>$users</code></a></li><li><a href="#var"><code>$var</code></a></li></ul></nav>
@@ -4468,7 +4492,7 @@ this host. A host without batteries returns no rows.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
-<pre><code><a href="#types-struct"><span class="tok-command">struct</span></a></code></pre>
+<pre><code><a href="#types-struct"><span class="tok-command">struct</span></a> <span class="tok-string_literal">total</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-string_literal">free</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-string_literal">avail</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-string_literal">swap_total</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-string_literal">swap_free</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a></code></pre>
 </div>
 </article>
 <article class="cmd" id="host-name">
@@ -4594,7 +4618,7 @@ priority and a user/kernel CPU-time split.</p>
 <div class="cmd-doc"><pre><code><span class="tok-command">$host.cpu.load</span></code></pre>
 <p>current CPU load</p>
 <h2>Output signature</h2>
-<pre><code><a href="#types-struct"><span class="tok-command">struct</span></a></code></pre>
+<pre><code><a href="#types-struct"><span class="tok-command">struct</span></a> <span class="tok-string_literal">one</span><span class="tok-operator">=</span><a href="#types-float"><span class="tok-identifier">$float</span></a> <span class="tok-string_literal">five</span><span class="tok-operator">=</span><a href="#types-float"><span class="tok-identifier">$float</span></a> <span class="tok-string_literal">fifteen</span><span class="tok-operator">=</span><a href="#types-float"><span class="tok-identifier">$float</span></a></code></pre>
 </div>
 </article>
 </section>
@@ -5436,8 +5460,8 @@ itself) shouldn&#39;t rely on <code>$pup.to</code> delivering bytes promptly.</p
 <article class="cmd" id="math-exp">
 <h3 class="cmd-title"><code>$math.exp</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$math.exp</span> <span class="tok-string_literal">number</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-float"><span class="tok-identifier">$float</span></a> <a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">)</span></code></pre>
-<p>e (Euler&#39;s number) raised to the power of number.</p>
-<p>The same result is available as <code>$math.pow $math.e number</code>, but <code>exp</code> doesn&#39;t
+<p>e (Euler&#39;s number) raised to the power of <code>number</code>.</p>
+<p>The same result is available as <code>$math.pow base=$math.e exponent=number</code>, but <code>exp</code> doesn&#39;t
 require knowing about the <code>e</code> constant, and its dedicated implementation is generally
 more numerically precise than going through a general-purpose <code>pow</code>.</p>
 <h1>Examples</h1>
@@ -5470,7 +5494,7 @@ more numerically precise than going through a general-purpose <code>pow</code>.<
 <article class="cmd" id="math-ln">
 <h3 class="cmd-title"><code>$math.ln</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$math.ln</span> <span class="tok-string_literal">number</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-float"><span class="tok-identifier">$float</span></a> <a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">)</span></code></pre>
-<p>The natural logarithm of number.</p>
+<p>The natural logarithm of <code>number</code>.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -5490,7 +5514,7 @@ more numerically precise than going through a general-purpose <code>pow</code>.<
 <ul>
 <li><p><code>number</code> (one_of $integer $float) the number to take the logarithm of.</p>
 </li>
-<li><p><code>base</code> (default: <code>2.718281828459045</code>) the base of the logarithm. Uses Eulers number if nothing else is provided.</p>
+<li><p><code>base</code> (default: <code>2.718281828459045</code>) the base of the logarithm. Uses Eulers number if no value is provided.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -5500,13 +5524,13 @@ more numerically precise than going through a general-purpose <code>pow</code>.<
 <article class="cmd" id="math-pow">
 <h3 class="cmd-title"><code>$math.pow</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$math.pow</span> <span class="tok-string_literal">exponent</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-float"><span class="tok-identifier">$float</span></a> <a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">)</span> <span class="tok-string_literal">base</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-float"><span class="tok-identifier">$float</span></a> <a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">)</span></code></pre>
-<p>Raise <code>base</code> to <code>n</code>.</p>
+<p>Raise <code>base</code> to <code>exponent</code>.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
 <li><p><code>exponent</code> (one_of $integer $float) the exponent to raise the base to.</p>
 </li>
-<li><p><code>base</code> (default: <code>2.718281828459045</code>) the base number to raise to a power. Uses Eulers number if nothing else is provided.</p>
+<li><p><code>base</code> (default: <code>2.718281828459045</code>) the base number to raise to a power. Uses Eulers number if no value is provided.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -5621,7 +5645,7 @@ underlying process. For control characters (e.g. Ctrl-Z), use the module-level
 </li>
 </ul>
 <h2>Output signature</h2>
-<pre><code><a href="#types-struct"><span class="tok-command">struct</span></a></code></pre>
+<pre><code><a href="#types-struct"><span class="tok-command">struct</span></a> <span class="tok-string_literal">write</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-struct"><span class="tok-command">struct</span></a> <span class="tok-string_literal">id</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-string_literal">__call__</span><span class="tok-operator">=</span><a href="#types-command"><span class="tok-identifier">$command</span></a><span class="tok-operator">)</span> <span class="tok-string_literal">wait_for</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-struct"><span class="tok-command">struct</span></a> <span class="tok-string_literal">id</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-string_literal">__call__</span><span class="tok-operator">=</span><a href="#types-command"><span class="tok-identifier">$command</span></a><span class="tok-operator">)</span> <span class="tok-string_literal">contents</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-struct"><span class="tok-command">struct</span></a> <span class="tok-string_literal">id</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-string_literal">__call__</span><span class="tok-operator">=</span><a href="#types-command"><span class="tok-identifier">$command</span></a><span class="tok-operator">)</span> <span class="tok-string_literal">pid</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-struct"><span class="tok-command">struct</span></a> <span class="tok-string_literal">id</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-string_literal">__call__</span><span class="tok-operator">=</span><a href="#types-command"><span class="tok-identifier">$command</span></a><span class="tok-operator">)</span> <span class="tok-string_literal">alive</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-struct"><span class="tok-command">struct</span></a> <span class="tok-string_literal">id</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-string_literal">__call__</span><span class="tok-operator">=</span><a href="#types-command"><span class="tok-identifier">$command</span></a><span class="tok-operator">)</span> <span class="tok-string_literal">close</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-struct"><span class="tok-command">struct</span></a> <span class="tok-string_literal">id</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-string_literal">__call__</span><span class="tok-operator">=</span><a href="#types-command"><span class="tok-identifier">$command</span></a><span class="tok-operator">)</span></code></pre>
 </div>
 </article>
 </section>
@@ -6443,51 +6467,62 @@ the second stream, and so on. All streams must have identical column types.</p>
 <p>Crush built in types and type related builtins.</p>
 <p>Every value type Crush knows about, and the methods you can call on instances of it -- <a href="#types-string"><code>string</code></a>, <a href="#types-integer"><code>integer</code></a>, <a href="#types-list"><code>list</code></a>, <a href="#types-dict"><code>dict</code></a>, <a href="#types-time"><code>time</code></a>, <a href="#types-duration"><code>duration</code></a>, <a href="#types-table"><code>table</code></a>, <a href="#types-re"><code>re</code></a>, <a href="#types-glob"><code>glob</code></a>, and the rest, each its own sub-namespace of methods (e.g. <code>&quot;hello&quot;.upper</code>, <code>$my_list.push value</code>). Also home to the type system&#39;s own cross-cutting machinery: <a href="#types-class"><code>class</code></a> (defining new types), <a href="#types-convert"><code>convert</code></a>, <a href="#types-typeof"><code>typeof</code></a>, <a href="#types-like"><code>like</code></a> (pattern matching), <a href="#types-materialize"><code>materialize</code></a>, and <a href="#types-dir"><code>dir</code></a>/<a href="#types-member"><code>member</code></a>/<a href="#types-members"><code>members</code></a> (generic value introspection). Imported into the global scope, so both <code>$types.string</code> and bare <a href="#types-string"><code>string</code></a> refer to the same type.</p>
 </div>
-<nav class="ns-index"><ul><li class="idx-type"><a href="#types-any"><code>$types.any</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-binary"><code>$types.binary</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-binary_stream"><code>$types.binary_stream</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-bool"><code>$types.bool</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-command"><code>$types.command</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-dict"><code>$types.dict</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-duration"><code>$types.duration</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-empty"><code>$types.empty</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-file"><code>$types.file</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-float"><code>$types.float</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-glob"><code>$types.glob</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-integer"><code>$types.integer</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-list"><code>$types.list</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-one_of"><code>$types.one_of</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-re"><code>$types.re</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-scope"><code>$types.scope</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-string"><code>$types.string</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-struct"><code>$types.struct</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-table"><code>$types.table</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-table_input_stream"><code>$types.table_input_stream</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-table_output_stream"><code>$types.table_output_stream</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-time"><code>$types.time</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-type"><code>$types.type</code></a> <span class="idx-tag">type</span></li><li class="idx-cmd"><a href="#types-class"><code>$types.class</code></a></li><li class="idx-cmd"><a href="#types-convert"><code>$types.convert</code></a></li><li class="idx-cmd"><a href="#types-definition"><code>$types.definition</code></a></li><li class="idx-cmd"><a href="#types-dir"><code>$types.dir</code></a></li><li class="idx-cmd"><a href="#types-like"><code>$types.like</code></a></li><li class="idx-cmd"><a href="#types-materialize"><code>$types.materialize</code></a></li><li class="idx-cmd"><a href="#types-member"><code>$types.member</code></a></li><li class="idx-cmd"><a href="#types-members"><code>$types.members</code></a></li><li class="idx-cmd"><a href="#types-typeof"><code>$types.typeof</code></a></li><li class="idx-cmd"><a href="#types-val"><code>$types.val</code></a></li></ul></nav>
-<article class="cmd" id="types-class">
-<h3 class="cmd-title"><code>$types.class</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.class</span> <span class="tok-operator">[</span><span class="tok-string_literal">parent</span><span class="tok-operator">=</span><span class="tok-string_literal">struct</span><span class="tok-operator">]</span></code></pre>
-<p>Create an empty new class.</p>
+<nav class="ns-index"><ul><li class="idx-type"><a href="#types-any"><code>$types.any</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-binary"><code>$types.binary</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-binary_stream"><code>$types.binary_stream</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-bool"><code>$types.bool</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-command"><code>$types.command</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-dict"><code>$types.dict</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-duration"><code>$types.duration</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-empty"><code>$types.empty</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-file"><code>$types.file</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-float"><code>$types.float</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-glob"><code>$types.glob</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-integer"><code>$types.integer</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-list"><code>$types.list</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-one_of"><code>$types.one_of</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-re"><code>$types.re</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-scope"><code>$types.scope</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-string"><code>$types.string</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-struct"><code>$types.struct</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-table"><code>$types.table</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-table_input_stream"><code>$types.table_input_stream</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-table_output_stream"><code>$types.table_output_stream</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-time"><code>$types.time</code></a> <span class="idx-tag">type</span></li><li class="idx-type"><a href="#types-type"><code>$types.type</code></a> <span class="idx-tag">type</span></li><li class="idx-cmd"><a href="#types-cast"><code>$types.cast</code></a></li><li class="idx-cmd"><a href="#types-class"><code>$types.class</code></a></li><li class="idx-cmd"><a href="#types-convert"><code>$types.convert</code></a></li><li class="idx-cmd"><a href="#types-definition"><code>$types.definition</code></a></li><li class="idx-cmd"><a href="#types-dir"><code>$types.dir</code></a></li><li class="idx-cmd"><a href="#types-like"><code>$types.like</code></a></li><li class="idx-cmd"><a href="#types-materialize"><code>$types.materialize</code></a></li><li class="idx-cmd"><a href="#types-member"><code>$types.member</code></a></li><li class="idx-cmd"><a href="#types-members"><code>$types.members</code></a></li><li class="idx-cmd"><a href="#types-mixin"><code>$types.mixin</code></a></li><li class="idx-cmd"><a href="#types-typeof"><code>$types.typeof</code></a></li><li class="idx-cmd"><a href="#types-val"><code>$types.val</code></a></li></ul></nav>
+<article class="cmd" id="types-cast">
+<h3 class="cmd-title"><code>$types.cast</code></h3>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.cast</span> <span class="tok-string_literal">value</span><span class="tok-operator">=</span><span class="tok-string_literal">any</span> <span class="tok-string_literal">target</span><span class="tok-operator">=</span><span class="tok-string_literal">any</span></code></pre>
+<p>Check that a value is of the specified type, and return it unchanged.</p>
+<p><code>target</code> is read exactly as a closure parameter&#39;s type annotation is: a type (<code>$integer</code>, <code>$($struct x=$float)</code>, ...), or a struct value, meaning &quot;compatible with this struct&quot; -- a class requires its members and its instance fields.</p>
+<p>If <code>value</code> is of that type, <a href="#types-cast"><code>cast</code></a> returns <code>value</code> itself: the same value, not a copy or a conversion. Otherwise it fails, naming the first missing or mismatched field of a struct. Its only other effect is on what the static checker knows: the result&#39;s type is <code>target</code>&#39;s, so code after it can rely on that, e.g. for the output of <code>$json.from</code>.</p>
 <h1>Examples</h1>
-<pre><code><span class="tok-comment"># Create a class that represents a point in 2D space</span>
-<span class="tok-identifier">$Point</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><a href="#types-class"><span class="tok-command">class</span></a><span class="tok-operator">)</span>
-<span class="tok-command">$Point.__short_help__</span> <span class="tok-operator">=</span> <span class="tok-string_literal">&quot;A point in 2D space&quot;</span>
-<span class="tok-command">$Point.__signature__</span> <span class="tok-operator">=</span> <span class="tok-string_literal">&quot;class Point&quot;</span>
-<span class="tok-command">$Point.__long_help__</span> <span class="tok-operator">=</span> <span class="tok-string_literal">&quot;Uses floating point numbers to represent the x and y coordinates&quot;</span>
-<span class="tok-command">$Point.__example__</span> <span class="tok-operator">=</span> <span class="tok-string_literal">&quot;$p := ($Point.new(1.0, 2.0))&quot;</span>
-<span class="tok-comment"># Constructor takes two arguments, x and y</span>
-<span class="tok-command">$Point.__init__</span> <span class="tok-operator">=</span> <span class="tok-operator">{</span>
-  <span class="tok-operator">|</span><span class="tok-identifier">$x</span><span class="tok-operator">:</span><a href="#types-float"><span class="tok-identifier">$float</span></a> <span class="tok-identifier">$y</span><span class="tok-operator">:</span><a href="#types-float"><span class="tok-identifier">$float</span></a><span class="tok-operator">|</span>
-  <span class="tok-command">$this.x</span> <span class="tok-operator">=</span> <span class="tok-identifier">$x</span>
-  <span class="tok-command">$this.y</span> <span class="tok-operator">=</span> <span class="tok-identifier">$y</span>
-<span class="tok-operator">}</span>
-
-<span class="tok-command">$Point.len</span> <span class="tok-operator">=</span> <span class="tok-operator">{</span>
-  <span class="tok-operator">|</span>
-  <span class="tok-command">short_help</span> <span class="tok-operator">=</span> <span class="tok-string_literal">&quot;Returns the distance from the origin&quot;</span>
-  <span class="tok-operator">|</span>
-  <span class="tok-operator">(</span><a href="#math"><span class="tok-identifier">$math</span></a><span class="tok-operator">.</span><span class="tok-string_literal">sqrt</span><span class="tok-operator">(</span><span class="tok-identifier">$this</span><span class="tok-operator">.</span><span class="tok-string_literal">x</span><span class="tok-operator">*</span><span class="tok-identifier">$this</span><span class="tok-operator">.</span><span class="tok-string_literal">x</span> <span class="tok-operator">+</span> <span class="tok-identifier">$this</span><span class="tok-operator">.</span><span class="tok-string_literal">y</span><span class="tok-operator">*</span><span class="tok-identifier">$this</span><span class="tok-operator">.</span><span class="tok-string_literal">y</span><span class="tok-operator">)</span><span class="tok-operator">)</span>
-<span class="tok-operator">}</span>
-<span class="tok-comment"># Overload the `+` operator to add two points. (Only available in expression mode)</span>
-<span class="tok-command">$Point.__add__</span> <span class="tok-operator">=</span> <span class="tok-operator">{</span>
-  <span class="tok-operator">|</span>
-  <span class="tok-command">short_help</span> <span class="tok-operator">=</span> <span class="tok-string_literal">&quot;Add two points together&quot;</span>
-  <span class="tok-identifier">$other</span> <span class="tok-operator">:</span> <a href="#types-struct"><span class="tok-identifier">$struct</span></a> <span class="tok-string_literal">&quot;the other point.&quot;</span>
-  <span class="tok-operator">|</span>
-  <span class="tok-operator">(</span><span class="tok-identifier">$Point</span><span class="tok-operator">.</span><span class="tok-string_literal">new</span><span class="tok-operator">(</span><span class="tok-string_literal">x</span><span class="tok-operator">=</span><span class="tok-operator">(</span><span class="tok-identifier">$this</span><span class="tok-operator">.</span><span class="tok-string_literal">x</span><span class="tok-operator">+</span><span class="tok-identifier">$other</span><span class="tok-operator">.</span><span class="tok-string_literal">x</span><span class="tok-operator">)</span>, <span class="tok-command">y</span><span class="tok-operator">=</span><span class="tok-operator">(</span><span class="tok-identifier">$this</span><span class="tok-operator">.</span><span class="tok-string_literal">y</span><span class="tok-operator">+</span><span class="tok-identifier">$other</span><span class="tok-operator">.</span><span class="tok-string_literal">y</span><span class="tok-operator">)</span><span class="tok-operator">)</span><span class="tok-operator">)</span>
-<span class="tok-operator">}</span>
-<span class="tok-identifier">$p</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><span class="tok-command">$Point.new</span> <span class="tok-string_literal">x</span><span class="tok-operator">=</span><span class="tok-numeric_literal">1.0</span> <span class="tok-string_literal">y</span><span class="tok-operator">=</span><span class="tok-numeric_literal">2.0</span><span class="tok-operator">)</span>
-<span class="tok-command">$p.len</span>
-<span class="tok-identifier">$p2</span> <span class="tok-operator">:=</span> <span class="tok-operator">(</span><span class="tok-identifier">$Point</span><span class="tok-operator">.</span><span class="tok-string_literal">new</span><span class="tok-operator">(</span><span class="tok-string_literal">x</span><span class="tok-operator">=</span><span class="tok-operator">-</span><span class="tok-numeric_literal">1.0</span>, <span class="tok-command">y</span><span class="tok-operator">=</span><span class="tok-numeric_literal">2.0</span><span class="tok-operator">)</span><span class="tok-operator">)</span>
-<span class="tok-identifier">$p3</span> <span class="tok-operator">:=</span> <span class="tok-operator">(</span><span class="tok-identifier">$p</span> <span class="tok-operator">+</span> <span class="tok-identifier">$p2</span><span class="tok-operator">)</span></code></pre>
+<pre><code><span class="tok-comment"># Fails unless $p has every member and field of the class $Point</span>
+<span class="tok-identifier">$q</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><a href="#types-cast"><span class="tok-command">cast</span></a> <span class="tok-identifier">$p</span> <span class="tok-identifier">$Point</span><span class="tok-operator">)</span>
+<span class="tok-identifier">$config</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><a href="#types-cast"><span class="tok-command">cast</span></a> <span class="tok-operator">$(</span><span class="tok-command">$json.from</span> <span class="tok-file_literal">config.json</span><span class="tok-operator">)</span> <span class="tok-operator">$(</span><a href="#types-struct"><span class="tok-identifier">$struct</span></a> <span class="tok-string_literal">name</span><span class="tok-operator">=</span><a href="#types-string"><span class="tok-identifier">$string</span></a> <span class="tok-string_literal">port</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">)</span><span class="tok-operator">)</span></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>parent</code> (struct) the parent type to inherit members from (if any).</p>
+<li><p><code>value</code> (any) the value to check.</p>
+</li>
+<li><p><code>target</code> (any) the type to check the value against: a type, or a struct.</p>
 </li>
 </ul>
-<h2>Output signature</h2>
-<pre><code><a href="#types-struct"><span class="tok-command">struct</span></a></code></pre>
+</div>
+</article>
+<article class="cmd" id="types-class">
+<h3 class="cmd-title"><code>$types.class</code></h3>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.class</span> <span class="tok-operator">[</span><span class="tok-string_literal">mixins</span><span class="tok-operator">=</span><span class="tok-file_literal">any...</span><span class="tok-operator">]</span> <span class="tok-string_literal">body</span><span class="tok-operator">=</span><span class="tok-string_literal">command</span></code></pre>
+<p>Create a new class.</p>
+<p>The argument is a closure literal. Its parameter list declares the fields every instance has, with their types, defaults and descriptions; only plain parameters are allowed (no <code>@</code> or <code>@@</code>).</p>
+<p>Its body is not run. Every statement in it declares one member of the class: a bare name followed by exactly one value. A closure literal becomes a method; any other expression is evaluated, in the scope the closure was written in, to a value shared by all instances. Inside a method, <code>$Self</code> is the class being declared and <code>$this</code> is the instance (or class) the method was called on.</p>
+<p>Every class starts out with the members of the root mixin, which its own members may override: <code>new</code> creates an instance (binding its arguments to the instance fields exactly like a closure call, then calling <code>__init__</code>, if the class has one, with no arguments), <code>__setattr__</code> and <code>__setitem__</code> assign a declared field of an instance (checking its type), and <code>__getitem__</code> reads a member by name.</p>
+<p>Classes are frozen: no member of a class can be assigned or added once it is created, and an instance can&#39;t gain members. There is no inheritance; reuse members through mixins.</p>
+<p>The members of <code>mixins</code> are copied into the class, in order, and the class&#39;s own members override them; two mixins defining the same member is an error unless the class defines it too. Inside a mixin&#39;s methods, <code>$Self</code> is the class. The mixins&#39; instance fields come first, in order, then the class&#39;s own; a field declared more than once must have a type the earlier declaration accepts. The class must have every member and field the mixins require.</p>
+<h1>Examples</h1>
+<pre><code><span class="tok-comment"># Create a class that represents a point in 2D space</span>
+<span class="tok-identifier">$Point</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><a href="#types-class"><span class="tok-command">class</span></a> <span class="tok-operator">{</span>
+    <span class="tok-operator">|</span><span class="tok-identifier">$x</span><span class="tok-operator">:</span> <a href="#types-float"><span class="tok-identifier">$float</span></a> <span class="tok-identifier">$y</span><span class="tok-operator">:</span> <a href="#types-float"><span class="tok-identifier">$float</span></a> <span class="tok-operator">=</span> <span class="tok-numeric_literal">0.0</span> <span class="tok-string_literal">&quot;the y coordinate&quot;</span><span class="tok-operator">|</span>
+    <span class="tok-command">__short_help__</span> <span class="tok-string_literal">&quot;A point in 2D space&quot;</span>
+    <span class="tok-comment"># The distance from the origin</span>
+    <span class="tok-command">len</span> <span class="tok-operator">{</span><span class="tok-operator">|</span><span class="tok-operator">|</span> <span class="tok-operator">(</span><a href="#math"><span class="tok-identifier">$math</span></a><span class="tok-operator">.</span><span class="tok-string_literal">sqrt</span><span class="tok-operator">(</span><span class="tok-identifier">$this</span><span class="tok-operator">.</span><span class="tok-string_literal">x</span><span class="tok-operator">*</span><span class="tok-identifier">$this</span><span class="tok-operator">.</span><span class="tok-string_literal">x</span> <span class="tok-operator">+</span> <span class="tok-identifier">$this</span><span class="tok-operator">.</span><span class="tok-string_literal">y</span><span class="tok-operator">*</span><span class="tok-identifier">$this</span><span class="tok-operator">.</span><span class="tok-string_literal">y</span><span class="tok-operator">)</span><span class="tok-operator">)</span><span class="tok-operator">}</span>
+    <span class="tok-comment"># Overload the `+` operator to add two points. (Only available in expression mode)</span>
+    <span class="tok-command">__add__</span> <span class="tok-operator">{</span><span class="tok-operator">|</span><span class="tok-identifier">$other</span><span class="tok-operator">:</span> <span class="tok-identifier">$Self</span><span class="tok-operator">|</span> <span class="tok-command">$Self.new</span> <span class="tok-string_literal">x</span><span class="tok-operator">=</span><span class="tok-operator">(</span><span class="tok-identifier">$this</span><span class="tok-operator">.</span><span class="tok-string_literal">x</span><span class="tok-operator">+</span><span class="tok-identifier">$other</span><span class="tok-operator">.</span><span class="tok-string_literal">x</span><span class="tok-operator">)</span> <span class="tok-string_literal">y</span><span class="tok-operator">=</span><span class="tok-operator">(</span><span class="tok-identifier">$this</span><span class="tok-operator">.</span><span class="tok-string_literal">y</span><span class="tok-operator">+</span><span class="tok-identifier">$other</span><span class="tok-operator">.</span><span class="tok-string_literal">y</span><span class="tok-operator">)</span><span class="tok-operator">}</span>
+    <span class="tok-comment"># A shared method, called on the class</span>
+    <span class="tok-command">from_polar</span> <span class="tok-operator">{</span><span class="tok-operator">|</span><span class="tok-identifier">$r</span><span class="tok-operator">:</span> <a href="#types-float"><span class="tok-identifier">$float</span></a> <span class="tok-identifier">$theta</span><span class="tok-operator">:</span> <a href="#types-float"><span class="tok-identifier">$float</span></a><span class="tok-operator">|</span> <span class="tok-command">$Self.new</span> <span class="tok-string_literal">x</span><span class="tok-operator">=</span><span class="tok-operator">(</span><span class="tok-identifier">$r</span> <span class="tok-operator">*</span> <span class="tok-operator">$(</span><span class="tok-command">$math.cos</span> <span class="tok-identifier">$theta</span><span class="tok-operator">)</span><span class="tok-operator">)</span> <span class="tok-string_literal">y</span><span class="tok-operator">=</span><span class="tok-operator">(</span><span class="tok-identifier">$r</span> <span class="tok-operator">*</span> <span class="tok-operator">$(</span><span class="tok-command">$math.sin</span> <span class="tok-identifier">$theta</span><span class="tok-operator">)</span><span class="tok-operator">)</span><span class="tok-operator">}</span>
+    <span class="tok-command">dimensions</span> <span class="tok-numeric_literal">2</span>
+<span class="tok-operator">}</span><span class="tok-operator">)</span>
+<span class="tok-identifier">$p</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><span class="tok-command">$Point.new</span> <span class="tok-string_literal">x</span><span class="tok-operator">=</span><span class="tok-numeric_literal">1.0</span> <span class="tok-string_literal">y</span><span class="tok-operator">=</span><span class="tok-numeric_literal">2.0</span><span class="tok-operator">)</span>
+<span class="tok-command">$p.len</span>
+<span class="tok-identifier">$p2</span> <span class="tok-operator">:=</span> <span class="tok-operator">(</span><span class="tok-identifier">$Point</span><span class="tok-operator">.</span><span class="tok-string_literal">new</span><span class="tok-operator">(</span><span class="tok-string_literal">x</span><span class="tok-operator">=</span><span class="tok-operator">-</span><span class="tok-numeric_literal">1.0</span><span class="tok-operator">)</span><span class="tok-operator">)</span>
+<span class="tok-identifier">$p3</span> <span class="tok-operator">:=</span> <span class="tok-operator">(</span><span class="tok-identifier">$p</span> <span class="tok-operator">+</span> <span class="tok-identifier">$p2</span><span class="tok-operator">)</span>
+<span class="tok-command">$p.x</span> <span class="tok-operator">=</span> <span class="tok-numeric_literal">3.0</span></code></pre>
+<h2>Input signature</h2>
+<p>This command accepts the following arguments:</p>
+<ul>
+<li><p><code>mixins</code> (list $any) the mixins to include, in order.</p>
+</li>
+<li><p><code>body</code> (command) a closure literal declaring the instance fields (its parameters) and the members (its body).</p>
+</li>
+</ul>
 </div>
 </article>
 <article class="cmd" id="types-convert">
@@ -6655,6 +6690,36 @@ any of its actual rows.</p>
 </ul>
 </div>
 </article>
+<article class="cmd" id="types-mixin">
+<h3 class="cmd-title"><code>$types.mixin</code></h3>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.mixin</span> <span class="tok-string_literal">body</span><span class="tok-operator">=</span><span class="tok-string_literal">command</span> <span class="tok-operator">[</span><span class="tok-string_literal">requires</span><span class="tok-operator">=</span><span class="tok-string_literal">command</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">mixins</span><span class="tok-operator">=</span><span class="tok-file_literal">any...</span><span class="tok-operator">]</span></code></pre>
+<p>Create a new mixin: members and instance fields a class can include.</p>
+<p>The last argument is a closure literal, read exactly as <a href="#types-class"><code>class</code></a> reads its argument: its parameter list declares the instance fields the mixin contributes, and every statement in its body declares one member.</p>
+<p>Inside a mixin&#39;s methods, <code>$Self</code> is the class that includes the mixin. Called directly on the mixin, a method has the mixin as both <code>$Self</code> and <code>$this</code>, so it is only useful through <code>bind</code>, e.g. <code>$($Ordered.max.bind $this) $other</code> in a class that overrides <a href="#stream-max"><code>max</code></a>.</p>
+<p><code>requires</code> declares what a class including the mixin must have, as a closure literal with an empty body whose parameters name members or instance fields and their types. The members, instance fields and requirements of <code>mixins</code> become this mixin&#39;s own.</p>
+<p>A mixin is frozen, and can&#39;t be instantiated. A parameter typed with a mixin accepts an instance of any class that includes it.</p>
+<h1>Examples</h1>
+<pre><code><span class="tok-identifier">$Ordered</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><a href="#types-mixin"><span class="tok-command">mixin</span></a> <span class="tok-string_literal">requires</span><span class="tok-operator">=</span><span class="tok-operator">{</span><span class="tok-operator">|</span><span class="tok-identifier">$cmp</span><span class="tok-operator">:</span> <a href="#types-command"><span class="tok-identifier">$command</span></a><span class="tok-operator">|</span><span class="tok-operator">}</span> <span class="tok-operator">{</span>
+    <a href="#stream-max"><span class="tok-command">max</span></a> <span class="tok-operator">{</span><span class="tok-operator">|</span><span class="tok-identifier">$o</span><span class="tok-operator">:</span> <span class="tok-identifier">$Self</span><span class="tok-operator">|</span> <a href="#control-if"><span class="tok-command">if</span></a> <span class="tok-operator">(</span><span class="tok-operator">$(</span><span class="tok-command">$this.cmp</span> <span class="tok-identifier">$o</span><span class="tok-operator">)</span> <span class="tok-operator">&gt;=</span> <span class="tok-numeric_literal">0</span><span class="tok-operator">)</span> <span class="tok-operator">{</span><span class="tok-identifier">$this</span><span class="tok-operator">}</span> <span class="tok-string_literal">else</span> <span class="tok-operator">{</span><span class="tok-identifier">$o</span><span class="tok-operator">}</span><span class="tok-operator">}</span>
+    <span class="tok-command">between</span> <span class="tok-operator">{</span><span class="tok-operator">|</span><span class="tok-identifier">$lo</span> <span class="tok-identifier">$hi</span><span class="tok-operator">|</span> <a href="#cond-and"><span class="tok-command">and</span></a> <span class="tok-operator">(</span><span class="tok-operator">$(</span><span class="tok-command">$this.cmp</span> <span class="tok-identifier">$lo</span><span class="tok-operator">)</span> <span class="tok-operator">&gt;=</span> <span class="tok-numeric_literal">0</span><span class="tok-operator">)</span> <span class="tok-operator">(</span><span class="tok-operator">$(</span><span class="tok-command">$this.cmp</span> <span class="tok-identifier">$hi</span><span class="tok-operator">)</span> <span class="tok-operator">&lt;=</span> <span class="tok-numeric_literal">0</span><span class="tok-operator">)</span><span class="tok-operator">}</span>
+<span class="tok-operator">}</span><span class="tok-operator">)</span>
+<span class="tok-identifier">$Version</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><a href="#types-class"><span class="tok-command">class</span></a> <span class="tok-string_literal">mixins</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><span class="tok-command">$list.of</span> <span class="tok-identifier">$Ordered</span><span class="tok-operator">)</span> <span class="tok-operator">{</span>
+    <span class="tok-operator">|</span><span class="tok-identifier">$major</span><span class="tok-operator">:</span> <a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-identifier">$minor</span><span class="tok-operator">:</span> <a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">|</span>
+    <span class="tok-command">cmp</span> <span class="tok-operator">{</span><span class="tok-operator">|</span><span class="tok-identifier">$o</span><span class="tok-operator">|</span> <span class="tok-operator">(</span><span class="tok-identifier">$this</span><span class="tok-operator">.</span><span class="tok-string_literal">major</span> <span class="tok-operator">-</span> <span class="tok-identifier">$o</span><span class="tok-operator">.</span><span class="tok-string_literal">major</span><span class="tok-operator">)</span> <span class="tok-glob_literal">*</span> <span class="tok-numeric_literal">100</span><span class="tok-error"> + ($this.minor - $o.minor)}
+})
+$($Version.new 1 2).max $($Version.new 1 4)</span></code></pre>
+<h2>Input signature</h2>
+<p>This command accepts the following arguments:</p>
+<ul>
+<li><p><code>body</code> (command) a closure literal declaring the instance fields (its parameters, if any) and the members (its body).</p>
+</li>
+<li><p><code>requires</code> (command) what a class including this mixin must have: a closure literal with an empty body, whose parameters (without defaults) name the members or instance fields required, and their types.</p>
+</li>
+<li><p><code>mixins</code> (list $any) the mixins to include in this one, in order.</p>
+</li>
+</ul>
+</div>
+</article>
 <article class="cmd" id="types-typeof">
 <h3 class="cmd-title"><code>$types.typeof</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$types.typeof</span> <span class="tok-operator">[</span><span class="tok-string_literal">value</span><span class="tok-operator">=</span><span class="tok-string_literal">any</span><span class="tok-operator">]</span></code></pre>
@@ -6772,6 +6837,27 @@ values and can be captured into a variable the same way, e.g. <code>$e := $echo<
 value itself. Reassigning the variable that holds a command is a separate operation from
 mutating the command.</p>
 </div>
+<nav class="ns-index"><ul><li class="idx-cmd"><a href="#types-command-bind"><code>$types.command.bind</code></a></li></ul></nav>
+<article class="cmd" id="types-command-bind">
+<h4 class="cmd-title"><code>$types.command.bind</code></h4>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.command.bind</span> <span class="tok-string_literal">this</span><span class="tok-operator">=</span><span class="tok-string_literal">any</span></code></pre>
+<p>Return this command with <code>$this</code> bound to the specified value.</p>
+<p>If the value is an instance of a class and this command is a closure, it is first compiled again with <code>$Self</code> bound to that class. This is how a class method that overrides a mixin&#39;s method calls the mixin&#39;s version: <code>$($Ordered.max.bind $this) $other</code>.</p>
+<p>Also useful to pass a method around as a callback, bound to the value it should be called on.</p>
+<h1>Examples</h1>
+<pre><code><span class="tok-identifier">$Greeter</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><a href="#types-class"><span class="tok-command">class</span></a> <span class="tok-operator">{</span><span class="tok-operator">|</span><span class="tok-identifier">$name</span><span class="tok-operator">:</span> <a href="#types-string"><span class="tok-identifier">$string</span></a><span class="tok-operator">|</span> <span class="tok-command">greet</span> <span class="tok-operator">{</span><span class="tok-operator">|</span><span class="tok-operator">|</span> <span class="tok-string_literal">&quot;hello, {}&quot;</span><span class="tok-operator">.</span><span class="tok-command">format</span> <span class="tok-identifier">$this</span><span class="tok-operator">.</span><span class="tok-string_literal">name</span><span class="tok-operator">}</span><span class="tok-operator">}</span><span class="tok-operator">)</span>
+<span class="tok-identifier">$greet</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><span class="tok-command">$Greeter.greet.bind</span> <span class="tok-operator">$(</span><span class="tok-command">$Greeter.new</span> <span class="tok-string_literal">&quot;world&quot;</span><span class="tok-operator">)</span><span class="tok-operator">)</span>
+<span class="tok-identifier">$greet</span></code></pre>
+<h2>Input signature</h2>
+<p>This command accepts the following arguments:</p>
+<ul>
+<li><p><code>this</code> (any) the value to bind <code>$this</code> to.</p>
+</li>
+</ul>
+<h2>Output signature</h2>
+<pre><code><a href="#types-command"><span class="tok-command">command</span></a></code></pre>
+</div>
+</article>
 </section>
 <section class="ns type-section" id="types-dict" data-depth="1">
 <h3 class="ns-title"><code>$types.dict</code></h3>
@@ -8027,7 +8113,23 @@ methods.</p>
 keys chosen at runtime rather than fixed named fields, and no support for methods or
 inheritance.</p>
 </div>
-<nav class="ns-index"><ul><li class="idx-cmd"><a href="#types-struct-join"><code>$types.struct.join</code></a></li><li class="idx-cmd"><a href="#types-struct-of"><code>$types.struct.of</code></a></li></ul></nav>
+<nav class="ns-index"><ul><li class="idx-cmd"><a href="#types-struct-__call__"><code>$types.struct.__call__</code></a></li><li class="idx-cmd"><a href="#types-struct-join"><code>$types.struct.join</code></a></li><li class="idx-cmd"><a href="#types-struct-of"><code>$types.struct.of</code></a></li></ul></nav>
+<article class="cmd" id="types-struct-__call__">
+<h4 class="cmd-title"><code>$types.struct.__call__</code></h4>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.struct.__call__</span> <span class="tok-operator">[</span><span class="tok-error">&lt;any&gt;=type...]</span></code></pre>
+<p>Return the struct type with the specified fields.</p>
+<h1>Examples</h1>
+<pre><code><a href="#types-struct"><span class="tok-identifier">$struct</span></a> <span class="tok-string_literal">foo</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-string_literal">bar</span><span class="tok-operator">=</span><a href="#types-string"><span class="tok-identifier">$string</span></a></code></pre>
+<h2>Input signature</h2>
+<p>This command accepts the following arguments:</p>
+<ul>
+<li><p><code>&lt;any&gt;=$type</code> (type) the fields of the struct type, by name.</p>
+</li>
+</ul>
+<h2>Output signature</h2>
+<pre><code><a href="#types-type"><span class="tok-command">type</span></a></code></pre>
+</div>
+</article>
 <article class="cmd" id="types-struct-join">
 <h4 class="cmd-title"><code>$types.struct.join</code></h4>
 <div class="cmd-doc"><pre><code><span class="tok-command">$types.struct.join</span> <span class="tok-operator">[</span><span class="tok-string_literal">structs</span><span class="tok-operator">=</span><span class="tok-file_literal">struct...</span><span class="tok-operator">]</span></code></pre>
@@ -8046,8 +8148,6 @@ columns from more than one source, applied here to struct members instead.</p>
 <li><p><code>structs</code> (struct) the structs to combine.</p>
 </li>
 </ul>
-<h2>Output signature</h2>
-<pre><code><a href="#types-struct"><span class="tok-command">struct</span></a></code></pre>
 </div>
 </article>
 <article class="cmd" id="types-struct-of">
@@ -8055,7 +8155,8 @@ columns from more than one source, applied here to struct members instead.</p>
 <div class="cmd-doc"><pre><code><span class="tok-command">$types.struct.of</span> <span class="tok-operator">[</span><span class="tok-string_literal">unnamed</span><span class="tok-operator">=</span><span class="tok-file_literal">any...</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-error">&lt;any&gt;=any...]</span></code></pre>
 <p>Construct a struct with the specified members.</p>
 <p>Unnamed arguments will be given the names _1, _2, _3, and so on.</p>
-<p>Unlike a struct created via the <a href="#types-class"><code>class</code></a> command, a struct created via <code>$struct.of</code> does not have a parent or a <code>__setattr__</code> method. The lack of a <code>__setattr__</code> method means that a &quot;data struct&quot; is immutable, though its members may potentially be modified, depending on their type.</p>
+<p>If called on a struct type with fields (e.g. <code>$($struct x=$float).of</code>), the new struct must have exactly those fields: unnamed arguments fill the fields positionally in order, then named arguments are matched by name. Each value must already be of the field&#39;s type; no conversion is done.</p>
+<p>Unlike an instance of a class created via the <a href="#types-class"><code>class</code></a> command, a struct created via <code>$struct.of</code> has no class, and so no <code>__setattr__</code> method. The lack of a <code>__setattr__</code> method means that a &quot;data struct&quot; is immutable, though its members may potentially be modified, depending on their type.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-command">$struct.of</span> <span class="tok-string_literal">foo</span><span class="tok-operator">=</span><span class="tok-numeric_literal">5</span> <span class="tok-string_literal">bar</span><span class="tok-operator">=</span><span class="tok-string_literal">&quot;baz&quot;</span> <span class="tok-string_literal">false</span></code></pre>
 <h2>Input signature</h2>
@@ -8066,8 +8167,6 @@ columns from more than one source, applied here to struct members instead.</p>
 <li><p><code>&lt;any&gt;=$any</code> (any) named values.</p>
 </li>
 </ul>
-<h2>Output signature</h2>
-<pre><code><a href="#types-struct"><span class="tok-command">struct</span></a></code></pre>
 </div>
 </article>
 </section>
@@ -8208,7 +8307,7 @@ drop that writer&#39;s entire contribution.</p>
 <span class="tok-comment"># Put the sum job in the foreground</span>
 <a href="#control-fg"><span class="tok-command">fg</span></a> <span class="tok-identifier">$sum_job_handle</span></code></pre>
 <h2>Output signature</h2>
-<pre><code><a href="#types-struct"><span class="tok-command">struct</span></a></code></pre>
+<pre><code><a href="#types-struct"><span class="tok-command">struct</span></a> <span class="tok-string_literal">read</span><span class="tok-operator">=</span><a href="#types-any"><span class="tok-identifier">$any</span></a> <span class="tok-string_literal">output</span><span class="tok-operator">=</span><a href="#types-any"><span class="tok-identifier">$any</span></a> <span class="tok-string_literal">write</span><span class="tok-operator">=</span><a href="#types-command"><span class="tok-identifier">$command</span></a> <span class="tok-string_literal">close</span><span class="tok-operator">=</span><a href="#types-command"><span class="tok-identifier">$command</span></a></code></pre>
 </div>
 </article>
 </section>
@@ -8784,7 +8883,7 @@ the provided scopes through the entire chain.</p>
 </main>
 </div>
 <footer>
-Auto-generated by <code>generate_docs.crush</code> by introspecting the running binary's own namespace. 172 members skipped.
+Auto-generated by <code>generate_docs.crush</code> by introspecting the running binary's own namespace. 174 members skipped.
 </footer>
 </body>
 </html>
