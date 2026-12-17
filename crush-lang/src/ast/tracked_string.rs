@@ -150,6 +150,8 @@ impl From<Token> for TrackedString {
             Token::Else(_) => AnyStr::Borrowed("else"),
             Token::Match(_) => AnyStr::Borrowed("match"),
             Token::Default(_) => AnyStr::Borrowed("default"),
+            Token::Class(_) => AnyStr::Borrowed("class"),
+            Token::Mixin(_) => AnyStr::Borrowed("mixin"),
             Token::Try(_) => AnyStr::Borrowed("try"),
             Token::Catch(_) => AnyStr::Borrowed("catch"),
             Token::Return(_) => AnyStr::Borrowed("return"),

@@ -186,6 +186,8 @@ impl Parser {
                 Token::Else(_) => {}
                 Token::Match(_) => {}
                 Token::Default(_) => {}
+                Token::Class(_) => {}
+                Token::Mixin(_) => {}
                 Token::Try(_) => {}
                 Token::Catch(_) => {}
                 Token::Return(_) => {}
@@ -294,6 +296,54 @@ mod tests {
         );
         assert_eq!(p.close_command("a b=").unwrap(), "a b= x");
         assert_eq!(p.close_command("a \"").unwrap(), "a \"\"");
+    }
+
+    /// The AST parsed from `source` (in command mode), with every location removed, so
+    /// two spellings of the same program compare equal.
+    fn shape(source: &str) -> String {
+        let ast = p().ast(source, LanguageMode::Command).unwrap();
+        let locations = regex::Regex::new(r"Location \{ start: \d+, end: \d+ \}").unwrap();
+        locations.replace_all(&format!("{:?}", ast), "L").to_string()
+    }
+
+    #[test]
+    fn class_expr_desugars_to_the_command_mode_class_invocation() {
+        assert_eq!(
+            shape("(class {|$x: $float $y: $float = 0.0| dimensions 2\n helper $A.make\n same {|$o: $Self|}})"),
+            shape("$($global.types.class {|$x: $float $y: $float = 0.0| dimensions 2\n helper $A.make\n same {|$o: $Self|}})"),
+        );
+    }
+
+    #[test]
+    fn class_expr_takes_named_arguments() {
+        assert_eq!(
+            shape("(class mixins=$M {|$major: $integer|\n cmp {|$o|}\n})"),
+            shape("$($global.types.class mixins=$M {|$major: $integer|\n cmp {|$o|}\n})"),
+        );
+    }
+
+    #[test]
+    fn class_expr_mixin_with_several_named_arguments() {
+        assert_eq!(
+            shape("(mixin requires={|$cmp: $command|} mixins=$A {\n max {|$o: $Self|}\n})"),
+            shape("$($global.types.mixin requires={|$cmp: $command|} mixins=$A {\n max {|$o: $Self|}\n})"),
+        );
+    }
+
+    #[test]
+    fn class_expr_with_an_empty_body() {
+        assert_eq!(shape("(mixin {})"), shape("$($global.types.mixin {})"));
+        assert_eq!(shape("(class {|$x: $float|})"), shape("$($global.types.class {|$x: $float|})"));
+    }
+
+    #[test]
+    fn class_expr_keywords_stay_ordinary_words_elsewhere() {
+        // Member access and named arguments.
+        assert_eq!(shape("($x.class)"), shape("$($global.types.val $x.class)"));
+        assert_eq!(shape("($x.mixin)"), shape("$($global.types.val $x.mixin)"));
+        assert_eq!(shape("($struct.of(class=1, mixin=2))"), shape("$($struct.of class=1 mixin=2)"));
+        // Command mode has no keywords at all.
+        assert!(shape("$(class {|$x: $float|})").contains("String(TrackedString { string: \"class\""));
     }
 
     #[test]

@@ -4,6 +4,10 @@ use std::env;
 
 fn main() {
     lalrpop::process_root().unwrap();
+    // Like crush.proto below: the rerun-if lines opt this script out of cargo's
+    // rebuild-on-any-change default, so a grammar edit needs its own watch, or the
+    // stale parser is silently kept.
+    println!("cargo:rerun-if-changed=src/lalrparser.lalrpop");
     // Without this, editing crush.proto alone doesn't trigger regeneration: the
     // `rerun-if-env-changed=CRUSH_SYSCONFDIR` line below already opts this build
     // script out of cargo's default "rebuild if any file in the package changed"

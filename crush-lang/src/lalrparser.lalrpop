@@ -150,6 +150,8 @@ ExprItem: Box<Node> = {
     <key:Loop> Separators? BlockStart <body: ExprJobList> BlockEnd => Node::loop_expr(key, body),
     <key:For> <id:Identifier> Equals <iter:Expr> Separators? BlockStart <body: ExprJobList> BlockEnd => Node::for_expr(key, id.into(), iter, body),
     <key:Match> <subject:Expr> Separators? BlockStart Separators? <arms: MatchArmList> BlockEnd <r: @R> => Node::match_expr(key, subject, arms, Location::from(r)),
+    <key:Class> <args: ClassArgList> <body: ClassBody> <r: @R> => Node::class_expr(key, ClassKind::Class, args, body.0, body.1, Location::from(r)),
+    <key:Mixin> <args: ClassArgList> <body: ClassBody> <r: @R> => Node::class_expr(key, ClassKind::Mixin, args, body.0, body.1, Location::from(r)),
     <key:Try> <body: ExprClosureLiteral> <catches: TryCatchList> <r: @R> => Node::try_expr(key, body, catches, Location::from(r)),
     <i: ExprItem> GetItemStart <e: Assignment> GetItemEnd => Box::from(Node::GetItem(i, e)),
     <i: ExprItem> MemberOperator <l: String> => Box::from(Node::GetAttr(i, l.into())),
@@ -257,6 +259,36 @@ MatchArm: MatchArmNode = {
         MatchArmNode { keyword: TrackedString::new("default", kw), value: None, body, location: Location::new(l, r) },
 }
 
+// A class or mixin literal's named arguments, written as in command mode
+// (`mixins=[$Ordered]`), with no parentheses around them.
+ClassArgList: Vec<Node> = {
+    => vec![],
+    <mut l: ClassArgList> <i: String> Equals <e: ExprLogical> => {
+        l.push(Node::Assignment{target: Node::unquoted_string(i), style: SwitchStyle::None, operation: "=".to_string(), value: e});
+        l
+    },
+}
+
+// A class or mixin literal's block: an optional signature (the instance fields), then
+// its members, each a bareword name followed by one value, mirroring a match arm's
+// keyword-then-value shape.
+ClassBody: (Option<Vec<ParameterNode>>, Vec<(TrackedString, Box<Node>)>) = {
+    BlockStart Separators? <signature: ExprNonEmptySignature?> <members: ClassMemberList?> BlockEnd =>
+        (signature, members.unwrap_or_default()),
+}
+
+ClassMemberList: Vec<(TrackedString, Box<Node>)> = {
+    <m: ClassMember> Separators? => vec![m],
+    <mut l: ClassMemberList> <m: ClassMember> Separators? => {
+        l.push(m);
+        l
+    },
+}
+
+ClassMember: (TrackedString, Box<Node>) = {
+    <name: String> <value: Expr> => (name.into(), value),
+}
+
 // Zero or more `catch <filter>? {...}` clauses following a try's body.
 TryCatchList: Vec<(Option<Box<Node>>, Box<Node>)> = {
     => vec![],
@@ -303,6 +335,11 @@ ExprParam: Box<Node> = {
     ExprLogical,
     <i: String> <op: Equals> <e: ExprLogical> =>
         Box::from(Node::Assignment{target: Node::unquoted_string(i), style: SwitchStyle::None, operation: "=".to_string(), value: e}),
+    // `class` and `mixin` are keywords, but still name arguments: `$struct.of(class=1)`.
+    <i: Class> <op: Equals> <e: ExprLogical> =>
+        Box::from(Node::Assignment{target: Node::unquoted_string(TrackedString::new("class", i)), style: SwitchStyle::None, operation: "=".to_string(), value: e}),
+    <i: Mixin> <op: Equals> <e: ExprLogical> =>
+        Box::from(Node::Assignment{target: Node::unquoted_string(TrackedString::new("mixin", i)), style: SwitchStyle::None, operation: "=".to_string(), value: e}),
     <op:Unnamed> <u: ExprUnary> => Box::from(Node::Unary(TrackedString::new("@", op), u)),
     <op:Named>   <u: ExprUnary> => Box::from(Node::Unary(TrackedString::new("@@", op), u)),
 }
@@ -520,6 +557,8 @@ extern {
         // elsewhere in this grammar -- LALRPOP terminal and nonterminal names share
         // one namespace.
         DefaultArm => Token::Default(<Location>),
+        Class => Token::Class(<Location>),
+        Mixin => Token::Mixin(<Location>),
         Try => Token::Try(<Location>),
         Catch => Token::Catch(<Location>),
         Return => Token::Return(<Location>),

@@ -53,6 +53,8 @@ pub enum Token {
     Else(Location),
     Match(Location),
     Default(Location),
+    Class(Location),
+    Mixin(Location),
     Try(Location),
     Catch(Location),
     Return(Location),
@@ -107,6 +109,8 @@ impl Token {
             | Token::Else(l)
             | Token::Match(l)
             | Token::Default(l)
+            | Token::Class(l)
+            | Token::Mixin(l)
             | Token::Try(l)
             | Token::Catch(l)
             | Token::Return(l)
@@ -163,6 +167,8 @@ impl Token {
             Token::Else(_) => "else",
             Token::Match(_) => "match",
             Token::Default(_) => "default",
+            Token::Class(_) => "class",
+            Token::Mixin(_) => "mixin",
             Token::Try(_) => "try",
             Token::Catch(_) => "catch",
             Token::Return(_) => "return",
@@ -254,6 +260,8 @@ mod tests {
             ("else", Expression, Token::Else(loc)),
             ("match", Expression, Token::Match(loc)),
             ("default", Expression, Token::Default(loc)),
+            ("class", Expression, Token::Class(loc)),
+            ("mixin", Expression, Token::Mixin(loc)),
             ("try", Expression, Token::Try(loc)),
             ("catch", Expression, Token::Catch(loc)),
             ("return", Expression, Token::Return(loc)),
@@ -329,6 +337,8 @@ mod tests {
                 | Token::Else(..)
                 | Token::Match(..)
                 | Token::Default(..)
+                | Token::Class(..)
+                | Token::Mixin(..)
                 | Token::Try(..)
                 | Token::Catch(..)
                 | Token::Return(..)

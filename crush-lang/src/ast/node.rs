@@ -37,6 +37,14 @@ pub struct MatchArmNode {
     pub location: Location,
 }
 
+/// Which of `class` and `mixin` an expression-mode class literal is; see
+/// `Node::class_expr`.
+#[derive(Clone, Copy, Debug)]
+pub enum ClassKind {
+    Class,
+    Mixin,
+}
+
 /**
 A type representing a node in the abstract syntax tree that is the output of parsing a Crush script.
  */
@@ -798,6 +806,44 @@ impl Node {
             ],
             location,
         )
+    }
+
+    /// Expression mode's `class`/`mixin` literal, `class mixins=[$M] {|$x: $float| len
+    /// {|| ...}}`. Desugars into the same invocation command mode's `class mixins=...
+    /// {...}` is: the named arguments, then the body as a closure whose signature is
+    /// the field list and whose jobs are the members, each a bareword member name
+    /// followed by its value, which is what `class`/`mixin` read.
+    pub fn class_expr(
+        keyword_location: Location,
+        kind: ClassKind,
+        arguments: Vec<Node>,
+        signature: Option<Vec<ParameterNode>>,
+        members: Vec<(TrackedString, Box<Node>)>,
+        end_location: Location,
+    ) -> Box<Node> {
+        let location = keyword_location.union(end_location);
+        let member_jobs = members
+            .into_iter()
+            .map(|(name, value)| {
+                let member_location = name.location.union(value.location());
+                command_job(vec![*Node::unquoted_string(name), *value], member_location)
+            })
+            .collect();
+        let command = match kind {
+            ClassKind::Class => "class",
+            ClassKind::Mixin => "mixin",
+        };
+        let mut expressions = vec![Self::get_attr(&["global", "types", command], keyword_location)];
+        expressions.extend(arguments);
+        expressions.push(Node::Closure(
+            signature,
+            JobListNode {
+                jobs: member_jobs,
+                location,
+            },
+            location,
+        ));
+        substitution(expressions, location)
     }
 
     /// Expression mode's `try {...} catch {...}` sugar. Desugars into a call to the

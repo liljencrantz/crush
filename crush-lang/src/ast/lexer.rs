@@ -654,9 +654,10 @@ impl<'input> Lexer<'input> {
                     let s = &self.full_str[i..end_idx + 1];
                     let loc = Location::new(i, end_idx + 1);
 
+                    // A member name is never a keyword, so `$x.class` is member access.
                     return match keyword_token(s, loc) {
-                        Some(token) => Some(token.into()),
-                        None => Some(Token::String(self.text_at(loc), loc).into()),
+                        Some(token) if !self.prev_was_member_operator => Some(token.into()),
+                        _ => Some(Token::String(self.text_at(loc), loc).into()),
                     };
                 }
 
@@ -760,6 +761,8 @@ fn keyword_token(s: &str, loc: Location) -> Option<Token> {
         "else" => Token::Else(loc),
         "match" => Token::Match(loc),
         "default" => Token::Default(loc),
+        "class" => Token::Class(loc),
+        "mixin" => Token::Mixin(loc),
         "try" => Token::Try(loc),
         "catch" => Token::Catch(loc),
         "return" => Token::Return(loc),
