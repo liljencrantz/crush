@@ -2,6 +2,7 @@ use crate::any_sequence::AnySequence;
 use crate::column_type::ColumnType;
 use crate::struct_type::StructType;
 use std::fmt::{Display, Formatter};
+use std::sync::Arc;
 
 /// All the different types a value can have.
 ///
@@ -77,34 +78,46 @@ impl ValueType {
     /// The check recurses through `List` and `Dict` element types, struct fields and
     /// columns. Everything else must be equal.
     pub fn is_compatible_with(&self, actual: &ValueType) -> bool {
-        self.compatible(actual, false)
+        self.compatible(actual, false, &mut CompatMemo::new())
     }
 
     /// Like `is_compatible_with`, but for a statically known type: an `actual` that is
     /// `Any` (unknown) at any depth might fit, so it is accepted.
     pub fn may_accept(&self, actual: &ValueType) -> bool {
-        self.compatible(actual, true)
+        self.compatible(actual, true, &mut CompatMemo::new())
     }
 
-    fn compatible(&self, actual: &ValueType, unknown_fits: bool) -> bool {
+    fn compatible(&self, actual: &ValueType, unknown_fits: bool, memo: &mut CompatMemo) -> bool {
         if unknown_fits && matches!(actual, ValueType::Any) {
             return true;
         }
         match (self, actual) {
             (ValueType::Any, _) => true,
-            (ValueType::OneOf(types), _) => types.iter().any(|t| t.compatible(actual, unknown_fits)),
-            (ValueType::List(expected), ValueType::List(actual)) => expected.compatible(actual, unknown_fits),
+            (ValueType::OneOf(types), _) => types.iter().any(|t| t.compatible(actual, unknown_fits, memo)),
+            (ValueType::List(expected), ValueType::List(actual)) => expected.compatible(actual, unknown_fits, memo),
             (ValueType::Dict(expected_key, expected_value), ValueType::Dict(actual_key, actual_value)) => {
-                expected_key.compatible(actual_key, unknown_fits)
-                    && expected_value.compatible(actual_value, unknown_fits)
+                expected_key.compatible(actual_key, unknown_fits, memo)
+                    && expected_value.compatible(actual_value, unknown_fits, memo)
             }
             (ValueType::Table(expected), ValueType::Table(actual))
             | (ValueType::TableInputStream(expected), ValueType::TableInputStream(actual))
             | (ValueType::TableOutputStream(expected), ValueType::TableOutputStream(actual)) => {
-                columns_compatible(expected.iter(), actual, unknown_fits)
+                columns_compatible(expected.iter(), actual, unknown_fits, memo)
             }
             (ValueType::Struct(expected), ValueType::Struct(actual)) => {
-                columns_compatible(expected.required(), &actual.fields, unknown_fits)
+                // Memoized per (expected fields, expected instance fields, actual fields),
+                // so types derived from DAGs of shared structs are checked in linear time.
+                let key = (
+                    Arc::as_ptr(&expected.fields) as usize,
+                    Arc::as_ptr(&expected.instance_fields) as usize,
+                    Arc::as_ptr(&actual.fields) as usize,
+                );
+                if let Some(&known) = memo.get(&key) {
+                    return known;
+                }
+                let res = columns_compatible(expected.required(), &actual.fields, unknown_fits, memo);
+                memo.insert(key, res);
+                res
             }
             _ => self == actual,
         }
@@ -222,18 +235,21 @@ impl ValueType {
     }
 }
 
+type CompatMemo = std::collections::HashMap<(usize, usize, usize), bool>;
+
 /// Whether every `expected` column is present in `actual` by name, with a type the expected
 /// column's type accepts.
 fn columns_compatible<'a>(
     mut expected: impl Iterator<Item = &'a ColumnType>,
     actual: &[ColumnType],
     unknown_fits: bool,
+    memo: &mut CompatMemo,
 ) -> bool {
     expected.all(|e| {
         actual
             .iter()
             .find(|a| a.name() == e.name())
-            .is_some_and(|a| e.cell_type.compatible(&a.cell_type, unknown_fits))
+            .is_some_and(|a| e.cell_type.compatible(&a.cell_type, unknown_fits, memo))
     })
 }
 
@@ -430,13 +446,13 @@ mod tests {
     #[test]
     fn instance_fields_are_required_but_not_provided() {
         let expected = ValueType::Struct(StructType {
-            fields: columns(&[("len", ValueType::Command)]),
+            fields: columns(&[("len", ValueType::Command)]).into(),
             instance_fields: columns(&[("x", Float)]).into(),
         });
         assert!(!expected.is_compatible_with(&st(&[("len", ValueType::Command)])));
         assert!(expected.is_compatible_with(&st(&[("len", ValueType::Command), ("x", Float)])));
         let x_only_in_instance_fields = ValueType::Struct(StructType {
-            fields: columns(&[("len", ValueType::Command)]),
+            fields: columns(&[("len", ValueType::Command)]).into(),
             instance_fields: columns(&[("x", Float)]).into(),
         });
         assert!(!expected.is_compatible_with(&x_only_in_instance_fields));
@@ -445,7 +461,7 @@ mod tests {
     #[test]
     fn struct_type_helpers() {
         let t = StructType {
-            fields: columns(&[("len", ValueType::Command)]),
+            fields: columns(&[("len", ValueType::Command)]).into(),
             instance_fields: columns(&[("x", Float)]).into(),
         };
         assert_eq!(
@@ -483,7 +499,7 @@ mod tests {
         );
         assert_eq!(
             ValueType::Struct(StructType {
-                fields: columns(&[("len", ValueType::Command)]),
+                fields: columns(&[("len", ValueType::Command)]).into(),
                 instance_fields: columns(&[("x", Float)]).into(),
             })
             .to_string(),
@@ -501,5 +517,30 @@ mod tests {
         assert!(!ValueType::empty_struct().is_parametrized());
         assert!(st(&[("x", Float)]).is_parametrized());
         assert_eq!(ValueType::empty_struct().simple_name(), None);
+    }
+
+    fn deep_dag(levels: usize, leaf: ValueType) -> ValueType {
+        let mut t = st(&[("leaf", leaf)]);
+        for _ in 0..levels {
+            let col = ColumnType::new("x", t.clone(), "");
+            let col2 = ColumnType::new("y", t, "");
+            t = ValueType::Struct(StructType::new(vec![col, col2]));
+        }
+        t
+    }
+
+    #[test]
+    fn deep_shared_dag_compares_in_linear_time() {
+        // Built from clones, so each level shares its Arcs; independently built twins
+        // share nothing with each other.
+        let a = deep_dag(64, Integer);
+        let b = deep_dag(64, Integer);
+        assert!(a == b);
+        assert!(a.is_compatible_with(&b));
+        assert!(a.may_accept(&b));
+        let c = deep_dag(64, Float);
+        assert!(a != c);
+        assert!(!a.is_compatible_with(&c));
+        assert!(!a.may_accept(&c));
     }
 }

@@ -2,6 +2,8 @@ use crate::column_type::ColumnType;
 use std::cmp::Ordering;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// The signature of a struct type: the fields a struct of this type is required to have.
@@ -69,7 +71,14 @@ impl StructType {
 /// Lists shared by `Arc` are equal without looking inside, which keeps comparing the types
 /// of structs that share members linear rather than exponential.
 fn same_columns(a: &Arc<Vec<ColumnType>>, b: &Arc<Vec<ColumnType>>) -> bool {
-    Arc::ptr_eq(a, b) || (a.len() == b.len() && (a == b || sorted(a) == sorted(b)))
+    Arc::ptr_eq(a, b)
+        || (a.len() == b.len()
+            && (a == b
+                // Only worth a second, sorted attempt if the names are in a different
+                // order; when they line up, the ordered comparison was already decisive
+                // (and redoing it would make a failure on a shared DAG exponential).
+                || (a.iter().zip(b.iter()).any(|(x, y)| x.name() != y.name())
+                    && sorted(a) == sorted(b))))
 }
 
 /// Order-insensitive hash of a field list, without sorting or allocating: each column is
@@ -99,10 +108,48 @@ fn cmp_columns(a: &[ColumnType], b: &[ColumnType]) -> Ordering {
     }
 }
 
+type EqKey = (usize, usize, usize, usize);
+
+struct EqMemo {
+    depth: usize,
+    // Pairs of field lists (by `Arc` address) already found equal during the outermost
+    // comparison in progress. Only `true` results are recorded, so a failed attempt (the
+    // ordered comparison before the sorted fallback) can't poison a later one.
+    equal: HashSet<EqKey>,
+}
+
+thread_local! {
+    static EQ_MEMO: RefCell<EqMemo> = RefCell::new(EqMemo { depth: 0, equal: HashSet::new() });
+}
+
 impl PartialEq for StructType {
+    /// Linear in the number of distinct field lists even when two types were derived
+    /// independently from the same DAG of shared structs: pairs already found equal are
+    /// remembered for the duration of the outermost comparison.
     fn eq(&self, other: &StructType) -> bool {
-        same_columns(&self.fields, &other.fields)
-            && same_columns(&self.instance_fields, &other.instance_fields)
+        let key = (
+            Arc::as_ptr(&self.fields) as usize,
+            Arc::as_ptr(&self.instance_fields) as usize,
+            Arc::as_ptr(&other.fields) as usize,
+            Arc::as_ptr(&other.instance_fields) as usize,
+        );
+        if EQ_MEMO.with(|m| m.borrow().equal.contains(&key)) {
+            return true;
+        }
+        EQ_MEMO.with(|m| m.borrow_mut().depth += 1);
+        let res = same_columns(&self.fields, &other.fields)
+            && same_columns(&self.instance_fields, &other.instance_fields);
+        EQ_MEMO.with(|m| {
+            let mut m = m.borrow_mut();
+            m.depth -= 1;
+            if res {
+                m.equal.insert(key);
+            }
+            if m.depth == 0 {
+                m.equal.clear();
+            }
+        });
+        res
     }
 }
 

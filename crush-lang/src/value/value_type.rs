@@ -98,6 +98,9 @@ impl ValueTypeExt for ValueType {
 
     fn is(&self, value: &Value) -> bool {
         match (self, value) {
+            // First, so that an `Any` check never pays to derive the value's type.
+            (ValueType::Any, _) => true,
+            (ValueType::OneOf(types), _) => types.iter().any(|t| t.is(value)),
             (ValueType::Struct(expected), Value::Struct(s)) => expected.required().all(|field| {
                 s.get(field.name())
                     .is_some_and(|member| field.cell_type.is(&member))
@@ -723,5 +726,20 @@ mod struct_is_tests {
             l.append(&mut vec![sv(&[("b", Value::Integer(2))])]).unwrap();
         }
         assert!(!t.is(&lv));
+    }
+
+    #[test]
+    fn any_and_one_of_accept_structs_structurally() {
+        let v = sv(&[("a", Value::Integer(1))]);
+        assert!(ValueType::Any.is(&v));
+        let l: Value = List::new(ValueType::Any, vec![v.clone(), v.clone()]).into();
+        assert!(ValueType::List(Box::new(ValueType::Any)).is(&l));
+        let one_of = ValueType::OneOf(std::borrow::Cow::Owned(vec![
+            ValueType::Integer,
+            expect(&[("a", ValueType::Integer)]),
+        ]));
+        assert!(one_of.is(&v));
+        assert!(!one_of.is(&sv(&[("b", Value::Integer(1))])));
+        assert!(one_of.is(&Value::Integer(3)));
     }
 }

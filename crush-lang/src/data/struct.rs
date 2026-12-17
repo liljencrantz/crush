@@ -522,4 +522,28 @@ mod tests {
             _ => panic!("expected a struct type"),
         }
     }
+
+    fn dag(levels: usize, leaf: Value) -> Struct {
+        let mut n = Struct::new(vec![("leaf", leaf)], None);
+        for _ in 0..levels {
+            n = Struct::new(
+                vec![("x", Value::Struct(n.clone())), ("y", Value::Struct(n))],
+                None,
+            );
+        }
+        n
+    }
+
+    #[test]
+    fn independently_derived_dag_types_compare_in_linear_time() {
+        let a = Value::Struct(dag(64, Value::Integer(1))).value_type();
+        let b = Value::Struct(dag(64, Value::Integer(2))).value_type();
+        let c = Value::Struct(dag(64, Value::Float(1.0))).value_type();
+        assert!(a == b);
+        assert!(a.is_compatible_with(&b));
+        assert!(a.may_accept(&b));
+        assert!(a != c);
+        assert!(!a.is_compatible_with(&c));
+        assert!(!a.may_accept(&c));
+    }
 }
