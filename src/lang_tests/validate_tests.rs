@@ -603,3 +603,47 @@ fn a_background_job_types_as_its_own_integer_job_id_not_its_last_stage() {
     let jobs = parse("$id := $(echo \"x\" &)\necho ($id + 1)\n", &env);
     assert!(validate(jobs, &env, false, &[]).is_ok());
 }
+
+// --- Struct-returning builtins declare their fields; strict struct checking -------
+//
+// The static checker doesn't check a closure call's arguments against the closure's
+// parameter types (its type expressions aren't evaluated statically), so these use a
+// reassignment, which is checked with `may_accept`: `$p := <value of type T>` then
+// `$p = <builtin output>` is accepted exactly when T accepts the builtin's declared
+// output type.
+
+#[test]
+fn struct_output_missing_field_is_flagged() {
+    assert_rejected("$p := $($struct.of nosuch=1)\n$p = $($host.memory)");
+    // A field that exists but with the wrong type is flagged too.
+    assert_rejected("$p := $($struct.of total=\"x\")\n$p = $($host.memory)");
+}
+
+#[test]
+fn struct_output_with_required_fields_passes() {
+    assert_validates("$p := $($struct.of total=1)\n$p = $($host.memory)");
+    assert_validates("$p := $($struct.of free=1 swap_free=2)\n$p = $($host.memory)");
+    assert_validates("$p := $($struct.of one=1.0)\n$p = $($host.cpu.load)");
+    assert_validates("$p := $($struct.of uid=1 name=\"x\")\n$p = $($users.me)");
+    assert_validates("$p := $($struct.of gid=1 username=\"x\")\n$p = $($users[\"root\"])");
+    assert_validates("$p := $($struct.of gid=1)\n$p = $($groups[\"wheel\"])");
+}
+
+#[test]
+fn table_getitem_has_table_columns() {
+    assert_validates("$t := $(files | materialize)\n$p := $($struct.of size=1)\n$p = $t[0]");
+    assert_rejected("$t := $(files | materialize)\n$p := $($struct.of nosuch=1)\n$p = $t[0]");
+    assert_validates("$p := $($struct.of size=1)\n$p = $(files)[0]");
+    assert_rejected("$p := $($struct.of nosuch=1)\n$p = $(files)[0]");
+}
+
+#[test]
+fn nested_any_field_is_not_flagged() {
+    // `$x`'s type isn't statically known after a destructure, so the struct's `x` field
+    // is `Any`: it might be a struct with a `y`, so it isn't flagged.
+    assert_validates(
+        "[$a $b] := $($list.of 1 2)\n$p := $($struct.of x=$($struct.of y=1))\n$p = $($struct.of x=$a)",
+    );
+    // A known, wrong nested field type still is.
+    assert_rejected("$p := $($struct.of x=$($struct.of y=1))\n$p = $($struct.of x=$($struct.of y=\"s\"))");
+}

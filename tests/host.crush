@@ -9,7 +9,7 @@ assert ($(typeof $($host.uptime)) == $duration) "$host.uptime should return a du
 assert ($($host.uptime) >= 0s) "$host.uptime should be non-negative"
 
 $mem := $($host.memory)
-assert ($(typeof $mem) == $struct) "$host.memory should return a struct"
+assert ($mem =~ $struct) "$host.memory should return a struct"
 assert ($mem.total > 0) "$host.memory total should be positive"
 assert ($mem.free >= 0) "$host.memory free should be non-negative"
 assert ($mem.avail >= 0) "$host.memory avail should be non-negative"
@@ -27,7 +27,7 @@ assert ($(typeof $($host.cpu.arch)) == $string) "$host.cpu.arch should return a 
 assert (($($host.cpu.arch).len()) > 0) "$host.cpu.arch should return a non-empty string"
 
 $load := $($host.cpu.load)
-assert ($(typeof $load) == $struct) "$host.cpu.load should return a struct"
+assert ($load =~ $struct) "$host.cpu.load should return a struct"
 assert ($load.one >= 0.0) "$host.cpu.load one-minute average should be non-negative"
 assert ($load.five >= 0.0) "$host.cpu.load five-minute average should be non-negative"
 assert ($load.fifteen >= 0.0) "$host.cpu.load fifteen-minute average should be non-negative"

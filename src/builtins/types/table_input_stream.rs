@@ -5,6 +5,7 @@ use crate::lang::command::Command;
 use crate::lang::command::CrushCommand;
 use crate::lang::command::OutputType::Known;
 use crate::lang::data::r#struct::Struct;
+use crate::lang::data::table::ColumnType;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::ordered_string_map::OrderedStringMap;
 use crate::lang::pipe::streams;
@@ -115,6 +116,7 @@ fn __call__(mut context: CommandContext) -> CrushResult<()> {
     types.table_input_stream.__getitem__,
     can_block = false,
     output = Known(ValueType::empty_struct()),
+    dynamic_output = crate::builtins::types::row_struct_dynamic_output,
     short = "Returns the specified row of the table stream as a struct.",
     example = "$(files)[0]"
 )]
@@ -131,10 +133,20 @@ fn __getitem__(mut context: CommandContext) -> CrushResult<()> {
         .send(Value::Struct(o.get(cfg.index)?.into_struct(o.types())))
 }
 
+/// The fields of the struct `pipe` returns. `read` and `output` are a table input and
+/// output stream with the receiver type's own columns, which `close` then replaces with
+/// empty, so their types are only known at runtime.
+static PIPE_OUTPUT_TYPE: [ColumnType; 4] = [
+    ColumnType::new("read", ValueType::Any, "the read end of the pipe."),
+    ColumnType::new("output", ValueType::Any, "the write end of the pipe."),
+    ColumnType::new("write", ValueType::Command, "write the input rows to the pipe."),
+    ColumnType::new("close", ValueType::Command, "close the pipe."),
+];
+
 #[signature(
     types.table_input_stream.pipe,
     can_block = false,
-    output = Known(ValueType::empty_struct()),
+    output = Known(ValueType::struct_of(&PIPE_OUTPUT_TYPE)),
     short = "Returns a pipe consisting of a read end and a write end.",
     long = "Each row of data in the pipe must have the columns specified by this table_input_stream specialization.",
     long = "A pipe is usually created by specializing table_input_stream e.g. like:",

@@ -662,22 +662,7 @@ impl GrpcClient {
     }
 
     fn descriptor_to_column_types(descriptor: &MessageDescriptor) -> Vec<ColumnType> {
-        descriptor
-            .fields()
-            .map(|field| {
-                let scalar_type = crush_type(field.kind());
-                let actual_type = if field.is_list() {
-                    ValueType::List(Box::from(scalar_type))
-                } else {
-                    scalar_type
-                };
-                ColumnType::new_from_string(
-                    field.name().to_string(),
-                    actual_type,
-                    "a field of the gRPC message.".to_string(),
-                )
-            })
-            .collect()
+        message_fields(descriptor, &mut Vec::new())
     }
 
     pub async fn invoke_method(
@@ -759,7 +744,35 @@ impl GrpcClient {
     }
 }
 
+/// The crush type of a value of protobuf kind `kind`, as `convert_protobuf_value_to_crush_value`
+/// builds it. A message is a struct with one field per message field.
 pub fn crush_type(kind: Kind) -> ValueType {
+    crush_type_inner(kind, &mut Vec::new())
+}
+
+/// The fields of the struct (or row) a message of type `descriptor` is converted to. A
+/// repeated field is a list. `path` holds the full names of the messages being expanded,
+/// so a recursive message type is cut off with `Any` instead of recursing forever.
+fn message_fields(descriptor: &MessageDescriptor, path: &mut Vec<String>) -> Vec<ColumnType> {
+    descriptor
+        .fields()
+        .map(|field| {
+            let scalar_type = crush_type_inner(field.kind(), path);
+            let actual_type = if field.is_list() {
+                ValueType::List(Box::from(scalar_type))
+            } else {
+                scalar_type
+            };
+            ColumnType::new_from_string(
+                field.name().to_string(),
+                actual_type,
+                "a field of the gRPC message.".to_string(),
+            )
+        })
+        .collect()
+}
+
+fn crush_type_inner(kind: Kind, path: &mut Vec<String>) -> ValueType {
     match kind {
         Kind::Int64 => ValueType::Integer,
         Kind::Uint64 => ValueType::Integer,
@@ -773,11 +786,16 @@ pub fn crush_type(kind: Kind) -> ValueType {
         Kind::Message(msg) => {
             if msg.is_map_entry() {
                 ValueType::Dict(
-                    Box::from(crush_type(msg.map_entry_key_field().kind())),
-                    Box::from(crush_type(msg.map_entry_value_field().kind())),
+                    Box::from(crush_type_inner(msg.map_entry_key_field().kind(), path)),
+                    Box::from(crush_type_inner(msg.map_entry_value_field().kind(), path)),
                 )
+            } else if path.iter().any(|name| name == msg.full_name()) {
+                ValueType::Any
             } else {
-                ValueType::empty_struct()
+                path.push(msg.full_name().to_string());
+                let fields = message_fields(&msg, path);
+                path.pop();
+                ValueType::struct_of(&fields)
             }
         }
         Kind::Sint32 => ValueType::Integer,

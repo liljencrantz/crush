@@ -1,0 +1,17 @@
+# Builtins that return a struct declare its exact fields. Each value must actually be
+# of its declared type, field names and field types included.
+assert ($($host.memory) =~ $($struct total=$integer free=$integer avail=$integer swap_total=$integer swap_free=$integer))
+assert ($($host.cpu.load) =~ $($struct one=$float five=$float fifteen=$float))
+$user_type := $($struct do=$command username=$string name=$string home=$file shell=$file information=$string uid=$integer gid=$integer)
+assert ($($users.me) =~ $user_type)
+assert ($($users[$($users.me).name]) =~ $user_type)
+
+# The declared field types are also known statically: reassigning a variable holding a
+# struct with a `total` integer field to `$host.memory`'s output passes static
+# validation, which a builtin declared as returning a bare `$struct` would fail.
+$m := $($struct.of total=1)
+$m = $($host.memory)
+assert ($m.total > 0)
+$t := $(files | materialize)
+$row := $($struct.of file=$(convert $file "x") size=1)
+$row = $t[0]

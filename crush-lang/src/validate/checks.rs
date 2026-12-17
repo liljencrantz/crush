@@ -195,9 +195,11 @@ pub(super) fn to_validation_argument(
 }
 
 /// Whether an argument whose own statically-known type is `actual` could still be
-/// accepted by a parameter declared `expected`, accounting for three documented or
-/// confirmed-by-real-code exceptions `ValueType::is_compatible_with` alone doesn't
-/// know about:
+/// accepted by a parameter declared `expected`. Built on `ValueType::may_accept`, the
+/// static form of compatibility: struct types are checked strictly, field by field, but a
+/// type that is `Any` (statically unknown) at any depth might fit, so it is accepted. On
+/// top of that, three documented or confirmed-by-real-code exceptions `may_accept` alone
+/// doesn't know about:
 ///
 /// 1. A `string` value is silently converted wherever a `file` is expected (see
 ///    `ValueType::File`'s own `long_help` text: "builtin commands that expect a
@@ -227,7 +229,7 @@ pub(super) fn to_validation_argument(
 ///    case (e.g. a statically-`List(Any)`-typed argument given to a `List(String)`
 ///    parameter).
 fn type_is_acceptable(expected: &ValueType, actual: &ValueType) -> bool {
-    if expected.is_compatible_with(actual) {
+    if expected.may_accept(actual) {
         return true;
     }
     if matches!(actual, ValueType::String) && expects_file(expected) {
@@ -253,8 +255,8 @@ fn expects_file(expected: &ValueType) -> bool {
 
 /// Checks a single argument's own statically-known type (if any) against `param`'s
 /// declared `value_type`, via `type_is_acceptable` -- itself built on
-/// `ValueType::is_compatible_with`, the same compatibility rule the real runtime
-/// closure-argument checker already uses (`crush-lang/src/command/closure.rs`), which,
+/// `ValueType::may_accept`, the static form of the compatibility rule the real runtime
+/// closure-argument checker uses (`crush-lang/src/command/closure.rs`), which,
 /// unlike a plain `==`, correctly treats `ValueType::Any`/`OneOf(...)` as accepting
 /// whatever they're declared to accept. An argument whose static type isn't knowable
 /// is silently skipped -- reduced coverage, never a false positive.
@@ -685,4 +687,27 @@ pub(super) fn job_output_type(
             PipeInputType::None | PipeInputType::Unknown => None,
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::data::table::ColumnType;
+
+    #[test]
+    fn a_dict_typed_argument_is_accepted_by_a_rust_dict_parameter() {
+        // A Rust `Dict` signature field is declared as `Dict(Any, Any)` (Ruling 1).
+        let expected = ValueType::Dict(Box::new(ValueType::Any), Box::new(ValueType::Any));
+        let actual = ValueType::Dict(Box::new(ValueType::String), Box::new(ValueType::Integer));
+        assert!(type_is_acceptable(&expected, &actual));
+    }
+
+    #[test]
+    fn a_struct_field_of_unknown_type_might_fit() {
+        let expected = ValueType::struct_of(&[ColumnType::new("x", ValueType::Integer, "")]);
+        let actual = ValueType::struct_of(&[ColumnType::new("x", ValueType::Any, "")]);
+        assert!(type_is_acceptable(&expected, &actual));
+        let missing = ValueType::struct_of(&[ColumnType::new("y", ValueType::Any, "")]);
+        assert!(!type_is_acceptable(&expected, &missing));
+    }
 }

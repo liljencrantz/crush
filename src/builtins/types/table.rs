@@ -73,6 +73,7 @@ fn len(mut context: CommandContext) -> CrushResult<()> {
     types.table.__getitem__,
     can_block = false,
     output = Known(ValueType::empty_struct()),
+    dynamic_output = crate::builtins::types::row_struct_dynamic_output,
     short = "Returns the specified row of the table as a struct.",
     example = "$($bin.from Cargo.toml|materialize)[4]",
 )]

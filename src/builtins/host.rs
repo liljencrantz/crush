@@ -1,5 +1,6 @@
 use crate::lang::command::OutputType::Known;
 use crate::lang::data::r#struct::Struct;
+use crate::lang::data::table::ColumnType;
 use crate::lang::errors::CrushResult;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Entry;
@@ -39,10 +40,18 @@ fn uptime(context: CommandContext) -> CrushResult<()> {
     )))
 }
 
+static MEMORY_OUTPUT_TYPE: [ColumnType; 5] = [
+    ColumnType::new("total", ValueType::Integer, "total amount of memory available to the host."),
+    ColumnType::new("free", ValueType::Integer, "unused memory."),
+    ColumnType::new("avail", ValueType::Integer, "available memory."),
+    ColumnType::new("swap_total", ValueType::Integer, "total amount of swap available to the host."),
+    ColumnType::new("swap_free", ValueType::Integer, "unused swap."),
+];
+
 #[signature(
     host.memory,
     can_block = false,
-    output = Known(ValueType::empty_struct()),
+    output = Known(ValueType::struct_of(&MEMORY_OUTPUT_TYPE)),
     short = "Memory usage of this host.",
     long = "The output struct contains the following fields:",
     long = "* total, total amount of memory available to the host.",
@@ -124,10 +133,16 @@ mod cpu {
             .send(Value::from(sysinfo::System::cpu_arch()))
     }
 
+    static LOAD_OUTPUT_TYPE: [ColumnType; 3] = [
+        ColumnType::new("one", ValueType::Float, "the load average over the last minute."),
+        ColumnType::new("five", ValueType::Float, "the load average over the last five minutes."),
+        ColumnType::new("fifteen", ValueType::Float, "the load average over the last fifteen minutes."),
+    ];
+
     #[signature(
         host.cpu.load,
         can_block = false,
-        output = Known(ValueType::empty_struct()),
+        output = Known(ValueType::struct_of(&LOAD_OUTPUT_TYPE)),
         short = "current CPU load")]
     pub struct Load {}
 

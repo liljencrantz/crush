@@ -31,10 +31,24 @@ use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+/// The fields of the struct `$users.me` and `users[name]` return: the `do` method (from
+/// `user_struct()`, the class every user struct shares), the name it was looked up by,
+/// then the same fields as a row of `$users.list`.
+static USER_OUTPUT_TYPE: [ColumnType; 8] = [
+    ColumnType::new("do", ValueType::Command, "run a closure or command as this user."),
+    ColumnType::new("username", ValueType::String, "the name the user was looked up by."),
+    ColumnType::new("name", ValueType::String, "the username."),
+    ColumnType::new("home", ValueType::File, "the user's home directory."),
+    ColumnType::new("shell", ValueType::File, "the user's login shell."),
+    ColumnType::new("information", ValueType::String, "the user's full name or other descriptive information (the GECOS field)."),
+    ColumnType::new("uid", ValueType::Integer, "the user's id."),
+    ColumnType::new("gid", ValueType::Integer, "the id of the user's primary group."),
+];
+
 #[signature(
     users.me,
     can_block = false,
-    output = Known(ValueType::empty_struct()),
+    output = Known(ValueType::struct_of(&USER_OUTPUT_TYPE)),
     short = "Current user.",
     example = "# Show my own uid",
     example = "$users.me.uid",
@@ -1016,7 +1030,7 @@ fn list(context: CommandContext) -> CrushResult<()> {
 #[signature(
     users.__getitem__,
     can_block = false,
-    output = Known(ValueType::empty_struct()),
+    output = Known(ValueType::struct_of(&USER_OUTPUT_TYPE)),
     short = "Find a user by name.",
     example = "# Remove the file foo.txt as root",
     example = "users[root].do {rm foo.txt}",

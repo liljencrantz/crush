@@ -65,6 +65,27 @@ fn materialize_dynamic_output(
     }
 }
 
+/// The `dynamic_output` of `table.__getitem__` and `table_input_stream.__getitem__`: a
+/// struct with the receiver's columns as its fields (see `Row::into_struct`), or
+/// `Unknown` when the receiver's type isn't known.
+pub(super) fn row_struct_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    _arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    let receiver_type = match receiver {
+        Some(ArgumentValue::Type(t)) => t,
+        Some(ArgumentValue::Value(v)) => v.value_type(),
+        Some(ArgumentValue::Unknown) | None => return Ok(OutputType::Unknown),
+    };
+    match receiver_type {
+        ValueType::Table(columns) | ValueType::TableInputStream(columns) => {
+            Ok(Known(ValueType::struct_of(&columns)))
+        }
+        _ => Ok(OutputType::Unknown),
+    }
+}
+
 #[signature(
     types.materialize,
     can_block = true,

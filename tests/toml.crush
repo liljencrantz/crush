@@ -9,7 +9,7 @@ $s := $($struct.of a=1 b="hello" c=$true d=1.5)
 $s_toml := $(val $s | $toml.to)
 assert ($(typeof $s_toml) == $binary_stream) "$toml.to with no file argument should return a binary stream"
 $s_back := $($toml.from $s_toml)
-assert ($(typeof $s_back) == $struct) "$toml.from should parse a struct document back into a struct"
+assert ($s_back =~ $struct) "$toml.from should parse a struct document back into a struct"
 assert ($s_back.a == 1) "toml round trip should preserve an integer field"
 assert ($s_back.b == "hello") "toml round trip should preserve a string field"
 assert ($s_back.c == $true) "toml round trip should preserve a bool field"

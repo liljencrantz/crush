@@ -147,10 +147,7 @@ fn completion_suffix(
 
         target_type => match maybe_scope {
             Ok(Some(completion_target)) => {
-                if completion_target
-                    .value_type()
-                    .is_compatible_with(target_type)
-                {
+                if target_type.is_compatible_with(&completion_target.value_type()) {
                     if has_type(&completion_target, target_type, 8) {
                         ""
                     } else {
@@ -1933,5 +1930,20 @@ mod tests {
         assert!(displays.contains(&"helper"), "{:?}", displays);
         assert!(!displays.contains(&"foo"), "{:?}", displays);
         assert!(!displays.iter().any(|d| d.starts_with("burrow")), "{:?}", displays);
+    }
+
+    #[test]
+    fn completion_suffix_checks_the_target_type_against_the_completed_value() {
+        use crate::lang::data::r#struct::Struct;
+        use crate::lang::data::table::ColumnType;
+        // A struct with an extra field is of the target struct type, so it's a
+        // complete argument; with the check reversed it would look like it isn't and
+        // be offered a `.` to chain into instead.
+        let value = Value::Struct(Struct::new(
+            vec![("a", Value::from(1i32)), ("b", Value::from(2i32))],
+            None,
+        ));
+        let target = ValueType::struct_of(&[ColumnType::new("a", ValueType::Integer, "")]);
+        assert_eq!(completion_suffix(Ok(Some(value)), &target, true), " ");
     }
 }

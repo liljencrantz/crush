@@ -2,6 +2,7 @@ use crate::builtins::pty::methods::methods;
 use crate::builtins::pty::session::PtySession;
 use crate::lang::command::OutputType::Known;
 use crate::lang::data::r#struct::Struct;
+use crate::lang::data::table::ColumnType;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::signature::text::Text;
 use crate::lang::state::contexts::CommandContext;
@@ -12,7 +13,7 @@ use signature::signature;
     pty.create,
     can_block = true,
     needs_scope = false,
-    output = Known(ValueType::empty_struct()),
+    output = Known(create_output_type()),
     short = "Spawn a command attached to a fresh virtual terminal, for driving and inspecting a real interactive session from a script.",
     long = "Returns a struct with one method per operation (`write`, `wait_for`, `contents`,",
     long = "`close`, plus `pid`/`alive`). Always call `close` once done, to release the",
@@ -38,6 +39,25 @@ pub struct Create {
     cols: i128,
 }
 
+/// The fields of every method struct `method_struct` builds.
+static METHOD_TYPE: [ColumnType; 2] = [
+    ColumnType::new("id", ValueType::Integer, "the id of the pty session."),
+    ColumnType::new("__call__", ValueType::Command, "the method itself."),
+];
+
+/// The methods of the struct `pty.create` returns, in order.
+const METHODS: [&str; 6] = ["write", "wait_for", "contents", "pid", "alive", "close"];
+
+/// The type of the struct `pty.create` returns: one method struct per name in `METHODS`.
+fn create_output_type() -> ValueType {
+    let method = ValueType::struct_of(&METHOD_TYPE);
+    let fields: Vec<ColumnType> = METHODS
+        .iter()
+        .map(|name| ColumnType::new(name, method.clone(), "a method of the pty session."))
+        .collect();
+    ValueType::struct_of(&fields)
+}
+
 fn create(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Create = Create::parse(context.remove_arguments(), &context.global_state.printer())?;
     let rows = terminal_dimension("rows", cfg.rows)?;
@@ -45,9 +65,7 @@ fn create(mut context: CommandContext) -> CrushResult<()> {
     let id = PtySession::create(&cfg.command.as_path(), &cfg.arguments, rows, cols)?;
 
     let mut fields = vec![];
-    for name in [
-        "write", "wait_for", "contents", "pid", "alive", "close",
-    ] {
+    for name in METHODS {
         fields.push((name, method_struct(id, name)?));
     }
 

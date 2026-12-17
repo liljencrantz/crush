@@ -39,7 +39,7 @@ fn list(context: CommandContext) -> CrushResult<()> {
 #[signature(
     groups.__getitem__,
     can_block = false,
-    output = Known(ValueType::empty_struct()),
+    output = Known(ValueType::struct_of(&LIST_OUTPUT_TYPE)),
     short = "Find a group by name.",
     example = "# Find the group staff",
     example = "groups[staff]",
