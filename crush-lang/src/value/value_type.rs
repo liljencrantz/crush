@@ -20,6 +20,114 @@ use regex::Regex;
 use std::sync::{Arc, OnceLock};
 pub use ::types::ValueType;
 
+type IsKey = (usize, usize, u64);
+
+struct IsMemo {
+    depth: usize,
+    // Results of checking a struct (by identity) against a struct type (by the addresses
+    // of its field lists) during the outermost `is`/`mismatch` in progress. Both the
+    // value and the types are borrowed for that whole call, so the keys stay valid.
+    results: std::collections::HashMap<IsKey, bool>,
+}
+
+thread_local! {
+    static IS_MEMO: std::cell::RefCell<IsMemo> = std::cell::RefCell::new(IsMemo {
+        depth: 0,
+        results: std::collections::HashMap::new(),
+    });
+}
+
+/// Runs `f` with the `is` memo active, clearing it once the outermost call is done.
+fn with_is_memo<T>(f: impl FnOnce() -> T) -> T {
+    IS_MEMO.with(|m| m.borrow_mut().depth += 1);
+    let res = f();
+    IS_MEMO.with(|m| {
+        let mut m = m.borrow_mut();
+        m.depth -= 1;
+        if m.depth == 0 {
+            m.results.clear();
+        }
+    });
+    res
+}
+
+/// Whether struct `s` has every field `expected` requires, with an accepted type.
+/// Memoized: the members of structs that share members form a DAG with exponentially
+/// many paths, which a plain recursive check would walk one by one.
+fn struct_is(expected: &::types::StructType, s: &crate::lang::data::r#struct::Struct) -> bool {
+    use crate::util::identity_arc::Identity;
+    let key = (
+        Arc::as_ptr(&expected.fields) as usize,
+        Arc::as_ptr(&expected.instance_fields) as usize,
+        s.id(),
+    );
+    if let Some(res) = IS_MEMO.with(|m| m.borrow().results.get(&key).copied()) {
+        return res;
+    }
+    let res = expected.required().all(|field| {
+        s.get(field.name())
+            .is_some_and(|member| is_memoized(&field.cell_type, &member))
+    });
+    IS_MEMO.with(|m| m.borrow_mut().results.insert(key, res));
+    res
+}
+
+/// `ValueTypeExt::is`, inside an active memo (see `with_is_memo`).
+fn is_memoized(this: &ValueType, value: &Value) -> bool {
+    match (this, value) {
+        // First, so that an `Any` check never pays to derive the value's type.
+        (ValueType::Any, _) => true,
+        (ValueType::OneOf(types), _) => types.iter().any(|t| is_memoized(t, value)),
+        (ValueType::Struct(expected), Value::Struct(s)) => struct_is(expected, s),
+        // Only a struct type accepts a struct (`Any`/`OneOf` were handled above); decide
+        // without deriving the struct's type.
+        (_, Value::Struct(_)) => false,
+        (ValueType::List(expected), Value::List(l)) => match l.element_type() {
+            ValueType::Any => l.iter().all(|e| is_memoized(expected, &e)),
+            declared => expected.is_compatible_with(&declared),
+        },
+        (ValueType::Dict(ek, ev), Value::Dict(d)) => {
+            let keys = match d.key_type() {
+                ValueType::Any => d.elements().iter().all(|(k, _)| is_memoized(ek, k)),
+                declared => ek.is_compatible_with(&declared),
+            };
+            keys && match d.value_type() {
+                ValueType::Any => d.elements().iter().all(|(_, v)| is_memoized(ev, v)),
+                declared => ev.is_compatible_with(&declared),
+            }
+        }
+        _ => this.is_compatible_with(&value.value_type()),
+    }
+}
+
+/// `ValueTypeExt::mismatch`, inside an active memo (see `with_is_memo`). Only descends
+/// into a field that doesn't match, so it follows a single path through the value.
+fn mismatch_memoized(this: &ValueType, value: &Value) -> Option<String> {
+    if is_memoized(this, value) {
+        return None;
+    }
+    match (this, value) {
+        (ValueType::Struct(expected), Value::Struct(s)) => {
+            for field in expected.required() {
+                match s.get(field.name()) {
+                    None => return Some(format!("missing field `{}`", field.name())),
+                    Some(member) => {
+                        if let Some(reason) = mismatch_memoized(&field.cell_type, &member) {
+                            return Some(format!("field `{}`: {}", field.name(), reason));
+                        }
+                    }
+                }
+            }
+            None
+        }
+        _ => Some(format!(
+            "expected `{}`, got `{}`",
+            this.brief(),
+            value.value_type().brief()
+        )),
+    }
+}
+
 pub fn empty_methods() -> &'static OrderedMap<AnyStr, Command> {
     static CELL: OnceLock<OrderedMap<AnyStr, Command>> = OnceLock::new();
     CELL.get_or_init(|| OrderedMap::new())
@@ -113,57 +221,11 @@ impl ValueTypeExt for ValueType {
     }
 
     fn is(&self, value: &Value) -> bool {
-        match (self, value) {
-            // First, so that an `Any` check never pays to derive the value's type.
-            (ValueType::Any, _) => true,
-            (ValueType::OneOf(types), _) => types.iter().any(|t| t.is(value)),
-            (ValueType::Struct(expected), Value::Struct(s)) => expected.required().all(|field| {
-                s.get(field.name())
-                    .is_some_and(|member| field.cell_type.is(&member))
-            }),
-            // Only a struct type accepts a struct (`Any`/`OneOf` were handled above); decide
-            // without deriving the struct's type.
-            (_, Value::Struct(_)) => false,
-            (ValueType::List(expected), Value::List(l)) => match l.element_type() {
-                ValueType::Any => l.iter().all(|e| expected.is(&e)),
-                declared => expected.is_compatible_with(&declared),
-            },
-            (ValueType::Dict(ek, ev), Value::Dict(d)) => {
-                let keys = match d.key_type() {
-                    ValueType::Any => d.elements().iter().all(|(k, _)| ek.is(k)),
-                    declared => ek.is_compatible_with(&declared),
-                };
-                keys && match d.value_type() {
-                    ValueType::Any => d.elements().iter().all(|(_, v)| ev.is(v)),
-                    declared => ev.is_compatible_with(&declared),
-                }
-            }
-            _ => self.is_compatible_with(&value.value_type()),
-        }
+        with_is_memo(|| is_memoized(self, value))
     }
 
     fn mismatch(&self, value: &Value) -> Option<String> {
-        match (self, value) {
-            (ValueType::Struct(expected), Value::Struct(s)) => {
-                for field in expected.required() {
-                    match s.get(field.name()) {
-                        None => return Some(format!("missing field `{}`", field.name())),
-                        Some(member) => {
-                            if let Some(reason) = field.cell_type.mismatch(&member) {
-                                return Some(format!("field `{}`: {}", field.name(), reason));
-                            }
-                        }
-                    }
-                }
-                None
-            }
-            _ if self.is(value) => None,
-            _ => Some(format!(
-                "expected `{}`, got `{}`",
-                self,
-                value.value_type()
-            )),
-        }
+        with_is_memo(|| mismatch_memoized(self, value))
     }
 
     fn materialize(&self) -> CrushResult<ValueType> {

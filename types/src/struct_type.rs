@@ -1,4 +1,5 @@
 use crate::column_type::ColumnType;
+use crate::value_type::ValueType;
 use std::cmp::Ordering;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -83,15 +84,53 @@ fn same_columns(a: &Arc<Vec<ColumnType>>, b: &Arc<Vec<ColumnType>>) -> bool {
 
 /// Order-insensitive hash of a field list, without sorting or allocating: each column is
 /// hashed on its own and the results are combined with a commutative sum.
+///
+/// A field's type is hashed only down to the next struct type (`shallow_hash`): hashing
+/// a nested struct's fields too would walk every path through structs that share
+/// members, which is exponential in their depth. Equal types still hash equally, which
+/// is all `Hash` requires.
 fn hash_columns<H: Hasher>(columns: &[ColumnType], state: &mut H) {
     let mut sum: u64 = 0;
     for c in columns {
         let mut h = DefaultHasher::new();
-        c.hash(&mut h);
+        c.name().hash(&mut h);
+        c.format.hash(&mut h);
+        shallow_hash(&c.cell_type, &mut h);
         sum = sum.wrapping_add(h.finish());
     }
     columns.len().hash(state);
     sum.hash(state);
+}
+
+/// Hashes `value_type` consistently with its `Eq`, except that a struct type nested in it
+/// contributes only the fact that it is a struct.
+fn shallow_hash<H: Hasher>(value_type: &ValueType, state: &mut H) {
+    std::mem::discriminant(value_type).hash(state);
+    match value_type {
+        ValueType::Struct(_) => {}
+        ValueType::List(t) => shallow_hash(t, state),
+        ValueType::Dict(k, v) => {
+            shallow_hash(k, state);
+            shallow_hash(v, state);
+        }
+        ValueType::OneOf(types) => {
+            types.len().hash(state);
+            for t in types.iter() {
+                shallow_hash(t, state);
+            }
+        }
+        ValueType::Table(columns)
+        | ValueType::TableInputStream(columns)
+        | ValueType::TableOutputStream(columns) => {
+            columns.len().hash(state);
+            for c in columns {
+                c.name().hash(state);
+                c.format.hash(state);
+                shallow_hash(&c.cell_type, state);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn is_sorted(columns: &[ColumnType]) -> bool {

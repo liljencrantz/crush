@@ -1,0 +1,30 @@
+# A struct DAG whose levels share members (`x` and `y` both point at the level below)
+# has a derived type with exponentially many paths but linearly many distinct parts.
+# Hashing that type (`$list.of` builds a set of element types) and writing it to pup
+# must both cost time and space linear in the distinct parts, not in the paths: 22
+# levels used to take 3.9 s to hash and 55 MB to write, doubling per level.
+$st := $($(list $any).new)
+$st.push $($struct.of leaf=1)
+for i=$(seq 40) { $top := $($st.pop); $st.push $($struct.of x=$top y=$top) }
+$n := $($st.peek)
+
+$t0 := $($time.now)
+$l := $($list.of $n $n)
+assert ($($l.len) == 2)
+assert (($($time.now) - $t0) < 5s) "hashing a shared struct DAG's type should be fast"
+
+$t0 = $($time.now)
+val $l | $pup.to ./.test_struct_shared_dag_is_cheap
+assert (($($time.now) - $t0) < 5s) "writing a shared struct DAG's type to pup should be fast"
+$size := $(files ./.test_struct_shared_dag_is_cheap | $list.collect size)
+assert ($size[0] < 20000) $("a list of a shared struct DAG should serialize to a small file, got {} bytes".format $size[0])
+$back := $($pup.from ./.test_struct_shared_dag_is_cheap)
+# Walk down to the leaf (through an `any` list, as above, since each level has its own type).
+$cur := $($(list $any).new)
+$cur.push $back[1]
+for i=$(seq 40) { $level := $($cur.pop); $cur.push $level.x }
+assert ($($cur.peek).leaf == 1)
+
+# Checking a struct DAG against its own type visits each shared struct once.
+$typed := $($(list $(typeof $n)).new)
+$typed.push $n

@@ -76,6 +76,10 @@ pub(super) fn deserialize_value_type_sized(
                     };
                     let fields = columns(&st.fields)?;
                     let instance_fields = columns(&st.instance_fields)?;
+                    // A struct type keeps its fields behind `Arc`s, so every later copy
+                    // of it (out of the memo) costs one node, not its whole tree: its
+                    // fields were charged once, just now, when they were built.
+                    size = 1;
                     Ok(ValueType::Struct(types::StructType {
                         fields: fields.into(),
                         instance_fields: instance_fields.into(),
@@ -152,6 +156,18 @@ fn serialize_value_type_unguarded(
         ValueType::Command => SimpleTypeKind::Command,
         ValueType::File => SimpleTypeKind::File,
         ValueType::Struct(st) => {
+            // Struct types that share members share their field lists (`Arc`s), and a
+            // shared list is written once: writing the type as a tree would repeat it
+            // once per path, exponentially many for structs nested in shared levels.
+            // The reader already memoizes type elements by id, so it reads the shared
+            // element back as one shared type.
+            let key = (
+                std::sync::Arc::as_ptr(&st.fields) as usize,
+                std::sync::Arc::as_ptr(&st.instance_fields) as usize,
+            );
+            if let Some((_, idx)) = state.struct_types.get(&key) {
+                return Ok(*idx);
+            }
             let d = model::StructType {
                 fields: st
                     .fields
@@ -170,6 +186,7 @@ fn serialize_value_type_unguarded(
                     r#type: Some(model::r#type::Type::StructType(d)),
                 })),
             });
+            state.struct_types.insert(key, (st.clone(), idx));
             return Ok(idx);
         }
         ValueType::Scope => SimpleTypeKind::Scope,

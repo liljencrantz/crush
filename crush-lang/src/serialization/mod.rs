@@ -75,6 +75,10 @@ pub struct SerializationState {
     /// Streams found in the value, to be sent out of band after it -- `None` if
     /// this value can't carry any, see `stream_mux::StreamCollector`.
     pub(crate) streams: Option<stream_mux::StreamCollector>,
+    /// Struct types already written, by the addresses of their field lists, with the
+    /// element index each was written at -- see `value_type_serializer`. Holds the
+    /// type itself too, so the addresses can't be freed and reused while writing.
+    pub(crate) struct_types: HashMap<(usize, usize), (types::StructType, usize)>,
 }
 
 /// A struct or scope (with the element index it is written at) whose links are
@@ -608,6 +612,7 @@ fn new_serialization_state(capture: capture::CapturePlan) -> SerializationState 
         deferred: Vec::new(),
         trace: None,
         streams: None,
+        struct_types: HashMap::new(),
     }
 }
 

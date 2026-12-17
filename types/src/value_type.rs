@@ -695,4 +695,22 @@ mod tests {
         assert!(!a.is_compatible_with(&c));
         assert!(!a.may_accept(&c));
     }
+
+    #[test]
+    fn deep_shared_dag_hashes_in_linear_time() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let hash = |t: &ValueType| {
+            let mut h = DefaultHasher::new();
+            t.hash(&mut h);
+            h.finish()
+        };
+        // 2^64 paths: only finishes if hashing doesn't walk every one of them.
+        let a = deep_dag(64, Integer);
+        let b = deep_dag(64, Integer);
+        assert_eq!(hash(&a), hash(&b));
+        let mut set = std::collections::HashSet::new();
+        set.insert(a);
+        assert!(set.contains(&b));
+    }
 }
