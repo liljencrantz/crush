@@ -40,10 +40,13 @@ pub enum StructKind {
         pattern: StructType,
     },
     /// A mixin: members and instance fields a class can include. `requires` names what
-    /// the host class must have.
+    /// the host class must have. `methods` names the members that are methods (declared
+    /// as closure literals), which a class compiles again with `$Self` bound to itself;
+    /// any other member, even one holding a command, is copied as it is.
     Mixin {
         instance_fields: Vec<ColumnType>,
         requires: Vec<ColumnType>,
+        methods: Vec<AnyStr>,
     },
 }
 
@@ -203,17 +206,23 @@ impl Struct {
         instance_fields: Vec<ColumnType>,
         requires: Vec<ColumnType>,
     ) -> Struct {
-        Struct::new_mixin_with_defaults(members, instance_fields, Vec::new(), requires)
+        Struct::new_mixin_with_defaults(members, instance_fields, Vec::new(), requires, Vec::new())
     }
 
-    /// `new_mixin`, with default values for some of the instance fields, by name.
+    /// `new_mixin`, with default values for some of the instance fields, by name, and
+    /// the names of the members that are methods.
     pub fn new_mixin_with_defaults(
         members: Vec<(impl Into<AnyStr>, Value)>,
         instance_fields: Vec<ColumnType>,
         defaults: Vec<(AnyStr, Value)>,
         requires: Vec<ColumnType>,
+        methods: Vec<AnyStr>,
     ) -> Struct {
-        let res = Struct::build(members, None, StructKind::Mixin { instance_fields, requires });
+        let res = Struct::build(
+            members,
+            None,
+            StructKind::Mixin { instance_fields, requires, methods },
+        );
         res.data.lock().defaults = defaults;
         res
     }

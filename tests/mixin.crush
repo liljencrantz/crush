@@ -24,11 +24,46 @@ assert $(not $($v3.between $v1 $v2))
 $describe := {|$x: $Ordered| $x.major}
 assert ($($describe $v3) == 2)
 
-# `$Self` in a mixin method is the host class: an instance of another class is rejected.
-$Other := $(class {|$name: $string|})
+# `$Self` in a mixin method is the host class, compiled into each host: an instance of
+# another class that includes the same mixin (so has `cmp`, `max` and `between` too) is
+# rejected, since it lacks Version's fields.
+$Named := $(class mixins=$($list.of $Ordered) {
+    |$name: $string|
+    cmp {|$o| 0}
+})
+$w := $($Named.new "a")
 $msg := ""
-try { $v1.max $($Other.new "a") } catch {|$e| $msg = $e.message}
+try { $v1.max $w } catch {|$e| $msg = $e.message}
 assert ($(like $msg $($glob.new "*`o`*")))
+# Called directly on the mixin, `$Self` is the mixin, whose type `$w` has: the argument
+# is accepted, and the call only fails in the body, since the mixin has no `cmp`.
+$msg = ""
+try { $Ordered.max $w } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*cmp*")))
+assert ($(not $(like $msg $($glob.new "*`o`*"))))
+$Pick := $(mixin { pick {|$o: $Self| $o} })
+$PA := $(class mixins=$($list.of $Pick) {|$a: $integer|})
+$PB := $(class mixins=$($list.of $Pick) {|$b: $string|})
+$a := $($PA.new 1)
+$b := $($PB.new "b")
+$msg = ""
+try { $a.pick $b } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*`o`*")))
+assert ($($a.pick $($PA.new 2)).a == 2)
+assert ($($Pick.pick $b).b == "b")
+
+# Only a mixin's methods are compiled into its host. A member holding a command that
+# isn't one of its methods -- here a method of another class -- is copied as it is.
+$P := $(class {|$x: $integer| make {|| $Self.new 5}})
+$M := $(mixin { helper $P.make })
+$HM := $(class mixins=$($list.of $M) {|$y: $integer|})
+$made := $($HM.helper)
+assert ($made.x == 5)
+$made = $(cast $made $P)
+# Also through a mixin of mixins.
+$M2 := $(mixin mixins=$($list.of $M) {})
+$H2 := $(class mixins=$($list.of $M2) {|$y: $integer|})
+assert ($($H2.helper).x == 5)
 
 # A mixin's fields come before the class's own, and may have defaults. `new` binds
 # its arguments like a closure call: positionally to the fields without a default.

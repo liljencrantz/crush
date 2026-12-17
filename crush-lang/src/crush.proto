@@ -624,6 +624,8 @@ message MixinKind {
   repeated uint64 requires = 2; // ColumnType elements
   // Member elements: default values of instance fields, by name, as in ClassKind.
   repeated uint64 defaults = 3;
+  // The names of the members that are methods, compiled again into each host class.
+  repeated string methods = 4;
 }
 
 message Member {

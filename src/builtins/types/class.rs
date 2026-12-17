@@ -261,8 +261,8 @@ fn mixin_list(mixins: &[Value]) -> Vec<Value> {
 #[derive(Default)]
 struct Inherited {
     /// The mixins' members, in order, each with the position in `mixins` (from 1) of
-    /// the mixin it comes from.
-    members: OrderedMap<AnyStr, (Value, usize)>,
+    /// the mixin it comes from, and whether it is one of that mixin's methods.
+    members: OrderedMap<AnyStr, (Value, usize, bool)>,
     fields: Fields,
     /// Every requirement of the mixins, each with the position in `mixins` (from 1) of
     /// the mixin it comes from.
@@ -276,9 +276,11 @@ fn inherit(mixins: &[Value], own_members: &[MemberDefinition], what: &str) -> Cr
     let mut res = Inherited::default();
     for (idx, mixin) in mixin_list(mixins).iter().enumerate() {
         let position = idx + 1;
-        let (mixin, instance_fields, requires) = match mixin {
+        let (mixin, instance_fields, requires, methods) = match mixin {
             Value::Struct(s) => match s.kind() {
-                StructKind::Mixin { instance_fields, requires } => (s, instance_fields, requires),
+                StructKind::Mixin { instance_fields, requires, methods } => {
+                    (s, instance_fields, requires, methods)
+                }
                 _ => {
                     return command_error(format!(
                         "`{}`: `mixins` must hold only mixins, but its element {} is a struct that isn't a mixin.",
@@ -296,7 +298,7 @@ fn inherit(mixins: &[Value], own_members: &[MemberDefinition], what: &str) -> Cr
             }
         };
         for (name, value) in mixin.local_elements() {
-            if let Some((_, other)) = res.members.get(&name) {
+            if let Some((_, other, _)) = res.members.get(&name) {
                 if !own_members.iter().any(|m| m.name == name) {
                     return command_error(format!(
                         "`{}`: member `{}` is defined by both mixin {} and mixin {} of `mixins`; define it in the {} itself to choose.",
@@ -305,7 +307,8 @@ fn inherit(mixins: &[Value], own_members: &[MemberDefinition], what: &str) -> Cr
                 }
                 continue;
             }
-            res.members.insert(name, (value, position));
+            let is_method = methods.contains(&name);
+            res.members.insert(name, (value, position, is_method));
         }
         res.fields.add_all(instance_fields, &mixin.field_defaults(), what)?;
         res.requires.extend(requires.into_iter().map(|r| (r, position)));
@@ -317,7 +320,7 @@ fn inherit(mixins: &[Value], own_members: &[MemberDefinition], what: &str) -> Cr
 /// its own members, and everything assembled from its mixins and its own parameters.
 struct Declaration<'a> {
     members: Vec<MemberDefinition<'a>>,
-    inherited: OrderedMap<AnyStr, (Value, usize)>,
+    inherited: OrderedMap<AnyStr, (Value, usize, bool)>,
     fields: Fields,
     requires: Vec<(ColumnType, usize)>,
     scope: Scope,
@@ -360,7 +363,7 @@ fn evaluate_members(
     context: &CommandContext,
 ) -> CrushResult<OrderedMap<AnyStr, Value>> {
     let mut values: OrderedMap<AnyStr, Value> = OrderedMap::new();
-    for (name, (value, _)) in declaration.inherited.iter() {
+    for (name, (value, _, _)) in declaration.inherited.iter() {
         values.insert(name.clone(), value.clone());
     }
     let mut eval_context = EvalContext::from(context).with_scope(&declaration.scope);
@@ -374,12 +377,14 @@ fn evaluate_members(
     Ok(values)
 }
 
-/// Pass 2: the methods of `target`, which `$Self` is in them: every inherited command is
-/// recompiled, and every own closure literal created, with `$Self` bound to `target`.
+/// Pass 2: the methods of `target`, which `$Self` is in them: every inherited method is
+/// recompiled, and every own closure literal created, with `$Self` bound to `target`. An
+/// inherited member that isn't a method is left as it is, even if it holds a command (a
+/// method of some other class, say, whose `$Self` is that class).
 fn create_methods(declaration: &Declaration, target: &Struct, context: &CommandContext) -> CrushResult<()> {
     let self_value = Value::Struct(target.clone());
-    for (name, (value, _)) in declaration.inherited.iter() {
-        if declaration.members.iter().any(|m| &m.name == name) {
+    for (name, (value, _, is_method)) in declaration.inherited.iter() {
+        if !is_method || declaration.members.iter().any(|m| &m.name == name) {
             continue;
         }
         if let Value::Command(command) = value {
@@ -506,6 +511,25 @@ fn read_requires(requires: &Command) -> CrushResult<Vec<ColumnType>> {
     Ok(fields)
 }
 
+/// The members of a mixin being declared that are methods: those inherited as methods
+/// and not overridden, then its own closure literals.
+fn method_names(declaration: &Declaration) -> Vec<AnyStr> {
+    let own = |name: &AnyStr| declaration.members.iter().any(|m| &m.name == name);
+    declaration
+        .inherited
+        .iter()
+        .filter(|(name, (_, _, is_method))| *is_method && !own(name))
+        .map(|(name, _)| name.clone())
+        .chain(
+            declaration
+                .members
+                .iter()
+                .filter(|m| matches!(m.value, ValueDefinition::ClosureDefinition { .. }))
+                .map(|m| m.name.clone()),
+        )
+        .collect()
+}
+
 fn mixin(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Mixin = Mixin::parse(context.remove_arguments(), &context.global_state.printer())?;
     let own_requires = match &cfg.requires {
@@ -527,6 +551,7 @@ fn mixin(mut context: CommandContext) -> CrushResult<()> {
         declaration.fields.fields.clone(),
         declaration.fields.defaults.clone(),
         requires,
+        method_names(&declaration),
     );
     create_methods(&declaration, &mixin, &context)?;
     context.output.send(Value::Struct(mixin))

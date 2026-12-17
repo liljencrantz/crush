@@ -92,6 +92,7 @@ fn deserialize_kind(
         Some(model::r#struct::Kind::MixinKind(m)) => StructKind::Mixin {
             instance_fields: deserialize_columns(&m.instance_fields, elements, state)?,
             requires: deserialize_columns(&m.requires, elements, state)?,
+            methods: m.methods.iter().map(|name| AnyStr::from(name.clone())).collect(),
         },
     })
 }
@@ -114,10 +115,11 @@ fn serialize_kind(
                 defaults: Vec::new(),
             }))
         }
-        StructKind::Mixin { instance_fields, requires } => {
+        StructKind::Mixin { instance_fields, requires, methods } => {
             Some(model::r#struct::Kind::MixinKind(model::MixinKind {
                 instance_fields: serialize_columns(instance_fields, elements, state)?,
                 requires: serialize_columns(requires, elements, state)?,
+                methods: methods.iter().map(|name| name.to_string()).collect(),
                 // Written with the members, see `write_struct_members`.
                 defaults: Vec::new(),
             }))
@@ -331,12 +333,14 @@ mod tests {
             vec![ColumnType::new("z", ValueType::Float, "z.")],
             vec![("z".into(), Value::Float(1.5))],
             vec![ColumnType::new("cmp", ValueType::Command, "cmp.")],
+            vec!["len".into()],
         );
         let Value::Struct(back) = round_trip(Value::Struct(mixin)) else { panic!("expected a struct") };
         match back.kind() {
-            StructKind::Mixin { instance_fields, requires } => {
+            StructKind::Mixin { instance_fields, requires, methods } => {
                 assert_eq!(instance_fields[0].name(), "z");
                 assert_eq!(requires[0].name(), "cmp");
+                assert_eq!(methods, vec![AnyStr::from("len")]);
             }
             _ => panic!("mixin kind lost"),
         }
