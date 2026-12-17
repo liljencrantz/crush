@@ -1,0 +1,10 @@
+$P := $($struct x=$float y=$float)
+assert ($(typeof $($P.of 1.0 2.0)) == $P)
+assert ($(typeof $($struct.of x=1.0 y=2.0)) == $P)
+assert ($($struct) == $($struct))
+# no arguments returns the type unchanged
+assert ($($P) == $P)
+
+$msg := ""
+try { $P x=$integer } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*already has fields*"))) "setting fields twice should fail"

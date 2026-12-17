@@ -1,0 +1,5 @@
+$t := $($struct x=$float p=$($struct y=$integer))
+val $t | $pup.to ./.test_pup_struct_type_round_trip
+$back := $($pup.from ./.test_pup_struct_type_round_trip)
+rm ./.test_pup_struct_type_round_trip
+assert ($back == $t)

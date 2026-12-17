@@ -1,0 +1,25 @@
+$P := $($struct x=$float y=$float)
+$msg := ""
+
+try { $($struct foo=$float).of foo=3 } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*foo*"))) "wrongly typed field should fail naming it"
+
+$msg = ""
+try { $P.of x=1.0 } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*y*"))) "missing field should fail naming it"
+
+$msg = ""
+try { $P.of x=1.0 y=2.0 z=3.0 } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*z*"))) "unknown field should fail naming it"
+
+$msg = ""
+try { $P.of 1.0 x=2.0 y=3.0 } catch {|$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*x*"))) "field given twice should fail naming it"
+
+$s := $($P.of y=2.0 x=1.0)
+assert ($(typeof $s) == $P)
+assert ($s.x == 1.0)
+assert ($s.y == 2.0)
+
+$u := $($struct.of foo=3)
+assert ($u.foo == 3)
