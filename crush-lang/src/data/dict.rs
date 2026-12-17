@@ -96,7 +96,9 @@ impl Dict {
     }
 
     pub fn insert(&self, key: Value, value: Value) -> CrushResult<()> {
-        let mut entries = self.entries.lock();
+        // Type-check before taking the entries lock: checking an `Any`-typed dict value
+        // walks its elements (`elements()` locks), so inserting a dict into itself
+        // would otherwise deadlock on our own lock.
         if !self.key_type.is(&key) {
             return command_error(format!(
                 "Invalid key type, expected {}, got {}.",
@@ -111,7 +113,7 @@ impl Dict {
                 value.value_type().to_string()
             ));
         }
-        entries.insert(key, value);
+        self.entries.lock().insert(key, value);
         Ok(())
     }
 

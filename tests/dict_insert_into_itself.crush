@@ -1,0 +1,13 @@
+# Inserting a dict into itself must not deadlock: checking the value's type against
+# an `$any`-keyed dict value type walks the value's elements, which used to take the
+# lock `insert` already held.
+$d := $($(dict $any $(dict $any $any)).new)
+$d[1] = $d
+assert ($($d.len) == 1)
+
+# Likewise appending a list to a list of `$any`-typed lists, including itself.
+$l := $($(list $(list $any)).new)
+$inner := $($(list $any).new)
+$l.push $inner
+$inner.push $inner
+assert ($($l.len) == 1)

@@ -148,11 +148,13 @@ impl List {
     }
 
     pub fn append(&self, new_cells: &mut Vec<Value>) -> CrushResult<()> {
-        let mut cells = self.cells.lock();
+        // Type-check before taking the cells lock: checking a value may walk an
+        // `Any`-typed list's elements (which locks it), so appending a list to itself
+        // must not already hold our own lock.
         for v in new_cells.iter() {
             self.check_cell_type(v)?;
         }
-        cells.append(new_cells);
+        self.cells.lock().append(new_cells);
         Ok(())
     }
 
