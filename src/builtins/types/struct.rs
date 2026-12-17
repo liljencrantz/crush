@@ -70,7 +70,7 @@ fn of(mut context: CommandContext) -> CrushResult<()> {
             context.output.send(Value::Struct(Struct::new(arr, None)))
         }
         Some(st) => {
-            let fields: Vec<&ColumnType> = st.required().collect();
+            let fields: Vec<&ColumnType> = st.fields.iter().collect();
             let mut values: Vec<Option<Value>> = vec![None; fields.len()];
             let mut next = 0;
             for arg in context.arguments {
@@ -144,7 +144,7 @@ fn of_dynamic_output(
     if let Some(ArgumentValue::Value(Value::Type(t))) = &receiver {
         if let ValueType::Struct(st) = &**t {
             if !st.is_empty() {
-                return Ok(Known(ValueType::Struct(st.instance_type())));
+                return Ok(Known(ValueType::Struct(st.clone())));
             }
         }
     }

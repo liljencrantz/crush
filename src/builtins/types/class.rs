@@ -189,12 +189,11 @@ fn member_column(name: AnyStr, value_type: ValueType) -> ColumnType {
     )
 }
 
-/// A class's pattern: one field per member, in order, plus its instance fields.
-fn pattern(members: Vec<ColumnType>, instance_fields: Vec<ColumnType>) -> Arc<StructType> {
-    Arc::new(StructType {
-        fields: members,
-        instance_fields,
-    })
+/// A class's pattern, the type of its instances: one field per member, in order, then
+/// its instance fields.
+fn pattern(mut members: Vec<ColumnType>, instance_fields: Vec<ColumnType>) -> Arc<StructType> {
+    members.extend(instance_fields);
+    Arc::new(StructType::new(members))
 }
 
 /// The instance fields of a class or mixin as they're assembled from its mixins and its
@@ -443,7 +442,7 @@ fn class(mut context: CommandContext) -> CrushResult<()> {
     let pattern = pattern(columns, fields.clone());
 
     // The class must have what its mixins require.
-    let instance = ValueType::Struct(pattern.instance_type());
+    let instance = ValueType::Struct(pattern.clone());
     for (requirement, position) in &declaration.requires {
         if !ValueType::struct_of(std::slice::from_ref(requirement)).is_compatible_with(&instance) {
             return command_error(format!(
@@ -563,14 +562,15 @@ fn mixin(mut context: CommandContext) -> CrushResult<()> {
     context.output.send(Value::Struct(mixin))
 }
 
-/// The static type of the members and instance fields a closure literal `body` declares,
-/// after those of `mixins`, if every one of them is known. A member's type is `command`
+/// The static type of the members a closure literal `body` declares, after those of
+/// `mixins`, if every one of them is known (and its instance fields are consistent). A
+/// class's or mixin's own type is its members only: the fields are its instances'. A member's type is `command`
 /// for a closure literal, a literal value's own type, or `any` for anything else (which
 /// isn't evaluated here).
 fn declared_type(
     arguments: &[ValidationArgument],
     what: &str,
-) -> Option<(OrderedMap<AnyStr, ValueType>, Vec<ColumnType>)> {
+) -> Option<OrderedMap<AnyStr, ValueType>> {
     let body = arguments.iter().find_map(|arg| match (&arg.argument_type, &arg.value) {
         (None, ArgumentValue::Value(Value::Command(c))) => Some(c),
         _ => None,
@@ -612,25 +612,25 @@ fn declared_type(
         };
         types.insert(member.name, value_type);
     }
-    Some((types, fields.fields))
+    Some(types)
 }
 
-fn struct_type_output(types: OrderedMap<AnyStr, ValueType>, fields: Vec<ColumnType>) -> OutputType {
+fn struct_type_output(types: OrderedMap<AnyStr, ValueType>) -> OutputType {
     let columns = types
         .into_iter()
         .map(|(name, value_type)| member_column(name, value_type))
         .collect();
-    Known(ValueType::Struct(pattern(columns, fields)))
+    Known(ValueType::Struct(Arc::new(StructType::new(columns))))
 }
 
-/// `class`'s output: the pattern of the class its closure literal (and mixins) declare,
-/// when they are known statically.
+/// `class`'s output: the type of the class its closure literal (and mixins) declare --
+/// its members -- when they are known statically.
 fn class_dynamic_output(
     _receiver: Option<ArgumentValue>,
     _input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {
-    let Some((mut types, fields)) = declared_type(arguments, "class") else {
+    let Some(mut types) = declared_type(arguments, "class") else {
         return Ok(OutputType::Unknown);
     };
     for name in ROOT_MEMBERS {
@@ -638,7 +638,7 @@ fn class_dynamic_output(
             types.insert(AnyStr::Borrowed(name), ValueType::Command);
         }
     }
-    Ok(struct_type_output(types, fields))
+    Ok(struct_type_output(types))
 }
 
 /// `mixin`'s output: the type of the mixin its closure literal (and mixins) declare, when
@@ -649,7 +649,7 @@ fn mixin_dynamic_output(
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {
     Ok(match declared_type(arguments, "mixin") {
-        Some((types, fields)) => struct_type_output(types, fields),
+        Some(types) => struct_type_output(types),
         None => OutputType::Unknown,
     })
 }
@@ -701,17 +701,16 @@ fn new(mut context: CommandContext) -> CrushResult<()> {
     output.send(Value::Struct(instance))
 }
 
-/// `new`'s output: an instance of the receiver, i.e. its instance type.
+/// `new`'s output: an instance of the receiver, i.e. its pattern type, when the receiver
+/// itself is known. A class's own type lists only its members, not the fields its
+/// instances have, so a receiver known only by type gives no output type.
 fn new_dynamic_output(
     receiver: Option<ArgumentValue>,
     _input: PipeInputType,
     _arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {
     Ok(match receiver {
-        Some(ArgumentValue::Type(ValueType::Struct(t))) => Known(ValueType::Struct(t.instance_type())),
-        Some(ArgumentValue::Value(Value::Struct(s))) => {
-            Known(ValueType::Struct(s.struct_type().instance_type()))
-        }
+        Some(ArgumentValue::Value(Value::Struct(s))) => Known(ValueType::Struct(s.pattern_type())),
         _ => OutputType::Unknown,
     })
 }
@@ -861,32 +860,19 @@ mod tests {
     use crate::lang::argument::SwitchStyle;
     use crate::lang::ast::source::{Source, SourceType};
 
-    fn names(t: &[ColumnType]) -> Vec<(String, ValueType)> {
-        t.iter().map(|c| (c.name().to_string(), c.cell_type.clone())).collect()
-    }
-
     #[test]
-    fn new_outputs_the_instance_type_of_its_receiver() {
-        let class = Arc::new(StructType {
-            fields: vec![member_column("len".into(), ValueType::Command)],
-            instance_fields: vec![member_column("x".into(), ValueType::Float)],
-        });
-        let out = new_dynamic_output(
-            Some(ArgumentValue::Type(ValueType::Struct(class))),
-            PipeInputType::None,
-            &[],
-        )
-        .unwrap();
-        match out {
-            Known(ValueType::Struct(t)) => {
-                assert_eq!(
-                    names(&t.fields),
-                    vec![("len".to_string(), ValueType::Command), ("x".to_string(), ValueType::Float)]
-                );
-                assert!(t.instance_fields.is_empty());
-            }
-            _ => panic!("expected a struct type"),
-        }
+    fn new_outputs_nothing_for_a_receiver_known_only_by_type() {
+        // A class's type lists its members only, not its instances' fields.
+        let class = Arc::new(StructType::new(vec![member_column("len".into(), ValueType::Command)]));
+        assert!(matches!(
+            new_dynamic_output(
+                Some(ArgumentValue::Type(ValueType::Struct(class))),
+                PipeInputType::None,
+                &[],
+            )
+            .unwrap(),
+            OutputType::Unknown
+        ));
         assert!(matches!(
             new_dynamic_output(Some(ArgumentValue::Unknown), PipeInputType::None, &[]).unwrap(),
             OutputType::Unknown

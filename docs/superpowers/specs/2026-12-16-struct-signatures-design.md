@@ -246,6 +246,20 @@ struct-valued parameter type (`|$p: $point|`, statically) read. (The builder may
 represent this differently, as long as a class's static type carries its instance
 fields.)
 
+> **Implementation note (revised).** A struct type is just its list of required
+> fields: `ValueType::Struct(Arc<StructType>)`, `StructType` being a thin newtype
+> around `Vec<ColumnType>` that gives its order-insensitive equality, hashing and
+> memoization a home. There is no `instance_fields` list (user decision): a class's
+> own type (`typeof $point`, `Struct::struct_type`) is its members only, so a class
+> satisfies its own type. Where a class is used as a type pattern -- a parameter
+> `|$o: $self|`/`|$p: $point|`, `cast`, `new`'s output -- it stands for its instances,
+> via `Struct::pattern_type`: its members then its declared fields, computed once when
+> the class is created and handed out shared. A mixin used as a type stands for the
+> instances of a class including it: its members then the fields it contributes. The
+> static checker only sees a class's members, so `new` on a receiver known only by its
+> type has an unknown output; with the receiver's value known, its output is the
+> pattern type.
+
 > **Implementation note.** `new` binds exactly like a closure call: positional
 > arguments fill only fields without a default; defaulted fields are set by name
 > (`$point.new 1.0 y=2.0`). Field defaults are stored on the struct and serialized

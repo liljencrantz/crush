@@ -555,7 +555,8 @@ message Type {
 
 message StructType {
   repeated uint64 fields = 1;
-  repeated uint64 instance_fields = 2;
+  // Was instance_fields, before a struct type became just its list of fields.
+  reserved 2;
 }
 
 message TableType {

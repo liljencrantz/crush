@@ -5,16 +5,12 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::sync::Arc;
 
-/// The signature of a struct type: the fields a struct of this type is required to have.
+/// The signature of a struct type: the fields a struct of this type is required to have,
+/// and nothing else -- a thin newtype around the field list, giving its order-insensitive
+/// equality, hashing and ordering (and their memoization) a home.
 ///
-/// `fields` are the members a value of this type itself provides. `instance_fields` are
-/// only *required* of a compatible value, never provided by this type -- a class lists the
-/// fields its instances must have here, so `instance_type()` (every instance's own type)
-/// is `fields` followed by `instance_fields`.
-///
-/// Equality, hashing and ordering ignore field order: each list is compared as if sorted by
+/// Equality, hashing and ordering ignore field order: the list is compared as if sorted by
 /// `ColumnType`'s own ordering (by name first).
 ///
 /// A struct type is always shared through `ValueType::Struct(Arc<StructType>)`, so cloning
@@ -24,7 +20,6 @@ use std::sync::Arc;
 #[derive(Clone, Debug, Default)]
 pub struct StructType {
     pub fields: Vec<ColumnType>,
-    pub instance_fields: Vec<ColumnType>,
 }
 
 fn sorted(columns: &[ColumnType]) -> Vec<&ColumnType> {
@@ -37,41 +32,20 @@ impl StructType {
     /// The struct type with no fields at all -- the type of `$struct`. Since it requires
     /// nothing, every struct is compatible with it.
     pub fn empty() -> StructType {
-        StructType {
-            fields: Vec::new(),
-            instance_fields: Vec::new(),
-        }
+        StructType { fields: Vec::new() }
     }
 
     pub fn new(fields: Vec<ColumnType>) -> StructType {
-        StructType {
-            fields,
-            instance_fields: Vec::new(),
-        }
+        StructType { fields }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.fields.is_empty() && self.instance_fields.is_empty()
+        self.fields.is_empty()
     }
 
-    /// Every field a compatible struct must have: `fields`, then `instance_fields`.
-    pub fn required(&self) -> impl Iterator<Item = &ColumnType> {
-        self.fields.iter().chain(self.instance_fields.iter())
-    }
-
-    /// The provided field named `name`. Only searches `fields`, never `instance_fields`.
+    /// The field named `name`.
     pub fn field(&self, name: &str) -> Option<&ColumnType> {
         self.fields.iter().find(|c| c.name() == name)
-    }
-
-    /// The type of an instance of this type: all required fields, provided. A type with no
-    /// `instance_fields` already is that type, and is returned itself rather than copied.
-    pub fn instance_type(self: &Arc<StructType>) -> Arc<StructType> {
-        if self.instance_fields.is_empty() {
-            self.clone()
-        } else {
-            Arc::new(StructType::new(self.required().cloned().collect()))
-        }
     }
 }
 
@@ -159,8 +133,9 @@ type EqKey = (usize, usize);
 
 struct EqMemo {
     depth: usize,
-    // Pairs of struct types (by address: that of their shared `Arc` allocation, which stays
-    // put while the outermost comparison borrows them) already found equal during the
+    // Pairs of struct types (by the address of each `&StructType` compared -- in practice
+    // the contents of a shared `Arc`, which stay put while the outermost comparison borrows
+    // them) already found equal during the
     // outermost comparison in progress. Only `true` results are recorded, so a failed attempt (the
     // ordered comparison before the sorted fallback) can't poison a later one.
     equal: HashSet<EqKey>,
@@ -184,8 +159,7 @@ impl PartialEq for StructType {
             return true;
         }
         EQ_MEMO.with(|m| m.borrow_mut().depth += 1);
-        let res = same_columns(&self.fields, &other.fields)
-            && same_columns(&self.instance_fields, &other.instance_fields);
+        let res = same_columns(&self.fields, &other.fields);
         EQ_MEMO.with(|m| {
             let mut m = m.borrow_mut();
             m.depth -= 1;
@@ -205,7 +179,6 @@ impl Eq for StructType {}
 impl Hash for StructType {
     fn hash<H: Hasher>(&self, state: &mut H) {
         hash_columns(&self.fields, state);
-        hash_columns(&self.instance_fields, state);
     }
 }
 
@@ -217,7 +190,9 @@ impl PartialOrd for StructType {
 
 impl Ord for StructType {
     fn cmp(&self, other: &StructType) -> Ordering {
+        if std::ptr::eq(self, other) {
+            return Ordering::Equal;
+        }
         cmp_columns(&self.fields, &other.fields)
-            .then_with(|| cmp_columns(&self.instance_fields, &other.instance_fields))
     }
 }

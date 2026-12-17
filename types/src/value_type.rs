@@ -113,7 +113,7 @@ impl ValueType {
                 if let Some(&known) = memo.get(&key) {
                     return known;
                 }
-                let res = columns_compatible(expected.required(), &actual.fields, unknown_fits, memo);
+                let res = columns_compatible(expected.fields.iter(), &actual.fields, unknown_fits, memo);
                 memo.insert(key, res);
                 res
             }
@@ -294,12 +294,7 @@ impl Display for Brief<'_> {
             ValueType::Struct(_) if self.nested => f.write_str("struct"),
             ValueType::Struct(struct_type) => {
                 f.write_str("struct")?;
-                Brief::write_columns(f, &struct_type.fields)?;
-                if !struct_type.instance_fields.is_empty() {
-                    f.write_str(" instance")?;
-                    Brief::write_columns(f, &struct_type.instance_fields)?;
-                }
-                Ok(())
+                Brief::write_columns(f, &struct_type.fields)
             }
             ValueType::TableInputStream(columns) => {
                 f.write_str("table_input_stream")?;
@@ -451,13 +446,6 @@ impl Display for ValueType {
                 for i in struct_type.fields.iter() {
                     f.write_str(" ")?;
                     i.fmt(f)?;
-                }
-                if !struct_type.instance_fields.is_empty() {
-                    f.write_str(" instance")?;
-                    for i in struct_type.instance_fields.iter() {
-                        f.write_str(" ")?;
-                        i.fmt(f)?;
-                    }
                 }
                 Ok(())
             }
@@ -628,41 +616,10 @@ mod tests {
     }
 
     #[test]
-    fn instance_fields_are_required_but_not_provided() {
-        let expected = ValueType::Struct(Arc::new(StructType {
-            fields: columns(&[("len", ValueType::Command)]),
-            instance_fields: columns(&[("x", Float)]),
-        }));
-        assert!(!expected.is_compatible_with(&st(&[("len", ValueType::Command)])));
-        assert!(expected.is_compatible_with(&st(&[("len", ValueType::Command), ("x", Float)])));
-        let x_only_in_instance_fields = ValueType::Struct(Arc::new(StructType {
-            fields: columns(&[("len", ValueType::Command)]),
-            instance_fields: columns(&[("x", Float)]),
-        }));
-        assert!(!expected.is_compatible_with(&x_only_in_instance_fields));
-    }
-
-    #[test]
     fn struct_type_helpers() {
-        let t = Arc::new(StructType {
-            fields: columns(&[("len", ValueType::Command)]),
-            instance_fields: columns(&[("x", Float)]),
-        });
-        assert_eq!(
-            t.required().map(|c| c.name()).collect::<Vec<_>>(),
-            vec!["len", "x"]
-        );
+        let t = StructType::new(columns(&[("len", ValueType::Command), ("x", Float)]));
         assert!(t.field("len").is_some());
-        assert!(t.field("x").is_none());
-        let instance = t.instance_type();
-        assert!(instance.instance_fields.is_empty());
-        assert_eq!(
-            instance.fields.iter().map(|c| c.name()).collect::<Vec<_>>(),
-            vec!["len", "x"]
-        );
-        // A type without instance fields is its own instance type, shared rather than copied.
-        let plain = Arc::new(StructType::new(columns(&[("x", Float)])));
-        assert!(Arc::ptr_eq(&plain.instance_type(), &plain));
+        assert!(t.field("y").is_none());
         assert_eq!(StructType::empty(), StructType::default());
         assert_eq!(ValueType::struct_of(&columns(&[("x", Float)])), st(&[("x", Float)]));
     }
@@ -683,14 +640,6 @@ mod tests {
         assert_eq!(
             ValueType::Table(columns_arc(&[("x", Float)])).to_string(),
             "table x=$float"
-        );
-        assert_eq!(
-            ValueType::Struct(Arc::new(StructType {
-                fields: columns(&[("len", ValueType::Command)]),
-                instance_fields: columns(&[("x", Float)]),
-            }))
-            .to_string(),
-            "struct len=$command instance x=$float"
         );
         assert_eq!(
             List(Box::new(st(&[("x", Float)]))).to_string(),

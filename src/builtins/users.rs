@@ -109,10 +109,7 @@ pub fn user_struct() -> &'static Struct {
         Struct::new_class(
             vec![("do", Value::Command(Do::create_command()))],
             USER_OUTPUT_TYPE[1..].to_vec(),
-            Arc::new(StructType {
-                fields: USER_OUTPUT_TYPE[..1].to_vec(),
-                instance_fields: USER_OUTPUT_TYPE[1..].to_vec(),
-            }),
+            Arc::new(StructType::new(USER_OUTPUT_TYPE.to_vec())),
         )
     })
 }

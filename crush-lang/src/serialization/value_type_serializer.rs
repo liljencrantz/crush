@@ -76,15 +76,11 @@ pub(super) fn deserialize_value_type_sized(
                             .collect::<CrushResult<Vec<_>>>()
                     };
                     let fields = columns(&st.fields)?;
-                    let instance_fields = columns(&st.instance_fields)?;
                     // A struct type is shared behind an `Arc`, so every later copy of it
                     // (out of the memo) costs one node, not its whole tree: its fields
                     // were charged once, just now, when they were built.
                     size = 1;
-                    Ok(ValueType::Struct(std::sync::Arc::new(types::StructType {
-                        fields,
-                        instance_fields,
-                    })))
+                    Ok(ValueType::Struct(std::sync::Arc::new(types::StructType { fields })))
                 }
                 model::r#type::Type::TableInputStreamType(tt) => Ok(ValueType::TableInputStream(
                     tt.column_types
@@ -171,11 +167,6 @@ fn serialize_value_type_unguarded(
             let d = model::StructType {
                 fields: st
                     .fields
-                    .iter()
-                    .map(|t| t.serialize(elements, state).map(|c| c as u64))
-                    .collect::<CrushResult<Vec<_>>>()?,
-                instance_fields: st
-                    .instance_fields
                     .iter()
                     .map(|t| t.serialize(elements, state).map(|c| c as u64))
                     .collect::<CrushResult<Vec<_>>>()?,
@@ -298,7 +289,6 @@ mod tests {
                 ColumnType::new("x", ValueType::Float, ""),
                 ColumnType::new("p", ValueType::struct_of(&[ColumnType::new("y", ValueType::Integer, "")]), ""),
             ],
-            instance_fields: vec![ColumnType::new("z", ValueType::String, "")],
         }));
         let back = round_trip(&t).unwrap();
         assert_eq!(back, t);
@@ -307,7 +297,6 @@ mod tests {
             ValueType::Struct(s) => {
                 assert_eq!(s.fields[0].name(), "x");
                 assert_eq!(s.fields[1].name(), "p");
-                assert_eq!(s.instance_fields[0].name(), "z");
             }
             _ => panic!("not a struct"),
         }

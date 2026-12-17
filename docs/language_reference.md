@@ -1445,8 +1445,14 @@ A member can not have the same name as an instance field.
 
 `$self` is available inside a class's members and means the class itself, so `__add__`
 above takes and returns points. A class is also a type: a parameter declared `|$q: $point|` accepts
-instances of `$point`. Since an instance has its class's members, a plain struct
-without them is rejected, naming the first missing member.
+instances of `$point`. Used this way -- as a parameter's type, by `cast`, and as the
+output of `new` -- a class stands for its instances: its members followed by its declared
+fields. Since an instance has its class's members, a plain struct without them is
+rejected, naming the first missing member. The class's own type, as `typeof $point`
+shows it, is just its members: the class itself has no `x` or `y`.
+
+A mixin used as a type stands for the instances of any class that includes it: its
+members followed by the fields it contributes.
 
 A class literal's block is a signature and member declarations only. A field's type
 can't be the class being defined, as the field types are evaluated before the class

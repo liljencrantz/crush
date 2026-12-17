@@ -22,7 +22,7 @@
 //! - `{"table"|"table_input_stream"|"table_output_stream": [<column>...]}`, where each
 //!   `<column>` is `{"name": string, "type": <value-type>, "description": string
 //!   (optional)}`.
-//! - `{"struct": {"fields": [<column>...], "instance_fields": [<column>...] (optional)}}` --
+//! - `{"struct": {"fields": [<column>...]}}` --
 //!   a struct with declared fields (columns as for tables); the bare string `"struct"` is the
 //!   struct with none.
 //! - `{"one_of": [<value-type>...]}`, mirroring `ValueType::OneOf`.
@@ -96,12 +96,6 @@ pub fn value_type_to_json(t: &ValueType) -> Json {
                 "fields".to_string(),
                 Json::Array(s.fields.iter().map(column_type_to_json).collect()),
             );
-            if !s.instance_fields.is_empty() {
-                inner.insert(
-                    "instance_fields".to_string(),
-                    Json::Array(s.instance_fields.iter().map(column_type_to_json).collect()),
-                );
-            }
             let mut map = serde_json::Map::new();
             map.insert("struct".to_string(), Json::Object(inner));
             Json::Object(map)
@@ -223,17 +217,15 @@ pub fn value_type_from_json(v: &Json) -> CrushResult<ValueType> {
                         Some(o) => o,
                         None => {
                             return data_error(
-                                "A `struct` value-type must be an object with `fields` and \
-                                 optionally `instance_fields`",
+                                "A `struct` value-type must be an object with `fields`",
                             );
                         }
                     };
                     // A misspelled key would otherwise silently make the struct type
                     // require nothing at all.
-                    if let Some(key) = obj.keys().find(|k| *k != "fields" && *k != "instance_fields") {
+                    if let Some(key) = obj.keys().find(|k| *k != "fields") {
                         return data_error(format!(
-                            "Unknown key `{}` in a `struct` value-type: expected only `fields` \
-                             and `instance_fields`",
+                            "Unknown key `{}` in a `struct` value-type: expected only `fields`",
                             key
                         ));
                     }
@@ -241,14 +233,7 @@ pub fn value_type_from_json(v: &Json) -> CrushResult<ValueType> {
                         Some(f) => columns_from_json(f)?,
                         None => Vec::new(),
                     };
-                    let instance_fields = match obj.get("instance_fields") {
-                        Some(f) => columns_from_json(f)?,
-                        None => Vec::new(),
-                    };
-                    Ok(ValueType::Struct(std::sync::Arc::new(types::StructType {
-                        fields,
-                        instance_fields,
-                    })))
+                    Ok(ValueType::Struct(std::sync::Arc::new(types::StructType { fields })))
                 }
                 "table" => Ok(ValueType::Table(columns_from_json(value)?.into())),
                 "table_input_stream" => {
@@ -779,7 +764,6 @@ mod tests {
                 ColumnType::new("x", ValueType::Float, ""),
                 ColumnType::new("p", ValueType::struct_of(&[ColumnType::new("y", ValueType::Integer, "")]), "a point"),
             ],
-            instance_fields: vec![ColumnType::new("z", ValueType::String, "")],
         }));
         assert_eq!(value_type_from_json(&value_type_to_json(&t)).unwrap(), t);
         assert_eq!(value_type_to_json(&ValueType::empty_struct()), serde_json::json!("struct"));
@@ -791,7 +775,9 @@ mod tests {
         assert!(value_type_from_json(&typo).is_err());
         let extra = serde_json::json!({"struct": {"fields": [], "instance": []}});
         assert!(value_type_from_json(&extra).is_err());
-        let ok = serde_json::json!({"struct": {"fields": [], "instance_fields": []}});
+        let old = serde_json::json!({"struct": {"fields": [], "instance_fields": []}});
+        assert!(value_type_from_json(&old).is_err());
+        let ok = serde_json::json!({"struct": {"fields": []}});
         assert!(value_type_from_json(&ok).is_ok());
     }
 

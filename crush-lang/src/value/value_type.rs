@@ -60,7 +60,7 @@ fn struct_is(expected: &Arc<::types::StructType>, s: &crate::lang::data::r#struc
     if let Some(res) = IS_MEMO.with(|m| m.borrow().results.get(&key).copied()) {
         return res;
     }
-    let res = expected.required().all(|field| {
+    let res = expected.fields.iter().all(|field| {
         s.get(field.name())
             .is_some_and(|member| is_memoized(&field.cell_type, &member))
     });
@@ -104,7 +104,7 @@ fn mismatch_memoized(this: &ValueType, value: &Value) -> Option<String> {
     }
     match (this, value) {
         (ValueType::Struct(expected), Value::Struct(s)) => {
-            for field in expected.required() {
+            for field in expected.fields.iter() {
                 match s.get(field.name()) {
                     None => return Some(format!("missing field `{}`", field.name())),
                     Some(member) => {
@@ -165,7 +165,7 @@ pub fn set_fields_resolver(resolver: FieldsResolver) {
 pub fn annotation_type(value: &Value) -> Option<ValueType> {
     match value {
         Value::Type(t) => Some((**t).clone()),
-        Value::Struct(s) => Some(ValueType::Struct(s.struct_type().instance_type())),
+        Value::Struct(s) => Some(ValueType::Struct(s.pattern_type())),
         _ => None,
     }
 }

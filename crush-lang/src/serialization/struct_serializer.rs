@@ -84,7 +84,6 @@ fn deserialize_kind(
                 deserialize_columns(&c.instance_fields, elements, state)?,
                 std::sync::Arc::new(StructType {
                     fields: deserialize_columns(&pattern.fields, elements, state)?,
-                    instance_fields: deserialize_columns(&pattern.instance_fields, elements, state)?,
                 }),
             )
         }
@@ -108,7 +107,6 @@ fn serialize_kind(
                 instance_fields: serialize_columns(instance_fields, elements, state)?,
                 pattern: Some(model::StructType {
                     fields: serialize_columns(&pattern.fields, elements, state)?,
-                    instance_fields: serialize_columns(&pattern.instance_fields, elements, state)?,
                 }),
                 // Written with the members, see `write_struct_members`.
                 defaults: Vec::new(),

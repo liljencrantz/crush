@@ -324,14 +324,7 @@ impl Struct {
         if let Some(t) = memo.get(&self.id()) {
             return t.clone();
         }
-        let (instance_fields, class) = {
-            let data = self.data.lock();
-            match &data.kind {
-                StructKind::Class { pattern, .. } => return pattern.clone(),
-                StructKind::Mixin { instance_fields, .. } => (instance_fields.clone(), None),
-                StructKind::Data => (Vec::new(), data.class.clone()),
-            }
-        };
+        let class = self.data.lock().class.clone();
         let declared = class.and_then(|c| c.declared_types());
         path.insert(self.id());
         let columns = self
@@ -366,12 +359,27 @@ impl Struct {
             })
             .collect();
         path.remove(&self.id());
-        let t = Arc::new(StructType {
-            fields: columns,
-            instance_fields,
-        });
+        let t = Arc::new(StructType::new(columns));
         memo.insert(self.id(), t.clone());
         t
+    }
+
+    /// The type a value has to have to be compatible with this struct, as a type pattern
+    /// (a parameter annotated `|$p: $point|`, `cast $x $point`): for a class, its
+    /// instances' type -- its members, then its declared fields -- computed once when the
+    /// class was created and handed out shared; for a mixin, the type of an instance of a
+    /// class including it -- its members, then the fields it contributes; for anything
+    /// else, its own type (`struct_type`).
+    pub fn pattern_type(&self) -> Arc<StructType> {
+        match self.kind() {
+            StructKind::Class { pattern, .. } => pattern,
+            StructKind::Mixin { instance_fields, .. } => {
+                let mut fields = self.struct_type().fields.clone();
+                fields.extend(instance_fields);
+                Arc::new(StructType::new(fields))
+            }
+            StructKind::Data => self.struct_type(),
+        }
     }
 
     /// The types an instance's class declares for its fields, by name: its class's
@@ -718,16 +726,17 @@ mod tests {
     }
 
     #[test]
-    fn class_struct_type_is_its_pattern() {
+    fn class_type_is_its_members_and_its_pattern_its_instances() {
         let class = class_with_len();
-        // The stored pattern, not one derived from the members (which would lack `x`).
-        let t = class.struct_type();
+        // A class's own type is its members: it has no `x`.
+        let own: Vec<String> = class.struct_type().fields.iter().map(|c| c.name().to_string()).collect();
+        assert_eq!(own, vec!["len"]);
+        // As a pattern, it stands for its instances: the stored pattern, with `x`.
+        let t = class.pattern_type();
         let names: Vec<String> = t.fields.iter().map(|c| c.name().to_string()).collect();
         assert_eq!(names, vec!["len", "x"]);
-        // Its type isn't derived from its members, which here lack `x` altogether.
-        assert_eq!(class.local_elements().len(), 1);
         // Handed out shared, never copied.
-        assert!(Arc::ptr_eq(&t, &class.struct_type()));
+        assert!(Arc::ptr_eq(&t, &class.pattern_type()));
     }
 
     #[test]
@@ -765,7 +774,7 @@ mod tests {
     }
 
     #[test]
-    fn mixin_struct_type_is_members_plus_instance_fields() {
+    fn mixin_type_is_its_members_and_its_pattern_adds_its_fields() {
         let mixin = Struct::new_mixin(
             vec![("len", Value::Integer(3))],
             vec![ColumnType::new("z", ValueType::Float, "the z coordinate.")],
@@ -775,8 +784,9 @@ mod tests {
         assert_eq!(t.fields.len(), 1);
         assert_eq!(t.fields[0].name(), "len");
         assert_eq!(t.fields[0].cell_type, ValueType::Integer);
-        assert_eq!(t.instance_fields.len(), 1);
-        assert_eq!(t.instance_fields[0].name(), "z");
+        let p = mixin.pattern_type();
+        assert_eq!(p.fields.len(), 2);
+        assert_eq!(p.fields[1].name(), "z");
     }
 
     fn names(t: &ValueType) -> Vec<(String, ValueType)> {
