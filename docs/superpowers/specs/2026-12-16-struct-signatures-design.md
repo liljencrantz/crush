@@ -393,8 +393,11 @@ special case.
   place of `parent`, instance fields, frozen flag, mixin requirements and method
   definitions) in their serialized form.
 - Native-command signatures (`native_signature.rs`'s JSON) gain a form for a
-  parametrized struct type, mirroring a table type's columns. `crush-restricted-lang`
-  follows whatever its copy of the type serializer needs.
+  parametrized struct type, mirroring a table type's columns.
+- `crush-restricted-lang` moves to the same protocol version: `RESTRICTED_PUP_VERSION`
+  becomes `1`, so every live handshake, native commands included, accepts only (1, 2).
+  Its wire subset carries no structs, but one version everywhere keeps old peers
+  failing fast. `STRUCT = 15` stays reserved in both protos.
 - The `signature` proc macro's `value_type_tokens.rs` emits the new variant.
 
 ## What's left to the builder

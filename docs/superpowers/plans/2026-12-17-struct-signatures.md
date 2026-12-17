@@ -18,7 +18,7 @@
 - A struct's fields are ordered class members first, then the struct's own, each in insertion order.
 - Bare `$struct` is just the struct type with no declared or known fields; nothing special-cases it (it accepts every struct only because it requires nothing). Name helpers accordingly (`empty_struct`), never "any struct". Bare `$dict` is NOT changed (stays `Dict(Empty, Empty)`).
 - Pup: bump `PUP_FILE_FORMAT_VERSION` from `0` to `1` and set `PUP_SUPPORTED_LIVE_VERSIONS` to `&[(1, 2)]` only. No attempt to read or write the old format, not even for struct-free data; old peers/files fail at the preamble or handshake with the existing version-mismatch error. Simple type 15 (`STRUCT`) is removed from the decoder.
-- `crush-restricted-lang` and `RESTRICTED_PUP_VERSION` are untouched (restricted values never contain structs); keep the `STRUCT = 15` number reserved in `crush.proto` so the two protos' numbering stays aligned.
+- `crush-restricted-lang` moves to the same protocol: `RESTRICTED_PUP_VERSION = 1`, and every live handshake (native commands included) accepts only (1, 2). Keep the `STRUCT = 15` number reserved in both protos so their numbering stays aligned.
 - No inheritance chains: only an instance has a `class` link; member lookup is instance, then class, at most one step.
 - Classes and mixins are frozen once created. Instances can't gain members; assigning a declared field is type-checked.
 - `$Self` inside a class or mixin member means the host class.
