@@ -252,10 +252,10 @@
 * Struct `PartialEq` ignores class/kind: `$($point.new 1.0 2.0) == $($struct.of x=1.0
   y=2.0)` is true. An instance of a class should probably only equal another instance
   of the same class.
-* Diamond mixins fail: if mixins A and B both include Base, `class mixins=[$a_mixin $b_mixin]`
-  errors "member `hello` is defined by both mixin 1 and mixin 2". Dedupe inherited
-  members by identity (the same member reached through two mixins) before reporting a
-  conflict.
+* Diamond mixins fail: if mixins `$a_mixin` and `$b_mixin` both include `$base`,
+  `class mixins=[$a_mixin $b_mixin]` errors "member `hello` is defined by both mixin 1
+  and mixin 2". Dedupe inherited members by identity (the same member reached through
+  two mixins) before reporting a conflict.
 * A closure whose parameter is annotated with a huge derived type (`|$v: $(typeof
   $big)|`, e.g. the type of a DAG of structs sharing members) builds its signature
   string eagerly at creation, rendering the whole type: exponential for such a DAG.
@@ -266,3 +266,7 @@
 * Class field types can't refer to `$self` yet: `$next: $(one_of $self $empty)` should
   work (today: "Unknown variable `self`", since field types are evaluated before the
   class exists; see `tests/class_self_reference.crush`).
+* Decide what the "default specialization" of `$dict` is, and whether there should be
+  one at all: what a bare `$dict` in a type position (a parameter annotation, `cast`,
+  a field type) means. Today a builtin signature's `dict` is treated as `dict any any`;
+  the alternative is to reject a bare `$dict` there and require `$(dict $k $v)`.
