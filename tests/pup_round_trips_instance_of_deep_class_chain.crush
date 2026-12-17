@@ -4,7 +4,7 @@
 # the third's inside the second's, and so on (a re-entrant drain of its deferred
 # member queue), reaching ~4500 levels and rejecting a value pup had just written.
 $len := 900
-$mkchain := {|$bottom| $node := $($struct.of next=$bottom); for i=$(seq $len) { $node = $($struct.of next=$node) }; val $node }
+$mkchain := {|$bottom| $st := $($(list $any).new); $st.push $($struct.of next=$bottom); for i=$(seq $len) { $top := $($st.pop); $st.push $($struct.of next=$top) }; val $($st.peek) }
 $P1 := $(class); $P1.n1 = $($mkchain "end1")
 $P2 := $(class $P1); $P2.n2 = $($mkchain "end2")
 $P3 := $(class $P2); $P3.n3 = $($mkchain "end3")
@@ -14,7 +14,8 @@ $S := $($P5.new)
 val $S | $pup.to ./.test_pup_instance_of_deep_class_chain
 $back := $($pup.from ./.test_pup_instance_of_deep_class_chain)
 # Walks a chain to its innermost struct, checking it has its full length.
-$innermost := {|$chain| $n := 1; $w := $chain; while {($(typeof $w.next) == $struct)} { $w = $w.next; $n = ($n + 1) }; assert ($n == ($len + 1)) "chain lost levels"; val $w }
+# (A struct variable can't be reassigned to a shallower struct, so the cursor lives in a list.)
+$innermost := {|$chain| $n := 1; $st := $($(list $any).new); $st.push $chain; while {($($st.peek).next =~ $struct)} { $w := $($st.pop); $st.push $w.next; $n = ($n + 1) }; assert ($n == ($len + 1)) "chain lost levels"; val $($st.peek) }
 assert ($($innermost $back.n1).next == "end1")
 assert ($($innermost $back.n2).next == "end2")
 assert ($($innermost $back.n3).next == "end3")

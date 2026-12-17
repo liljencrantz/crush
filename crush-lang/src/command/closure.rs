@@ -726,6 +726,7 @@ fn compile_signature(
                     .1
                 {
                     Value::Type(vt) => (*vt).clone(),
+                    Value::Struct(s) => ValueType::Struct(s.struct_type().instance_type()),
                     _ => {
                         return argument_error(
                             format!("Invalid type for argument `{}`.", &name.string),
@@ -752,6 +753,7 @@ fn compile_signature(
                     .1
                 {
                     Value::Type(vt) => (*vt).clone(),
+                    Value::Struct(s) => ValueType::Struct(s.struct_type().instance_type()),
                     _ => {
                         return argument_error(
                             format!("Invalid type for argument `{}`.", &name.string),
@@ -777,6 +779,7 @@ fn compile_signature(
                     .1
                 {
                     Value::Type(vt) => (*vt).clone(),
+                    Value::Struct(s) => ValueType::Struct(s.struct_type().instance_type()),
                     _ => {
                         return argument_error(
                             format!("Invalid type for argument `{}`.", &name.string),
@@ -824,6 +827,7 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
                 };
                 let value_type = match value_type.eval_pure(env)? {
                     Value::Type(vt) => (*vt).clone(),
+                    Value::Struct(s) => ValueType::Struct(s.struct_type().instance_type()),
                     _ => return None,
                 };
                 result.push(Parameter {
@@ -841,6 +845,7 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
             ParameterDefinition::Named { name, value_type, description } => {
                 let value_type = match value_type.eval_pure(env)? {
                     Value::Type(vt) => (*vt).clone(),
+                    Value::Struct(s) => ValueType::Struct(s.struct_type().instance_type()),
                     _ => return None,
                 };
                 result.push(Parameter {
@@ -858,6 +863,7 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
             ParameterDefinition::Unnamed { name, value_type, description } => {
                 let value_type = match value_type.eval_pure(env)? {
                     Value::Type(vt) => (*vt).clone(),
+                    Value::Struct(s) => ValueType::Struct(s.struct_type().instance_type()),
                     _ => return None,
                 };
                 result.push(Parameter {

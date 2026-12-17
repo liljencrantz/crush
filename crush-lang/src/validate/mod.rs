@@ -1863,7 +1863,7 @@ fn walk_jobs(
                         for (name, value_def) in &pairs {
                             if let Some(Some(existing_ty)) = type_env.lookup(name.as_ref()) {
                                 if let Some(new_ty) = static_type_of(value_def, type_env, env, access) {
-                                    if *existing_ty != new_ty {
+                                    if !existing_ty.may_accept(&new_ty) {
                                         errors.push(ValidationError::new(
                                             format!(
                                                 "Type mismatch when reassigning variable {}. Use `$var.unset \"{}\"` to remove the old variable if you want to reassign it.",

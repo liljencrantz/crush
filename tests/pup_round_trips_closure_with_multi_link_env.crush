@@ -17,11 +17,13 @@
 # write, cleanly.
 $build := {|$len|
     $c := {|| "placeholder"}
-    $l := $($struct.of next="placeholder")
+    # A struct variable can't be reassigned to an incompatible struct, so `l` is a one-element list.
+    $l := $($(list $any).new)
+    $l.push $($struct.of next="placeholder")
     # A chain of `len + 1` nested structs whose innermost `next` is `bottom`.
-    $mkchain := {|$bottom| $node := $($struct.of next=$bottom); for i=$(seq $len) { $node = $($struct.of next=$node) }; val $node }
-    $mk := { val {|| val $l} }
-    $level1 := {|$below| $e := $($mkchain $below); $c = {|| "c"}; $l = $($mkchain $e); $mk }
+    $mkchain := {|$bottom| $st := $($(list $any).new); $st.push $($struct.of next=$bottom); for i=$(seq $len) { $top := $($st.pop); $st.push $($struct.of next=$top) }; val $($st.peek) }
+    $mk := { val {|| val $($l.peek)} }
+    $level1 := {|$below| $e := $($mkchain $below); $c = {|| "c"}; $l.pop; $l.push $($mkchain $e); $mk }
     $level2 := {|$below| $e := $($mkchain $below); $level1 $e }
     $level3 := {|$below| $e := $($mkchain $below); $level2 $e }
     $level4 := {|$below| $e := $($mkchain $below); $level3 $e }
@@ -34,10 +36,11 @@ $g := $($build $len)
 val $g | $pup.to ./.test_pup_closure_with_multi_link_env
 $back := $($pup.from ./.test_pup_closure_with_multi_link_env)
 $n := 1
-$w := $($back)
-while {($(typeof $w.next) == $struct)} { $w = $w.next; $n = ($n + 1) }
+$st := $($(list $any).new)
+$st.push $($back)
+while {($($st.peek).next =~ $struct)} { $w := $($st.pop); $st.push $w.next; $n = ($n + 1) }
 assert ($n == (5 * ($len + 1))) "chains lost levels"
-assert ($w.next == "end")
+assert ($($st.peek).next == "end")
 
 # Too deep for pup: refused when writing, never written and then rejected on reading.
 $deep := $($build 500)

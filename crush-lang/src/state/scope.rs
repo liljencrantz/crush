@@ -7,6 +7,7 @@ use crate::lang::command::Command;
 use crate::lang::errors::{CrushError, CrushResult, command_error, error, invalid_jump, eof_error};
 use crate::lang::help::Help;
 use crate::lang::pipe::TableStreamReader;
+use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::{value::Value, value::ValueType};
 use crate::util::identity_arc::Identity;
 use crate::util::replace::Replace;
@@ -1117,7 +1118,7 @@ impl Scope {
                 "Tried to modify {}, a member of a read-only scope",
                 name
             ))
-        } else if data.mapping[name.as_ref()].value_type() != value.value_type() {
+        } else if !data.mapping[name.as_ref()].value_type().is(&value) {
             error(format!(
                 "Type mismatch when reassigning variable {}. Use `$var.unset \"{}\"` to remove the old variable if you want to reassign it.",
                 name,

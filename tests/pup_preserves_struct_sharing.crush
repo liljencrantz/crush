@@ -27,8 +27,12 @@ assert ($hb.d2["b"] == 2) "both fields should still hold the same dict"
 # A shared struct DAG is written once per distinct struct, not once per path: 16
 # levels of `x` and `y` both pointing at the level below used to write 3.4 MB
 # (doubling per level); now it's a few hundred bytes.
-$n := $($struct.of leaf=1)
-for i=$(seq 16) { $n = $($struct.of x=$n y=$n) }
+# A struct variable's type is its value's derived type, and reassignment must stay
+# compatible with it -- so grow the value inside an `any` list instead of reassigning.
+$st := $($(list $any).new)
+$st.push $($struct.of leaf=1)
+for i=$(seq 16) { $top := $($st.pop); $st.push $($struct.of x=$top y=$top) }
+$n := $($st.peek)
 val $n | $pup.to ./.test_pup_preserves_struct_sharing
 $size := $(files ./.test_pup_preserves_struct_sharing | $list.collect size)
 assert ($size[0] < 10000) $("a shared struct DAG should serialize to a small file, got {} bytes".format $size[0])

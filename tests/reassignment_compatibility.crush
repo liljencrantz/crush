@@ -1,0 +1,20 @@
+$s := $($struct.of a=1)
+$s = $($struct.of a=2 b=3)
+assert ($s.b == 3)
+$msg := ""
+$setter := {|$v| $s = $v}
+try { $setter $($struct.of b=1) } catch { |$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*Type mismatch when reassigning variable*"))) "missing field should fail reassignment"
+
+$l := $($(list $($struct a=$integer)).new)
+$l.push $($struct.of a=1 b=2)
+assert ($($l.len) == 1)
+$msg = ""
+try { $l.push $($struct.of b=1) } catch { |$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*Invalid element type*"))) "push of incompatible struct should fail"
+
+$i := 1
+$msg = ""
+$seti := {|$v| $i = $v}
+try { $seti "x" } catch { |$e| $msg = $e.message }
+assert ($(like $msg $($glob.new "*Type mismatch when reassigning variable*"))) "scalar mismatch still fails"

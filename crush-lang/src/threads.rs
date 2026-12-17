@@ -82,6 +82,8 @@ impl ThreadPool {
 
 static POOL: OnceLock<ThreadPool> = OnceLock::new();
 static IDLE_WORKERS: AtomicI64 = AtomicI64::new(0);
+const POOL_WORKER_STACK_SIZE: usize = 64 * 1024 * 1024;
+
 static NEXT_WORKER_ID: AtomicUsize = AtomicUsize::new(0);
 
 fn worker_loop(task_receiver: crossbeam::channel::Receiver<Box<dyn FnOnce() + Send>>) {
@@ -102,6 +104,11 @@ fn spawn_worker(task_receiver: crossbeam::channel::Receiver<Box<dyn FnOnce() + S
     let id = NEXT_WORKER_ID.fetch_add(1, Ordering::SeqCst);
     thread::Builder::new()
         .name(format!("pool-worker-{}", id))
+        // Deriving the type of a deeply nested struct (reassigning or passing one
+        // checks it against a type) recurses once per nesting level, which overflows
+        // the default 2 MiB in an unoptimized build at a few hundred levels. Stack
+        // memory is reserved virtually and only committed as it's actually touched.
+        .stack_size(POOL_WORKER_STACK_SIZE)
         .spawn(move || worker_loop(task_receiver))
         .expect("failed to spawn thread pool worker");
 }

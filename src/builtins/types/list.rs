@@ -10,6 +10,7 @@ use crate::lang::state::argument_vector::ArgumentVector;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::this::This;
 use crate::lang::value::Value;
+use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::{command::Command, data::list::List, value::ValueType};
 use crate::util::replace::Replace;
 use ordered_map::OrderedMap;
@@ -319,7 +320,7 @@ fn push(mut context: CommandContext) -> CrushResult<()> {
     let mut cfg: Push = Push::parse(context.remove_arguments(), &context.global_state.printer())?;
 
     for el in &cfg.values {
-        if el.value_type() != l.element_type() && l.element_type() != ValueType::Any {
+        if !l.element_type().is(el) {
             return command_error(format!(
                 "Invalid element type, tried to push en element of type `{}` into a list of `{}`.",
                 el.value_type().to_string(),
