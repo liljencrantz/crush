@@ -72,7 +72,7 @@ static CURRENT_OUTPUT_TYPE: [ColumnType; 5] = [
     users.current,
     can_block = true,
     needs_scope = false,
-    output = Known(ValueType::TableInputStream(CURRENT_OUTPUT_TYPE.to_vec())),
+    output = Known(ValueType::TableInputStream(CURRENT_OUTPUT_TYPE.as_slice().into())),
     short = "List all currently logged in users with their tty, login time, etc.",
     example = "# Find the username of the latest user to login in to this system",
     example = "$($users.current | sort time --reverse)[0] | member name",
@@ -109,10 +109,10 @@ pub fn user_struct() -> &'static Struct {
         Struct::new_class(
             vec![("do", Value::Command(Do::create_command()))],
             USER_OUTPUT_TYPE[1..].to_vec(),
-            StructType {
-                fields: Arc::new(USER_OUTPUT_TYPE[..1].to_vec()),
-                instance_fields: Arc::new(USER_OUTPUT_TYPE[1..].to_vec()),
-            },
+            Arc::new(StructType {
+                fields: USER_OUTPUT_TYPE[..1].to_vec(),
+                instance_fields: USER_OUTPUT_TYPE[1..].to_vec(),
+            }),
         )
     })
 }

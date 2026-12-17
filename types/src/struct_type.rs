@@ -16,12 +16,15 @@ use std::sync::Arc;
 ///
 /// Equality, hashing and ordering ignore field order: each list is compared as if sorted by
 /// `ColumnType`'s own ordering (by name first).
+///
+/// A struct type is always shared through `ValueType::Struct(Arc<StructType>)`, so cloning
+/// a `ValueType` never copies one: the types of structs that share members would
+/// otherwise be exponentially large trees once cloned (see `Struct::struct_type`). The
+/// comparisons below rely on that sharing too, short-circuiting and memoizing by address.
 #[derive(Clone, Debug, Default)]
 pub struct StructType {
-    // Arc so that cloning a type is O(1): the types of structs that share members would
-    // otherwise be exponentially large trees once cloned (see `Struct::struct_type`).
-    pub fields: Arc<Vec<ColumnType>>,
-    pub instance_fields: Arc<Vec<ColumnType>>,
+    pub fields: Vec<ColumnType>,
+    pub instance_fields: Vec<ColumnType>,
 }
 
 fn sorted(columns: &[ColumnType]) -> Vec<&ColumnType> {
@@ -35,15 +38,15 @@ impl StructType {
     /// nothing, every struct is compatible with it.
     pub fn empty() -> StructType {
         StructType {
-            fields: Arc::new(Vec::new()),
-            instance_fields: Arc::new(Vec::new()),
+            fields: Vec::new(),
+            instance_fields: Vec::new(),
         }
     }
 
     pub fn new(fields: Vec<ColumnType>) -> StructType {
         StructType {
-            fields: Arc::new(fields),
-            instance_fields: Arc::new(Vec::new()),
+            fields,
+            instance_fields: Vec::new(),
         }
     }
 
@@ -61,25 +64,30 @@ impl StructType {
         self.fields.iter().find(|c| c.name() == name)
     }
 
-    /// The type of an instance of this type: all required fields, provided.
-    pub fn instance_type(&self) -> StructType {
-        StructType::new(self.required().cloned().collect())
+    /// The type of an instance of this type: all required fields, provided. A type with no
+    /// `instance_fields` already is that type, and is returned itself rather than copied.
+    pub fn instance_type(self: &Arc<StructType>) -> Arc<StructType> {
+        if self.instance_fields.is_empty() {
+            self.clone()
+        } else {
+            Arc::new(StructType::new(self.required().cloned().collect()))
+        }
     }
 }
 
 /// Order-insensitive equality of two field lists. Lists that are already in the same order
 /// (the common case: both derived from the same struct) are compared without allocating.
-/// Lists shared by `Arc` are equal without looking inside, which keeps comparing the types
-/// of structs that share members linear rather than exponential.
-fn same_columns(a: &Arc<Vec<ColumnType>>, b: &Arc<Vec<ColumnType>>) -> bool {
-    Arc::ptr_eq(a, b)
-        || (a.len() == b.len()
-            && (a == b
-                // Only worth a second, sorted attempt if the names are in a different
-                // order; when they line up, the ordered comparison was already decisive
-                // (and redoing it would make a failure on a shared DAG exponential).
-                || (a.iter().zip(b.iter()).any(|(x, y)| x.name() != y.name())
-                    && sorted(a) == sorted(b))))
+/// (Struct types shared by `Arc` are equal without looking inside -- see `StructType::eq` --
+/// which keeps comparing the types of structs that share members linear rather than
+/// exponential.)
+fn same_columns(a: &[ColumnType], b: &[ColumnType]) -> bool {
+    a.len() == b.len()
+        && (a == b
+            // Only worth a second, sorted attempt if the names are in a different
+            // order; when they line up, the ordered comparison was already decisive
+            // (and redoing it would make a failure on a shared DAG exponential).
+            || (a.iter().zip(b.iter()).any(|(x, y)| x.name() != y.name())
+                && sorted(a) == sorted(b)))
 }
 
 /// Order-insensitive hash of a field list, without sorting or allocating: each column is
@@ -123,7 +131,7 @@ fn shallow_hash<H: Hasher>(value_type: &ValueType, state: &mut H) {
         | ValueType::TableInputStream(columns)
         | ValueType::TableOutputStream(columns) => {
             columns.len().hash(state);
-            for c in columns {
+            for c in columns.iter() {
                 c.name().hash(state);
                 c.format.hash(state);
                 shallow_hash(&c.cell_type, state);
@@ -147,12 +155,13 @@ fn cmp_columns(a: &[ColumnType], b: &[ColumnType]) -> Ordering {
     }
 }
 
-type EqKey = (usize, usize, usize, usize);
+type EqKey = (usize, usize);
 
 struct EqMemo {
     depth: usize,
-    // Pairs of field lists (by `Arc` address) already found equal during the outermost
-    // comparison in progress. Only `true` results are recorded, so a failed attempt (the
+    // Pairs of struct types (by address: that of their shared `Arc` allocation, which stays
+    // put while the outermost comparison borrows them) already found equal during the
+    // outermost comparison in progress. Only `true` results are recorded, so a failed attempt (the
     // ordered comparison before the sorted fallback) can't poison a later one.
     equal: HashSet<EqKey>,
 }
@@ -162,16 +171,15 @@ thread_local! {
 }
 
 impl PartialEq for StructType {
-    /// Linear in the number of distinct field lists even when two types were derived
+    /// Linear in the number of distinct struct types even when two types were derived
     /// independently from the same DAG of shared structs: pairs already found equal are
     /// remembered for the duration of the outermost comparison.
+    /// The very same type (one `Arc` shared by both sides) is equal without looking inside.
     fn eq(&self, other: &StructType) -> bool {
-        let key = (
-            Arc::as_ptr(&self.fields) as usize,
-            Arc::as_ptr(&self.instance_fields) as usize,
-            Arc::as_ptr(&other.fields) as usize,
-            Arc::as_ptr(&other.instance_fields) as usize,
-        );
+        if std::ptr::eq(self, other) {
+            return true;
+        }
+        let key = (self as *const StructType as usize, other as *const StructType as usize);
         if EQ_MEMO.with(|m| m.borrow().equal.contains(&key)) {
             return true;
         }

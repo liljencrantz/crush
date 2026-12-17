@@ -146,7 +146,7 @@ fn format_output_type(t: &ValueType) -> String {
         _ => return format!("    {}", t),
     };
     let mut lines = vec![format!("A {} with the following columns", kind)];
-    for c in columns {
+    for c in columns.iter() {
         lines.push(format!("* `{}` ({}) {}", c.name(), c.cell_type, c.help()));
     }
     lines.join("\n")

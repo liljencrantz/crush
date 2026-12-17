@@ -138,7 +138,7 @@ mod tests {
     #[test]
     fn passes_through_known_input_when_column_is_valid_and_textual() {
         let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("file")))];
-        match filter_dynamic_output(None, PipeInputType::Known(ValueType::TableInputStream(columns())), &args)
+        match filter_dynamic_output(None, PipeInputType::Known(ValueType::TableInputStream(columns().into())), &args)
             .unwrap()
         {
             OutputType::Known(ValueType::TableInputStream(c)) => assert_eq!(c.len(), 2),
@@ -150,7 +150,7 @@ mod tests {
     fn errors_on_unknown_column() {
         let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("nonexistent")))];
         assert!(
-            filter_dynamic_output(None, PipeInputType::Known(ValueType::TableInputStream(columns())), &args)
+            filter_dynamic_output(None, PipeInputType::Known(ValueType::TableInputStream(columns().into())), &args)
                 .is_err()
         );
     }
@@ -158,7 +158,7 @@ mod tests {
     #[test]
     fn errors_on_non_textual_column() {
         let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("size")))];
-        let err = filter_dynamic_output(None, PipeInputType::Known(ValueType::TableInputStream(columns())), &args)
+        let err = filter_dynamic_output(None, PipeInputType::Known(ValueType::TableInputStream(columns().into())), &args)
             .unwrap_err();
         assert!(err.message().contains("oneof"));
     }

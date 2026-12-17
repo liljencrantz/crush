@@ -91,7 +91,7 @@ fn fold_dynamic_output(
     ));
 
     Ok(
-        match body.output_type(&OutputType::Known(ValueType::TableInputStream(row_columns))) {
+        match body.output_type(&OutputType::Known(ValueType::TableInputStream(row_columns.into()))) {
             Some(t) => OutputType::Known(t),
             None => Unknown,
         },

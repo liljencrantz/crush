@@ -82,11 +82,10 @@ fn deserialize_kind(
             let pattern = c.pattern.clone().unwrap_or_default();
             StructKind::class(
                 deserialize_columns(&c.instance_fields, elements, state)?,
-                StructType {
-                    fields: deserialize_columns(&pattern.fields, elements, state)?.into(),
-                    instance_fields: deserialize_columns(&pattern.instance_fields, elements, state)?
-                        .into(),
-                },
+                std::sync::Arc::new(StructType {
+                    fields: deserialize_columns(&pattern.fields, elements, state)?,
+                    instance_fields: deserialize_columns(&pattern.instance_fields, elements, state)?,
+                }),
             )
         }
         Some(model::r#struct::Kind::MixinKind(m)) => StructKind::Mixin {
@@ -293,10 +292,10 @@ mod tests {
     #[test]
     fn class_instance_round_trips_through_pup() {
         let instance_fields = vec![ColumnType::new("name", ValueType::String, "the name.")];
-        let pattern = StructType::new(vec![
+        let pattern = std::sync::Arc::new(StructType::new(vec![
             ColumnType::new("greeting", ValueType::String, "a greeting."),
             ColumnType::new("name", ValueType::String, "the name."),
-        ]);
+        ]));
         let class = Struct::new_class(
             vec![("greeting", crate::value_literal!("hello from class"))],
             instance_fields.clone(),

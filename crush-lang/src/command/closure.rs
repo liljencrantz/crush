@@ -2326,7 +2326,7 @@ mod tests {
             "size".to_string(),
             ValueType::Integer,
             "".to_string(),
-        )]));
+        )].into()));
         assert_eq!(closure.output_type(&input), Some(ValueType::Integer));
     }
 

@@ -40,7 +40,7 @@ pub enum StructKind {
     /// construct a `Class` with that -- and, like the class, never changes.
     Class {
         instance_fields: Vec<ColumnType>,
-        pattern: StructType,
+        pattern: Arc<StructType>,
         declared: Arc<HashMap<AnyStr, ValueType>>,
     },
     /// A mixin: members and instance fields a class can include. `requires` names what
@@ -56,7 +56,7 @@ pub enum StructKind {
 
 impl StructKind {
     /// A `Class` kind, with its `declared` map built from `instance_fields`.
-    pub fn class(instance_fields: Vec<ColumnType>, pattern: StructType) -> StructKind {
+    pub fn class(instance_fields: Vec<ColumnType>, pattern: Arc<StructType>) -> StructKind {
         let mut declared = HashMap::with_capacity(instance_fields.len());
         for field in &instance_fields {
             declared.insert(field.name_any().clone(), field.cell_type.clone());
@@ -189,7 +189,7 @@ impl Struct {
     pub fn new_class(
         members: Vec<(impl Into<AnyStr>, Value)>,
         instance_fields: Vec<ColumnType>,
-        pattern: StructType,
+        pattern: Arc<StructType>,
     ) -> Struct {
         Struct::new_class_with_defaults(members, instance_fields, Vec::new(), pattern)
     }
@@ -199,7 +199,7 @@ impl Struct {
         members: Vec<(impl Into<AnyStr>, Value)>,
         instance_fields: Vec<ColumnType>,
         defaults: Vec<(AnyStr, Value)>,
-        pattern: StructType,
+        pattern: Arc<StructType>,
     ) -> Struct {
         let res = Struct::build(members, None, StructKind::class(instance_fields, pattern));
         res.data.lock().defaults = defaults;
@@ -301,7 +301,8 @@ impl Struct {
     /// order (class members first, for an instance), typed by the member's current value
     /// -- except that a field an instance's class declares has its declared type, whatever
     /// it currently holds. A mixin's type also lists the instance fields it contributes.
-    pub fn struct_type(&self) -> StructType {
+    /// Shared: a class hands out its stored pattern itself, never a copy of it.
+    pub fn struct_type(&self) -> Arc<StructType> {
         self.struct_type_guarded(&mut HashSet::new(), &mut HashMap::new(), 0)
     }
 
@@ -309,16 +310,17 @@ impl Struct {
     // (transitively, through nested struct members) its own member contributes
     // `empty_struct()` rather than recursing forever. `memo` caches the type of every struct
     // already derived during this one derivation, so structs shared between members (a DAG)
-    // are typed once; the cached `StructType` shares its fields by `Arc`, so reusing it is
-    // O(1). A node reached through a cycle may be memoized with the back-edge as
+    // are typed once; the cached type is an `Arc<StructType>`, so reusing it is O(1), and
+    // every struct type derived from it shares it (which equality, compatibility and pup
+    // serialization all exploit, by `Arc` address). A node reached through a cycle may be memoized with the back-edge as
     // `empty_struct()` -- the types of cyclic structures are approximate anyway. Lists and
     // dicts carry their element types as declared, so they never need to be walked here.
     fn struct_type_guarded(
         &self,
         path: &mut HashSet<u64>,
-        memo: &mut HashMap<u64, StructType>,
+        memo: &mut HashMap<u64, Arc<StructType>>,
         depth: usize,
-    ) -> StructType {
+    ) -> Arc<StructType> {
         if let Some(t) = memo.get(&self.id()) {
             return t.clone();
         }
@@ -364,10 +366,10 @@ impl Struct {
             })
             .collect();
         path.remove(&self.id());
-        let t = StructType {
-            fields: Arc::new(columns),
-            instance_fields: Arc::new(instance_fields),
-        };
+        let t = Arc::new(StructType {
+            fields: columns,
+            instance_fields,
+        });
         memo.insert(self.id(), t.clone());
         t
     }
@@ -679,10 +681,10 @@ mod tests {
         Struct::new_class(
             vec![("len", Value::Integer(3))],
             vec![ColumnType::new("x", ValueType::Integer, "the x coordinate.")],
-            StructType::new(vec![
+            Arc::new(StructType::new(vec![
                 ColumnType::new("len", ValueType::Integer, "the length."),
                 ColumnType::new("x", ValueType::Integer, "the x coordinate."),
-            ]),
+            ])),
         )
     }
 
@@ -724,6 +726,8 @@ mod tests {
         assert_eq!(names, vec!["len", "x"]);
         // Its type isn't derived from its members, which here lack `x` altogether.
         assert_eq!(class.local_elements().len(), 1);
+        // Handed out shared, never copied.
+        assert!(Arc::ptr_eq(&t, &class.struct_type()));
     }
 
     #[test]
@@ -731,7 +735,7 @@ mod tests {
         let class = Struct::new_class(
             vec![("len", Value::Integer(3))],
             vec![ColumnType::new("next", ValueType::Any, "the next node.")],
-            StructType::empty(),
+            Arc::new(StructType::empty()),
         );
         let inner = Struct::new(vec![("a", Value::Integer(1))], None);
         let instance = Struct::new_instance(

@@ -550,10 +550,10 @@ mod tests {
         let bad_s = Struct::new(vec![("a", scope.clone())], None);
         assert!(!is_plain_data(&Value::Struct(bad_s.clone())));
         // A class counts, even when its field is shadowed by the instance.
-        let bad_class = Struct::new_class(vec![("a", scope.clone())], Vec::<crate::lang::data::table::ColumnType>::new(), types::struct_type::StructType::empty());
+        let bad_class = Struct::new_class(vec![("a", scope.clone())], Vec::<crate::lang::data::table::ColumnType>::new(), std::sync::Arc::new(types::struct_type::StructType::empty()));
         let child = Struct::new(vec![("a", Value::Integer(2))], Some(bad_class));
         assert!(!is_plain_data(&Value::Struct(child)));
-        let plain_class = Struct::new_class(vec![("a", Value::Integer(1))], Vec::<crate::lang::data::table::ColumnType>::new(), types::struct_type::StructType::empty());
+        let plain_class = Struct::new_class(vec![("a", Value::Integer(1))], Vec::<crate::lang::data::table::ColumnType>::new(), std::sync::Arc::new(types::struct_type::StructType::empty()));
         let ok_child = Struct::new(vec![("b", Value::Integer(2))], Some(plain_class));
         assert!(is_plain_data(&Value::Struct(ok_child)));
 

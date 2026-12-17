@@ -233,7 +233,7 @@ mod tests {
     fn passes_through_known_input_when_sort_key_is_valid() {
         let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("file")))];
         match sort_dynamic_output(None, 
-            PipeInputType::Known(ValueType::TableInputStream(columns())),
+            PipeInputType::Known(ValueType::TableInputStream(columns().into())),
             &args,
         )
         .unwrap()
@@ -252,7 +252,7 @@ mod tests {
         let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("nonexistent")))];
         assert!(
             sort_dynamic_output(None, 
-                PipeInputType::Known(ValueType::TableInputStream(columns())),
+                PipeInputType::Known(ValueType::TableInputStream(columns().into())),
                 &args,
             )
             .is_err()
@@ -264,7 +264,7 @@ mod tests {
         let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("handler")))];
         let err = sort_dynamic_output(
             None,
-            PipeInputType::Known(ValueType::TableInputStream(columns_with_uncomparable())),
+            PipeInputType::Known(ValueType::TableInputStream(columns_with_uncomparable().into())),
             &args,
         )
         .unwrap_err();
@@ -279,7 +279,7 @@ mod tests {
         ];
         assert!(
             sort_dynamic_output(None, 
-                PipeInputType::Known(ValueType::TableInputStream(columns())),
+                PipeInputType::Known(ValueType::TableInputStream(columns().into())),
                 &args,
             )
             .is_ok()

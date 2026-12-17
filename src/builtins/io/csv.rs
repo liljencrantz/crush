@@ -67,7 +67,7 @@ fn from_dynamic_output(
     if columns.is_empty() {
         Ok(OutputType::Unknown)
     } else {
-        Ok(OutputType::Known(ValueType::TableInputStream(columns)))
+        Ok(OutputType::Known(ValueType::TableInputStream(columns.into())))
     }
 }
 

@@ -752,7 +752,7 @@ mod tests {
     }
 
     fn known(columns: Vec<ColumnType>) -> PipeInputType {
-        PipeInputType::Known(ValueType::TableInputStream(columns))
+        PipeInputType::Known(ValueType::TableInputStream(columns.into()))
     }
 
     fn one_column(t: ValueType) -> Vec<ColumnType> {

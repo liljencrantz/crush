@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::command::OutputType::Known;
@@ -514,9 +515,9 @@ static TYPES_ENTRIES: phf::Map<&'static str, Entry> = phf::phf_map! {
         Box::from(ValueType::Empty),
         Box::from(ValueType::Empty)).into())),
 
-    "table" => Entry::Value(|| Ok(ValueType::Table(vec![]).into())),
-    "table_input_stream" => Entry::Value(|| Ok(ValueType::TableInputStream(vec![]).into())),
-    "table_output_stream" => Entry::Value(|| Ok(ValueType::TableOutputStream(vec![]).into())),
+    "table" => Entry::Value(|| Ok(ValueType::Table(Arc::from([])).into())),
+    "table_input_stream" => Entry::Value(|| Ok(ValueType::TableInputStream(Arc::from([])).into())),
+    "table_output_stream" => Entry::Value(|| Ok(ValueType::TableOutputStream(Arc::from([])).into())),
     "struct" => Entry::Value(|| Ok(ValueType::empty_struct().into())),
     "one_of" => Entry::Value(|| Ok(ValueType::OneOf(std::borrow::Cow::Borrowed(&[])).into())),
 };
@@ -658,7 +659,7 @@ mod tests {
     #[test]
     fn materialize_resolves_table_input_stream_to_table() {
         let out = materialize_dynamic_output(None, 
-            PipeInputType::Known(ValueType::TableInputStream(vec![])),
+            PipeInputType::Known(ValueType::TableInputStream(vec![].into())),
             &[],
         )
         .unwrap();

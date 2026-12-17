@@ -75,10 +75,10 @@ pub struct SerializationState {
     /// Streams found in the value, to be sent out of band after it -- `None` if
     /// this value can't carry any, see `stream_mux::StreamCollector`.
     pub(crate) streams: Option<stream_mux::StreamCollector>,
-    /// Struct types already written, by the addresses of their field lists, with the
+    /// Struct types already written, by the address of their shared `Arc`, with the
     /// element index each was written at -- see `value_type_serializer`. Holds the
-    /// type itself too, so the addresses can't be freed and reused while writing.
-    pub(crate) struct_types: HashMap<(usize, usize), (types::StructType, usize)>,
+    /// `Arc` itself too, so the address can't be freed and reused while writing.
+    pub(crate) struct_types: HashMap<usize, (std::sync::Arc<types::StructType>, usize)>,
 }
 
 /// A struct or scope (with the element index it is written at) whose links are
@@ -3840,7 +3840,7 @@ mod restricted_native_request_tests {
             &env,
             Source::new(SourceType::Input, ""),
         );
-        let class = Struct::new_class(vec![("c", Value::Command(closure))], Vec::<crate::lang::data::table::ColumnType>::new(), types::struct_type::StructType::empty());
+        let class = Struct::new_class(vec![("c", Value::Command(closure))], Vec::<crate::lang::data::table::ColumnType>::new(), std::sync::Arc::new(types::struct_type::StructType::empty()));
         let args = Value::Struct(Struct::new(
             vec![("n", Value::from(5i128))],
             Some(class),
@@ -3861,7 +3861,7 @@ mod restricted_native_request_tests {
                 "l",
                 List::new(ValueType::Integer, vec![Value::from(1i128)]).into(),
             )],
-            Vec::<crate::lang::data::table::ColumnType>::new(), types::struct_type::StructType::empty(),
+            Vec::<crate::lang::data::table::ColumnType>::new(), std::sync::Arc::new(types::struct_type::StructType::empty()),
         );
         let args = Value::Struct(Struct::new(
             vec![("n", Value::from(5i128))],
@@ -3877,7 +3877,7 @@ mod restricted_native_request_tests {
     #[test]
     fn an_arguments_struct_that_is_a_class_is_rejected() {
         let env = Scope::create_root();
-        let args = Value::Struct(Struct::new_class(vec![("n", Value::from(5i128))], Vec::<crate::lang::data::table::ColumnType>::new(), types::struct_type::StructType::empty()));
+        let args = Value::Struct(Struct::new_class(vec![("n", Value::from(5i128))], Vec::<crate::lang::data::table::ColumnType>::new(), std::sync::Arc::new(types::struct_type::StructType::empty())));
         let mut buf = Vec::new();
         write_native_request(args, false, &mut buf).unwrap();
         assert!(read_native_request_restricted(Cursor::new(buf), &env).is_err());

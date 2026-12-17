@@ -433,7 +433,7 @@ mod tests {
                 if let ArgumentValue::Value(Value::String(s)) = &arg.value {
                     return Ok(crate::lang::command::OutputType::Known(
                         if s.as_str() == "table" {
-                            ValueType::Table(vec![])
+                            ValueType::Table(vec![].into())
                         } else {
                             ValueType::String
                         },

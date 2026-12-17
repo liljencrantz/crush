@@ -101,12 +101,12 @@ fn join_dynamic_output(
     let right_columns = stream_columns(&arguments[1].value);
 
     if let Some(c) = &left_columns {
-        if c.as_slice().find(left_arg).is_err() {
+        if (&**c).find(left_arg).is_err() {
             return arguments[0].error(format!("Unknown column `{}`.", left_arg));
         }
     }
     let right_idx = match &right_columns {
-        Some(c) => match c.as_slice().find(right_arg) {
+        Some(c) => match (&**c).find(right_arg) {
             Ok(idx) => Some(idx),
             Err(_) => return arguments[1].error(format!("Unknown column `{}`.", right_arg)),
         },
@@ -115,7 +115,7 @@ fn join_dynamic_output(
 
     match (left_columns, right_columns, right_idx) {
         (Some(l), Some(r), Some(right_idx)) => Ok(OutputType::Known(ValueType::TableInputStream(
-            get_output_type(&l, &r, right_idx)?,
+            get_output_type(&l, &r, right_idx)?.into(),
         ))),
         _ => Ok(OutputType::Unknown),
     }
@@ -198,15 +198,15 @@ mod tests {
 
     #[test]
     fn errors_on_wrong_argument_count() {
-        let args = vec![typed_arg("user", ValueType::TableInputStream(left_columns()))];
+        let args = vec![typed_arg("user", ValueType::TableInputStream(left_columns().into()))];
         assert!(join_dynamic_output(None, PipeInputType::None, &args).is_err());
     }
 
     #[test]
     fn errors_on_unknown_left_key() {
         let args = vec![
-            typed_arg("nonexistent", ValueType::TableInputStream(left_columns())),
-            typed_arg("name", ValueType::TableInputStream(right_columns())),
+            typed_arg("nonexistent", ValueType::TableInputStream(left_columns().into())),
+            typed_arg("name", ValueType::TableInputStream(right_columns().into())),
         ];
         assert!(join_dynamic_output(None, PipeInputType::None, &args).is_err());
     }
@@ -214,8 +214,8 @@ mod tests {
     #[test]
     fn errors_on_unknown_right_key() {
         let args = vec![
-            typed_arg("user", ValueType::TableInputStream(left_columns())),
-            typed_arg("nonexistent", ValueType::TableInputStream(right_columns())),
+            typed_arg("user", ValueType::TableInputStream(left_columns().into())),
+            typed_arg("nonexistent", ValueType::TableInputStream(right_columns().into())),
         ];
         assert!(join_dynamic_output(None, PipeInputType::None, &args).is_err());
     }
@@ -223,8 +223,8 @@ mod tests {
     #[test]
     fn known_sides_give_a_known_combined_output() {
         let args = vec![
-            typed_arg("user", ValueType::TableInputStream(left_columns())),
-            typed_arg("name", ValueType::TableInputStream(right_columns())),
+            typed_arg("user", ValueType::TableInputStream(left_columns().into())),
+            typed_arg("name", ValueType::TableInputStream(right_columns().into())),
         ];
         match join_dynamic_output(None, PipeInputType::None, &args).unwrap() {
             OutputType::Known(ValueType::TableInputStream(c)) => {
@@ -238,7 +238,7 @@ mod tests {
     #[test]
     fn an_unresolved_side_is_unknown_not_an_error() {
         let args = vec![
-            typed_arg("user", ValueType::TableInputStream(left_columns())),
+            typed_arg("user", ValueType::TableInputStream(left_columns().into())),
             ValidationArgument {
                 argument_type: Some("name".to_string()),
                 switch_style: SwitchStyle::None,

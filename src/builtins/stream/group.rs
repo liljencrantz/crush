@@ -73,7 +73,7 @@ fn group_dynamic_output(
     }
 
     let output_columns = output_columns.as_slice().deduplicate_names();
-    Ok(OutputType::Known(ValueType::TableInputStream(output_columns)))
+    Ok(OutputType::Known(ValueType::TableInputStream(output_columns.into())))
 }
 
 #[signature(
@@ -357,7 +357,7 @@ mod tests {
     }
 
     fn known() -> PipeInputType {
-        PipeInputType::Known(ValueType::TableInputStream(columns()))
+        PipeInputType::Known(ValueType::TableInputStream(columns().into()))
     }
 
     #[test]

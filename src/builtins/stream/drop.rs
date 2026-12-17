@@ -43,7 +43,7 @@ fn drop_dynamic_output(
         .filter(|(idx, _)| !drop_indices.contains(idx))
         .map(|(_, c)| c.clone())
         .collect();
-    Ok(OutputType::Known(ValueType::TableInputStream(output_columns)))
+    Ok(OutputType::Known(ValueType::TableInputStream(output_columns.into())))
 }
 
 #[signature(
@@ -121,7 +121,7 @@ mod tests {
     }
 
     fn known() -> PipeInputType {
-        PipeInputType::Known(ValueType::TableInputStream(columns()))
+        PipeInputType::Known(ValueType::TableInputStream(columns().into()))
     }
 
     #[test]

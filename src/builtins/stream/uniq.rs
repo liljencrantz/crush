@@ -183,7 +183,7 @@ mod tests {
     #[test]
     fn passes_through_known_input_when_no_field_given() {
         let args: Vec<ValidationArgument> = vec![];
-        match uniq_dynamic_output(None, PipeInputType::Known(ValueType::TableInputStream(columns())), &args)
+        match uniq_dynamic_output(None, PipeInputType::Known(ValueType::TableInputStream(columns().into())), &args)
             .unwrap()
         {
             OutputType::Known(ValueType::TableInputStream(c)) => assert_eq!(c.len(), 2),
@@ -195,7 +195,7 @@ mod tests {
     fn errors_on_unknown_field() {
         let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("nonexistent")))];
         assert!(
-            uniq_dynamic_output(None, PipeInputType::Known(ValueType::TableInputStream(columns())), &args)
+            uniq_dynamic_output(None, PipeInputType::Known(ValueType::TableInputStream(columns().into())), &args)
                 .is_err()
         );
     }
@@ -205,7 +205,7 @@ mod tests {
         let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("handler")))];
         let err = uniq_dynamic_output(
             None,
-            PipeInputType::Known(ValueType::TableInputStream(columns_with_unhashable())),
+            PipeInputType::Known(ValueType::TableInputStream(columns_with_unhashable().into())),
             &args,
         )
         .unwrap_err();
@@ -217,7 +217,7 @@ mod tests {
         let args: Vec<ValidationArgument> = vec![];
         let err = uniq_dynamic_output(
             None,
-            PipeInputType::Known(ValueType::TableInputStream(columns_with_unhashable())),
+            PipeInputType::Known(ValueType::TableInputStream(columns_with_unhashable().into())),
             &args,
         )
         .unwrap_err();

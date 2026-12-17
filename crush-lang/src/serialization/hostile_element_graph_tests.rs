@@ -84,7 +84,7 @@ fn class_el(class: Option<u64>, members: Vec<u64>) -> Element {
 
 /// A class with the given members and no declared fields.
 fn class(members: Vec<(impl Into<AnyStr>, Value)>) -> Struct {
-    Struct::new_class(members, Vec::new(), types::struct_type::StructType::empty())
+    Struct::new_class(members, Vec::new(), std::sync::Arc::new(types::struct_type::StructType::empty()))
 }
 
 // --- out-of-range indices and empty elements ---------------------------------

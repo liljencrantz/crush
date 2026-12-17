@@ -25,10 +25,12 @@ pub enum ValueType {
     Regex,
     Command,
     File,
-    TableInputStream(Vec<ColumnType>),
-    TableOutputStream(Vec<ColumnType>),
-    Table(Vec<ColumnType>),
-    Struct(StructType),
+    // The column lists and struct types are shared, so that cloning a type never copies
+    // one: see `StructType`.
+    TableInputStream(Arc<[ColumnType]>),
+    TableOutputStream(Arc<[ColumnType]>),
+    Table(Arc<[ColumnType]>),
+    Struct(Arc<StructType>),
     List(Box<ValueType>),
     Dict(Box<ValueType>, Box<ValueType>),
     Scope,
@@ -44,7 +46,7 @@ pub enum ValueType {
 
 impl ValueType {
     pub fn table_input_stream(columns: &[ColumnType]) -> ValueType {
-        ValueType::TableInputStream(columns.to_vec())
+        ValueType::TableInputStream(columns.into())
     }
 
     pub fn one_of(options: Vec<ValueType>) -> ValueType {
@@ -61,11 +63,11 @@ impl ValueType {
 
     /// The struct type with no fields, i.e. the type of `$struct`.
     pub fn empty_struct() -> ValueType {
-        ValueType::Struct(StructType::empty())
+        ValueType::Struct(Arc::new(StructType::empty()))
     }
 
     pub fn struct_of(fields: &[ColumnType]) -> ValueType {
-        ValueType::Struct(StructType::new(fields.to_vec()))
+        ValueType::Struct(Arc::new(StructType::new(fields.to_vec())))
     }
 
     /// Whether a value of type `actual` is accepted where `self` is expected.
@@ -105,13 +107,9 @@ impl ValueType {
                 columns_compatible(expected.iter(), actual, unknown_fits, memo)
             }
             (ValueType::Struct(expected), ValueType::Struct(actual)) => {
-                // Memoized per (expected fields, expected instance fields, actual fields),
-                // so types derived from DAGs of shared structs are checked in linear time.
-                let key = (
-                    Arc::as_ptr(&expected.fields) as usize,
-                    Arc::as_ptr(&expected.instance_fields) as usize,
-                    Arc::as_ptr(&actual.fields) as usize,
-                );
+                // Memoized per (expected, actual) struct type by `Arc` address, so types
+                // derived from DAGs of shared structs are checked in linear time.
+                let key = (Arc::as_ptr(expected) as usize, Arc::as_ptr(actual) as usize);
                 if let Some(&known) = memo.get(&key) {
                     return known;
                 }
@@ -366,7 +364,7 @@ impl ValueType {
     }
 }
 
-type CompatMemo = std::collections::HashMap<(usize, usize, usize), bool>;
+type CompatMemo = std::collections::HashMap<(usize, usize), bool>;
 
 /// Whether every `expected` column is present in `actual` by name, with a type the expected
 /// column's type accepts. Linear in the number of columns: a column is first looked for at
@@ -497,8 +495,12 @@ mod tests {
             .collect()
     }
 
+    fn columns_arc(f: &[(&'static str, ValueType)]) -> Arc<[ColumnType]> {
+        columns(f).into()
+    }
+
     fn st(f: &[(&'static str, ValueType)]) -> ValueType {
-        ValueType::Struct(StructType::new(columns(f)))
+        ValueType::Struct(Arc::new(StructType::new(columns(f))))
     }
 
     #[test]
@@ -513,9 +515,9 @@ mod tests {
     #[test]
     fn brief_is_bounded() {
         let names: Vec<std::string::String> = (0..500).map(|i| format!("field{}", i)).collect();
-        let wide = ValueType::Struct(StructType::new(
+        let wide = ValueType::Struct(Arc::new(StructType::new(
             names.iter().map(|n| ColumnType::new_from_string(n.clone(), String, "".to_string())).collect(),
-        ));
+        )));
         let res = wide.brief().to_string();
         assert!(res.len() <= BRIEF_LIMIT + 4, "{}", res.len());
         assert!(res.starts_with("struct field0=$string field1=$string"));
@@ -606,13 +608,13 @@ mod tests {
 
     #[test]
     fn compatibility_recurses_through_table_columns() {
-        let expected = ValueType::Table(columns(&[("p", st(&[("x", Float)]))]));
-        assert!(expected.is_compatible_with(&ValueType::Table(columns(&[
+        let expected = ValueType::Table(columns_arc(&[("p", st(&[("x", Float)]))]));
+        assert!(expected.is_compatible_with(&ValueType::Table(columns_arc(&[
             ("p", st(&[("x", Float), ("y", Float)])),
             ("q", Integer),
         ]))));
-        assert!(!expected.is_compatible_with(&ValueType::Table(columns(&[("q", Integer)]))));
-        assert!(!expected.is_compatible_with(&ValueType::TableInputStream(columns(&[(
+        assert!(!expected.is_compatible_with(&ValueType::Table(columns_arc(&[("q", Integer)]))));
+        assert!(!expected.is_compatible_with(&ValueType::TableInputStream(columns_arc(&[(
             "p",
             st(&[("x", Float)])
         )]))));
@@ -627,25 +629,25 @@ mod tests {
 
     #[test]
     fn instance_fields_are_required_but_not_provided() {
-        let expected = ValueType::Struct(StructType {
-            fields: columns(&[("len", ValueType::Command)]).into(),
-            instance_fields: columns(&[("x", Float)]).into(),
-        });
+        let expected = ValueType::Struct(Arc::new(StructType {
+            fields: columns(&[("len", ValueType::Command)]),
+            instance_fields: columns(&[("x", Float)]),
+        }));
         assert!(!expected.is_compatible_with(&st(&[("len", ValueType::Command)])));
         assert!(expected.is_compatible_with(&st(&[("len", ValueType::Command), ("x", Float)])));
-        let x_only_in_instance_fields = ValueType::Struct(StructType {
-            fields: columns(&[("len", ValueType::Command)]).into(),
-            instance_fields: columns(&[("x", Float)]).into(),
-        });
+        let x_only_in_instance_fields = ValueType::Struct(Arc::new(StructType {
+            fields: columns(&[("len", ValueType::Command)]),
+            instance_fields: columns(&[("x", Float)]),
+        }));
         assert!(!expected.is_compatible_with(&x_only_in_instance_fields));
     }
 
     #[test]
     fn struct_type_helpers() {
-        let t = StructType {
-            fields: columns(&[("len", ValueType::Command)]).into(),
-            instance_fields: columns(&[("x", Float)]).into(),
-        };
+        let t = Arc::new(StructType {
+            fields: columns(&[("len", ValueType::Command)]),
+            instance_fields: columns(&[("x", Float)]),
+        });
         assert_eq!(
             t.required().map(|c| c.name()).collect::<Vec<_>>(),
             vec!["len", "x"]
@@ -658,6 +660,9 @@ mod tests {
             instance.fields.iter().map(|c| c.name()).collect::<Vec<_>>(),
             vec!["len", "x"]
         );
+        // A type without instance fields is its own instance type, shared rather than copied.
+        let plain = Arc::new(StructType::new(columns(&[("x", Float)])));
+        assert!(Arc::ptr_eq(&plain.instance_type(), &plain));
         assert_eq!(StructType::empty(), StructType::default());
         assert_eq!(ValueType::struct_of(&columns(&[("x", Float)])), st(&[("x", Float)]));
     }
@@ -676,14 +681,14 @@ mod tests {
         assert_eq!(ValueType::empty_struct().to_string(), "struct");
         assert_eq!(st(&[("x", Float)]).to_string(), "struct x=$float");
         assert_eq!(
-            ValueType::Table(columns(&[("x", Float)])).to_string(),
+            ValueType::Table(columns_arc(&[("x", Float)])).to_string(),
             "table x=$float"
         );
         assert_eq!(
-            ValueType::Struct(StructType {
-                fields: columns(&[("len", ValueType::Command)]).into(),
-                instance_fields: columns(&[("x", Float)]).into(),
-            })
+            ValueType::Struct(Arc::new(StructType {
+                fields: columns(&[("len", ValueType::Command)]),
+                instance_fields: columns(&[("x", Float)]),
+            }))
             .to_string(),
             "struct len=$command instance x=$float"
         );
@@ -706,7 +711,7 @@ mod tests {
         for _ in 0..levels {
             let col = ColumnType::new("x", t.clone(), "");
             let col2 = ColumnType::new("y", t, "");
-            t = ValueType::Struct(StructType::new(vec![col, col2]));
+            t = ValueType::Struct(Arc::new(StructType::new(vec![col, col2])));
         }
         t
     }

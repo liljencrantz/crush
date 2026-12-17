@@ -190,11 +190,11 @@ fn member_column(name: AnyStr, value_type: ValueType) -> ColumnType {
 }
 
 /// A class's pattern: one field per member, in order, plus its instance fields.
-fn pattern(members: Vec<ColumnType>, instance_fields: Vec<ColumnType>) -> StructType {
-    StructType {
-        fields: Arc::new(members),
-        instance_fields: Arc::new(instance_fields),
-    }
+fn pattern(members: Vec<ColumnType>, instance_fields: Vec<ColumnType>) -> Arc<StructType> {
+    Arc::new(StructType {
+        fields: members,
+        instance_fields,
+    })
 }
 
 /// The instance fields of a class or mixin as they're assembled from its mixins and its
@@ -445,7 +445,7 @@ fn class(mut context: CommandContext) -> CrushResult<()> {
     // The class must have what its mixins require.
     let instance = ValueType::Struct(pattern.instance_type());
     for (requirement, position) in &declaration.requires {
-        if !ValueType::Struct(StructType::new(vec![requirement.clone()])).is_compatible_with(&instance) {
+        if !ValueType::struct_of(std::slice::from_ref(requirement)).is_compatible_with(&instance) {
             return command_error(format!(
                 "`class`: mixin {} of `mixins` requires `{}` of type `{}`, which the class doesn't have.",
                 position,
@@ -867,10 +867,10 @@ mod tests {
 
     #[test]
     fn new_outputs_the_instance_type_of_its_receiver() {
-        let class = StructType {
-            fields: Arc::new(vec![member_column("len".into(), ValueType::Command)]),
-            instance_fields: Arc::new(vec![member_column("x".into(), ValueType::Float)]),
-        };
+        let class = Arc::new(StructType {
+            fields: vec![member_column("len".into(), ValueType::Command)],
+            instance_fields: vec![member_column("x".into(), ValueType::Float)],
+        });
         let out = new_dynamic_output(
             Some(ArgumentValue::Type(ValueType::Struct(class))),
             PipeInputType::None,

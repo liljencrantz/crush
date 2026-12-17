@@ -24,7 +24,7 @@ use std::io::Cursor;
 
 /// A class with the given members and no declared fields.
 fn class(members: Vec<(impl Into<AnyStr>, Value)>) -> Struct {
-    Struct::new_class(members, Vec::new(), types::struct_type::StructType::empty())
+    Struct::new_class(members, Vec::new(), std::sync::Arc::new(types::struct_type::StructType::empty()))
 }
 
 fn block() -> Scope {

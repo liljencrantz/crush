@@ -99,7 +99,7 @@ fn __call__(mut context: CommandContext) -> CrushResult<()> {
             if c.is_empty() {
                 context
                     .output
-                    .send(ValueType::TableInputStream(column_types(&cfg.columns)).into())
+                    .send(ValueType::TableInputStream(column_types(&cfg.columns).into()).into())
             } else if cfg.columns.is_empty() {
                 context.output.send(ValueType::TableInputStream(c).into())
             } else {
@@ -197,7 +197,7 @@ struct Pipe {}
 fn pipe(mut context: CommandContext) -> CrushResult<()> {
     match context.this.r#type()? {
         ValueType::TableInputStream(subtype) => {
-            let (output, input) = streams(subtype)?;
+            let (output, input) = streams(subtype.to_vec())?;
             context.output.send(Value::Struct(Struct::new(
                 vec![
                     ("read", input.into()),

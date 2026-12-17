@@ -1566,9 +1566,9 @@ fn handle_for_body(
 
 /// Whether `pipe_input`'s own column types are statically known -- `Known` of a
 /// `Table`/`TableInputStream`/`TableOutputStream`, the three table-shaped
-/// `ValueType`s, each carrying the same `Vec<ColumnType>` (see
+/// `ValueType`s, each carrying the same `Arc<[ColumnType]>` (see
 /// `handle_row_binding_body`'s own doc comment for what this feeds into).
-fn known_columns(pipe_input: &PipeInputType) -> Option<&Vec<ColumnType>> {
+fn known_columns(pipe_input: &PipeInputType) -> Option<&[ColumnType]> {
     match pipe_input {
         PipeInputType::Known(ValueType::Table(cols))
         | PipeInputType::Known(ValueType::TableInputStream(cols))

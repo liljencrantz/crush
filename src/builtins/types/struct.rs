@@ -15,7 +15,7 @@ use crate::lang::state::contexts::CommandContext;
 use crate::lang::value::{Value, ValueType};
 use ordered_map::OrderedMap;
 use signature::signature;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
     static CELL: OnceLock<OrderedMap<AnyStr, Command>> = OnceLock::new();
@@ -166,7 +166,7 @@ fn of_dynamic_output(
             "a member of the struct.".to_string(),
         ));
     }
-    Ok(Known(ValueType::Struct(StructType::new(fields))))
+    Ok(Known(ValueType::Struct(Arc::new(StructType::new(fields)))))
 }
 
 #[signature(
@@ -192,7 +192,7 @@ fn __call__(mut context: CommandContext) -> CrushResult<()> {
             } else if st.is_empty() {
                 context
                     .output
-                    .send(ValueType::Struct(StructType::new(column_types(&cfg.fields))).into())
+                    .send(ValueType::Struct(Arc::new(StructType::new(column_types(&cfg.fields)))).into())
             } else {
                 command_error("Tried to set fields on a struct type that already has fields")
             }
@@ -245,7 +245,7 @@ fn join_dynamic_output(
         }
     }
     let deduped = columns.as_slice().deduplicate_names();
-    Ok(Known(ValueType::Struct(StructType::new(deduped))))
+    Ok(Known(ValueType::Struct(Arc::new(StructType::new(deduped)))))
 }
 
 fn join(mut context: CommandContext) -> CrushResult<()> {

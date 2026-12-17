@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use crate::lang::any_sequence::AnySequence;
 use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{Argument, ArgumentValue};
@@ -30,7 +31,7 @@ pub(super) fn row_to_named_arguments(
 /// argument_value`); `ArgumentValue::Value` is included too even though a literal
 /// stream value is rare in practice, for completeness. Shared by `union`, `join`, and
 /// `zip`'s own `dynamic_output` implementations, all of which need the same check.
-pub(super) fn stream_columns(value: &ArgumentValue) -> Option<Vec<ColumnType>> {
+pub(super) fn stream_columns(value: &ArgumentValue) -> Option<Arc<[ColumnType]>> {
     let owned_type = match value {
         ArgumentValue::Type(t) => t.clone(),
         ArgumentValue::Value(v) => v.value_type(),

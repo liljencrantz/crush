@@ -99,7 +99,7 @@ fn an_infinite_stream_in_a_table_cell_arrives_live() {
 #[test]
 fn several_infinite_streams_are_multiplexed() {
     let list = List::new(
-        ValueType::TableInputStream(columns()),
+        ValueType::TableInputStream(columns().into()),
         [infinite(), infinite(), infinite()],
     );
     let (back, _) = send(Value::List(Arc::new(list)));
@@ -480,7 +480,7 @@ fn a_credited_stream_round_trips_through_many_top_ups() {
 /// its own, and none starves another.
 #[test]
 fn several_credited_infinite_streams_are_multiplexed() {
-    let list = List::new(ValueType::TableInputStream(columns()), [infinite(), infinite(), infinite()]);
+    let list = List::new(ValueType::TableInputStream(columns().into()), [infinite(), infinite(), infinite()]);
     let (back, _) = send_credited(Value::List(Arc::new(list)));
     let Value::List(l) = back else { panic!("expected a list") };
     for i in (0..3).rev() {

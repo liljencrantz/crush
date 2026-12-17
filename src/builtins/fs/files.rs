@@ -472,9 +472,9 @@ fn files_dynamic_output(
             }
         }
     }
-    Ok(OutputType::Known(ValueType::TableInputStream(column_types(
-        &flags,
-    ))))
+    Ok(OutputType::Known(ValueType::TableInputStream(
+        column_types(&flags).into(),
+    )))
 }
 
 fn files(mut context: CommandContext) -> CrushResult<()> {

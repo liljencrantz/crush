@@ -60,7 +60,7 @@ fn rename_dynamic_output(
         return command_error(format!("No column named `{}` to rename.", unknown.join("`, `")));
     }
 
-    Ok(OutputType::Known(ValueType::TableInputStream(output_columns)))
+    Ok(OutputType::Known(ValueType::TableInputStream(output_columns.into())))
 }
 
 #[signature(
@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn renames_the_matching_column() {
         let args = vec![rename_arg("file", "path")];
-        match rename_dynamic_output(None, PipeInputType::Known(ValueType::TableInputStream(columns())), &args)
+        match rename_dynamic_output(None, PipeInputType::Known(ValueType::TableInputStream(columns().into())), &args)
             .unwrap()
         {
             OutputType::Known(ValueType::TableInputStream(c)) => {
@@ -159,7 +159,7 @@ mod tests {
         let args = vec![rename_arg("nonexistent", "path")];
         let err = rename_dynamic_output(
             None,
-            PipeInputType::Known(ValueType::TableInputStream(columns())),
+            PipeInputType::Known(ValueType::TableInputStream(columns().into())),
             &args,
         )
         .unwrap_err();

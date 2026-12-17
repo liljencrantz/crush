@@ -1323,7 +1323,7 @@ fn signal_value(
                     member_name.to_string(),
                     format!("Subscribe to the D-Bus signal {}.{}", interface, signal.name),
                     Some(long_help),
-                    Known(ValueType::TableInputStream(columns)),
+                    Known(ValueType::TableInputStream(columns.into())),
                     AnySequence::Borrowed(&[]),
                     None,
                     None,

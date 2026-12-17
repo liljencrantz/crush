@@ -44,7 +44,7 @@ fn __call__(mut context: CommandContext) -> CrushResult<()> {
             if c.is_empty() {
                 context
                     .output
-                    .send(ValueType::TableOutputStream(column_types(&cfg.columns)).into())
+                    .send(ValueType::TableOutputStream(column_types(&cfg.columns).into()).into())
             } else if cfg.columns.is_empty() {
                 context.output.send(ValueType::TableOutputStream(c).into())
             } else {

@@ -245,15 +245,17 @@ pub fn value_type_from_json(v: &Json) -> CrushResult<ValueType> {
                         Some(f) => columns_from_json(f)?,
                         None => Vec::new(),
                     };
-                    Ok(ValueType::Struct(types::StructType {
-                        fields: fields.into(),
-                        instance_fields: instance_fields.into(),
-                    }))
+                    Ok(ValueType::Struct(std::sync::Arc::new(types::StructType {
+                        fields,
+                        instance_fields,
+                    })))
                 }
-                "table" => Ok(ValueType::Table(columns_from_json(value)?)),
-                "table_input_stream" => Ok(ValueType::TableInputStream(columns_from_json(value)?)),
+                "table" => Ok(ValueType::Table(columns_from_json(value)?.into())),
+                "table_input_stream" => {
+                    Ok(ValueType::TableInputStream(columns_from_json(value)?.into()))
+                }
                 "table_output_stream" => {
-                    Ok(ValueType::TableOutputStream(columns_from_json(value)?))
+                    Ok(ValueType::TableOutputStream(columns_from_json(value)?.into()))
                 }
                 "one_of" => {
                     let arr = match value.as_array() {
@@ -760,7 +762,7 @@ mod tests {
             "seq",
             ValueType::Integer,
             "sequence number",
-        )]);
+        )].into());
         assert_eq!(value_type_from_json(&value_type_to_json(&t)).unwrap(), t);
     }
 
@@ -772,13 +774,13 @@ mod tests {
 
     #[test]
     fn parametrized_struct_type_round_trips() {
-        let t = ValueType::Struct(types::StructType {
-            fields: std::sync::Arc::new(vec![
+        let t = ValueType::Struct(std::sync::Arc::new(types::StructType {
+            fields: vec![
                 ColumnType::new("x", ValueType::Float, ""),
                 ColumnType::new("p", ValueType::struct_of(&[ColumnType::new("y", ValueType::Integer, "")]), "a point"),
-            ]),
-            instance_fields: std::sync::Arc::new(vec![ColumnType::new("z", ValueType::String, "")]),
-        });
+            ],
+            instance_fields: vec![ColumnType::new("z", ValueType::String, "")],
+        }));
         assert_eq!(value_type_from_json(&value_type_to_json(&t)).unwrap(), t);
         assert_eq!(value_type_to_json(&ValueType::empty_struct()), serde_json::json!("struct"));
     }
@@ -795,7 +797,7 @@ mod tests {
 
     #[test]
     fn table_type_round_trips() {
-        let t = ValueType::Table(vec![ColumnType::new("name", ValueType::String, "")]);
+        let t = ValueType::Table(vec![ColumnType::new("name", ValueType::String, "")].into());
         assert_eq!(value_type_from_json(&value_type_to_json(&t)).unwrap(), t);
     }
 
@@ -805,7 +807,7 @@ mod tests {
             "ok",
             ValueType::Bool,
             "whether it succeeded",
-        )]);
+        )].into());
         assert_eq!(value_type_from_json(&value_type_to_json(&t)).unwrap(), t);
     }
 
@@ -821,7 +823,7 @@ mod tests {
             "seq",
             ValueType::Integer,
             "sequence number",
-        )]));
+        )].into()));
         let columns = json
             .get("table_input_stream")
             .and_then(|v| v.as_array())

@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::stream_columns;
 use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::command::OutputType::Unknown;
@@ -25,7 +26,7 @@ fn union_dynamic_output(
         return command_error("Expected at least two streams to union.");
     }
 
-    let mut first_known: Option<Vec<ColumnType>> = None;
+    let mut first_known: Option<Arc<[ColumnType]>> = None;
     for (idx, arg) in arguments.iter().enumerate() {
         let Some(columns) = stream_columns(&arg.value) else {
             continue;
@@ -138,18 +139,18 @@ mod tests {
 
     #[test]
     fn errors_on_fewer_than_two_streams() {
-        let args = vec![typed_arg(ValueType::TableInputStream(columns()))];
+        let args = vec![typed_arg(ValueType::TableInputStream(columns().into()))];
         assert!(union_dynamic_output(None, PipeInputType::None, &args).is_err());
     }
 
     #[test]
     fn matching_streams_give_known_output() {
         let args = vec![
-            typed_arg(ValueType::TableInputStream(columns())),
-            typed_arg(ValueType::TableInputStream(columns())),
+            typed_arg(ValueType::TableInputStream(columns().into())),
+            typed_arg(ValueType::TableInputStream(columns().into())),
         ];
         match union_dynamic_output(None, PipeInputType::None, &args).unwrap() {
-            OutputType::Known(ValueType::TableInputStream(c)) => assert_eq!(c, columns()),
+            OutputType::Known(ValueType::TableInputStream(c)) => assert_eq!(&*c, columns().as_slice()),
             other => panic!("expected Known(TableInputStream), got {:?}", other),
         }
     }
@@ -157,8 +158,8 @@ mod tests {
     #[test]
     fn mismatched_streams_are_an_error() {
         let args = vec![
-            typed_arg(ValueType::TableInputStream(columns())),
-            typed_arg(ValueType::TableInputStream(other_columns())),
+            typed_arg(ValueType::TableInputStream(columns().into())),
+            typed_arg(ValueType::TableInputStream(other_columns().into())),
         ];
         let err = union_dynamic_output(None, PipeInputType::None, &args).unwrap_err();
         assert!(err.message().contains("differ"));
@@ -166,7 +167,7 @@ mod tests {
 
     #[test]
     fn an_unresolved_stream_is_never_flagged() {
-        let args = vec![typed_arg(ValueType::TableInputStream(columns())), unknown_arg()];
+        let args = vec![typed_arg(ValueType::TableInputStream(columns().into())), unknown_arg()];
         assert!(union_dynamic_output(None, PipeInputType::None, &args).is_ok());
     }
 }

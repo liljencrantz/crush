@@ -54,14 +54,14 @@ fn zip_dynamic_output(
             }
         }
         match stream_columns(&arg.value) {
-            Some(mut c) => columns.append(&mut c),
+            Some(c) => columns.extend_from_slice(&c),
             None => all_known = false,
         }
     }
 
     if all_known && !columns.is_empty() {
         Ok(OutputType::Known(ValueType::TableInputStream(
-            columns.as_slice().deduplicate_names(),
+            columns.as_slice().deduplicate_names().into(),
         )))
     } else {
         Ok(OutputType::Unknown)
@@ -147,7 +147,7 @@ mod tests {
     fn errors_on_a_non_streamable_argument() {
         let args = vec![
             typed_arg(ValueType::Integer),
-            typed_arg(ValueType::TableInputStream(columns_b())),
+            typed_arg(ValueType::TableInputStream(columns_b().into())),
         ];
         assert!(zip_dynamic_output(None, PipeInputType::None, &args).is_err());
     }
@@ -155,8 +155,8 @@ mod tests {
     #[test]
     fn known_sides_give_a_combined_known_output() {
         let args = vec![
-            typed_arg(ValueType::TableInputStream(columns_a())),
-            typed_arg(ValueType::TableInputStream(columns_b())),
+            typed_arg(ValueType::TableInputStream(columns_a().into())),
+            typed_arg(ValueType::TableInputStream(columns_b().into())),
         ];
         match zip_dynamic_output(None, PipeInputType::None, &args).unwrap() {
             OutputType::Known(ValueType::TableInputStream(c)) => assert_eq!(c.len(), 2),
@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn an_unresolved_side_is_unknown_not_an_error() {
-        let args = vec![typed_arg(ValueType::TableInputStream(columns_a())), unknown_arg()];
+        let args = vec![typed_arg(ValueType::TableInputStream(columns_a().into())), unknown_arg()];
         match zip_dynamic_output(None, PipeInputType::None, &args).unwrap() {
             OutputType::Unknown => {}
             other => panic!("expected Unknown, got {:?}", other),
@@ -177,7 +177,7 @@ mod tests {
     fn extra_streamable_types_are_accepted_but_not_combined() {
         let args = vec![
             typed_arg(ValueType::List(Box::new(ValueType::Integer))),
-            typed_arg(ValueType::TableInputStream(columns_b())),
+            typed_arg(ValueType::TableInputStream(columns_b().into())),
         ];
         match zip_dynamic_output(None, PipeInputType::None, &args).unwrap() {
             OutputType::Unknown => {}

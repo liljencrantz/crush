@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::ast::source::Source;
 use crate::lang::command::{Command, OutputType, PipeInputType};
@@ -29,9 +30,9 @@ pub struct Config {
 }
 
 pub fn run(config: Config, mut input: Stream, context: CommandContext) -> CrushResult<()> {
-    let input_type = input.types().to_vec();
+    let input_type: Arc<[ColumnType]> = input.types().into();
     let mut output_type = if config.copy {
-        input_type.clone()
+        input_type.to_vec()
     } else {
         vec![]
     };
@@ -78,7 +79,7 @@ pub fn run(config: Config, mut input: Stream, context: CommandContext) -> CrushR
                     let arguments: Vec<Argument> = row
                         .cells()
                         .iter()
-                        .zip(&input_type)
+                        .zip(input_type.iter())
                         .map(|(cell, cell_type)| {
                             Argument::named(&cell_type.name(), cell.clone(), &config.source)
                         })
@@ -154,7 +155,7 @@ pub fn select_dynamic_output(
                 let next_type = match value {
                     ArgumentValue::Value(Value::Command(cmd)) => cmd
                         .output_type(&OutputType::Known(ValueType::TableInputStream(
-                            input_columns.to_vec(),
+                            input_columns.into(),
                         )))
                         .unwrap_or(ValueType::Any),
                     ArgumentValue::Unknown | ArgumentValue::Type(_) => ValueType::Any,
@@ -188,7 +189,7 @@ pub fn select_dynamic_output(
     }
 
     let output_columns = output_columns.as_slice().deduplicate_names();
-    Ok(OutputType::Known(ValueType::TableInputStream(output_columns)))
+    Ok(OutputType::Known(ValueType::TableInputStream(output_columns.into())))
 }
 
 pub fn select(mut context: CommandContext) -> CrushResult<()> {
@@ -293,7 +294,7 @@ mod tests {
     struct MyCmdSignature {}
 
     fn known_input() -> PipeInputType {
-        PipeInputType::Known(ValueType::TableInputStream(input_columns()))
+        PipeInputType::Known(ValueType::TableInputStream(input_columns().into()))
     }
 
     fn column_names(output: OutputType) -> Vec<String> {

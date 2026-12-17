@@ -66,7 +66,8 @@ pub(super) fn deserialize_value_type_sized(
                     tt.column_types
                         .iter()
                         .map(|t| super::table_serializer::deserialize_column_type_sized_into(&mut size, *t as usize, elements, state))
-                        .collect::<CrushResult<Vec<_>>>()?,
+                        .collect::<CrushResult<Vec<_>>>()?
+                        .into(),
                 )),
                 model::r#type::Type::StructType(st) => {
                     let mut columns = |ids: &[u64]| {
@@ -76,26 +77,28 @@ pub(super) fn deserialize_value_type_sized(
                     };
                     let fields = columns(&st.fields)?;
                     let instance_fields = columns(&st.instance_fields)?;
-                    // A struct type keeps its fields behind `Arc`s, so every later copy
-                    // of it (out of the memo) costs one node, not its whole tree: its
-                    // fields were charged once, just now, when they were built.
+                    // A struct type is shared behind an `Arc`, so every later copy of it
+                    // (out of the memo) costs one node, not its whole tree: its fields
+                    // were charged once, just now, when they were built.
                     size = 1;
-                    Ok(ValueType::Struct(types::StructType {
-                        fields: fields.into(),
-                        instance_fields: instance_fields.into(),
-                    }))
+                    Ok(ValueType::Struct(std::sync::Arc::new(types::StructType {
+                        fields,
+                        instance_fields,
+                    })))
                 }
                 model::r#type::Type::TableInputStreamType(tt) => Ok(ValueType::TableInputStream(
                     tt.column_types
                         .iter()
                         .map(|t| super::table_serializer::deserialize_column_type_sized_into(&mut size, *t as usize, elements, state))
-                        .collect::<CrushResult<Vec<_>>>()?,
+                        .collect::<CrushResult<Vec<_>>>()?
+                        .into(),
                 )),
                 model::r#type::Type::TableOutputStreamType(tt) => Ok(ValueType::TableOutputStream(
                     tt.column_types
                         .iter()
                         .map(|t| super::table_serializer::deserialize_column_type_sized_into(&mut size, *t as usize, elements, state))
-                        .collect::<CrushResult<Vec<_>>>()?,
+                        .collect::<CrushResult<Vec<_>>>()?
+                        .into(),
                 )),
                 model::r#type::Type::OneOf(of) => Ok(ValueType::OneOf(std::borrow::Cow::Owned(
                     of.types
@@ -156,15 +159,12 @@ fn serialize_value_type_unguarded(
         ValueType::Command => SimpleTypeKind::Command,
         ValueType::File => SimpleTypeKind::File,
         ValueType::Struct(st) => {
-            // Struct types that share members share their field lists (`Arc`s), and a
-            // shared list is written once: writing the type as a tree would repeat it
+            // Struct types that share members share their struct types (`Arc`s), and a
+            // shared type is written once: writing the type as a tree would repeat it
             // once per path, exponentially many for structs nested in shared levels.
             // The reader already memoizes type elements by id, so it reads the shared
             // element back as one shared type.
-            let key = (
-                std::sync::Arc::as_ptr(&st.fields) as usize,
-                std::sync::Arc::as_ptr(&st.instance_fields) as usize,
-            );
+            let key = std::sync::Arc::as_ptr(st) as usize;
             if let Some((_, idx)) = state.struct_types.get(&key) {
                 return Ok(*idx);
             }
@@ -293,13 +293,13 @@ mod tests {
 
     #[test]
     fn struct_type_round_trips() {
-        let t = ValueType::Struct(types::StructType {
-            fields: std::sync::Arc::new(vec![
+        let t = ValueType::Struct(std::sync::Arc::new(types::StructType {
+            fields: vec![
                 ColumnType::new("x", ValueType::Float, ""),
                 ColumnType::new("p", ValueType::struct_of(&[ColumnType::new("y", ValueType::Integer, "")]), ""),
-            ]),
-            instance_fields: std::sync::Arc::new(vec![ColumnType::new("z", ValueType::String, "")]),
-        });
+            ],
+            instance_fields: vec![ColumnType::new("z", ValueType::String, "")],
+        }));
         let back = round_trip(&t).unwrap();
         assert_eq!(back, t);
         // Equality ignores order, so also check the order survived.

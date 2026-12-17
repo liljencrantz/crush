@@ -20,12 +20,12 @@ use regex::Regex;
 use std::sync::{Arc, OnceLock};
 pub use ::types::ValueType;
 
-type IsKey = (usize, usize, u64);
+type IsKey = (usize, u64);
 
 struct IsMemo {
     depth: usize,
-    // Results of checking a struct (by identity) against a struct type (by the addresses
-    // of its field lists) during the outermost `is`/`mismatch` in progress. Both the
+    // Results of checking a struct (by identity) against a struct type (by the address of
+    // its shared `Arc`) during the outermost `is`/`mismatch` in progress. Both the
     // value and the types are borrowed for that whole call, so the keys stay valid.
     results: std::collections::HashMap<IsKey, bool>,
 }
@@ -54,13 +54,9 @@ fn with_is_memo<T>(f: impl FnOnce() -> T) -> T {
 /// Whether struct `s` has every field `expected` requires, with an accepted type.
 /// Memoized: the members of structs that share members form a DAG with exponentially
 /// many paths, which a plain recursive check would walk one by one.
-fn struct_is(expected: &::types::StructType, s: &crate::lang::data::r#struct::Struct) -> bool {
+fn struct_is(expected: &Arc<::types::StructType>, s: &crate::lang::data::r#struct::Struct) -> bool {
     use crate::util::identity_arc::Identity;
-    let key = (
-        Arc::as_ptr(&expected.fields) as usize,
-        Arc::as_ptr(&expected.instance_fields) as usize,
-        s.id(),
-    );
+    let key = (Arc::as_ptr(expected) as usize, s.id());
     if let Some(res) = IS_MEMO.with(|m| m.borrow().results.get(&key).copied()) {
         return res;
     }
@@ -247,11 +243,11 @@ impl ValueTypeExt for ValueType {
             | ValueType::Struct(_)
             | ValueType::Bool => self.clone(),
             ValueType::BinaryInputStream => ValueType::Binary,
-            ValueType::TableInputStream(o) => ValueType::Table(ColumnType::materialize(o)?),
+            ValueType::TableInputStream(o) => ValueType::Table(ColumnType::materialize(o)?.into()),
             ValueType::TableOutputStream(_) => {
                 return command_error("Can't materialize `$table_output_stream`");
             }
-            ValueType::Table(r) => ValueType::Table(ColumnType::materialize(r)?),
+            ValueType::Table(r) => ValueType::Table(ColumnType::materialize(r)?.into()),
             ValueType::List(l) => ValueType::List(Box::from(l.materialize()?)),
             ValueType::Dict(k, v) => {
                 ValueType::Dict(Box::from(k.materialize()?), Box::from(v.materialize()?))
