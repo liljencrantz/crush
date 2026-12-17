@@ -24,10 +24,13 @@ pub(super) fn fill_struct_members(
     for (name, value) in deserialize_members(&s.members, elements, state)? {
         res.set(&name, value);
     }
-    if let Some(model::r#struct::Kind::ClassKind(c)) = &s.kind {
-        let defaults = deserialize_members(&c.defaults, elements, state)?;
-        res.set_field_defaults(defaults.into_iter().map(|(n, v)| (AnyStr::from(n), v)).collect());
-    }
+    let defaults = match &s.kind {
+        Some(model::r#struct::Kind::ClassKind(c)) => &c.defaults,
+        Some(model::r#struct::Kind::MixinKind(m)) => &m.defaults,
+        _ => return Ok(()),
+    };
+    let defaults = deserialize_members(defaults, elements, state)?;
+    res.set_field_defaults(defaults.into_iter().map(|(n, v)| (AnyStr::from(n), v)).collect());
     Ok(())
 }
 
@@ -115,6 +118,8 @@ fn serialize_kind(
             Some(model::r#struct::Kind::MixinKind(model::MixinKind {
                 instance_fields: serialize_columns(instance_fields, elements, state)?,
                 requires: serialize_columns(requires, elements, state)?,
+                // Written with the members, see `write_struct_members`.
+                defaults: Vec::new(),
             }))
         }
     })
@@ -233,8 +238,9 @@ pub(super) fn write_struct_members(
             s.members = member_idxs;
             match &mut s.kind {
                 Some(model::r#struct::Kind::ClassKind(c)) => c.defaults = default_idxs,
+                Some(model::r#struct::Kind::MixinKind(m)) => m.defaults = default_idxs,
                 _ if default_idxs.is_empty() => {}
-                _ => return error("Only a class has field defaults"),
+                _ => return error("Only a class or a mixin has field defaults"),
             }
         }
         _ => return error("Expected struct"),
@@ -320,9 +326,10 @@ mod tests {
 
     #[test]
     fn mixin_round_trips_through_pup() {
-        let mixin = Struct::new_mixin(
+        let mixin = Struct::new_mixin_with_defaults(
             vec![("len", Value::Integer(3))],
             vec![ColumnType::new("z", ValueType::Float, "z.")],
+            vec![("z".into(), Value::Float(1.5))],
             vec![ColumnType::new("cmp", ValueType::Command, "cmp.")],
         );
         let Value::Struct(back) = round_trip(Value::Struct(mixin)) else { panic!("expected a struct") };
@@ -334,5 +341,9 @@ mod tests {
             _ => panic!("mixin kind lost"),
         }
         assert!(back.get("len") == Some(Value::Integer(3)));
+        let defaults = back.field_defaults();
+        assert_eq!(defaults.len(), 1);
+        assert_eq!(defaults[0].0.as_ref(), "z");
+        assert!(defaults[0].1 == Value::Float(1.5));
     }
 }

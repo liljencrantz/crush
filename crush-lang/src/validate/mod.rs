@@ -401,6 +401,7 @@ struct CarveOutCommands {
     all_match: Option<Command>,
     inline: Vec<Command>,
     class: Option<Command>,
+    mixin: Option<Command>,
 }
 
 fn carve_out_commands(env: &Scope) -> CarveOutCommands {
@@ -425,6 +426,7 @@ fn carve_out_commands(env: &Scope) -> CarveOutCommands {
             .chain(["and", "or"].into_iter().filter_map(|name| resolve(["global", "cond", name])))
             .collect(),
         class: resolve(["global", "types", "class"]),
+        mixin: resolve(["global", "types", "mixin"]),
     }
 }
 
@@ -449,7 +451,7 @@ enum CarveOutKind {
     RowBinding { extra_seeds: &'static [&'static str] },
     /// `if`/`while`/`loop`/`try`/`timeit`/`timer`/`and`/`or`.
     Inline,
-    /// `class`: see `handle_class_body`.
+    /// `class`/`mixin`: see `handle_class_body`.
     ClassBody,
     Other,
 }
@@ -470,7 +472,7 @@ fn classify_invocation(command: &ValueDefinition, cmds: &CarveOutCommands, env: 
         CarveOutKind::RowBinding { extra_seeds: &[] }
     } else if cmds.inline.iter().any(|c| Arc::ptr_eq(&resolved, c)) {
         CarveOutKind::Inline
-    } else if is(&cmds.class) {
+    } else if is(&cmds.class) || is(&cmds.mixin) {
         CarveOutKind::ClassBody
     } else {
         CarveOutKind::Other
@@ -1412,7 +1414,8 @@ fn handle_match_body(
 }
 
 /// The `class` carve-out: recurses into every argument of a `CommandInvocation` already
-/// identified as a real call to `global.types.class`. `class` never runs its closure
+/// identified as a real call to `global.types.class` or `global.types.mixin` (which
+/// reads its body the same way; its `requires=` closure literal has no body). `class` never runs its closure
 /// literal argument; it reads its body off the AST (`src/builtins/types/class.rs`), where
 /// every statement is a member: a bare member name in command position -- not a command,
 /// so never resolved or baked -- followed by one value. A closure-literal value becomes a

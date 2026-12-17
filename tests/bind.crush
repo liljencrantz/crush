@@ -1,0 +1,37 @@
+$Ordered := $(mixin requires={|$cmp: $command|} {
+    max {|$o: $Self| if ($($this.cmp $o) >= 0) {$this} else {$o}}
+})
+
+# A class overriding a mixin's method can still call the mixin's version through `bind`.
+$calls := 0
+$Version := $(class mixins=$($list.of $Ordered) {
+    |$n: $integer|
+    cmp {|$o| ($this.n - $o.n)}
+    max {|$o: $Self| $calls = ($calls + 1); $($Ordered.max.bind $this) $o}
+})
+$a := $($Version.new 1)
+$b := $($Version.new 2)
+assert ($($a.max $b).n == 2)
+assert ($($b.max $a).n == 2)
+assert ($calls == 2)
+
+# `bind` works on any command that uses `$this`, e.g. to pass a method as a callback.
+$Greeter := $(class {
+    |$name: $string|
+    greet {|$greeting: $string| "{}, {}".format $greeting $this.name}
+})
+$g := $($Greeter.new "world")
+$h := $($Greeter.new "you")
+$callback := $($g.greet.bind $h)
+$call := {|$f: $command| $f "hello"}
+assert ($($call $callback) == "hello, you")
+
+# A bound command round-trips through pup.
+val $callback | $pup.to ./.test_bind
+$back := $($pup.from ./.test_bind)
+assert ($($back "hi") == "hi, you")
+
+# `bind` is a member of the command itself; any other member of a command is a
+# member of its output, as before.
+$hello := {|| "hello"}
+assert ($($hello.upper) == "HELLO")

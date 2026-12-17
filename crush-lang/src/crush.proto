@@ -355,6 +355,9 @@ message CommandClosure {
   uint64 signature_string = 4;
   uint64 short_help = 5;
   uint64 long_help = 6;
+  // The parameter list as written, so the closure can be recompiled in another scope
+  // (a mixin method, compiled into each class that includes it).
+  SignatureDefinition signature_definition = 7;
 }
 
 message Parameter {
@@ -619,6 +622,8 @@ message ClassKind {
 message MixinKind {
   repeated uint64 instance_fields = 1; // ColumnType elements
   repeated uint64 requires = 2; // ColumnType elements
+  // Member elements: default values of instance fields, by name, as in ClassKind.
+  repeated uint64 defaults = 3;
 }
 
 message Member {

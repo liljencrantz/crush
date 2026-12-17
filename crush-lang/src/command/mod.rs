@@ -1,3 +1,4 @@
+mod bound;
 mod closure;
 mod native;
 // `pub(crate)`, not private, so `crate::lang::modules`'s own discovery-time `.signature`
@@ -24,7 +25,6 @@ use crate::lang::help::Help;
 use crate::lang::helper::pool::HelperAccess;
 use crate::lang::helper::protocol::Candidate;
 use crate::lang::job::Job;
-use crate::lang::serialization::model;
 use crate::lang::serialization::model::{Element, element};
 use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::serialization::capture::Discovery;
@@ -33,6 +33,7 @@ use crate::lang::state::global_state::GlobalState;
 use crate::lang::util::repr::{Repr, ReprExt};
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueDefinition, ValueType};
+use bound::BoundCommand;
 use closure::Closure;
 pub use closure::bind_parameter_values;
 pub use native::NativeCommand;
@@ -217,6 +218,17 @@ pub trait CrushCommand: Help + Display {
     /// of -- None for anything else. Lets `class` evaluate its body's member expressions
     /// where the body itself was written.
     fn definition_scope(&self) -> Option<Scope> {
+        None
+    }
+    /// This command compiled again, in a child of the scope it was created in where
+    /// `$Self` is `self_value` -- how a mixin's methods become methods of each class
+    /// that includes it. `None` for a command that isn't compiled from source (and so
+    /// can't see `$Self` at all).
+    fn recompile_with_self(
+        &self,
+        _self_value: &Value,
+        _state: &GlobalState,
+    ) -> Option<CrushResult<Command>> {
         None
     }
     /// The compiled parameter list of a closure declared with a signature (`{|...| ...}`,
@@ -849,122 +861,5 @@ impl Display for ParameterDefinition {
             }
             ParameterDefinition::Meta(_key, _value) => Ok(()),
         }
-    }
-}
-
-pub struct BoundCommand {
-    command: Command,
-    this: Value,
-}
-
-impl Display for BoundCommand {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.name())
-    }
-}
-
-impl CrushCommand for BoundCommand {
-    fn eval(&self, mut context: CommandContext) -> CrushResult<()> {
-        context.this = Some(self.this.clone());
-        let source = context.source.clone();
-        self.command
-            .eval(context)
-            .with_command(self.name())
-            .with_source_fallback(&source)
-    }
-
-    fn might_block(&self, arguments: &[ArgumentDefinition]) -> bool {
-        self.command.might_block(arguments)
-    }
-
-    fn name(&self) -> AnyStr {
-        self.command.name()
-    }
-
-    fn serialize(
-        &self,
-        elements: &mut Vec<Element>,
-        state: &mut SerializationState,
-    ) -> CrushResult<usize> {
-        let this = self.this.serialize(elements, state)? as u64;
-        let command = state.nested(|state| self.command.serialize(elements, state))? as u64;
-        let idx = elements.len();
-        elements.push(Element {
-            element: Some(element::Element::BoundCommand(model::BoundCommand {
-                this,
-                command,
-            })),
-        });
-        Ok(idx)
-    }
-
-    fn discover(&self, discovery: &mut Discovery) -> CrushResult<()> {
-        discovery.push(self.this.clone());
-        discovery.push(Value::Command(self.command.clone()));
-        Ok(())
-    }
-
-    fn bind_helper(&self, _: &Command, this: Value) -> Command {
-        Arc::from(BoundCommand {
-            command: self.command.clone(),
-            this: this.clone(),
-        })
-    }
-
-    fn output_type(&self, input: &OutputType) -> Option<ValueType> {
-        self.command.output_type(input)
-    }
-
-    fn completion_data(&self) -> &[Parameter] {
-        self.command.completion_data()
-    }
-
-    fn definition(&self) -> Option<String> {
-        self.command.definition()
-    }
-
-    fn kind(&self) -> &'static str {
-        self.command.kind()
-    }
-
-    fn dynamic_output(&self) -> Option<DynamicOutputFn> {
-        self.command.dynamic_output()
-    }
-
-    fn has_dynamic_output(&self) -> bool {
-        self.command.has_dynamic_output()
-    }
-
-    fn dynamic_output_with(
-        &self,
-        access: &HelperAccess,
-        receiver: Option<ArgumentValue>,
-        pipe_input: PipeInputType,
-        arguments: &[ValidationArgument],
-    ) -> Option<CrushResult<OutputType>> {
-        self.command.dynamic_output_with(access, receiver, pipe_input, arguments)
-    }
-
-    fn custom_completions(
-        &self,
-        parameter: Option<&str>,
-        prefix: &str,
-        arguments: &[ValidationArgument],
-    ) -> Option<Vec<Candidate>> {
-        self.command.custom_completions(parameter, prefix, arguments)
-    }
-}
-
-impl Help for BoundCommand {
-    fn signature(&self) -> String {
-        self.command.signature()
-    }
-
-    fn short_help(&self) -> String {
-        self.command.short_help()
-    }
-
-    fn long_help(&self) -> Option<String> {
-        self.command.long_help()
     }
 }

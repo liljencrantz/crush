@@ -1,5 +1,6 @@
-//! Classes: `class`, which declares a frozen class from a closure literal, and the root
-//! mixin (`new`, `__setattr__`, `__getitem__`, `__setitem__`) every class includes first.
+//! Classes and mixins: `class`, which declares a frozen class from a closure literal,
+//! `mixin`, which declares a frozen mixin the same way, and the root mixin (`new`,
+//! `__setattr__`, `__getitem__`, `__setitem__`) every class includes first.
 
 use crate::lang::any_sequence::AnySequence;
 use crate::lang::any_str::AnyStr;
@@ -14,7 +15,7 @@ use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::job::Job;
 use crate::lang::pipe::black_hole;
 use crate::lang::state::contexts::{CommandContext, EvalContext};
-use crate::lang::state::scope::ScopeType;
+use crate::lang::state::scope::{Scope, ScopeType};
 use crate::lang::state::this::This;
 use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::value::{Value, ValueDefinition, ValueType};
@@ -35,6 +36,8 @@ use types::struct_type::StructType;
     long = "Every class starts out with the members of the root mixin, which its own members may override: `new` creates an instance (binding its arguments to the instance fields exactly like a closure call, then calling `__init__`, if the class has one, with no arguments), `__setattr__` and `__setitem__` assign a declared field of an instance (checking its type), and `__getitem__` reads a member by name.",
     long = "",
     long = "Classes are frozen: no member of a class can be assigned or added once it is created, and an instance can't gain members. There is no inheritance; reuse members through mixins.",
+    long = "",
+    long = "The members of `mixins` are copied into the class, in order, and the class's own members override them; two mixins defining the same member is an error unless the class defines it too. Inside a mixin's methods, `$Self` is the class. The mixins' instance fields come first, in order, then the class's own; a field declared more than once must have a type the earlier declaration accepts. The class must have every member and field the mixins require.",
     example = "# Create a class that represents a point in 2D space",
     example = "$Point := $(class {",
     example = "    |$x: $float $y: $float = 0.0 \"the y coordinate\"|",
@@ -54,7 +57,7 @@ use types::struct_type::StructType;
     example = "$p.x = 3.0",
 )]
 struct Class {
-    #[description("the mixins to include. Not supported yet: must be empty.")]
+    #[description("the mixins to include, in order.")]
     mixins: Vec<Value>,
     #[description("a closure literal declaring the instance fields (its parameters) and the members (its body).")]
     body: Command,
@@ -86,30 +89,38 @@ fn bare_name(value: &ValueDefinition) -> Option<AnyStr> {
 fn read_members<'a>(
     jobs: &'a [Job],
     instance_fields: &[ColumnType],
+    what: &str,
 ) -> CrushResult<Vec<MemberDefinition<'a>>> {
-    let members = read_member_statements(jobs)?;
-    if let Some(member) = members
-        .iter()
-        .find(|m| instance_fields.iter().any(|f| f.name_any() == &m.name))
-    {
-        return command_error(format!(
-            "`class`: member `{}` has the same name as an instance field.",
-            member.name
-        ));
-    }
+    let members = read_member_statements(jobs, what)?;
+    check_member_names(members.iter().map(|m| &m.name), instance_fields, what)?;
     Ok(members)
+}
+
+/// Fails if one of `members` has the same name as one of `instance_fields`.
+fn check_member_names<'a>(
+    mut members: impl Iterator<Item = &'a AnyStr>,
+    instance_fields: &[ColumnType],
+    what: &str,
+) -> CrushResult<()> {
+    match members.find(|m| instance_fields.iter().any(|f| f.name_any() == *m)) {
+        Some(member) => command_error(format!(
+            "`{}`: member `{}` has the same name as an instance field.",
+            what, member
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Reads the member statements of a class body off its AST, without running it, the way
 /// `match` reads its arms: every statement must be a bare name followed by exactly one
 /// (unnamed) value, and no name may be given twice.
-fn read_member_statements(jobs: &[Job]) -> CrushResult<Vec<MemberDefinition<'_>>> {
+fn read_member_statements<'a>(jobs: &'a [Job], what: &str) -> CrushResult<Vec<MemberDefinition<'a>>> {
     let mut members: Vec<MemberDefinition> = Vec::new();
     for job in jobs {
         let statement = || {
             format!(
-                "`class`: every statement in a class body must be a member name followed by exactly one value, e.g. `len {{|| ...}}`, found `{}`.",
-                job
+                "`{0}`: every statement in a {0} body must be a member name followed by exactly one value, e.g. `len {{|| ...}}`, found `{1}`.",
+                what, job
             )
         };
         let [invocation] = job.commands() else {
@@ -122,13 +133,13 @@ fn read_member_statements(jobs: &[Job]) -> CrushResult<Vec<MemberDefinition<'_>>
             [argument] if matches!(argument.argument_type, ArgumentType::Unnamed) => argument,
             _ => {
                 return command_error(format!(
-                    "`class`: member `{}` must be followed by exactly one value, found `{}`.",
-                    name, job
+                    "`{}`: member `{}` must be followed by exactly one value, found `{}`.",
+                    what, name, job
                 ));
             }
         };
         if members.iter().any(|m| m.name == name) {
-            return command_error(format!("`class`: member `{}` is declared twice.", name));
+            return command_error(format!("`{}`: member `{}` is declared twice.", what, name));
         }
         members.push(MemberDefinition {
             name,
@@ -140,14 +151,17 @@ fn read_member_statements(jobs: &[Job]) -> CrushResult<Vec<MemberDefinition<'_>>
 
 /// The instance fields a class body's parameters declare, and the defaults of those
 /// that have one.
-fn instance_fields(parameters: &[Parameter]) -> CrushResult<(Vec<ColumnType>, Vec<(AnyStr, Value)>)> {
+fn instance_fields(
+    parameters: &[Parameter],
+    what: &str,
+) -> CrushResult<(Vec<ColumnType>, Vec<(AnyStr, Value)>)> {
     let mut fields = Vec::with_capacity(parameters.len());
     let mut defaults = Vec::new();
     for p in parameters {
         if p.named || p.unnamed {
             return command_error(format!(
-                "`class`: instance field `{}` must be a plain parameter, not an `@` or `@@` one.",
-                p.name
+                "`{}`: instance field `{}` must be a plain parameter, not an `@` or `@@` one.",
+                what, p.name
             ));
         }
         fields.push(ColumnType::with_any(
@@ -180,37 +194,220 @@ fn pattern(members: Vec<ColumnType>, instance_fields: Vec<ColumnType>) -> Struct
     }
 }
 
-fn class(mut context: CommandContext) -> CrushResult<()> {
-    let cfg: Class = Class::parse(context.remove_arguments(), &context.global_state.printer())?;
-    if !cfg.mixins.is_empty() {
-        return command_error("`class`: mixins are not supported yet.");
-    }
-    let (Some(parameters), Some(jobs), Some(scope)) = (
-        cfg.body.signature_parameters(),
-        cfg.body.jobs(),
-        cfg.body.definition_scope(),
-    ) else {
-        return command_error(
-            "`class`: the argument must be a closure literal with a signature, e.g. `class {|$x: $float| ...}`.",
-        );
-    };
-    let (instance_fields, defaults) = instance_fields(parameters)?;
-    let members = read_members(jobs, &instance_fields)?;
+/// The instance fields of a class or mixin as they're assembled from its mixins and its
+/// own declarations, with the defaults of those that have one.
+#[derive(Default)]
+struct Fields {
+    fields: Vec<ColumnType>,
+    defaults: Vec<(AnyStr, Value)>,
+}
 
-    // Pass 1: every member that isn't a closure literal, in the scope the body was
-    // written in. A closure literal gets a placeholder, filled in by pass 2.
+impl Fields {
+    /// Adds `field`, with its default if it has one. A field declared again keeps its
+    /// first position, but takes the later declaration's type, which the earlier one
+    /// must accept, and its default (or lack of one).
+    fn add(&mut self, field: ColumnType, default: Option<Value>, what: &str) -> CrushResult<()> {
+        let name = field.name_any().clone();
+        match self.fields.iter_mut().find(|f| f.name_any() == &name) {
+            None => self.fields.push(field),
+            Some(earlier) => {
+                if !earlier.cell_type.is_compatible_with(&field.cell_type) {
+                    return command_error(format!(
+                        "`{}`: field `{}` is declared as `{}` and again as `{}`, which the earlier declaration doesn't accept.",
+                        what, name, earlier.cell_type, field.cell_type
+                    ));
+                }
+                *earlier = field;
+                self.defaults.retain(|(n, _)| n != &name);
+            }
+        }
+        if let Some(default) = default {
+            self.defaults.push((name, default));
+        }
+        Ok(())
+    }
+
+    /// Adds `fields`, each with its default from `defaults`, if any.
+    fn add_all(
+        &mut self,
+        fields: Vec<ColumnType>,
+        defaults: &[(AnyStr, Value)],
+        what: &str,
+    ) -> CrushResult<()> {
+        for field in fields {
+            let default = defaults
+                .iter()
+                .find(|(n, _)| n == field.name_any())
+                .map(|(_, v)| v.clone());
+            self.add(field, default, what)?;
+        }
+        Ok(())
+    }
+}
+
+/// The mixins `mixins=` names: its values, with the elements of a list (as in
+/// `mixins=$($list.of $A $B)`) in its place.
+fn mixin_list(mixins: &[Value]) -> Vec<Value> {
+    mixins
+        .iter()
+        .flat_map(|m| match m {
+            Value::List(l) => l.iter().collect(),
+            other => vec![other.clone()],
+        })
+        .collect()
+}
+
+/// What a class or mixin takes over from its `mixins`.
+#[derive(Default)]
+struct Inherited {
+    /// The mixins' members, in order, each with the position in `mixins` (from 1) of
+    /// the mixin it comes from.
+    members: OrderedMap<AnyStr, (Value, usize)>,
+    fields: Fields,
+    /// Every requirement of the mixins, each with the position in `mixins` (from 1) of
+    /// the mixin it comes from.
+    requires: Vec<(ColumnType, usize)>,
+}
+
+/// Collects the members, instance fields and requirements of `mixins`, in order. A
+/// member defined by two of them is an error unless `own_members` (the members the
+/// class or mixin being declared defines itself) has it too.
+fn inherit(mixins: &[Value], own_members: &[MemberDefinition], what: &str) -> CrushResult<Inherited> {
+    let mut res = Inherited::default();
+    for (idx, mixin) in mixin_list(mixins).iter().enumerate() {
+        let position = idx + 1;
+        let (mixin, instance_fields, requires) = match mixin {
+            Value::Struct(s) => match s.kind() {
+                StructKind::Mixin { instance_fields, requires } => (s, instance_fields, requires),
+                _ => {
+                    return command_error(format!(
+                        "`{}`: `mixins` must hold only mixins, but its element {} is a struct that isn't a mixin.",
+                        what, position
+                    ));
+                }
+            },
+            other => {
+                return command_error(format!(
+                    "`{}`: `mixins` must hold only mixins, but its element {} is of type `{}`.",
+                    what,
+                    position,
+                    other.value_type()
+                ));
+            }
+        };
+        for (name, value) in mixin.local_elements() {
+            if let Some((_, other)) = res.members.get(&name) {
+                if !own_members.iter().any(|m| m.name == name) {
+                    return command_error(format!(
+                        "`{}`: member `{}` is defined by both mixin {} and mixin {} of `mixins`; define it in the {} itself to choose.",
+                        what, name, other, position, what
+                    ));
+                }
+                continue;
+            }
+            res.members.insert(name, (value, position));
+        }
+        res.fields.add_all(instance_fields, &mixin.field_defaults(), what)?;
+        res.requires.extend(requires.into_iter().map(|r| (r, position)));
+    }
+    Ok(res)
+}
+
+/// The parts of a class or mixin declaration both `class` and `mixin` read the same way:
+/// its own members, and everything assembled from its mixins and its own parameters.
+struct Declaration<'a> {
+    members: Vec<MemberDefinition<'a>>,
+    inherited: OrderedMap<AnyStr, (Value, usize)>,
+    fields: Fields,
+    requires: Vec<(ColumnType, usize)>,
+    scope: Scope,
+}
+
+/// Reads the body and mixins of a class or mixin. A class body must be a closure literal
+/// with a signature, even an empty one; a mixin that contributes no instance fields may
+/// leave it out.
+fn read_declaration<'a>(body: &'a Command, mixins: &[Value], what: &str) -> CrushResult<Declaration<'a>> {
+    let parameters = match body.signature_parameters() {
+        None if what == "mixin" => Some(&[][..]),
+        parameters => parameters,
+    };
+    let (Some(parameters), Some(jobs), Some(scope)) = (parameters, body.jobs(), body.definition_scope())
+    else {
+        return command_error(format!(
+            "`{0}`: the argument must be a closure literal with a signature, e.g. `{0} {{|$x: $float| ...}}`.",
+            what
+        ));
+    };
+    let (own_fields, own_defaults) = instance_fields(parameters, what)?;
+    let members = read_members(jobs, &own_fields, what)?;
+    let Inherited { members: inherited, mut fields, requires } = inherit(mixins, &members, what)?;
+    fields.add_all(own_fields, &own_defaults, what)?;
+    check_member_names(
+        members.iter().map(|m| &m.name).chain(inherited.keys()),
+        &fields.fields,
+        what,
+    )?;
+    Ok(Declaration { members, inherited, fields, requires, scope })
+}
+
+/// Pass 1: the members of `declaration`, in order: the mixins' (unless the declaration
+/// overrides them) then its own. An own member that isn't a closure literal is evaluated
+/// in the scope the body was written in; a closure literal gets `placeholder`, until
+/// pass 2 creates it.
+fn evaluate_members(
+    declaration: &Declaration,
+    placeholder: &Value,
+    context: &CommandContext,
+) -> CrushResult<OrderedMap<AnyStr, Value>> {
     let mut values: OrderedMap<AnyStr, Value> = OrderedMap::new();
-    let mut eval_context = EvalContext::from(&context).with_scope(&scope);
-    for member in &members {
+    for (name, (value, _)) in declaration.inherited.iter() {
+        values.insert(name.clone(), value.clone());
+    }
+    let mut eval_context = EvalContext::from(context).with_scope(&declaration.scope);
+    for member in &declaration.members {
         let value = match member.value {
-            ValueDefinition::ClosureDefinition { .. } => Value::Empty,
+            ValueDefinition::ClosureDefinition { .. } => placeholder.clone(),
             definition => definition.eval_and_bind(&mut eval_context)?,
         };
         values.insert(member.name.clone(), value);
     }
-    // Then the root mixin's members, unless the class declares its own. They're listed
-    // after the class's own members, so the class's type (and `dir`, and the first
-    // missing member an error names) leads with what's particular to this class.
+    Ok(values)
+}
+
+/// Pass 2: the methods of `target`, which `$Self` is in them: every inherited command is
+/// recompiled, and every own closure literal created, with `$Self` bound to `target`.
+fn create_methods(declaration: &Declaration, target: &Struct, context: &CommandContext) -> CrushResult<()> {
+    let self_value = Value::Struct(target.clone());
+    for (name, (value, _)) in declaration.inherited.iter() {
+        if declaration.members.iter().any(|m| &m.name == name) {
+            continue;
+        }
+        if let Value::Command(command) = value {
+            if let Some(recompiled) = command.recompile_with_self(&self_value, &context.global_state) {
+                target.set(name, Value::Command(recompiled?));
+            }
+        }
+    }
+    let self_scope = declaration.scope.create_child(&declaration.scope, ScopeType::Block);
+    self_scope.declare("Self", self_value)?;
+    let mut eval_context = EvalContext::from(context).with_scope(&self_scope);
+    for member in &declaration.members {
+        if let ValueDefinition::ClosureDefinition { .. } = member.value {
+            let method = member.value.eval_and_bind(&mut eval_context)?;
+            target.set(&member.name, method);
+        }
+    }
+    Ok(())
+}
+
+fn class(mut context: CommandContext) -> CrushResult<()> {
+    let cfg: Class = Class::parse(context.remove_arguments(), &context.global_state.printer())?;
+    let declaration = read_declaration(&cfg.body, &cfg.mixins, "class")?;
+
+    let mut values = evaluate_members(&declaration, &Value::Empty, &context)?;
+    // Then the root mixin's members, unless the class or a mixin declares its own.
+    // They're listed last, so the class's type (and `dir`, and the first missing member
+    // an error names) leads with what's particular to this class.
     for (name, value) in context.scope.root_object().local_elements() {
         if !values.contains_key(&name) {
             values.insert(name, value);
@@ -220,7 +417,7 @@ fn class(mut context: CommandContext) -> CrushResult<()> {
     let columns = values
         .iter()
         .map(|(name, value)| {
-            let is_method = members.iter().any(|m| {
+            let is_method = declaration.members.iter().any(|m| {
                 m.name == *name && matches!(m.value, ValueDefinition::ClosureDefinition { .. })
             });
             let value_type = if is_method {
@@ -231,51 +428,151 @@ fn class(mut context: CommandContext) -> CrushResult<()> {
             member_column(name.clone(), value_type)
         })
         .collect();
-    let class = Struct::new_class_with_defaults(
-        values.into_iter().collect::<Vec<_>>(),
-        instance_fields.clone(),
-        defaults,
-        pattern(columns, instance_fields),
-    );
+    let fields = declaration.fields.fields.clone();
+    let pattern = pattern(columns, fields.clone());
 
-    // Pass 2: the methods, in a child of the body's scope where `$Self` is the class.
-    let self_scope = scope.create_child(&scope, ScopeType::Block);
-    self_scope.declare("Self", Value::Struct(class.clone()))?;
-    let mut eval_context = EvalContext::from(&context).with_scope(&self_scope);
-    for member in &members {
-        if let ValueDefinition::ClosureDefinition { .. } = member.value {
-            let method = member.value.eval_and_bind(&mut eval_context)?;
-            class.set(&member.name, method);
+    // The class must have what its mixins require.
+    let instance = ValueType::Struct(pattern.instance_type());
+    for (requirement, position) in &declaration.requires {
+        if !ValueType::Struct(StructType::new(vec![requirement.clone()])).is_compatible_with(&instance) {
+            return command_error(format!(
+                "`class`: mixin {} of `mixins` requires `{}` of type `{}`, which the class doesn't have.",
+                position,
+                requirement.name(),
+                requirement.cell_type
+            ));
         }
     }
+
+    let class = Struct::new_class_with_defaults(
+        values.into_iter().collect::<Vec<_>>(),
+        fields,
+        declaration.fields.defaults.clone(),
+        pattern,
+    );
+    create_methods(&declaration, &class, &context)?;
     context.output.send(Value::Struct(class))
 }
 
-/// `class`'s output: the pattern of the class its closure literal declares, when the
-/// literal is known statically. A member's type is `command` for a closure literal, a
-/// literal value's own type, or `any` for anything else (which isn't evaluated here).
-fn class_dynamic_output(
-    _receiver: Option<ArgumentValue>,
-    _input: PipeInputType,
+#[signature(
+    types.mixin,
+    can_block = true,
+    dynamic_output = mixin_dynamic_output,
+    short = "Create a new mixin: members and instance fields a class can include.",
+    long = "The last argument is a closure literal, read exactly as `class` reads its argument: its parameter list declares the instance fields the mixin contributes, and every statement in its body declares one member.",
+    long = "",
+    long = "Inside a mixin's methods, `$Self` is the class that includes the mixin. Called directly on the mixin, a method has the mixin as both `$Self` and `$this`, so it is only useful through `bind`, e.g. `$($Ordered.max.bind $this) $other` in a class that overrides `max`.",
+    long = "",
+    long = "`requires` declares what a class including the mixin must have, as a closure literal with an empty body whose parameters name members or instance fields and their types. The members, instance fields and requirements of `mixins` become this mixin's own.",
+    long = "",
+    long = "A mixin is frozen, and can't be instantiated. A parameter typed with a mixin accepts an instance of any class that includes it.",
+    example = "$Ordered := $(mixin requires={|$cmp: $command|} {",
+    example = "    max {|$o: $Self| if ($($this.cmp $o) >= 0) {$this} else {$o}}",
+    example = "    between {|$lo $hi| and ($($this.cmp $lo) >= 0) ($($this.cmp $hi) <= 0)}",
+    example = "})",
+    example = "$Version := $(class mixins=$($list.of $Ordered) {",
+    example = "    |$major: $integer $minor: $integer|",
+    example = "    cmp {|$o| ($this.major - $o.major) * 100 + ($this.minor - $o.minor)}",
+    example = "})",
+    example = "$($Version.new 1 2).max $($Version.new 1 4)",
+)]
+struct Mixin {
+    // First, so that the one unnamed argument is the body even when `requires` isn't given.
+    #[description("a closure literal declaring the instance fields (its parameters, if any) and the members (its body).")]
+    body: Command,
+    #[description("what a class including this mixin must have: a closure literal with an empty body, whose parameters (without defaults) name the members or instance fields required, and their types.")]
+    requires: Option<Command>,
+    #[description("the mixins to include in this one, in order.")]
+    mixins: Vec<Value>,
+}
+
+/// The requirements a `requires=` closure literal declares.
+fn read_requires(requires: &Command) -> CrushResult<Vec<ColumnType>> {
+    let (Some(parameters), Some(jobs)) = (requires.signature_parameters(), requires.jobs()) else {
+        return command_error(
+            "`mixin`: `requires` must be a closure literal with a signature, e.g. `requires={|$cmp: $command|}`.",
+        );
+    };
+    if !jobs.is_empty() {
+        return command_error("`mixin`: the closure literal given as `requires` must have an empty body.");
+    }
+    if let Some(p) = parameters.iter().find(|p| p.default.is_some()) {
+        return command_error(format!(
+            "`mixin`: requirement `{}` can't have a default.",
+            p.name
+        ));
+    }
+    let (fields, _) = instance_fields(parameters, "mixin")?;
+    Ok(fields)
+}
+
+fn mixin(mut context: CommandContext) -> CrushResult<()> {
+    let cfg: Mixin = Mixin::parse(context.remove_arguments(), &context.global_state.printer())?;
+    let own_requires = match &cfg.requires {
+        Some(requires) => read_requires(requires)?,
+        None => Vec::new(),
+    };
+    let declaration = read_declaration(&cfg.body, &cfg.mixins, "mixin")?;
+    // A mixin's type is derived from its members, so a method's placeholder is a command
+    // too, keeping the type that `$Self` has while the methods are being created right.
+    let values = evaluate_members(&declaration, &Value::Command(cfg.body.clone()), &context)?;
+    let requires = declaration
+        .requires
+        .iter()
+        .map(|(r, _)| r.clone())
+        .chain(own_requires)
+        .collect();
+    let mixin = Struct::new_mixin_with_defaults(
+        values.into_iter().collect::<Vec<_>>(),
+        declaration.fields.fields.clone(),
+        declaration.fields.defaults.clone(),
+        requires,
+    );
+    create_methods(&declaration, &mixin, &context)?;
+    context.output.send(Value::Struct(mixin))
+}
+
+/// The static type of the members and instance fields a closure literal `body` declares,
+/// after those of `mixins`, if every one of them is known. A member's type is `command`
+/// for a closure literal, a literal value's own type, or `any` for anything else (which
+/// isn't evaluated here).
+fn declared_type(
     arguments: &[ValidationArgument],
-) -> CrushResult<OutputType> {
+    what: &str,
+) -> Option<(OrderedMap<AnyStr, ValueType>, Vec<ColumnType>)> {
     let body = arguments.iter().find_map(|arg| match (&arg.argument_type, &arg.value) {
         (None, ArgumentValue::Value(Value::Command(c))) => Some(c),
         _ => None,
-    });
-    let Some(body) = body else {
-        return Ok(OutputType::Unknown);
-    };
-    let (Some(parameters), Some(jobs)) = (body.signature_parameters(), body.jobs()) else {
-        return Ok(OutputType::Unknown);
-    };
-    let Ok((instance_fields, _)) = instance_fields(parameters) else {
-        return Ok(OutputType::Unknown);
-    };
-    let Ok(members) = read_members(jobs, &instance_fields) else {
-        return Ok(OutputType::Unknown);
-    };
+    })?;
     let mut types: OrderedMap<AnyStr, ValueType> = OrderedMap::new();
+    let mut fields = Fields::default();
+    for arg in arguments.iter().filter(|a| a.argument_type.as_deref() == Some("mixins")) {
+        let ArgumentValue::Value(Value::List(mixins)) = &arg.value else {
+            return None;
+        };
+        for mixin in mixins.iter() {
+            let Value::Struct(mixin) = mixin else {
+                return None;
+            };
+            let StructKind::Mixin { instance_fields, .. } = mixin.kind() else {
+                return None;
+            };
+            for column in mixin.struct_type().fields.iter() {
+                if !types.contains_key(column.name_any()) {
+                    types.insert(column.name_any().clone(), column.cell_type.clone());
+                }
+            }
+            fields.add_all(instance_fields, &[], what).ok()?;
+        }
+    }
+    let parameters = match body.signature_parameters() {
+        None if what == "mixin" => &[][..],
+        parameters => parameters?,
+    };
+    let jobs = body.jobs()?;
+    let (own_fields, _) = instance_fields(parameters, what).ok()?;
+    let members = read_members(jobs, &own_fields, what).ok()?;
+    fields.add_all(own_fields, &[], what).ok()?;
     for member in members {
         let value_type = match member.value {
             ValueDefinition::ClosureDefinition { .. } => ValueType::Command,
@@ -284,16 +581,46 @@ fn class_dynamic_output(
         };
         types.insert(member.name, value_type);
     }
+    Some((types, fields.fields))
+}
+
+fn struct_type_output(types: OrderedMap<AnyStr, ValueType>, fields: Vec<ColumnType>) -> OutputType {
+    let columns = types
+        .into_iter()
+        .map(|(name, value_type)| member_column(name, value_type))
+        .collect();
+    Known(ValueType::Struct(pattern(columns, fields)))
+}
+
+/// `class`'s output: the pattern of the class its closure literal (and mixins) declare,
+/// when they are known statically.
+fn class_dynamic_output(
+    _receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    let Some((mut types, fields)) = declared_type(arguments, "class") else {
+        return Ok(OutputType::Unknown);
+    };
     for name in ROOT_MEMBERS {
         if !types.contains_key(name) {
             types.insert(AnyStr::Borrowed(name), ValueType::Command);
         }
     }
-    let columns = types
-        .into_iter()
-        .map(|(name, value_type)| member_column(name, value_type))
-        .collect();
-    Ok(Known(ValueType::Struct(pattern(columns, instance_fields))))
+    Ok(struct_type_output(types, fields))
+}
+
+/// `mixin`'s output: the type of the mixin its closure literal (and mixins) declare, when
+/// they are known statically.
+fn mixin_dynamic_output(
+    _receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    Ok(match declared_type(arguments, "mixin") {
+        Some((types, fields)) => struct_type_output(types, fields),
+        None => OutputType::Unknown,
+    })
 }
 
 /// The root mixin's `new` (`this` is the class): binds its arguments to the class's
@@ -489,6 +816,10 @@ pub(super) fn root_struct_value() -> Value {
 
 pub(super) fn class_command() -> Command {
     Class::create_command()
+}
+
+pub(super) fn mixin_command() -> Command {
+    Mixin::create_command()
 }
 
 #[cfg(test)]

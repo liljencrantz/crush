@@ -36,6 +36,9 @@ enum ClosureType {
     Block,
     Command {
         name: Option<AnyStr>,
+        /// The parameter list as written, kept so that `recompile_with_self` can compile
+        /// it again in another scope.
+        signature: Arc<[ParameterDefinition]>,
         signature_data: Vec<Parameter>,
         signature_string: String,
         short_help: String,
@@ -685,7 +688,9 @@ impl CrushCommand for Closure {
     fn discover(&self, discovery: &mut Discovery) -> CrushResult<()> {
         let mut refs = References::default();
         refs.jobs(&self.jobs, &self.parent_scope);
-        if let ClosureType::Command { signature_data, .. } = &self.closure_type {
+        if let ClosureType::Command { signature, signature_data, .. } = &self.closure_type {
+            // Sent with the closure, so that the copy can be recompiled.
+            refs.signature(signature, &self.parent_scope);
             for parameter in signature_data {
                 refs.values.extend(parameter.default.iter().chain(parameter.allowed.iter().flatten()).cloned());
             }
@@ -737,6 +742,31 @@ impl CrushCommand for Closure {
 
     fn definition_scope(&self) -> Option<Scope> {
         Some(self.parent_scope.clone())
+    }
+
+    fn recompile_with_self(
+        &self,
+        self_value: &Value,
+        state: &GlobalState,
+    ) -> Option<CrushResult<Command>> {
+        let scope = self.parent_scope.create_child(&self.parent_scope, ScopeType::Block);
+        if let Err(e) = scope.declare("Self", self_value.clone()) {
+            return Some(Err(e));
+        }
+        Some(match &self.closure_type {
+            ClosureType::Block => Ok(Arc::new(Closure::block(self.jobs.clone(), &scope, self.source.clone()))),
+            ClosureType::Command { name, signature, .. } => compile_signature(signature, &scope, state)
+                .map(|signature_data| -> Command {
+                    Arc::new(Closure::with_compiled_signature(
+                        name.clone(),
+                        signature.clone(),
+                        signature_data,
+                        self.jobs.clone(),
+                        &scope,
+                        self.source.clone(),
+                    ))
+                }),
+        })
     }
 
     fn signature_parameters(&self) -> Option<&[Parameter]> {
@@ -1098,7 +1128,24 @@ impl Closure {
         parent_scope: &Scope,
         source: Source,
     ) -> Closure {
-        let name = name.map(|n| n.text());
+        Self::with_compiled_signature(
+            name.map(|n| n.text()),
+            signature,
+            signature_data,
+            job_definitions,
+            parent_scope,
+            source,
+        )
+    }
+
+    fn with_compiled_signature(
+        name: Option<AnyStr>,
+        signature: Arc<[ParameterDefinition]>,
+        signature_data: Vec<Parameter>,
+        job_definitions: Arc<[Job]>,
+        parent_scope: &Scope,
+        source: Source,
+    ) -> Closure {
         let seeds = param_seeds(&signature_data);
         let return_type = return_type_of(&job_definitions, parent_scope, &seeds, false);
         Closure {
@@ -1109,6 +1156,7 @@ impl Closure {
                 signature_data,
                 short_help: create_short_help(&signature),
                 long_help: create_long_help(&signature),
+                signature,
                 name,
             },
             source,
@@ -1403,20 +1451,27 @@ impl References {
             ValueDefinition::JobDefinition(job) => self.jobs(std::slice::from_ref(job.as_ref()), env),
             ValueDefinition::JobListDefinition(jobs, _) => self.jobs(jobs, env),
             ValueDefinition::ClosureDefinition { signature, jobs, .. } => {
-                for parameter in signature.iter().flat_map(|s| s.iter()) {
-                    match parameter {
-                        ParameterDefinition::Normal(_, value_type, default, _) => {
-                            self.value(value_type, env);
-                            if let Some(default) = default {
-                                self.value(default, env);
-                            }
-                        }
-                        ParameterDefinition::Named { value_type, .. }
-                        | ParameterDefinition::Unnamed { value_type, .. } => self.value(value_type, env),
-                        ParameterDefinition::Meta(..) => {}
-                    }
+                if let Some(signature) = signature {
+                    self.signature(signature, env);
                 }
                 self.jobs(jobs, env);
+            }
+        }
+    }
+
+    /// The types and defaults of a parameter list.
+    fn signature(&mut self, signature: &[ParameterDefinition], env: &Scope) {
+        for parameter in signature {
+            match parameter {
+                ParameterDefinition::Normal(_, value_type, default, _) => {
+                    self.value(value_type, env);
+                    if let Some(default) = default {
+                        self.value(default, env);
+                    }
+                }
+                ParameterDefinition::Named { value_type, .. }
+                | ParameterDefinition::Unnamed { value_type, .. } => self.value(value_type, env),
+                ParameterDefinition::Meta(..) => {}
             }
         }
     }
@@ -1454,6 +1509,7 @@ impl<'a> ClosureSerializer<'a> {
                 serialized.closure_type = Some(model::closure::ClosureType::Block(true));
             }
             ClosureType::Command {
+                signature,
                 signature_data,
                 name,
                 signature_string,
@@ -1477,6 +1533,7 @@ impl<'a> ClosureSerializer<'a> {
                             as u64,
                         short_help: short_help.serialize(self.elements, self.state)? as u64,
                         long_help: long_help.serialize(self.elements, self.state)? as u64,
+                        signature_definition: Some(self.signature2(signature)?),
                         name,
                     },
                 ));
@@ -1805,6 +1862,12 @@ impl<'a> ClosureDeserializer<'a> {
                                 self.elements,
                                 self.state,
                             )?,
+                            signature: Arc::from(self.signature_definition(
+                                command_closure
+                                    .signature_definition
+                                    .as_ref()
+                                    .ok_or("Missing closure signature definition")?,
+                            )?),
                         }
                     }
                     None => return serialization_error("Invalid command signature"),
@@ -2487,5 +2550,84 @@ mod tests {
     #[test]
     fn create_short_help_with_no_signature_is_empty() {
         assert_eq!(create_short_help(&vec![]), "");
+    }
+
+    fn global_state() -> GlobalState {
+        let (printer, _handle) = crate::lang::printer::noop();
+        GlobalState::new(
+            printer,
+            crate::lang::state::global_state::RunMode::NonInteractive,
+            Scope::create_root(),
+        )
+        .unwrap()
+    }
+
+    /// `{|$o: $Self|}`, created in a scope where `$Self` is the type `integer`.
+    fn closure_typed_by_self(state: &GlobalState) -> Command {
+        let env = Scope::create_root();
+        env.declare("Self", Value::from(ValueType::Integer)).unwrap();
+        let signature: Vec<ParameterDefinition> = vec![ParameterDefinition::Normal(
+            tracked("o"),
+            ValueDefinition::Identifier(Source::new(SourceType::Input, Arc::from("Self")), true),
+            None,
+            None,
+        )];
+        Arc::new(
+            Closure::command(
+                None,
+                Arc::from(signature),
+                Arc::from(Vec::<Job>::new()),
+                &env,
+                state,
+                Source::new(SourceType::Input, Arc::from("")),
+            )
+            .unwrap(),
+        )
+    }
+
+    fn first_parameter_type(command: &Command) -> ValueType {
+        command.completion_data()[0].value_type.clone()
+    }
+
+    #[test]
+    fn recompiled_closure_sees_new_self() {
+        let state = global_state();
+        let closure = closure_typed_by_self(&state);
+        assert_eq!(first_parameter_type(&closure), ValueType::Integer);
+        let recompiled = closure
+            .recompile_with_self(&Value::from(ValueType::String), &state)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first_parameter_type(&recompiled), ValueType::String);
+        // The original is unchanged.
+        assert_eq!(first_parameter_type(&closure), ValueType::Integer);
+        // A bound closure recompiles its closure and stays bound.
+        let bound = crate::lang::command::CommandBinder::bind(&closure, Value::Integer(7));
+        let recompiled = bound
+            .recompile_with_self(&Value::from(ValueType::Float), &state)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first_parameter_type(&recompiled), ValueType::Float);
+    }
+
+    #[test]
+    fn closure_signature_definition_round_trips() {
+        use crate::lang::serialization::{deserialize_reader_sync, serialize_writer_sync};
+        let state = global_state();
+        let closure = closure_typed_by_self(&state);
+        let mut buf = Vec::new();
+        serialize_writer_sync(Value::Command(closure), &mut buf).unwrap();
+        let Value::Command(back) =
+            deserialize_reader_sync(&mut std::io::Cursor::new(buf), &Scope::create_root()).unwrap()
+        else {
+            panic!("expected a command");
+        };
+        assert_eq!(first_parameter_type(&back), ValueType::Integer);
+        // The copy still has its parameter list as written, so it can be recompiled.
+        let recompiled = back
+            .recompile_with_self(&Value::from(ValueType::String), &state)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first_parameter_type(&recompiled), ValueType::String);
     }
 }

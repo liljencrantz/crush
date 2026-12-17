@@ -4,6 +4,8 @@ use crate::lang::ast::source::Source;
 use crate::lang::command::ParameterDefinition;
 use crate::lang::pipe::black_hole;
 use crate::lang::state::contexts::EvalContext;
+use crate::lang::value::ValueType;
+use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::{command::CrushCommand, job::Job};
 use crate::util::repr::Repr;
 use crate::{
@@ -245,7 +247,12 @@ impl ValueDefinition {
 
             ValueDefinition::GetAttr(parent_def, entry) => {
                 let (grand_parent, mut parent) = parent_def.eval(context)?;
-                parent = if let Value::Command(parent_cmd) = &parent {
+                // A member of a command is a member of its output, so the command is
+                // invoked first -- except for a method of commands themselves (`bind`),
+                // which is a member of the command.
+                let is_command_method = matches!(parent, Value::Command(_))
+                    && ValueType::Command.fields().contains_key(entry.text().as_ref());
+                parent = if let (Value::Command(parent_cmd), false) = (&parent, is_command_method) {
                     let first_input = empty_channel();
                     let (last_output, last_input) = pipe();
                     parent_cmd.eval(

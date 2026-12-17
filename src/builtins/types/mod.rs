@@ -17,6 +17,7 @@ use signature::signature;
 
 pub mod binary;
 mod class;
+pub mod command;
 pub mod dict;
 pub mod duration;
 pub mod file;
@@ -480,6 +481,7 @@ fn members(mut context: CommandContext) -> CrushResult<()> {
 static TYPES_ENTRIES: phf::Map<&'static str, Entry> = phf::phf_map! {
     "root" => Entry::Value(|| Ok(class::root_struct_value())),
     "class" => Entry::Value(|| Ok(Value::Command(class::class_command()))),
+    "mixin" => Entry::Value(|| Ok(Value::Command(class::mixin_command()))),
     "convert" => Entry::Value(|| Ok(Value::Command(Convert::create_command()))),
     "cast" => Entry::Value(|| Ok(Value::Command(Cast::create_command()))),
     "typeof" => Entry::Value(|| Ok(Value::Command(TypeOf::create_command()))),
@@ -544,6 +546,7 @@ fn resolve_fields(value_type: &ValueType) -> &'static OrderedMap<AnyStr, Command
         ValueType::Struct(_) => r#struct::methods(),
         ValueType::OneOf(_) => one_of::methods(),
         ValueType::Type => r#type::methods(),
+        ValueType::Command => command::methods(),
         _ => crate::lang::value::value_type::empty_methods(),
     }
 }

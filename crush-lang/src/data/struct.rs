@@ -61,10 +61,10 @@ struct StructData {
     // handles for free where a String clone would copy.
     lookup: OrderedMap<AnyStr, usize>,
     cells: Vec<Value>,
-    /// A class's default values for those of its instance fields that have one, by
-    /// name. Values rather than types, so kept here, next to the members, rather than
-    /// in `kind`: pup writes and reads them with the members. Always empty for a data
-    /// struct.
+    /// A class's (or mixin's) default values for those of its instance fields that
+    /// have one, by name. Values rather than types, so kept here, next to the members,
+    /// rather than in `kind`: pup writes and reads them with the members. Always empty
+    /// for a data struct.
     defaults: Vec<(AnyStr, Value)>,
 }
 
@@ -184,12 +184,13 @@ impl Struct {
         res
     }
 
-    /// A class's default values for its instance fields, by name (see `new_class_with_defaults`).
+    /// A class's or mixin's default values for its instance fields, by name (see
+    /// `new_class_with_defaults` and `new_mixin_with_defaults`).
     pub fn field_defaults(&self) -> Vec<(AnyStr, Value)> {
         self.data.lock().defaults.clone()
     }
 
-    /// Sets the field defaults of a class created by `empty_of_kind`, for the
+    /// Sets the field defaults of a class or mixin created by `empty_of_kind`, for the
     /// deserializer, which reads them with the members.
     pub(crate) fn set_field_defaults(&self, defaults: Vec<(AnyStr, Value)>) {
         self.data.lock().defaults = defaults;
@@ -202,7 +203,19 @@ impl Struct {
         instance_fields: Vec<ColumnType>,
         requires: Vec<ColumnType>,
     ) -> Struct {
-        Struct::build(members, None, StructKind::Mixin { instance_fields, requires })
+        Struct::new_mixin_with_defaults(members, instance_fields, Vec::new(), requires)
+    }
+
+    /// `new_mixin`, with default values for some of the instance fields, by name.
+    pub fn new_mixin_with_defaults(
+        members: Vec<(impl Into<AnyStr>, Value)>,
+        instance_fields: Vec<ColumnType>,
+        defaults: Vec<(AnyStr, Value)>,
+        requires: Vec<ColumnType>,
+    ) -> Struct {
+        let res = Struct::build(members, None, StructKind::Mixin { instance_fields, requires });
+        res.data.lock().defaults = defaults;
+        res
     }
 
     /// An empty struct of the given kind, for the deserializer, which fills in its
