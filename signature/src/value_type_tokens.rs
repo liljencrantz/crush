@@ -10,7 +10,7 @@ use quote::quote;
 ///
 /// Every variant a `#[signature(...)]` field can actually produce is handled directly; the
 /// composite variants that no signature field constructs today (`Table`/`TableInputStream`/
-/// `TableOutputStream`/`Dict`, which would need `ColumnType`'s own name/help text reconstructed
+/// `TableOutputStream`/a non-empty `Struct`, which would need `ColumnType`'s own name/help text reconstructed
 /// too) panic with a clear message instead of silently mishandling them, so adding a new
 /// signature field type that does need one of these is a loud compile-time-adjacent failure,
 /// not a subtly wrong runtime type.
@@ -24,7 +24,9 @@ pub fn value_type_to_tokens(vt: &types::ValueType) -> TokenStream {
         types::ValueType::Regex => quote! { crate::lang::value::ValueType::Regex },
         types::ValueType::Command => quote! { crate::lang::value::ValueType::Command },
         types::ValueType::File => quote! { crate::lang::value::ValueType::File },
-        types::ValueType::Struct => quote! { crate::lang::value::ValueType::Struct },
+        types::ValueType::Struct(struct_type) if struct_type.is_empty() => {
+            quote! { crate::lang::value::ValueType::empty_struct() }
+        }
         types::ValueType::Scope => quote! { crate::lang::value::ValueType::Scope },
         types::ValueType::Bool => quote! { crate::lang::value::ValueType::Bool },
         types::ValueType::Float => quote! { crate::lang::value::ValueType::Float },
@@ -50,7 +52,12 @@ pub fn value_type_to_tokens(vt: &types::ValueType) -> TokenStream {
                 crate::lang::value::ValueType::OneOf(std::borrow::Cow::Borrowed(&[#(#item_tokens),*]))
             }
         }
-        types::ValueType::Dict(_, _)
+        types::ValueType::Dict(key, value) => {
+            let key_tokens = value_type_to_tokens(key);
+            let value_tokens = value_type_to_tokens(value);
+            quote! { crate::lang::value::ValueType::Dict(Box::new(#key_tokens), Box::new(#value_tokens)) }
+        }
+        types::ValueType::Struct(_)
         | types::ValueType::Table(_)
         | types::ValueType::TableInputStream(_)
         | types::ValueType::TableOutputStream(_) => {

@@ -573,7 +573,7 @@ impl Value {
             Value::TableInputStream(s) => ValueType::TableInputStream(s.types().to_vec()),
             Value::TableOutputStream(s) => ValueType::TableOutputStream(s.types().to_vec()),
             Value::Table(t) => ValueType::Table(t.types().to_vec()),
-            Value::Struct(_) => ValueType::Struct,
+            Value::Struct(_) => ValueType::empty_struct(),
             Value::List(l) => l.list_type(),
             Value::Duration(_) => ValueType::Duration,
             Value::Scope(_) => ValueType::Scope,
@@ -721,7 +721,7 @@ impl Value {
             | ValueType::TableInputStream(_)
             | ValueType::TableOutputStream(_)
             | ValueType::Table(_)
-            | ValueType::Struct
+            | ValueType::Struct(_)
             | ValueType::List(_)
             | ValueType::Dict(_, _)
             | ValueType::Scope
@@ -1425,7 +1425,7 @@ mod tests {
                 | ValueType::Regex
                 | ValueType::Command
                 | ValueType::File
-                | ValueType::Struct
+                | ValueType::Struct(_)
                 | ValueType::Scope
                 | ValueType::Bool
                 | ValueType::Float

@@ -114,7 +114,7 @@ fn __call__(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.table_input_stream.__getitem__,
     can_block = false,
-    output = Known(ValueType::Struct),
+    output = Known(ValueType::empty_struct()),
     short = "Returns the specified row of the table stream as a struct.",
     example = "$(files)[0]"
 )]
@@ -134,7 +134,7 @@ fn __getitem__(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.table_input_stream.pipe,
     can_block = false,
-    output = Known(ValueType::Struct),
+    output = Known(ValueType::empty_struct()),
     short = "Returns a pipe consisting of a read end and a write end.",
     long = "Each row of data in the pipe must have the columns specified by this table_input_stream specialization.",
     long = "A pipe is usually created by specializing table_input_stream e.g. like:",

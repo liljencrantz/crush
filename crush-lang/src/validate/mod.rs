@@ -733,7 +733,7 @@ fn resolve_command(
                         // positive.
                         _ => true,
                     };
-                if !matches!(parent_ty, ValueType::Struct | ValueType::Any)
+                if !matches!(parent_ty, ValueType::Struct(_) | ValueType::Any)
                     && !parent_scope_not_yet_loaded
                     && parent_ty.fields().get(method_name.as_ref() as &str).is_none()
                 {

@@ -47,7 +47,7 @@ use std::thread::JoinHandle;
 fn column_types() -> Vec<ColumnType> {
     vec![
         ColumnType::new("time", ValueType::Time, "when the journal entry was recorded."),
-        ColumnType::new("data", ValueType::Struct, "the journal entry's fields."),
+        ColumnType::new("data", ValueType::empty_struct(), "the journal entry's fields."),
     ]
 }
 

@@ -22,7 +22,7 @@ fn is_streamable(t: &ValueType) -> bool {
             | ValueType::Table(_)
             | ValueType::List(_)
             | ValueType::Dict(_, _)
-            | ValueType::Struct
+            | ValueType::Struct(_)
             | ValueType::Scope
             | ValueType::Glob
     )

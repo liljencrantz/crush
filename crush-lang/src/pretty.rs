@@ -516,7 +516,7 @@ impl PrettyPrinter {
             let last_separate = types.len() > 0
                 && indent == 0
                 && !has_table
-                && types[types.len() - 1].cell_type == ValueType::Struct;
+                && matches!(types[types.len() - 1].cell_type, ValueType::Struct(_));
 
             let types = if last_separate {
                 &types[0..types.len() - 1]

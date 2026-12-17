@@ -51,7 +51,7 @@ pub(super) fn list_to_value(mut lst: Vec<Value>) -> CrushResult<Value> {
         1 => {
             let list_type = types.iter().next().unwrap();
             match (list_type, struct_types.len()) {
-                (ValueType::Struct, 1) => {
+                (ValueType::Struct(_), 1) => {
                     let row_list = lst
                         .drain(..)
                         .map(|v| match v {

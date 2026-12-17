@@ -386,7 +386,7 @@ impl GrpcClient {
                         Ok(())
                     }
 
-                    (Kind::Message(msg_desc), ValueType::Struct) => {
+                    (Kind::Message(msg_desc), ValueType::Struct(_)) => {
                         message.set_field(
                             descriptor,
                             prost_reflect::Value::List(
@@ -777,7 +777,7 @@ pub fn crush_type(kind: Kind) -> ValueType {
                     Box::from(crush_type(msg.map_entry_value_field().kind())),
                 )
             } else {
-                ValueType::Struct
+                ValueType::empty_struct()
             }
         }
         Kind::Sint32 => ValueType::Integer,

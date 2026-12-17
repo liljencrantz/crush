@@ -116,7 +116,7 @@ impl ValueTypeExt for ValueType {
             | ValueType::Any
             | ValueType::Binary
             | ValueType::Type
-            | ValueType::Struct
+            | ValueType::Struct(_)
             | ValueType::Bool => self.clone(),
             ValueType::BinaryInputStream => ValueType::Binary,
             ValueType::TableInputStream(o) => ValueType::Table(ColumnType::materialize(o)?),
@@ -207,7 +207,7 @@ impl Help for ValueType {
             ValueType::TableInputStream(_) => "An input stream of table rows.",
             ValueType::TableOutputStream(_) => "An output stream of table rows.",
             ValueType::Table(_) => "A table of rows.",
-            ValueType::Struct => "A mapping from name to value.",
+            ValueType::Struct(_) => "A mapping from name to value.",
             ValueType::List(_) => "A mutable list of items, usually of the same type.",
             ValueType::Dict(_, _) => "A mutable mapping from one set of values to another.",
             ValueType::Scope => "A scope in the Crush namespace.",
@@ -390,7 +390,7 @@ indexed by row number (`$t[0]`), and asked for its length (`$t.len`) -- but it h
 methods for adding, removing, or replacing rows. The most similar type is
 `table_input_stream`, the one-shot, streaming form it's materialized from.",
 
-            ValueType::Struct => "To create a simple immutable struct, use the `$struct.of` command,
+            ValueType::Struct(_) => "To create a simple immutable struct, use the `$struct.of` command,
 e.g. `$struct.of x=1 y=2`; its fields can be read (`$s.x`) but not reassigned.
 
 To create a mutable struct that supports inheritance and methods, use the `class`

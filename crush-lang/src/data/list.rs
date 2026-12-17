@@ -50,9 +50,12 @@ impl Identity for List {
 
 macro_rules! dump_to {
     ($name:ident, $destination_type:ident, $value_type:ident, $convert:expr) => {
+        dump_to!($name, $destination_type, $value_type, ValueType::$value_type, $convert);
+    };
+    ($name:ident, $destination_type:ident, $value_type:ident, $expected_type:expr, $convert:expr) => {
         #[allow(unused)]
         pub fn $name(&self, destination: &mut Vec<$destination_type>) -> CrushResult<()> {
-            if self.element_type() != ValueType::$value_type {
+            if !$expected_type.is_compatible_with(&self.element_type()) {
                 error("Wrong list type")
             } else {
                 let cells = self.cells.lock();
@@ -310,7 +313,7 @@ impl List {
     dump_to!(dump_type, ValueType, Type, |v: &ValueType| v.clone());
     dump_to!(dump_float, f64, Float, |v: &f64| *v);
     dump_to!(dump_command, Command, Command, |c: &Command| c.clone());
-    dump_to!(dump_struct, Struct, Struct, |s: &Struct| s.clone());
+    dump_to!(dump_struct, Struct, Struct, ValueType::empty_struct(), |s: &Struct| s.clone());
 }
 impl DisplayNonRecursive for List {
     fn fmt_non_recursive(

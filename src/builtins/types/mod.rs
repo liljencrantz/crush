@@ -131,7 +131,7 @@ fn new(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.class,
     can_block = false,
-    output = Known(ValueType::Struct),
+    output = Known(ValueType::empty_struct()),
     short = "Create an empty new class.",
     example = "# Create a class that represents a point in 2D space",
     example = "$Point := $(class)",
@@ -545,7 +545,7 @@ fn root_struct_value() -> Value {
                 "root.new @unnamed @@named",
                 "Create a new instance of the specified type.",
                 Some("The `new` method ignores any arguments and returns a new instance of the type. If there parent struct has a `__init__` method, it will be called with all the named and unnnamed arguments passed in."),
-                Known(ValueType::Struct),
+                Known(ValueType::empty_struct()),
                 AnySequence::Borrowed(&[]),
                 None,
                 None,
@@ -591,7 +591,7 @@ static TYPES_ENTRIES: phf::Map<&'static str, Entry> = phf::phf_map! {
     "table" => Entry::Value(|| Ok(ValueType::Table(vec![]).into())),
     "table_input_stream" => Entry::Value(|| Ok(ValueType::TableInputStream(vec![]).into())),
     "table_output_stream" => Entry::Value(|| Ok(ValueType::TableOutputStream(vec![]).into())),
-    "struct" => Entry::Value(|| Ok(ValueType::Struct.into())),
+    "struct" => Entry::Value(|| Ok(ValueType::empty_struct().into())),
     "one_of" => Entry::Value(|| Ok(ValueType::OneOf(std::borrow::Cow::Borrowed(&[])).into())),
 };
 
@@ -617,7 +617,7 @@ fn resolve_fields(value_type: &ValueType) -> &'static OrderedMap<AnyStr, Command
         ValueType::TableOutputStream(_) => table_output_stream::methods(),
         ValueType::Binary => binary::methods(),
         ValueType::Scope => scope::methods(),
-        ValueType::Struct => r#struct::methods(),
+        ValueType::Struct(_) => r#struct::methods(),
         ValueType::OneOf(_) => one_of::methods(),
         ValueType::Type => r#type::methods(),
         _ => crate::lang::value::value_type::empty_methods(),

@@ -18,10 +18,12 @@ pub mod any_sequence;
 pub mod any_str;
 pub mod column_type;
 pub mod location;
+pub mod struct_type;
 pub mod value_type;
 
 pub use any_sequence::AnySequence;
 pub use any_str::AnyStr;
 pub use column_type::{ColumnFormat, ColumnType};
 pub use location::Location;
+pub use struct_type::StructType;
 pub use value_type::ValueType;

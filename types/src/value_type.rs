@@ -1,5 +1,6 @@
 use crate::any_sequence::AnySequence;
 use crate::column_type::ColumnType;
+use crate::struct_type::StructType;
 use std::fmt::{Display, Formatter};
 
 /// All the different types a value can have.
@@ -26,7 +27,7 @@ pub enum ValueType {
     TableInputStream(Vec<ColumnType>),
     TableOutputStream(Vec<ColumnType>),
     Table(Vec<ColumnType>),
-    Struct,
+    Struct(StructType),
     List(Box<ValueType>),
     Dict(Box<ValueType>, Box<ValueType>),
     Scope,
@@ -57,11 +58,55 @@ impl ValueType {
         ValueType::OneOf(std::borrow::Cow::Owned(res))
     }
 
-    pub fn is_compatible_with(&self, pattern: &ValueType) -> bool {
-        match self {
-            ValueType::Any => true,
-            ValueType::OneOf(types) => types.iter().any(|t| t.is_compatible_with(pattern)),
-            _ => self == pattern,
+    /// The struct type with no fields, i.e. the type of `$struct`.
+    pub const fn empty_struct() -> ValueType {
+        ValueType::Struct(StructType::empty())
+    }
+
+    pub fn struct_of(fields: &[ColumnType]) -> ValueType {
+        ValueType::Struct(StructType::new(fields.to_vec()))
+    }
+
+    /// Whether a value of type `actual` is accepted where `self` is expected.
+    ///
+    /// Structural: `Any` accepts everything and `OneOf` accepts what any of its members
+    /// accepts. An expected struct accepts a struct that provides (in its `fields`) every
+    /// field the expected one requires, by name, with a type the expected field's type
+    /// accepts; extra fields are fine and order is irrelevant. `Table`,
+    /// `TableInputStream` and `TableOutputStream` use the same rule over their columns.
+    /// The check recurses through `List` and `Dict` element types, struct fields and
+    /// columns. Everything else must be equal.
+    pub fn is_compatible_with(&self, actual: &ValueType) -> bool {
+        self.compatible(actual, false)
+    }
+
+    /// Like `is_compatible_with`, but for a statically known type: an `actual` that is
+    /// `Any` (unknown) at any depth might fit, so it is accepted.
+    pub fn may_accept(&self, actual: &ValueType) -> bool {
+        self.compatible(actual, true)
+    }
+
+    fn compatible(&self, actual: &ValueType, unknown_fits: bool) -> bool {
+        if unknown_fits && matches!(actual, ValueType::Any) {
+            return true;
+        }
+        match (self, actual) {
+            (ValueType::Any, _) => true,
+            (ValueType::OneOf(types), _) => types.iter().any(|t| t.compatible(actual, unknown_fits)),
+            (ValueType::List(expected), ValueType::List(actual)) => expected.compatible(actual, unknown_fits),
+            (ValueType::Dict(expected_key, expected_value), ValueType::Dict(actual_key, actual_value)) => {
+                expected_key.compatible(actual_key, unknown_fits)
+                    && expected_value.compatible(actual_value, unknown_fits)
+            }
+            (ValueType::Table(expected), ValueType::Table(actual))
+            | (ValueType::TableInputStream(expected), ValueType::TableInputStream(actual))
+            | (ValueType::TableOutputStream(expected), ValueType::TableOutputStream(actual)) => {
+                columns_compatible(expected.iter(), actual, unknown_fits)
+            }
+            (ValueType::Struct(expected), ValueType::Struct(actual)) => {
+                columns_compatible(expected.required(), &actual.fields, unknown_fits)
+            }
+            _ => self == actual,
         }
     }
 
@@ -92,7 +137,7 @@ impl ValueType {
             | ValueType::BinaryInputStream
             | ValueType::TableInputStream(_)
             | ValueType::TableOutputStream(_)
-            | ValueType::Struct
+            | ValueType::Struct(_)
             | ValueType::Table(_) => false,
             ValueType::OneOf(types) => types.iter().all(|t| t.is_hashable()),
             _ => true,
@@ -121,6 +166,7 @@ impl ValueType {
             | ValueType::TableInputStream(_)
             | ValueType::Table(_)
             | ValueType::OneOf(_) => true,
+            ValueType::Struct(s) => !s.is_empty(),
             _ => false,
         }
     }
@@ -144,7 +190,6 @@ impl ValueType {
             ValueType::Regex => Some("re"),
             ValueType::Command => Some("command"),
             ValueType::File => Some("file"),
-            ValueType::Struct => Some("struct"),
             ValueType::Scope => Some("scope"),
             ValueType::Bool => Some("bool"),
             ValueType::Float => Some("float"),
@@ -156,6 +201,7 @@ impl ValueType {
             ValueType::TableInputStream(_)
             | ValueType::TableOutputStream(_)
             | ValueType::Table(_)
+            | ValueType::Struct(_)
             | ValueType::List(_)
             | ValueType::Dict(_, _)
             | ValueType::OneOf(_) => None,
@@ -176,6 +222,21 @@ impl ValueType {
     }
 }
 
+/// Whether every `expected` column is present in `actual` by name, with a type the expected
+/// column's type accepts.
+fn columns_compatible<'a>(
+    mut expected: impl Iterator<Item = &'a ColumnType>,
+    actual: &[ColumnType],
+    unknown_fits: bool,
+) -> bool {
+    expected.all(|e| {
+        actual
+            .iter()
+            .find(|a| a.name() == e.name())
+            .is_some_and(|a| e.cell_type.compatible(&a.cell_type, unknown_fits))
+    })
+}
+
 impl Display for ValueType {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         if let Some(name) = self.simple_name() {
@@ -190,7 +251,6 @@ impl Display for ValueType {
             | ValueType::Regex
             | ValueType::Command
             | ValueType::File
-            | ValueType::Struct
             | ValueType::Scope
             | ValueType::Bool
             | ValueType::Float
@@ -223,6 +283,21 @@ impl Display for ValueType {
                 }
                 Ok(())
             }
+            ValueType::Struct(struct_type) => {
+                f.write_str("struct")?;
+                for i in struct_type.fields.iter() {
+                    f.write_str(" ")?;
+                    i.fmt(f)?;
+                }
+                if !struct_type.instance_fields.is_empty() {
+                    f.write_str(" instance")?;
+                    for i in struct_type.instance_fields.iter() {
+                        f.write_str(" ")?;
+                        i.fmt(f)?;
+                    }
+                }
+                Ok(())
+            }
             ValueType::List(value_type) => {
                 f.write_str("list ")?;
                 value_type.subfmt(f)
@@ -242,5 +317,189 @@ impl Display for ValueType {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::struct_type::StructType;
+    use ValueType::{Any, Float, Integer, List, String};
+
+    fn columns(f: &[(&'static str, ValueType)]) -> Vec<ColumnType> {
+        f.iter()
+            .map(|(name, t)| ColumnType::new(name, t.clone(), ""))
+            .collect()
+    }
+
+    fn st(f: &[(&'static str, ValueType)]) -> ValueType {
+        ValueType::Struct(StructType::new(columns(f)))
+    }
+
+    #[test]
+    fn struct_accepts_superset() {
+        assert!(st(&[("x", Float)]).is_compatible_with(&st(&[("x", Float), ("y", Float)])));
+    }
+
+    #[test]
+    fn struct_rejects_missing_field() {
+        assert!(!st(&[("x", Float)]).is_compatible_with(&st(&[("y", Float)])));
+    }
+
+    #[test]
+    fn struct_rejects_wrong_field_type() {
+        assert!(!st(&[("x", Float)]).is_compatible_with(&st(&[("x", Integer)])));
+    }
+
+    #[test]
+    fn struct_rejects_non_struct() {
+        assert!(!ValueType::empty_struct().is_compatible_with(&Integer));
+    }
+
+    #[test]
+    fn empty_struct_accepts_empty_struct() {
+        assert!(ValueType::empty_struct().is_compatible_with(&st(&[("x", Float)])));
+        assert!(ValueType::empty_struct().is_compatible_with(&ValueType::empty_struct()));
+    }
+
+    #[test]
+    fn struct_type_equality_ignores_order() {
+        assert_eq!(
+            st(&[("a", Integer), ("b", String)]),
+            st(&[("b", String), ("a", Integer)])
+        );
+        assert_ne!(st(&[("a", Integer)]), st(&[("a", String)]));
+    }
+
+    #[test]
+    fn struct_type_hash_ignores_order() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let hash = |t: &ValueType| {
+            let mut h = DefaultHasher::new();
+            t.hash(&mut h);
+            h.finish()
+        };
+        assert_eq!(
+            hash(&st(&[("a", Integer), ("b", String)])),
+            hash(&st(&[("b", String), ("a", Integer)]))
+        );
+    }
+
+    #[test]
+    fn compatibility_recurses_through_lists() {
+        let expected = List(Box::new(st(&[("x", Float)])));
+        assert!(expected.is_compatible_with(&List(Box::new(st(&[("x", Float), ("y", Float)])))));
+        assert!(!expected.is_compatible_with(&List(Box::new(st(&[("y", Float)])))));
+    }
+
+    #[test]
+    fn compatibility_recurses_through_dicts() {
+        let expected = ValueType::Dict(Box::new(String), Box::new(st(&[("x", Float)])));
+        assert!(expected.is_compatible_with(&ValueType::Dict(
+            Box::new(String),
+            Box::new(st(&[("x", Float), ("y", Float)]))
+        )));
+        assert!(!expected.is_compatible_with(&ValueType::Dict(
+            Box::new(Integer),
+            Box::new(st(&[("x", Float)]))
+        )));
+    }
+
+    #[test]
+    fn compatibility_recurses_through_table_columns() {
+        let expected = ValueType::Table(columns(&[("p", st(&[("x", Float)]))]));
+        assert!(expected.is_compatible_with(&ValueType::Table(columns(&[
+            ("p", st(&[("x", Float), ("y", Float)])),
+            ("q", Integer),
+        ]))));
+        assert!(!expected.is_compatible_with(&ValueType::Table(columns(&[("q", Integer)]))));
+        assert!(!expected.is_compatible_with(&ValueType::TableInputStream(columns(&[(
+            "p",
+            st(&[("x", Float)])
+        )]))));
+    }
+
+    #[test]
+    fn compatibility_recurses_through_nested_struct_fields() {
+        let expected = st(&[("p", st(&[("x", Float)]))]);
+        assert!(expected.is_compatible_with(&st(&[("p", st(&[("x", Float), ("y", Float)]))])));
+        assert!(!expected.is_compatible_with(&st(&[("p", st(&[("y", Float)]))])));
+    }
+
+    #[test]
+    fn instance_fields_are_required_but_not_provided() {
+        let expected = ValueType::Struct(StructType {
+            fields: columns(&[("len", ValueType::Command)]),
+            instance_fields: columns(&[("x", Float)]),
+        });
+        assert!(!expected.is_compatible_with(&st(&[("len", ValueType::Command)])));
+        assert!(expected.is_compatible_with(&st(&[("len", ValueType::Command), ("x", Float)])));
+        let x_only_in_instance_fields = ValueType::Struct(StructType {
+            fields: columns(&[("len", ValueType::Command)]),
+            instance_fields: columns(&[("x", Float)]),
+        });
+        assert!(!expected.is_compatible_with(&x_only_in_instance_fields));
+    }
+
+    #[test]
+    fn struct_type_helpers() {
+        let t = StructType {
+            fields: columns(&[("len", ValueType::Command)]),
+            instance_fields: columns(&[("x", Float)]),
+        };
+        assert_eq!(
+            t.required().map(|c| c.name()).collect::<Vec<_>>(),
+            vec!["len", "x"]
+        );
+        assert!(t.field("len").is_some());
+        assert!(t.field("x").is_none());
+        let instance = t.instance_type();
+        assert!(instance.instance_fields.is_empty());
+        assert_eq!(
+            instance.fields.iter().map(|c| c.name()).collect::<Vec<_>>(),
+            vec!["len", "x"]
+        );
+        assert_eq!(StructType::empty(), StructType::default());
+        assert_eq!(ValueType::struct_of(&columns(&[("x", Float)])), st(&[("x", Float)]));
+    }
+
+    #[test]
+    fn may_accept_treats_nested_any_as_fitting() {
+        assert!(st(&[("x", Float)]).may_accept(&st(&[("x", Any)])));
+        assert!(!st(&[("x", Float)]).is_compatible_with(&st(&[("x", Any)])));
+        assert!(st(&[("x", Float)]).may_accept(&Any));
+        assert!(!st(&[("x", Float)]).may_accept(&st(&[("x", Integer)])));
+        assert!(!st(&[("x", Float)]).may_accept(&st(&[("y", Any)])));
+    }
+
+    #[test]
+    fn display_renders_fields() {
+        assert_eq!(ValueType::empty_struct().to_string(), "struct");
+        assert_eq!(st(&[("x", Float)]).to_string(), "struct x=$float");
+        assert_eq!(
+            ValueType::Table(columns(&[("x", Float)])).to_string(),
+            "table x=$float"
+        );
+        assert_eq!(
+            ValueType::Struct(StructType {
+                fields: columns(&[("len", ValueType::Command)]),
+                instance_fields: columns(&[("x", Float)]),
+            })
+            .to_string(),
+            "struct len=$command instance x=$float"
+        );
+        assert_eq!(
+            List(Box::new(st(&[("x", Float)]))).to_string(),
+            "list $(struct x=$float)"
+        );
+        assert_eq!(List(Box::new(ValueType::empty_struct())).to_string(), "list $struct");
+    }
+
+    #[test]
+    fn parametrized_and_simple_name() {
+        assert!(!ValueType::empty_struct().is_parametrized());
+        assert!(st(&[("x", Float)]).is_parametrized());
+        assert_eq!(ValueType::empty_struct().simple_name(), None);
     }
 }

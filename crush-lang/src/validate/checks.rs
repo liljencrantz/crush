@@ -197,8 +197,7 @@ pub(super) fn to_validation_argument(
 /// Whether an argument whose own statically-known type is `actual` could still be
 /// accepted by a parameter declared `expected`, accounting for three documented or
 /// confirmed-by-real-code exceptions `ValueType::is_compatible_with` alone doesn't
-/// know about (plain `==` for anything that isn't `Any`/`OneOf`, both ends of this
-/// pass's own real compatibility question):
+/// know about:
 ///
 /// 1. A `string` value is silently converted wherever a `file` is expected (see
 ///    `ValueType::File`'s own `long_help` text: "builtin commands that expect a
@@ -226,16 +225,7 @@ pub(super) fn to_validation_argument(
 ///    pre-verify any more precisely than `ValueType::List(_)` already says; rejecting
 ///    on an element-type mismatch alone would be a real false positive for the common
 ///    case (e.g. a statically-`List(Any)`-typed argument given to a `List(String)`
-///    parameter). This also covers a `SimpleSignature::Dict`-typed field (used for a
-///    Rust `Dict` field) declaring `Parameter.value_type` as `ValueType::Struct`
-///    (`signature/src/simple_signature.rs`'s own `value_type_real()`) while its real
-///    generated parser matches `Value::Dict` directly (`value()`, same file) -- a
-///    declared/real mismatch in the existing signature macro itself, not something
-///    this validator should trust literally. Not reachable through any builtin
-///    argument today (there's no way yet to get a statically-`Dict`-typed argument),
-///    but a real closure parameter with a `$dict` type annotation (Task 6) will make
-///    it reachable, so it's handled here now rather than left for that task to
-///    rediscover.
+///    parameter).
 fn type_is_acceptable(expected: &ValueType, actual: &ValueType) -> bool {
     if expected.is_compatible_with(actual) {
         return true;
@@ -247,7 +237,6 @@ fn type_is_acceptable(expected: &ValueType, actual: &ValueType) -> bool {
         ValueType::List(inner) => {
             matches!(actual, ValueType::List(_)) || type_is_acceptable(inner, actual)
         }
-        ValueType::Struct => matches!(actual, ValueType::Dict(_, _)),
         _ => false,
     }
 }
@@ -529,7 +518,7 @@ fn resolve_output(output: &OutputType, input: &PipeInputType) -> PipeInputType {
 fn is_extra_streamable(t: &ValueType) -> bool {
     matches!(
         t,
-        ValueType::List(_) | ValueType::Dict(_, _) | ValueType::Struct | ValueType::Scope | ValueType::Glob
+        ValueType::List(_) | ValueType::Dict(_, _) | ValueType::Struct(_) | ValueType::Scope | ValueType::Glob
     )
 }
 

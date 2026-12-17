@@ -495,10 +495,12 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                 // usable in a `const` context; that doesn't change whether the *result* can
                 // be promoted to 'static). This only disqualifies this one field's
                 // `Parameter`, so it's an AND across every field like the default/allowed
-                // check above, not a per-command one-shot decision.
+                // check above, not a per-command one-shot decision. A `Struct` is
+                // built by a (const) function call, `ValueType::empty_struct()`, and a
+                // function call is never promoted either.
                 completion_data_const_eligible &= !matches!(
                     type_data.crush_internal_type,
-                    types::ValueType::List(_) | types::ValueType::Dict(_, _)
+                    types::ValueType::List(_) | types::ValueType::Dict(_, _) | types::ValueType::Struct(_)
                 );
 
                 signature.push(type_data.signature);

@@ -86,7 +86,7 @@ pub fn value_type_to_json(t: &ValueType) -> Json {
         ValueType::Binary => Json::String("binary".to_string()),
         ValueType::Any => Json::String("any".to_string()),
         ValueType::Empty => Json::String("empty".to_string()),
-        ValueType::Struct => Json::String("struct".to_string()),
+        ValueType::Struct(s) if s.is_empty() => Json::String("struct".to_string()),
         ValueType::List(element) => {
             let mut map = serde_json::Map::new();
             map.insert("list".to_string(), value_type_to_json(element));
@@ -161,7 +161,7 @@ pub fn value_type_from_json(v: &Json) -> CrushResult<ValueType> {
             "binary" => Ok(ValueType::Binary),
             "any" => Ok(ValueType::Any),
             "empty" => Ok(ValueType::Empty),
-            "struct" => Ok(ValueType::Struct),
+            "struct" => Ok(ValueType::empty_struct()),
             other => data_error(format!(
                 "Unknown value type `{}` in native command signature",
                 other
@@ -684,7 +684,7 @@ mod tests {
             ValueType::Binary,
             ValueType::Any,
             ValueType::Empty,
-            ValueType::Struct,
+            ValueType::empty_struct(),
         ] {
             let json = value_type_to_json(&t);
             assert_eq!(value_type_from_json(&json).unwrap(), t);

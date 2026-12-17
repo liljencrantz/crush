@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 #[signature(
     users.me,
     can_block = false,
-    output = Known(ValueType::Struct),
+    output = Known(ValueType::empty_struct()),
     short = "Current user.",
     example = "# Show my own uid",
     example = "$users.me.uid",
@@ -1016,7 +1016,7 @@ fn list(context: CommandContext) -> CrushResult<()> {
 #[signature(
     users.__getitem__,
     can_block = false,
-    output = Known(ValueType::Struct),
+    output = Known(ValueType::empty_struct()),
     short = "Find a user by name.",
     example = "# Remove the file foo.txt as root",
     example = "users[root].do {rm foo.txt}",

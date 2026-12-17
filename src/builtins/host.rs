@@ -42,7 +42,7 @@ fn uptime(context: CommandContext) -> CrushResult<()> {
 #[signature(
     host.memory,
     can_block = false,
-    output = Known(ValueType::Struct),
+    output = Known(ValueType::empty_struct()),
     short = "Memory usage of this host.",
     long = "The output struct contains the following fields:",
     long = "* total, total amount of memory available to the host.",
@@ -127,7 +127,7 @@ mod cpu {
     #[signature(
         host.cpu.load,
         can_block = false,
-        output = Known(ValueType::Struct),
+        output = Known(ValueType::empty_struct()),
         short = "current CPU load")]
     pub struct Load {}
 

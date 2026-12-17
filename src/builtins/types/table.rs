@@ -72,7 +72,7 @@ fn len(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.table.__getitem__,
     can_block = false,
-    output = Known(ValueType::Struct),
+    output = Known(ValueType::empty_struct()),
     short = "Returns the specified row of the table as a struct.",
     example = "$($bin.from Cargo.toml|materialize)[4]",
 )]

@@ -26,7 +26,7 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
 #[signature(
     types.struct.of,
     can_block = false,
-    output = Known(ValueType::Struct),
+    output = Known(ValueType::empty_struct()),
     short = "Construct a struct with the specified members.",
     long = "Unnamed arguments will be given the names _1, _2, _3, and so on.",
     long = "",
@@ -56,7 +56,7 @@ fn of(context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.struct.join,
     can_block = false,
-    output = Known(ValueType::Struct),
+    output = Known(ValueType::empty_struct()),
     short = "Combine any number of structs into one containing all of their members.",
     long = "On a name collision between two of the given structs, the later one's member is",
     long = "renamed by appending `_2`, `_3`, and so on (repeating until the generated name is",
