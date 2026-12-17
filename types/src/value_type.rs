@@ -59,7 +59,7 @@ impl ValueType {
     }
 
     /// The struct type with no fields, i.e. the type of `$struct`.
-    pub const fn empty_struct() -> ValueType {
+    pub fn empty_struct() -> ValueType {
         ValueType::Struct(StructType::empty())
     }
 
@@ -431,13 +431,13 @@ mod tests {
     fn instance_fields_are_required_but_not_provided() {
         let expected = ValueType::Struct(StructType {
             fields: columns(&[("len", ValueType::Command)]),
-            instance_fields: columns(&[("x", Float)]),
+            instance_fields: columns(&[("x", Float)]).into(),
         });
         assert!(!expected.is_compatible_with(&st(&[("len", ValueType::Command)])));
         assert!(expected.is_compatible_with(&st(&[("len", ValueType::Command), ("x", Float)])));
         let x_only_in_instance_fields = ValueType::Struct(StructType {
             fields: columns(&[("len", ValueType::Command)]),
-            instance_fields: columns(&[("x", Float)]),
+            instance_fields: columns(&[("x", Float)]).into(),
         });
         assert!(!expected.is_compatible_with(&x_only_in_instance_fields));
     }
@@ -446,7 +446,7 @@ mod tests {
     fn struct_type_helpers() {
         let t = StructType {
             fields: columns(&[("len", ValueType::Command)]),
-            instance_fields: columns(&[("x", Float)]),
+            instance_fields: columns(&[("x", Float)]).into(),
         };
         assert_eq!(
             t.required().map(|c| c.name()).collect::<Vec<_>>(),
@@ -484,7 +484,7 @@ mod tests {
         assert_eq!(
             ValueType::Struct(StructType {
                 fields: columns(&[("len", ValueType::Command)]),
-                instance_fields: columns(&[("x", Float)]),
+                instance_fields: columns(&[("x", Float)]).into(),
             })
             .to_string(),
             "struct len=$command instance x=$float"

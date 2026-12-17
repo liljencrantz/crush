@@ -102,12 +102,10 @@ impl ValueTypeExt for ValueType {
                 s.get(field.name())
                     .is_some_and(|member| field.cell_type.is(&member))
             }),
-            (ValueType::List(expected), Value::List(l)) => {
-                match l.element_type() {
-                    ValueType::Any => l.iter().all(|e| expected.is(&e)),
-                    declared => expected.is_compatible_with(&declared),
-                }
-            }
+            (ValueType::List(expected), Value::List(l)) => match l.element_type() {
+                ValueType::Any => l.iter().all(|e| expected.is(&e)),
+                declared => expected.is_compatible_with(&declared),
+            },
             (ValueType::Dict(ek, ev), Value::Dict(d)) => {
                 let keys = match d.key_type() {
                     ValueType::Any => d.elements().iter().all(|(k, _)| ek.is(k)),

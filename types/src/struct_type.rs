@@ -2,6 +2,7 @@ use crate::column_type::ColumnType;
 use std::cmp::Ordering;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 /// The signature of a struct type: the fields a struct of this type is required to have.
 ///
@@ -14,8 +15,10 @@ use std::hash::{Hash, Hasher};
 /// `ColumnType`'s own ordering (by name first).
 #[derive(Clone, Debug, Default)]
 pub struct StructType {
-    pub fields: Vec<ColumnType>,
-    pub instance_fields: Vec<ColumnType>,
+    // Arc so that cloning a type is O(1): the types of structs that share members would
+    // otherwise be exponentially large trees once cloned (see `Struct::struct_type`).
+    pub fields: Arc<Vec<ColumnType>>,
+    pub instance_fields: Arc<Vec<ColumnType>>,
 }
 
 fn sorted(columns: &[ColumnType]) -> Vec<&ColumnType> {
@@ -27,17 +30,17 @@ fn sorted(columns: &[ColumnType]) -> Vec<&ColumnType> {
 impl StructType {
     /// The struct type with no fields at all -- the type of `$struct`. Since it requires
     /// nothing, every struct is compatible with it.
-    pub const fn empty() -> StructType {
+    pub fn empty() -> StructType {
         StructType {
-            fields: Vec::new(),
-            instance_fields: Vec::new(),
+            fields: Arc::new(Vec::new()),
+            instance_fields: Arc::new(Vec::new()),
         }
     }
 
     pub fn new(fields: Vec<ColumnType>) -> StructType {
         StructType {
-            fields,
-            instance_fields: Vec::new(),
+            fields: Arc::new(fields),
+            instance_fields: Arc::new(Vec::new()),
         }
     }
 
@@ -63,8 +66,10 @@ impl StructType {
 
 /// Order-insensitive equality of two field lists. Lists that are already in the same order
 /// (the common case: both derived from the same struct) are compared without allocating.
-fn same_columns(a: &[ColumnType], b: &[ColumnType]) -> bool {
-    a.len() == b.len() && (a == b || sorted(a) == sorted(b))
+/// Lists shared by `Arc` are equal without looking inside, which keeps comparing the types
+/// of structs that share members linear rather than exponential.
+fn same_columns(a: &Arc<Vec<ColumnType>>, b: &Arc<Vec<ColumnType>>) -> bool {
+    Arc::ptr_eq(a, b) || (a.len() == b.len() && (a == b || sorted(a) == sorted(b)))
 }
 
 /// Order-insensitive hash of a field list, without sorting or allocating: each column is

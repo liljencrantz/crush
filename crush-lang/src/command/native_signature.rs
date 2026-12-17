@@ -236,7 +236,10 @@ pub fn value_type_from_json(v: &Json) -> CrushResult<ValueType> {
                         Some(f) => columns_from_json(f)?,
                         None => Vec::new(),
                     };
-                    Ok(ValueType::Struct(types::StructType { fields, instance_fields }))
+                    Ok(ValueType::Struct(types::StructType {
+                        fields: fields.into(),
+                        instance_fields: instance_fields.into(),
+                    }))
                 }
                 "table" => Ok(ValueType::Table(columns_from_json(value)?)),
                 "table_input_stream" => Ok(ValueType::TableInputStream(columns_from_json(value)?)),
@@ -761,11 +764,11 @@ mod tests {
     #[test]
     fn parametrized_struct_type_round_trips() {
         let t = ValueType::Struct(types::StructType {
-            fields: vec![
+            fields: std::sync::Arc::new(vec![
                 ColumnType::new("x", ValueType::Float, ""),
                 ColumnType::new("p", ValueType::struct_of(&[ColumnType::new("y", ValueType::Integer, "")]), "a point"),
-            ],
-            instance_fields: vec![ColumnType::new("z", ValueType::String, "")],
+            ]),
+            instance_fields: std::sync::Arc::new(vec![ColumnType::new("z", ValueType::String, "")]),
         });
         assert_eq!(value_type_from_json(&value_type_to_json(&t)).unwrap(), t);
         assert_eq!(value_type_to_json(&ValueType::empty_struct()), serde_json::json!("struct"));

@@ -13,7 +13,7 @@ use crate::util::replace::Replace;
 use chrono::Duration;
 use ordered_map::{OrderedMap, OrderedSet};
 use types::struct_type::StructType;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::{Display, Formatter};
 use std::ops::Deref;
 use std::sync::Arc;
@@ -118,14 +118,25 @@ impl Struct {
     /// The type of this struct, derived from its members: one field per member in `keys()`
     /// order, typed by the member's current value.
     pub fn struct_type(&self) -> StructType {
-        self.struct_type_guarded(&mut HashSet::new())
+        self.struct_type_guarded(&mut HashSet::new(), &mut HashMap::new())
     }
 
     // `path` holds the identities of the structs currently being typed. A struct that is
     // (transitively, through nested struct members) its own member contributes
-    // `empty_struct()` rather than recursing forever. Lists and dicts carry their element
-    // types as declared, so they never need to be walked here.
-    fn struct_type_guarded(&self, path: &mut HashSet<u64>) -> StructType {
+    // `empty_struct()` rather than recursing forever. `memo` caches the type of every struct
+    // already derived during this one derivation, so structs shared between members (a DAG)
+    // are typed once; the cached `StructType` shares its fields by `Arc`, so reusing it is
+    // O(1). A node reached through a cycle may be memoized with the back-edge as
+    // `empty_struct()` -- the types of cyclic structures are approximate anyway. Lists and
+    // dicts carry their element types as declared, so they never need to be walked here.
+    fn struct_type_guarded(
+        &self,
+        path: &mut HashSet<u64>,
+        memo: &mut HashMap<u64, StructType>,
+    ) -> StructType {
+        if let Some(t) = memo.get(&self.id()) {
+            return t.clone();
+        }
         path.insert(self.id());
         let columns = self
             .keys()
@@ -134,7 +145,9 @@ impl Struct {
                 let value = self.get(&name).unwrap_or(Value::Empty);
                 let cell_type = match &value {
                     Value::Struct(inner) if path.contains(&inner.id()) => ValueType::empty_struct(),
-                    Value::Struct(inner) => ValueType::Struct(inner.struct_type_guarded(path)),
+                    Value::Struct(inner) => {
+                        ValueType::Struct(inner.struct_type_guarded(path, memo))
+                    }
                     other => other.value_type(),
                 };
                 ColumnType::with_any(
@@ -146,7 +159,9 @@ impl Struct {
             })
             .collect();
         path.remove(&self.id());
-        StructType::new(columns)
+        let t = StructType::new(columns);
+        memo.insert(self.id(), t.clone());
+        t
     }
 
     pub fn local_signature(&self) -> Vec<ColumnType> {
@@ -486,5 +501,25 @@ mod tests {
         let t = names(&Value::Struct(s).value_type());
         assert_eq!(t[1].1, ValueType::List(Box::new(ValueType::empty_struct())));
         assert_eq!(t[2].1, ValueType::empty_struct());
+    }
+
+    #[test]
+    fn shared_dag_type_derivation_is_linear() {
+        let mut n = Struct::new(vec![("leaf", Value::Integer(1))], None);
+        for _ in 0..64 {
+            n = Struct::new(
+                vec![("x", Value::Struct(n.clone())), ("y", Value::Struct(n))],
+                None,
+            );
+        }
+        let t = Value::Struct(n).value_type();
+        let fields = names(&t);
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[0].0, "x");
+        assert_eq!(fields[0].1, fields[1].1);
+        match &fields[0].1 {
+            ValueType::Struct(inner) => assert_eq!(inner.fields[0].name(), "x"),
+            _ => panic!("expected a struct type"),
+        }
     }
 }

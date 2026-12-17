@@ -76,7 +76,10 @@ pub(super) fn deserialize_value_type_sized(
                     };
                     let fields = columns(&st.fields)?;
                     let instance_fields = columns(&st.instance_fields)?;
-                    Ok(ValueType::Struct(types::StructType { fields, instance_fields }))
+                    Ok(ValueType::Struct(types::StructType {
+                        fields: fields.into(),
+                        instance_fields: instance_fields.into(),
+                    }))
                 }
                 model::r#type::Type::TableInputStreamType(tt) => Ok(ValueType::TableInputStream(
                     tt.column_types
@@ -274,11 +277,11 @@ mod tests {
     #[test]
     fn struct_type_round_trips() {
         let t = ValueType::Struct(types::StructType {
-            fields: vec![
+            fields: std::sync::Arc::new(vec![
                 ColumnType::new("x", ValueType::Float, ""),
                 ColumnType::new("p", ValueType::struct_of(&[ColumnType::new("y", ValueType::Integer, "")]), ""),
-            ],
-            instance_fields: vec![ColumnType::new("z", ValueType::String, "")],
+            ]),
+            instance_fields: std::sync::Arc::new(vec![ColumnType::new("z", ValueType::String, "")]),
         });
         let back = round_trip(&t).unwrap();
         assert_eq!(back, t);
