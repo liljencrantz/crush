@@ -288,7 +288,9 @@ fn check_argument_type(
             errors.push(ValidationError::new(
                 format!(
                     "Wrong type for argument `{}`: expected `{}`, got `{}`",
-                    param.name, param.value_type, actual
+                    param.name,
+                    param.value_type.brief(),
+                    actual.brief()
                 ),
                 &arg.source,
             ));

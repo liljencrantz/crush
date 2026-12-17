@@ -208,7 +208,7 @@ fn invoke_replace_all_with_body(
         Value::String(s) => Ok(s.to_string()),
         v => command_error(format!(
             "Expected replace_all_with's body to return a `string`, but got `{}`.",
-            v.value_type()
+            v.value_type().brief()
         )),
     }
 }

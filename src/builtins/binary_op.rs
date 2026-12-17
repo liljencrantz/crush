@@ -47,7 +47,7 @@ fn $name(mut context: CommandContext) -> CrushResult<()> {
         $( Value::$input_type(v) => context.output.send(Value::$output_type($operation(this, v))), )*
         other => return crate::lang::errors::command_error(format!(
             "Incompatible argument type `{}` for arithmetic operation.",
-            other.value_type().to_string(),
+            other.value_type().brief().to_string(),
             )),
     }
 }

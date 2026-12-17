@@ -328,7 +328,7 @@ fn format_cell(value: Value) -> CrushResult<Option<String>> {
         v => {
             return data_error(format!(
                 "Can't write a value of type `{}` as a CSV field.",
-                v.value_type()
+                v.value_type().brief()
             ));
         }
     }))

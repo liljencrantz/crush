@@ -555,7 +555,7 @@ impl Value {
             v => {
                 return data_error(format!(
                     "Expected a streamable value, got a value of type `{}`, which is not streamable.",
-                    v.value_type()
+                    v.value_type().brief()
                 ));
             }
         })
@@ -614,13 +614,13 @@ impl Value {
                     Value::Bool(b) => Ok(b),
                     v => command_error(format!(
                         "`__is__` should return a bool, got a value of type `{}`.",
-                        v.value_type()
+                        v.value_type().brief()
                     )),
                 }
             }
             _ => command_error(format!(
                 "Value of type `{}` has no `__is__` method and can't be used as a pattern.",
-                self.value_type()
+                self.value_type().brief()
             )),
         }
     }

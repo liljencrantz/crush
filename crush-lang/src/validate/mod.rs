@@ -748,7 +748,8 @@ fn resolve_command(
                     errors.push(ValidationError::new(
                         format!(
                             "Missing field `{}` in value of type `{}`",
-                            method_name, parent_ty
+                            method_name,
+                            parent_ty.brief()
                         ),
                         command.source(),
                     ));

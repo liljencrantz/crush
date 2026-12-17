@@ -51,7 +51,8 @@ fn check_key_argument(
             if !key_type.is_compatible_with(&actual) {
                 return key_arg.error(format!(
                     "Invalid key type, expected `{}`, got `{}`.",
-                    key_type, actual
+                    key_type.brief(),
+                    actual.brief()
                 ));
             }
         }
@@ -332,7 +333,8 @@ fn setitem_dynamic_output(
                 if !value_type.is_compatible_with(&actual) {
                     return value_arg.error(format!(
                         "Invalid value type, expected `{}`, got `{}`.",
-                        value_type, actual
+                        value_type.brief(),
+                        actual.brief()
                     ));
                 }
             }

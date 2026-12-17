@@ -49,7 +49,7 @@ fn zip_dynamic_output(
             if !is_streamable(&t) {
                 return arg.error(format!(
                     "Expected a streamable value, got a value of type `{}`.",
-                    t
+                    t.brief()
                 ));
             }
         }

@@ -80,8 +80,8 @@ impl List {
         if !self.cell_type.is(value) {
             return command_error(format!(
                 "Invalid argument type. Tried to insert a value of type `{}` into a list of type `{}`",
-                value.value_type(),
-                self.cell_type
+                value.value_type().brief(),
+                self.cell_type.brief()
             ));
         }
         Ok(())

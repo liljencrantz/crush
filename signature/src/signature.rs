@@ -149,7 +149,7 @@ impl Signature {
                                 "Expected argument `{}` to be of type `{}`, was of type `{}`",
                                 #name_literal,
                                 #type_name,
-                                value.value_type().to_string()),
+                                value.value_type().brief().to_string()),
                                 &_source,
                             ),
                         _ =>
@@ -167,7 +167,7 @@ impl Signature {
                         Some((#value_type, _source)) => #name = Some(#mutator),
                         None => #name = Some(#native_type::from(#def)),
                         Some((_actual_value, _source)) => return crate::lang::errors::argument_error(
-                                format!("Expected argument `{}` to be of type `{}`, was of type `{}`", #name_literal, #type_name, _actual_value.value_type()),
+                                format!("Expected argument `{}` to be of type `{}`, was of type `{}`", #name_literal, #type_name, _actual_value.value_type().brief()),
                                 &_source,
                             ),
                         }
@@ -206,7 +206,7 @@ impl Signature {
                                 return crate::lang::errors::argument_error(format ! (
                                     "Expected argument `{}` to be a number, was of type `{}`",
                                     #name_literal,
-                                    value.value_type().to_string()),
+                                    value.value_type().brief().to_string()),
                                     &_source),
                             _ =>
                                 return crate::lang::errors::command_error(format ! (
@@ -225,7 +225,7 @@ impl Signature {
                                 return crate::lang::errors::argument_error(format ! (
                                     "Expected argument `{}` to be a number, was of type `{}`",
                                     #name_literal,
-                                    value.value_type().to_string()),
+                                    value.value_type().brief().to_string()),
                                     &_source),
                             _ => {}
                         }
@@ -278,7 +278,7 @@ impl Signature {
                                 return crate::lang::errors::argument_error(format ! (
                                     "Expected argument `{}` to be textual, was of type `{}`",
                                     #name_literal,
-                                    value.value_type().to_string()),
+                                    value.value_type().brief().to_string()),
                                     &_source),
                             _ =>
                                 return crate::lang::errors::command_error(format ! (
@@ -298,7 +298,7 @@ impl Signature {
                                 return crate::lang::errors::argument_error(format ! (
                                     "Expected argument `{}` to be textual, was of type `{}`",
                                     #name_literal,
-                                    value.value_type().to_string()),
+                                    value.value_type().brief().to_string()),
                                     &_source),
                             _ => {}
                         }
@@ -347,7 +347,7 @@ impl Signature {
                                 return crate::lang::errors::argument_error(format ! (
                                     "Expected argument `{}` to be a duration or a time, was of type `{}`",
                                     #name_literal,
-                                    value.value_type().to_string()),
+                                    value.value_type().brief().to_string()),
                                     &_source),
                             _ =>
                                 return crate::lang::errors::command_error(format ! (
@@ -366,7 +366,7 @@ impl Signature {
                                 return crate::lang::errors::argument_error(format ! (
                                     "Expected argument `{}` to be a duration or a time, was of type `{}`",
                                     #name_literal,
-                                    value.value_type().to_string()),
+                                    value.value_type().brief().to_string()),
                                     &_source),
                             _ => {}
                         }
@@ -423,7 +423,7 @@ impl Signature {
                                 return crate::lang::errors::argument_error(format ! (
                                     "Expected argument `{}` to be textual, was of type `{}`",
                                     #name_literal,
-                                    value.value_type().to_string()),
+                                    value.value_type().brief().to_string()),
                                     &_source),
                             _ =>
                                 return crate::lang::errors::command_error(format ! (
@@ -468,7 +468,7 @@ impl Signature {
                         return crate::lang::errors::argument_error(
                             format!(
                                     "Expected argument `{}` to be of type `{}`, was of type `{}`",
-                                    #name_literal, #sub_type, _actual_value.value_type()),
+                                    #name_literal, #sub_type, _actual_value.value_type().brief()),
                             &_source,
                         ),
                     _ =>
@@ -557,7 +557,7 @@ impl Signature {
                             Some((#value_type, _source)) => #name.push(#mutator),
                         Some((_actual_value, _source)) =>
                             return crate::lang::errors::argument_error(
-                                format!("Expected argument `{}` to be of type `{}`, was of type `{}`", #name_literal, #type_name, _actual_value.value_type()),
+                                format!("Expected argument `{}` to be of type `{}`, was of type `{}`", #name_literal, #type_name, _actual_value.value_type().brief()),
                                 &_source,
                             ),
                         _ =>

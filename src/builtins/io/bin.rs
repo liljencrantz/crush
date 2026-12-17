@@ -64,7 +64,7 @@ pub fn to(mut context: CommandContext) -> CrushResult<()> {
         }
         v => command_error(format!(
             "Expected input to be a `binary_stream`, got a value of type `{}`.",
-            v.value_type()
+            v.value_type().brief()
         )),
     }
 }

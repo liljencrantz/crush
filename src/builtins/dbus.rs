@@ -678,7 +678,7 @@ fn signature_for_value(value: &Value) -> CrushResult<String> {
         _ => {
             return command_error(format!(
                 "Can't send a value of type `{}` over D-Bus",
-                value.value_type()
+                value.value_type().brief()
             ));
         }
     })
@@ -688,7 +688,7 @@ fn type_error<T>(expected: &str, value: &Value) -> CrushResult<T> {
     command_error(format!(
         "Expected {}, got a value of type `{}`",
         expected,
-        value.value_type()
+        value.value_type().brief()
     ))
 }
 

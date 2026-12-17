@@ -116,7 +116,7 @@ pub fn uniq(mut context: CommandContext) -> CrushResult<()> {
                     if !cell.value_type().is_hashable() {
                         return command_error(format!(
                             "Can't deduplicate whole rows: encountered a value of type `{}`, which is not hashable.",
-                            cell.value_type(),
+                            cell.value_type().brief(),
                         ));
                     }
                 }

@@ -152,7 +152,7 @@ pub fn to(mut context: CommandContext) -> CrushResult<()> {
         v => {
             return command_error(format!(
                 "Expected a binary stream or a string, encountered `{}`.",
-                v.value_type().to_string()
+                v.value_type().brief().to_string()
             ));
         }
     }

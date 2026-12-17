@@ -100,7 +100,7 @@ pub fn filter_rows(
                     return command_error(format!(
                         "Expected column `{}` to be `oneof $string $file`, but was `{}`.",
                         input.types()[*idx].name(),
-                        v.value_type(),
+                        v.value_type().brief(),
                     ));
                 }
             }

@@ -50,7 +50,8 @@ fn check_value_argument(
             if !element_type.is_compatible_with(&actual) {
                 return value_arg.error(format!(
                     "Invalid argument type, tried to use a value of type `{}` in a list of `{}`.",
-                    actual, element_type
+                    actual.brief(),
+                    element_type.brief()
                 ));
             }
         }
@@ -290,7 +291,8 @@ fn push_dynamic_output(
                     if !t.is_compatible_with(&actual) {
                         return arg.error(format!(
                             "Invalid element type, tried to push en element of type `{}` into a list of `{}`.",
-                            actual, t
+                            actual.brief(),
+                            t.brief()
                         ));
                     }
                 }
@@ -323,8 +325,8 @@ fn push(mut context: CommandContext) -> CrushResult<()> {
         if !l.element_type().is(el) {
             return command_error(format!(
                 "Invalid element type, tried to push en element of type `{}` into a list of `{}`.",
-                el.value_type().to_string(),
-                l.element_type().to_string()
+                el.value_type().brief(),
+                l.element_type().brief()
             ));
         }
     }

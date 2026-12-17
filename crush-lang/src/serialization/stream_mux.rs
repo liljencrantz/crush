@@ -465,7 +465,7 @@ pub(crate) fn serialize_stream_ref(
              value written on its own -- e.g. piped in as a closure's input, returned by \
              one, or written with `$pup.to` -- not inside a closure being sent, a native \
              command's arguments or its non-stream result",
-            value.value_type()
+            value.value_type().brief()
         ));
     };
     let (identity, pending) = match value {

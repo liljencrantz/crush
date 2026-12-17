@@ -101,16 +101,16 @@ impl Dict {
         // would otherwise deadlock on our own lock.
         if !self.key_type.is(&key) {
             return command_error(format!(
-                "Invalid key type, expected {}, got {}.",
-                self.key_type.to_string(),
-                key.value_type().to_string()
+                "Invalid key type, expected `{}`, got `{}`.",
+                self.key_type.brief(),
+                key.value_type().brief()
             ));
         }
         if !self.value_type.is(&value) {
             return command_error(format!(
-                "Invalid value type, expected {}, got {}.",
-                self.value_type.to_string(),
-                value.value_type().to_string()
+                "Invalid value type, expected `{}`, got `{}`.",
+                self.value_type.brief(),
+                value.value_type().brief()
             ));
         }
         self.entries.lock().insert(key, value);

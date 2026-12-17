@@ -690,7 +690,7 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                             #named_matchers
                             #named_fallback
                             (None, _value) => _unnamed.push_back((_value, _arg.source)),
-                            (Some(_name), _value) => return crate::lang::errors::argument_error(format!("Unexpected argument named `{}` with value of type `{}`", _name, _value.value_type()), &_source),
+                            (Some(_name), _value) => return crate::lang::errors::argument_error(format!("Unexpected argument named `{}` with value of type `{}`", _name, _value.value_type().brief()), &_source),
                         }
                     }
 

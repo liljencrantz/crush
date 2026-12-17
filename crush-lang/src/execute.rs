@@ -433,7 +433,7 @@ fn pup_inner<W: Write + Clone + Send + 'static>(
 
         v => command_error(format!(
             "Expected a command, but found value of type `{}`",
-            v.value_type()
+            v.value_type().brief()
         )),
     }
 }

@@ -40,7 +40,7 @@ impl TryFrom<Value> for Files {
             Value::Regex(v) => Ok(Files::Regex(v.1.clone())),
             v => command_error(format!(
                 "Invalid type `{}`, expected `one_of $file $glob $binary`.",
-                v.value_type()
+                v.value_type().brief()
             )),
         }
     }

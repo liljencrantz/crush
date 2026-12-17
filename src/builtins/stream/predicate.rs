@@ -34,7 +34,7 @@ pub(super) fn evaluate(
         Value::Bool(b) => Ok(b),
         v => error(format!(
             "Expected a boolean result, got a value of type `{}`",
-            v.value_type()
+            v.value_type().brief()
         )),
     }
 }

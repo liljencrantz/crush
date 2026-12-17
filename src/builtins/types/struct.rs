@@ -105,8 +105,8 @@ fn of(mut context: CommandContext) -> CrushResult<()> {
                     return command_error(format!(
                         "The field `{}` must be of type {}, but the value given was of type {}",
                         fields[idx].name(),
-                        fields[idx].cell_type,
-                        arg.value.value_type()
+                        fields[idx].cell_type.brief(),
+                        arg.value.value_type().brief()
                     ));
                 }
                 values[idx] = Some(arg.value);

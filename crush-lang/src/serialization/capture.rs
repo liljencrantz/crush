@@ -320,7 +320,7 @@ impl Discovery {
                          to a closure that runs elsewhere, pipe it in as the closure's input \
                          instead, e.g. `${} | $users.me.do {{...}}`.",
                         name,
-                        value.value_type(),
+                        value.value_type().brief(),
                         self.why(&name),
                         name,
                     ));
@@ -437,7 +437,7 @@ impl Discovery {
                  closure that runs elsewhere, pipe it in as the closure's input instead, e.g. \
                  `${} | $users.me.do {{...}}`.",
                 name,
-                value.value_type(),
+                value.value_type().brief(),
                 why,
                 name,
             ));

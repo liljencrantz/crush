@@ -1,0 +1,42 @@
+# Error messages that name a value's type stay short even when that type is huge: a
+# nested struct type is written as just `struct`, and the whole type is cut short.
+# A 200-key JSON object's type used to make a 9.8 KB message, and a 20-level DAG of
+# structs sharing members a 40 MB one.
+$st := $($(list $any).new)
+$st.push $($struct.of leaf=1)
+for i=$(seq 20) { $top := $($st.pop); $st.push $($struct.of x=$top y=$top) }
+$n := $($st.peek)
+
+$msg := ""
+try { $n.nope } catch { |$e| $msg = $e.message }
+assert ($($msg.len) > 0)
+assert ($($msg.len) < 1000) $("missing field error on a struct DAG was {} characters long".format $($msg.len))
+
+$body := "\"key0\": 0"
+for i=$(seq 200) { $body = $("{}, \"key{}\": {{\"a\": 1, \"b\": [1, 2]}}".format $body $i) }
+$j := $($json.from $("{{{}}}".format $body))
+$msg = ""
+try { $j.nope } catch { |$e| $msg = $e.message }
+assert ($($msg.len) > 0)
+assert ($($msg.len) < 1000) $("missing field error on a JSON object was {} characters long".format $($msg.len))
+
+# A closure argument of the wrong type.
+$f := {|$x: $integer| $x}
+$msg = ""
+try { $f $j } catch { |$e| $msg = $e.message }
+assert ($($msg.len) > 0)
+assert ($($msg.len) < 1000) $("wrong argument type error was {} characters long".format $($msg.len))
+
+# A dict value of the wrong type.
+$d := $($(dict $string $integer).new)
+$msg = ""
+try { $d["a"] = $j } catch { |$e| $msg = $e.message }
+assert ($($msg.len) > 0)
+assert ($($msg.len) < 1000) $("dict insert error was {} characters long".format $($msg.len))
+
+# A list element of the wrong type.
+$l := $($(list $integer).new)
+$msg = ""
+try { $l.push $n } catch { |$e| $msg = $e.message }
+assert ($($msg.len) > 0)
+assert ($($msg.len) < 1000) $("list push error was {} characters long".format $($msg.len))

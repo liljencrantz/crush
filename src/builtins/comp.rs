@@ -18,8 +18,8 @@ macro_rules! cmp {
                 None => {
                     return command_error(format!(
                         "The two provided values of types {} and {} could not be compared",
-                        cfg.left.value_type().to_string(),
-                        cfg.right.value_type().to_string(),
+                        cfg.left.value_type().brief().to_string(),
+                        cfg.right.value_type().brief().to_string(),
                     ))
                 }
             }

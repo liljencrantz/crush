@@ -364,7 +364,7 @@ fn eval_struct(
         Some(v) => error(
             format!(
                 "Member `__call__` must be a command for struct to be callable, was of type {}",
-                v.value_type().to_string()
+                v.value_type().brief().to_string()
             )
             .as_str(),
         ),

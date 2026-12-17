@@ -87,7 +87,7 @@ fn r#while(mut context: CommandContext) -> CrushResult<()> {
             v => {
                 return data_error(format!(
                     "Loop condition must output value of boolean type, got a value of type {}",
-                    v.value_type()
+                    v.value_type().brief()
                 ));
             }
         }

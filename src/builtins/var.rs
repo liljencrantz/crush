@@ -91,7 +91,7 @@ fn destructure(value: Value, expected: usize) -> CrushResult<Vec<Value>> {
         v => {
             return command_error(format!(
                 "Can't destructure a value of type `{}`. Expected `list`, `struct`, or `dict`.",
-                v.value_type()
+                v.value_type().brief()
             ));
         }
     };

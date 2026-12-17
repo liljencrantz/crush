@@ -415,7 +415,7 @@ impl GrpcClient {
                     "Unexpected type of column `{}`. Expected `list {}`, got `{}`.",
                     descriptor.name(),
                     crush_type(descriptor.kind()).to_string(),
-                    value.value_type().to_string()
+                    value.value_type().brief().to_string()
                 )),
             }
         } else {
@@ -527,7 +527,7 @@ impl GrpcClient {
                     "Unexpected type of column {}. Expected {}, got {}.",
                     descriptor.name(),
                     crush_type(expected).to_string(),
-                    actual.value_type().to_string()
+                    actual.value_type().brief().to_string()
                 )),
             }
         }

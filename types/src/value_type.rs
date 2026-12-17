@@ -235,6 +235,137 @@ impl ValueType {
     }
 }
 
+/// The most characters `ValueType::brief` writes before cutting a type short.
+const BRIEF_LIMIT: usize = 200;
+
+/// A `fmt::Write` that refuses to take more than `limit` bytes, so rendering a huge type
+/// into it stops early instead of first producing all of it.
+struct Limited {
+    buf: String,
+    limit: usize,
+}
+
+impl std::fmt::Write for Limited {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        if self.buf.len() + s.len() > self.limit {
+            let mut end = self.limit - self.buf.len();
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.buf.push_str(&s[..end]);
+            return Err(std::fmt::Error);
+        }
+        self.buf.push_str(s);
+        Ok(())
+    }
+}
+
+/// A type as `ValueType::brief` renders it: see there.
+pub struct Brief<'a> {
+    value_type: &'a ValueType,
+    nested: bool,
+}
+
+impl Brief<'_> {
+    fn write_columns(f: &mut Formatter<'_>, columns: &[ColumnType]) -> std::fmt::Result {
+        for c in columns {
+            f.write_str(" ")?;
+            c.name().fmt(f)?;
+            f.write_str("=")?;
+            Brief { value_type: &c.cell_type, nested: true }.subfmt(f)?;
+        }
+        Ok(())
+    }
+
+    fn subfmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let parens = self.value_type.is_parametrized()
+            && !(self.nested && matches!(self.value_type, ValueType::Struct(_)));
+        f.write_str(if parens { "$(" } else { "$" })?;
+        self.fmt(f)?;
+        if parens {
+            f.write_str(")")?;
+        }
+        Ok(())
+    }
+}
+
+impl Display for Brief<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let nested = |value_type| Brief { value_type, nested: true };
+        match self.value_type {
+            ValueType::Struct(_) if self.nested => f.write_str("struct"),
+            ValueType::Struct(struct_type) => {
+                f.write_str("struct")?;
+                Brief::write_columns(f, &struct_type.fields)?;
+                if !struct_type.instance_fields.is_empty() {
+                    f.write_str(" instance")?;
+                    Brief::write_columns(f, &struct_type.instance_fields)?;
+                }
+                Ok(())
+            }
+            ValueType::TableInputStream(columns) => {
+                f.write_str("table_input_stream")?;
+                Brief::write_columns(f, columns)
+            }
+            ValueType::TableOutputStream(columns) => {
+                f.write_str("table_output_stream")?;
+                Brief::write_columns(f, columns)
+            }
+            ValueType::Table(columns) => {
+                f.write_str("table")?;
+                Brief::write_columns(f, columns)
+            }
+            ValueType::List(value_type) => {
+                f.write_str("list ")?;
+                nested(value_type).subfmt(f)
+            }
+            ValueType::Dict(key_type, value_type) => {
+                f.write_str("dict ")?;
+                nested(key_type).subfmt(f)?;
+                f.write_str(" ")?;
+                nested(value_type).subfmt(f)
+            }
+            ValueType::OneOf(types) => {
+                f.write_str("one_of")?;
+                for t in types.iter() {
+                    f.write_str(" ")?;
+                    nested(t).subfmt(f)?;
+                }
+                Ok(())
+            }
+            simple => simple.fmt(f),
+        }
+    }
+}
+
+/// See `ValueType::brief`.
+pub struct BriefDisplay<'a>(&'a ValueType);
+
+impl Display for BriefDisplay<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        use std::fmt::Write;
+        let mut out = Limited { buf: String::new(), limit: BRIEF_LIMIT };
+        let complete = write!(out, "{}", Brief { value_type: self.0, nested: false }).is_ok();
+        f.write_str(&out.buf)?;
+        if !complete {
+            f.write_str(" ...")?;
+        }
+        Ok(())
+    }
+}
+
+impl ValueType {
+    /// This type rendered for an error message: like `Display`, except that a struct type
+    /// nested anywhere inside it is written as just `struct`, and the whole rendering is
+    /// cut short after a couple of hundred characters. A derived type can be huge (the
+    /// type of a parsed JSON document, or exponentially so for structs that share
+    /// members); an error message must stay readable either way. `Display` itself (what
+    /// `typeof` shows) is unchanged.
+    pub fn brief(&self) -> BriefDisplay<'_> {
+        BriefDisplay(self)
+    }
+}
+
 type CompatMemo = std::collections::HashMap<(usize, usize, usize), bool>;
 
 /// Whether every `expected` column is present in `actual` by name, with a type the expected
@@ -350,6 +481,27 @@ mod tests {
 
     fn st(f: &[(&'static str, ValueType)]) -> ValueType {
         ValueType::Struct(StructType::new(columns(f)))
+    }
+
+    #[test]
+    fn brief_renders_nested_structs_as_struct() {
+        let inner = st(&[("a", Integer)]);
+        let outer = st(&[("x", inner.clone()), ("l", List(Box::new(inner)))]);
+        assert_eq!(outer.brief().to_string(), "struct x=$struct l=$(list $struct)");
+        assert_eq!(List(Box::new(Integer)).brief().to_string(), "list $integer");
+        assert_eq!(Integer.brief().to_string(), "integer");
+    }
+
+    #[test]
+    fn brief_is_bounded() {
+        let names: Vec<std::string::String> = (0..500).map(|i| format!("field{}", i)).collect();
+        let wide = ValueType::Struct(StructType::new(
+            names.iter().map(|n| ColumnType::new_from_string(n.clone(), String, "".to_string())).collect(),
+        ));
+        let res = wide.brief().to_string();
+        assert!(res.len() <= BRIEF_LIMIT + 4, "{}", res.len());
+        assert!(res.starts_with("struct field0=$string field1=$string"));
+        assert!(res.ends_with(" ..."));
     }
 
     #[test]

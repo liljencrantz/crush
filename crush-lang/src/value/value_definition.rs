@@ -274,7 +274,7 @@ impl ValueDefinition {
                     format!(
                         "Missing field `{}` in value of type `{}`",
                         entry.text(),
-                        parent.value_type()
+                        parent.value_type().brief()
                     )
                 })?;
                 (Some(parent), val)

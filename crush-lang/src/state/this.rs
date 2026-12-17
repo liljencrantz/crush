@@ -31,7 +31,7 @@ macro_rules! this_method {
                         $description,
                         "`, but it was a `{}`."
                     ),
-                    v.value_type().to_string()
+                    v.value_type().brief().to_string()
                 )),
             }
         }
@@ -72,7 +72,7 @@ impl This for Option<Value> {
             )),
             Some(v) => command_error(format!(
                 concat!("Expected `this` to be a `string`, but it was a `{}`."),
-                v.value_type().to_string()
+                v.value_type().brief().to_string()
             )),
         }
     }
@@ -85,7 +85,7 @@ impl This for Option<Value> {
             None => command_error("Expected `this` to be a `file`, but was not set."),
             Some(v) => command_error(format!(
                 concat!("Expected `this` to be a `file`, but it was a `{}`."),
-                v.value_type().to_string()
+                v.value_type().brief().to_string()
             )),
         }
     }
@@ -99,7 +99,7 @@ impl This for Option<Value> {
             None => command_error("Expected `this` to be a `re`, but was not set."),
             Some(v) => command_error(format!(
                 "Expected `this` to be a `re`, but it was a `{}`.",
-                v.value_type()
+                v.value_type().brief()
             )),
         }
     }
@@ -117,7 +117,7 @@ impl This for Option<Value> {
             None => command_error("Expected `this` to be a `type`, but was not set."),
             Some(v) => command_error(format!(
                 "Expected `this` to be a `type`, but it was a `{}`.",
-                v.value_type()
+                v.value_type().brief()
             )),
         }
     }
@@ -153,7 +153,7 @@ impl This for Option<Value> {
             )),
             Some(v) => command_error(format!(
                 concat!("Expected `this` to be a `binary`, but it was a `{}`."),
-                v.value_type().to_string()
+                v.value_type().brief().to_string()
             )),
         }
     }

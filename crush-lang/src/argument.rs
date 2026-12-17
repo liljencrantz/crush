@@ -296,7 +296,7 @@ impl ArgumentEvaluator for [ArgumentDefinition] {
                             return argument_error(
                                 format!(
                                     "Argument list must be of type list, was of type {}",
-                                    v.value_type()
+                                    v.value_type().brief()
                                 ),
                                 &a.source,
                             );
@@ -318,7 +318,7 @@ impl ArgumentEvaluator for [ArgumentDefinition] {
                             return argument_error(
                                 format!(
                                     "Argument dict must be of type dict, was of type {}",
-                                    v.value_type()
+                                    v.value_type().brief()
                                 ),
                                 &a.source,
                             );

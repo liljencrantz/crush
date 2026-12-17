@@ -55,7 +55,7 @@ fn eval_body(value: &Value, context: &CommandContext) -> CrushResult<()> {
         }
         v => command_error(format!(
             "Expected a block, got a value of type `{}`.",
-            v.value_type()
+            v.value_type().brief()
         )),
     }
 }

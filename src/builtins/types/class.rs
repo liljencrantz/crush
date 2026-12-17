@@ -293,7 +293,7 @@ fn inherit(mixins: &[Value], own_members: &[MemberDefinition], what: &str) -> Cr
                     "`{}`: `mixins` must hold only mixins, but its element {} is of type `{}`.",
                     what,
                     position,
-                    other.value_type()
+                    other.value_type().brief()
                 ));
             }
         };
@@ -444,7 +444,7 @@ fn class(mut context: CommandContext) -> CrushResult<()> {
                 "`class`: mixin {} of `mixins` requires `{}` of type `{}`, which the class doesn't have.",
                 position,
                 requirement.name(),
-                requirement.cell_type
+                requirement.cell_type.brief()
             ));
         }
     }

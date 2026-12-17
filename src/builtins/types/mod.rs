@@ -46,7 +46,7 @@ mod validation_argument;
 pub(super) fn incompatible_arithmetic_type<T>(other: &Value) -> CrushResult<T> {
     command_error(format!(
         "Incompatible argument type `{}` for arithmetic operation.",
-        other.value_type()
+        other.value_type().brief()
     ))
 }
 
@@ -247,7 +247,7 @@ fn cast(mut context: CommandContext) -> CrushResult<()> {
     let Some(target) = annotation_type(&cfg.target) else {
         return command_error(format!(
             "`cast`: `target` must be a type or a struct, got a value of type `{}`.",
-            cfg.target.value_type()
+            cfg.target.value_type().brief()
         ));
     };
     match target.mismatch(&cfg.value) {
@@ -440,7 +440,7 @@ fn member(mut context: CommandContext) -> CrushResult<()> {
         format!(
             "Missing field `{}` in value of type `{}`",
             cfg.field,
-            value.value_type()
+            value.value_type().brief()
         )
     })?;
     context.output.send(result)

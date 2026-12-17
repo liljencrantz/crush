@@ -176,10 +176,10 @@ fn wrong_type(
         _ => format!(
             "`{}`: Wrong type `{}` for {} `{}`, expected `{}`.",
             closure_name,
-            value.value_type(),
+            value.value_type().brief(),
             what,
             name,
-            expected,
+            expected.brief(),
         ),
     }
 }
@@ -275,8 +275,8 @@ pub(crate) fn bind_arguments(
                                     format!(
                                         "`{}`: List of elements of type `{}` can't be inserted into list of type `{}`.",
                                         closure_name,
-                                        arg_as_list.element_type(),
-                                        list.element_type()
+                                        arg_as_list.element_type().brief(),
+                                        list.element_type().brief()
                                     ),
                                     &arg.source,
                                 );
@@ -293,8 +293,8 @@ pub(crate) fn bind_arguments(
                                         "`{}`: Wrong type for argument `{}`, expected `{}`, got `{}`.",
                                         closure_name,
                                         argument_name,
-                                        list.element_type(),
-                                        arg.value.value_type()
+                                        list.element_type().brief(),
+                                        arg.value.value_type().brief()
                                     ),
                                     &arg.source,
                                 );

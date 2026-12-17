@@ -22,7 +22,7 @@ fn read_string(context: &mut CommandContext) -> CrushResult<String> {
         Value::String(s) => Ok(s.to_string()),
         v => command_error(format!(
             "Expected a string, encountered `{}`.",
-            v.value_type().to_string()
+            v.value_type().brief().to_string()
         )),
     }
 }
