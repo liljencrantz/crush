@@ -79,10 +79,31 @@ fn bare_name(value: &ValueDefinition) -> Option<AnyStr> {
     }
 }
 
+/// Reads the member statements of a class body (see `read_member_statements`), none of
+/// which may share a name with one of the class's `instance_fields`: a class's pattern
+/// lists both, so a clash would require two types of one field, and the class's own
+/// instances wouldn't match it.
+fn read_members<'a>(
+    jobs: &'a [Job],
+    instance_fields: &[ColumnType],
+) -> CrushResult<Vec<MemberDefinition<'a>>> {
+    let members = read_member_statements(jobs)?;
+    if let Some(member) = members
+        .iter()
+        .find(|m| instance_fields.iter().any(|f| f.name_any() == &m.name))
+    {
+        return command_error(format!(
+            "`class`: member `{}` has the same name as an instance field.",
+            member.name
+        ));
+    }
+    Ok(members)
+}
+
 /// Reads the member statements of a class body off its AST, without running it, the way
 /// `match` reads its arms: every statement must be a bare name followed by exactly one
 /// (unnamed) value, and no name may be given twice.
-fn read_members(jobs: &[Job]) -> CrushResult<Vec<MemberDefinition<'_>>> {
+fn read_member_statements(jobs: &[Job]) -> CrushResult<Vec<MemberDefinition<'_>>> {
     let mut members: Vec<MemberDefinition> = Vec::new();
     for job in jobs {
         let statement = || {
@@ -174,7 +195,7 @@ fn class(mut context: CommandContext) -> CrushResult<()> {
         );
     };
     let (instance_fields, defaults) = instance_fields(parameters)?;
-    let members = read_members(jobs)?;
+    let members = read_members(jobs, &instance_fields)?;
 
     // Pass 1: every member that isn't a closure literal, in the scope the body was
     // written in. A closure literal gets a placeholder, filled in by pass 2.
@@ -248,8 +269,10 @@ fn class_dynamic_output(
     let (Some(parameters), Some(jobs)) = (body.signature_parameters(), body.jobs()) else {
         return Ok(OutputType::Unknown);
     };
-    let (Ok((instance_fields, _)), Ok(members)) = (instance_fields(parameters), read_members(jobs))
-    else {
+    let Ok((instance_fields, _)) = instance_fields(parameters) else {
+        return Ok(OutputType::Unknown);
+    };
+    let Ok(members) = read_members(jobs, &instance_fields) else {
         return Ok(OutputType::Unknown);
     };
     let mut types: OrderedMap<AnyStr, ValueType> = OrderedMap::new();

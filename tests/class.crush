@@ -74,3 +74,7 @@ assert ($(like $msg $($glob.new "*`rest`*")))
 $msg = ""
 try { class {len 1} } catch {|$e| $msg = $e.message}
 assert ($(like $msg $($glob.new "*signature*")))
+# A member can't share its name with an instance field.
+$msg = ""
+try { class {|$x: $float| x 5} } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*`x`*instance field*")))
