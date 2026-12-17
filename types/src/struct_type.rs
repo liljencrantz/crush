@@ -1,5 +1,6 @@
 use crate::column_type::ColumnType;
 use std::cmp::Ordering;
+use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 /// The signature of a struct type: the fields a struct of this type is required to have.
@@ -60,12 +61,43 @@ impl StructType {
     }
 }
 
+/// Order-insensitive equality of two field lists. Lists that are already in the same order
+/// (the common case: both derived from the same struct) are compared without allocating.
+fn same_columns(a: &[ColumnType], b: &[ColumnType]) -> bool {
+    a.len() == b.len() && (a == b || sorted(a) == sorted(b))
+}
+
+/// Order-insensitive hash of a field list, without sorting or allocating: each column is
+/// hashed on its own and the results are combined with a commutative sum.
+fn hash_columns<H: Hasher>(columns: &[ColumnType], state: &mut H) {
+    let mut sum: u64 = 0;
+    for c in columns {
+        let mut h = DefaultHasher::new();
+        c.hash(&mut h);
+        sum = sum.wrapping_add(h.finish());
+    }
+    columns.len().hash(state);
+    sum.hash(state);
+}
+
+fn is_sorted(columns: &[ColumnType]) -> bool {
+    columns.windows(2).all(|w| w[0] <= w[1])
+}
+
+/// Compares two field lists as if both were sorted; only allocates for a list that isn't
+/// already sorted.
+fn cmp_columns(a: &[ColumnType], b: &[ColumnType]) -> Ordering {
+    if is_sorted(a) && is_sorted(b) {
+        a.cmp(b)
+    } else {
+        sorted(a).cmp(&sorted(b))
+    }
+}
+
 impl PartialEq for StructType {
     fn eq(&self, other: &StructType) -> bool {
-        self.fields.len() == other.fields.len()
-            && self.instance_fields.len() == other.instance_fields.len()
-            && sorted(&self.fields) == sorted(&other.fields)
-            && sorted(&self.instance_fields) == sorted(&other.instance_fields)
+        same_columns(&self.fields, &other.fields)
+            && same_columns(&self.instance_fields, &other.instance_fields)
     }
 }
 
@@ -73,8 +105,8 @@ impl Eq for StructType {}
 
 impl Hash for StructType {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        sorted(&self.fields).hash(state);
-        sorted(&self.instance_fields).hash(state);
+        hash_columns(&self.fields, state);
+        hash_columns(&self.instance_fields, state);
     }
 }
 
@@ -86,8 +118,7 @@ impl PartialOrd for StructType {
 
 impl Ord for StructType {
     fn cmp(&self, other: &StructType) -> Ordering {
-        sorted(&self.fields)
-            .cmp(&sorted(&other.fields))
-            .then_with(|| sorted(&self.instance_fields).cmp(&sorted(&other.instance_fields)))
+        cmp_columns(&self.fields, &other.fields)
+            .then_with(|| cmp_columns(&self.instance_fields, &other.instance_fields))
     }
 }

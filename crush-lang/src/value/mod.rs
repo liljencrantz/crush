@@ -573,7 +573,7 @@ impl Value {
             Value::TableInputStream(s) => ValueType::TableInputStream(s.types().to_vec()),
             Value::TableOutputStream(s) => ValueType::TableOutputStream(s.types().to_vec()),
             Value::Table(t) => ValueType::Table(t.types().to_vec()),
-            Value::Struct(_) => ValueType::empty_struct(),
+            Value::Struct(s) => ValueType::Struct(s.struct_type()),
             Value::List(l) => l.list_type(),
             Value::Duration(_) => ValueType::Duration,
             Value::Scope(_) => ValueType::Scope,

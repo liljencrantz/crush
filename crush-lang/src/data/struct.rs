@@ -12,6 +12,7 @@ use crate::util::identity_arc::Identity;
 use crate::util::replace::Replace;
 use chrono::Duration;
 use ordered_map::{OrderedMap, OrderedSet};
+use types::struct_type::StructType;
 use std::collections::HashSet;
 use std::fmt::{Display, Formatter};
 use std::ops::Deref;
@@ -112,6 +113,40 @@ impl Struct {
                 cells,
             })),
         }
+    }
+
+    /// The type of this struct, derived from its members: one field per member in `keys()`
+    /// order, typed by the member's current value.
+    pub fn struct_type(&self) -> StructType {
+        self.struct_type_guarded(&mut HashSet::new())
+    }
+
+    // `path` holds the identities of the structs currently being typed. A struct that is
+    // (transitively, through nested struct members) its own member contributes
+    // `empty_struct()` rather than recursing forever. Lists and dicts carry their element
+    // types as declared, so they never need to be walked here.
+    fn struct_type_guarded(&self, path: &mut HashSet<u64>) -> StructType {
+        path.insert(self.id());
+        let columns = self
+            .keys()
+            .into_iter()
+            .map(|name| {
+                let value = self.get(&name).unwrap_or(Value::Empty);
+                let cell_type = match &value {
+                    Value::Struct(inner) if path.contains(&inner.id()) => ValueType::empty_struct(),
+                    Value::Struct(inner) => ValueType::Struct(inner.struct_type_guarded(path)),
+                    other => other.value_type(),
+                };
+                ColumnType::with_any(
+                    name,
+                    ColumnFormat::None,
+                    cell_type,
+                    AnyStr::Borrowed("a field of this struct."),
+                )
+            })
+            .collect();
+        path.remove(&self.id());
+        StructType::new(columns)
     }
 
     pub fn local_signature(&self) -> Vec<ColumnType> {
@@ -411,5 +446,45 @@ mod tests {
         );
         let keys: Vec<String> = child.keys().iter().map(|k| k.to_string()).collect();
         assert_eq!(keys, vec!["p1", "p2", "c1"]);
+    }
+
+    fn names(t: &ValueType) -> Vec<(String, ValueType)> {
+        match t {
+            ValueType::Struct(st) => st
+                .fields
+                .iter()
+                .map(|c| (c.name().to_string(), c.cell_type.clone()))
+                .collect(),
+            _ => panic!("not a struct type"),
+        }
+    }
+
+    #[test]
+    fn struct_value_type_lists_members() {
+        let s = Struct::new(
+            vec![("a", Value::Integer(1)), ("b", Value::from("x"))],
+            None,
+        );
+        assert_eq!(
+            names(&Value::Struct(s).value_type()),
+            vec![
+                ("a".to_string(), ValueType::Integer),
+                ("b".to_string(), ValueType::String)
+            ]
+        );
+    }
+
+    #[test]
+    fn self_referential_struct_type_terminates() {
+        let s = Struct::new(vec![("a", Value::Integer(1))], None);
+        let l = crate::lang::data::list::List::new(
+            ValueType::empty_struct(),
+            vec![Value::Struct(s.clone())],
+        );
+        s.set("me", l.into());
+        s.set("direct", Value::Struct(s.clone()));
+        let t = names(&Value::Struct(s).value_type());
+        assert_eq!(t[1].1, ValueType::List(Box::new(ValueType::empty_struct())));
+        assert_eq!(t[2].1, ValueType::empty_struct());
     }
 }

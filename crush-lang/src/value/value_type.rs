@@ -97,7 +97,29 @@ impl ValueTypeExt for ValueType {
     }
 
     fn is(&self, value: &Value) -> bool {
-        self.is_compatible_with(&value.value_type())
+        match (self, value) {
+            (ValueType::Struct(expected), Value::Struct(s)) => expected.required().all(|field| {
+                s.get(field.name())
+                    .is_some_and(|member| field.cell_type.is(&member))
+            }),
+            (ValueType::List(expected), Value::List(l)) => {
+                match l.element_type() {
+                    ValueType::Any => l.iter().all(|e| expected.is(&e)),
+                    declared => expected.is_compatible_with(&declared),
+                }
+            }
+            (ValueType::Dict(ek, ev), Value::Dict(d)) => {
+                let keys = match d.key_type() {
+                    ValueType::Any => d.elements().iter().all(|(k, _)| ek.is(k)),
+                    declared => ek.is_compatible_with(&declared),
+                };
+                keys && match d.value_type() {
+                    ValueType::Any => d.elements().iter().all(|(_, v)| ev.is(v)),
+                    declared => ev.is_compatible_with(&declared),
+                }
+            }
+            _ => self.is_compatible_with(&value.value_type()),
+        }
     }
 
     fn materialize(&self) -> CrushResult<ValueType> {
@@ -648,5 +670,60 @@ mod parse_tests {
     fn one_of_without_empty_errors_on_empty_cell_if_no_member_accepts_it() {
         let t = ValueType::OneOf(Cow::Owned(vec![ValueType::Integer, ValueType::Float]));
         parse_error(&t, "");
+    }
+}
+
+#[cfg(test)]
+mod struct_is_tests {
+    use super::*;
+    use crate::lang::data::list::List;
+    use crate::lang::data::r#struct::Struct;
+
+    fn sv(f: &[(&'static str, Value)]) -> Value {
+        Value::Struct(Struct::new(f.to_vec(), None))
+    }
+
+    fn expect(f: &[(&'static str, ValueType)]) -> ValueType {
+        ValueType::struct_of(
+            &f.iter()
+                .map(|(n, t)| ColumnType::new(n, t.clone(), ""))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn is_checks_required_fields_only() {
+        let v = sv(&[("x", Value::Float(1.0)), ("y", Value::Float(2.0))]);
+        assert!(expect(&[("x", ValueType::Float)]).is(&v));
+        assert!(!expect(&[("z", ValueType::Float)]).is(&v));
+        assert!(!expect(&[("x", ValueType::Integer)]).is(&v));
+    }
+
+    #[test]
+    fn is_on_self_referential_struct_terminates() {
+        let s = Struct::new(vec![("a", Value::Integer(1))], None);
+        s.set("me", Value::Struct(s.clone()));
+        let v = Value::Struct(s);
+        assert!(ValueType::empty_struct().is(&v));
+        assert!(expect(&[("me", ValueType::empty_struct())]).is(&v));
+        assert!(expect(&[("me", expect(&[("a", ValueType::Integer)]))]).is(&v));
+    }
+
+    #[test]
+    fn any_typed_list_is_checked_per_element() {
+        let l = List::new(
+            ValueType::Any,
+            vec![
+                sv(&[("a", Value::Integer(1))]),
+                sv(&[("a", Value::Integer(1)), ("b", Value::Integer(2))]),
+            ],
+        );
+        let t = ValueType::List(Box::new(expect(&[("a", ValueType::Integer)])));
+        let lv: Value = l.into();
+        assert!(t.is(&lv));
+        if let Value::List(l) = &lv {
+            l.append(&mut vec![sv(&[("b", Value::Integer(2))])]).unwrap();
+        }
+        assert!(!t.is(&lv));
     }
 }
