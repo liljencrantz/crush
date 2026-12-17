@@ -3,6 +3,7 @@
 use crate::lang::any_str::AnyStr;
 use crate::lang::command::OutputType::Known;
 use crate::lang::command::{Command, CommandBinder};
+use crate::lang::data::r#struct::StructKind;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::value::{Value, ValueType};
@@ -24,7 +25,7 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
     can_block = false,
     output = Known(ValueType::Command),
     short = "Return this command with `$this` bound to the specified value.",
-    long = "If the value is an instance of a class and this command is a closure, it is first compiled again with `$Self` bound to that class. This is how a class method that overrides a mixin's method calls the mixin's version: `$($Ordered.max.bind $this) $other`.",
+    long = "If this command is a method defined in a mixin and the value is an instance of a class, it is first compiled again with `$Self` bound to that class; any other command keeps its own `$Self`. This is how a class method that overrides a mixin's method calls the mixin's version: `$($Ordered.max.bind $this) $other`.",
     long = "",
     long = "Also useful to pass a method around as a callback, bound to the value it should be called on.",
     example = "$Greeter := $(class {|$name: $string| greet {|| \"hello, {}\".format $this.name}})",
@@ -42,14 +43,20 @@ fn bind(mut context: CommandContext) -> CrushResult<()> {
         Some(Value::Command(command)) => command,
         _ => return command_error("`bind`: expected a command to bind."),
     };
-    let command = match &cfg.this {
-        Value::Struct(instance) => match instance.class() {
-            Some(class) => match command.recompile_with_self(&Value::Struct(class), &context.global_state) {
-                Some(recompiled) => recompiled?,
+    // Only a mixin's own method is compiled again for the host: any other command keeps
+    // the `$Self` it was compiled with.
+    let command = match (&cfg.this, command.defining_self()) {
+        (Value::Struct(instance), Some(Value::Struct(defined_in)))
+            if matches!(defined_in.kind(), StructKind::Mixin { .. }) =>
+        {
+            match instance.class() {
+                Some(class) => match command.recompile_with_self(&Value::Struct(class), &context.global_state) {
+                    Some(recompiled) => recompiled?,
+                    None => command,
+                },
                 None => command,
-            },
-            None => command,
-        },
+            }
+        }
         _ => command,
     };
     context.output.send(Value::Command(command.bind(cfg.this)))

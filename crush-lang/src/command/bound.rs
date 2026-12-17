@@ -77,6 +77,10 @@ impl CrushCommand for BoundCommand {
         })
     }
 
+    fn defining_self(&self) -> Option<Value> {
+        self.command.defining_self()
+    }
+
     /// The wrapped command recompiled, still bound to the same value.
     fn recompile_with_self(
         &self,

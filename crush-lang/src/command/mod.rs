@@ -231,6 +231,12 @@ pub trait CrushCommand: Help + Display {
     ) -> Option<CrushResult<Command>> {
         None
     }
+    /// What `$Self` is where this command was compiled -- the class or mixin a method
+    /// was defined in. `None` for a command that isn't compiled from source, or that
+    /// was compiled where no `$Self` is visible.
+    fn defining_self(&self) -> Option<Value> {
+        None
+    }
     /// The compiled parameter list of a closure declared with a signature (`{|...| ...}`,
     /// even an empty one) -- None for a block (`{...}`) or anything that isn't a closure.
     fn signature_parameters(&self) -> Option<&[Parameter]> {

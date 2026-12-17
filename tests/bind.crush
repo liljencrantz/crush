@@ -35,3 +35,24 @@ assert ($($back "hi") == "hi, you")
 # member of its output, as before.
 $hello := {|| "hello"}
 assert ($($hello.upper) == "HELLO")
+
+# `bind` only recompiles a mixin's method for the host; any other closure keeps its own
+# `$Self`, whatever class the bound value is an instance of.
+$A := $(class {
+    |$a: $integer|
+    make {|| $Self.new 1}
+    same {|$o: $Self| $o.a}
+})
+$B := $(class {|$b: $integer|})
+$an_a := $($A.new 5)
+$a_b := $($B.new 6)
+$made := $($($A.make.bind $a_b))
+assert ($made.a == 1)
+assert ($($($A.same.bind $a_b) $an_a) == 5)
+
+# A mixin's method bound to a host instance still gets the host as `$Self`.
+$Maker := $(mixin {make_another {|| $Self.new 7}})
+$Host := $(class mixins=$($list.of $Maker) {|$h: $integer|})
+$host := $($Host.new 1)
+$another := $($($Maker.make_another.bind $host))
+assert ($another.h == 7)

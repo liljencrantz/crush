@@ -744,6 +744,10 @@ impl CrushCommand for Closure {
         Some(self.parent_scope.clone())
     }
 
+    fn defining_self(&self) -> Option<Value> {
+        self.parent_scope.get("Self").ok().flatten()
+    }
+
     fn recompile_with_self(
         &self,
         self_value: &Value,
