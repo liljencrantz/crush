@@ -699,7 +699,7 @@ fn resolve_command(
                 // type -- this was dormant before `static_type_of` could resolve a
                 // `$(class)`-style substitution's own type at all (`job_output_type`),
                 // and became a real, reachable false positive the moment it could
-                // (confirmed: `$P := $(class)` then `$P.show = {...}`).
+                // (confirmed: `$my_class := $(class)` then `$my_class.show = {...}`).
                 //
                 // `ValueType::Any` needs the same exclusion for a different reason:
                 // its own `fields()` is the deliberately-empty catch-all (any real
@@ -1002,7 +1002,7 @@ enum Caller {
     /// happened *so far*.
     Inline,
     /// Anything else: a closure stored with `:=`/`=`, put into a `dict.of`/`struct.of`
-    /// member, attached to a class (`$Point.show = {...}`, a `__setattr__` call), passed
+    /// member, attached to a class (`$point.show = {...}`, a `__setattr__` call), passed
     /// to any command not on the allow-list, ... It may be called at any later time --
     /// after anything else in its enclosing scopes has run -- and, if it has no
     /// signature, with arbitrary caller-supplied named arguments. See `walk_closure`.
@@ -1092,9 +1092,9 @@ fn tree_has_env_mutation(jobs: &[Job], env: &Scope, env_mutating_cmds: &[Command
 ///     `enter_collected_child`, seeded with every declaration anywhere in every job list
 ///     of its `scope_chain` (`collect_top_level_declarations`) -- so a sibling declared
 ///     *after* it is visible, as it will be by the time it's called (confirmed false
-///     positive: `$Point.show = {|| helper}` followed by `$helper := ...` was rejected),
+///     positive: `$point.show = {|| helper}` followed by `$helper := ...` was rejected),
 ///     and a later declaration of a global's name keeps that global from being baked in
-///     (confirmed wrong bake: `$Point.show = {|| files}` followed by `$files := ...`
+///     (confirmed wrong bake: `$point.show = {|| files}` followed by `$files := ...`
 ///     kept calling the real `files`);
 ///   - its own `past_dynamic_scope_mutation` starts out `true` if any job list in its
 ///     scope chain contains a dynamic scope mutation *anywhere*

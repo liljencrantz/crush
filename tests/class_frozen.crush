@@ -1,18 +1,18 @@
 # Classes are frozen; an instance can only have its declared fields assigned, with
 # values of the declared type.
-$Point := $(class {
+$point := $(class {
     |$x: $float $y: $float = 0.0|
     len {|| ($math.sqrt($this.x*$this.x + $this.y*$this.y))}
 })
 
 $msg := ""
-try { $Point.len = {|| 1} } catch {|$e| $msg = $e.message}
+try { $point.len = {|| 1} } catch {|$e| $msg = $e.message}
 assert ($(like $msg $($glob.new "*`len`*frozen*")))
 $msg = ""
-try { $Point.extra = 1 } catch {|$e| $msg = $e.message}
+try { $point.extra = 1 } catch {|$e| $msg = $e.message}
 assert ($(like $msg $($glob.new "*`extra`*frozen*")))
 
-$p := $($Point.new 1.0 y=2.0)
+$p := $($point.new 1.0 y=2.0)
 $msg = ""
 try { $p.z = 1.0 } catch {|$e| $msg = $e.message}
 assert ($(like $msg $($glob.new "*`z`*")))

@@ -2,8 +2,8 @@
 # written once and read back as one struct, not two unrelated copies. (This used to
 # be lost: `build_serialized_value` called `Value::materialize` first, which copies
 # every member struct, so the writer's own identity dedup never saw the sharing.)
-$Leaf := $(class {|$leaf: $integer|})
-$inner := $($Leaf.new 1)
+$node := $(class {|$leaf: $integer|})
+$inner := $($node.new 1)
 $outer := $($struct.of x=$inner y=$inner)
 val $outer | $pup.to ./.test_pup_preserves_struct_sharing
 $back := $($pup.from ./.test_pup_preserves_struct_sharing)

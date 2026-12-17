@@ -1,5 +1,5 @@
 # A closure this pass can't see the call time of -- stored via `:=`, put into a
-# `dict.of`/`struct.of` member, or attached to a class with the `$Point.show = {...}`
+# `dict.of`/`struct.of` member, or attached to a class with the `$point.show = {...}`
 # idiom -- may run long after something *later* in the same job list shadows a global
 # it references. Permanent early-binding must never bake such a reference: each
 # closure below is defined *before* the shadowing statement and called *after* it, and
@@ -60,18 +60,18 @@ $case_struct
 
 # A class method.
 $case_class := {||
-    $Point := $(class {|| show {|| files}})
+    $point := $(class {|| show {|| files}})
     $files := {|| "shadowed"}
-    $p := $($Point.new)
+    $p := $($point.new)
     assert ($($p.show) == "shadowed")
 }
 $case_class
 
 # The same, shadowed via eval.
 $case_class_eval := {||
-    $Point := $(class {|| show {|| files}})
+    $point := $(class {|| show {|| files}})
     eval "$files := {|| \"shadowed\"}"
-    $p := $($Point.new)
+    $p := $($point.new)
     assert ($($p.show) == "shadowed")
 }
 $case_class_eval

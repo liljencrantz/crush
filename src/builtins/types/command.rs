@@ -25,11 +25,11 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
     can_block = false,
     output = Known(ValueType::Command),
     short = "Return this command with `$this` bound to the specified value.",
-    long = "If this command is a method defined in a mixin and the value is an instance of a class, it is first compiled again with `$self` bound to that class; any other command keeps its own `$self`. This is how a class method that overrides a mixin's method calls the mixin's version: `$($Ordered.max.bind $this) $other`.",
+    long = "If this command is a method defined in a mixin and the value is an instance of a class, it is first compiled again with `$self` bound to that class; any other command keeps its own `$self`. This is how a class method that overrides a mixin's method calls the mixin's version: `$($ordered.max.bind $this) $other`.",
     long = "",
     long = "Also useful to pass a method around as a callback, bound to the value it should be called on.",
-    example = "$Greeter := $(class {|$name: $string| greet {|| \"hello, {}\".format $this.name}})",
-    example = "$greet := $($Greeter.greet.bind $($Greeter.new \"world\"))",
+    example = "$greeter := $(class {|$name: $string| greet {|| \"hello, {}\".format $this.name}})",
+    example = "$greet := $($greeter.greet.bind $($greeter.new \"world\"))",
     example = "$greet",
 )]
 struct Bind {

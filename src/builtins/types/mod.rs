@@ -206,8 +206,8 @@ pub fn convert(mut context: CommandContext) -> CrushResult<()> {
     long = "`target` is read exactly as a closure parameter's type annotation is: a type (`$integer`, `$($struct x=$float)`, ...), or a struct value, meaning \"compatible with this struct\" -- a class requires its members and its instance fields.",
     long = "",
     long = "If `value` is of that type, `cast` returns `value` itself: the same value, not a copy or a conversion. Otherwise it fails, naming the first missing or mismatched field of a struct. Its only other effect is on what the static checker knows: the result's type is `target`'s, so code after it can rely on that, e.g. for the output of `$json.from`.",
-    example = "# Fails unless $p has every member and field of the class $Point",
-    example = "$q := $(cast $p $Point)",
+    example = "# Fails unless $p has every member and field of the class $point",
+    example = "$q := $(cast $p $point)",
     example = "$config := $(cast $($json.from config.json) $($struct name=$string port=$integer))",
 )]
 struct Cast {

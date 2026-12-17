@@ -808,7 +808,7 @@ impl Node {
         )
     }
 
-    /// Expression mode's `class`/`mixin` literal, `class mixins=[$M] {|$x: $float| len
+    /// Expression mode's `class`/`mixin` literal, `class mixins=[$m_mixin] {|$x: $float| len
     /// {|| ...}}`. Desugars into the same invocation command mode's `class mixins=...
     /// {...}` is: the named arguments, then the body as a closure whose signature is
     /// the field list and whose jobs are the members, each a bareword member name

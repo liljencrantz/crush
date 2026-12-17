@@ -1,16 +1,16 @@
 # An instance whose class has a member closure capturing another instance (and so,
 # through it, the class again) round-trips through pup.
-$Node := $(class {
+$node := $(class {
     |$name: $string $depth: $integer = 0|
     describe {|| "{}@{}".format $this.name $this.depth}
 })
-$origin := $($Node.new "origin")
-$Pair := $(class {
+$origin := $($node.new "origin")
+$pair := $(class {
     |$label: $string|
     origin_name {|| $origin.name}
-    deeper {|| $Node.new $origin.name depth=($origin.depth + 1)}
+    deeper {|| $node.new $origin.name depth=($origin.depth + 1)}
 })
-$p := $($Pair.new "p")
+$p := $($pair.new "p")
 val $p | $pup.to ./.test_pup_round_trips_class_instance
 $back := $($pup.from ./.test_pup_round_trips_class_instance)
 assert ($back.label == "p")

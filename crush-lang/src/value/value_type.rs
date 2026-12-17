@@ -522,7 +522,7 @@ methods for adding, removing, or replacing rows. The most similar type is
 e.g. `$struct.of x=1 y=2`; its fields can be read (`$s.x`) but not reassigned.
 
 To create a mutable struct that supports inheritance and methods, use the `class`
-command; instances created from a class (`$MyClass.new ...`) do support field
+command; instances created from a class (`$my_class.new ...`) do support field
 reassignment (`$instance.x = 5`) from outside the class as well as from within its own
 methods.
 

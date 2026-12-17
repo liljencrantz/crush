@@ -119,8 +119,8 @@ equal, else `Any`).
 
 - Unparametrized (`$struct.of foo=3 "x"`): as today; unnamed values are `_1`, `_2`,
   ... .
-- Parametrized (`$P := $($struct x=$integer y=$integer)`; `$P.of x=1 y=2` or
-  `$P.of 1 2`): unnamed arguments fill the type's fields positionally, in order,
+- Parametrized (`$xy := $($struct x=$integer y=$integer)`; `$xy.of x=1 y=2` or
+  `$xy.of 1 2`): unnamed arguments fill the type's fields positionally, in order,
   then named arguments fill fields by name. Error to give a field twice, give one
   the type lacks, leave one out, or give a value its field's type doesn't accept
   (`$($struct foo=$float).of foo=3` fails: `3` is an `integer`). No coercion. The
@@ -134,8 +134,8 @@ A parameter's type expression (`|$p: <expr>|`) may evaluate to:
   `|$p: $($struct x=$float)|`, `|$p: $(typeof $sample)|`;
 - a `Value::Struct` — new: "compatible with this struct". The parameter's type is
   that struct's *pattern type*: its members' types (its own and its class's) plus, for a
-  class, its instance fields. So `|$first: $Point|` requires `$Point`'s methods and
-  shared values and its instance fields — i.e. accepts Point-like instances.
+  class, its instance fields. So `|$first: $point|` requires `$point`'s methods and
+  shared values and its instance fields — i.e. accepts point-like instances.
 
 Anything else stays an error. Applies to all three parameter kinds (normal, `@`,
 `@@`) and to `compile_signature_pure`.
@@ -158,14 +158,14 @@ trouble in practice, revisit it.
 
 ## Checked casts: `cast`
 
-`cast $x $Y` checks that `$x` is compatible with `$Y` and, if so, returns `$x`
+`cast $x $target` checks that `$x` is compatible with `$target` and, if so, returns `$x`
 itself: the same value, not a copy or a conversion. If not, it fails with an error
 naming the first missing or mismatched field. Its only effect is on what the static
-checker knows: the result's type is `$Y`'s, so code after it can rely on that.
+checker knows: the result's type is `$target`'s, so code after it can rely on that.
 
-`$Y` is read exactly as a closure parameter's type annotation: a type
+`$target` is read exactly as a closure parameter's type annotation: a type
 (`$($struct x=$float)`, `$integer`, ...) or a struct value meaning "compatible with
-this struct" (`$Point` requires Point's members and instance fields). `cast` isn't
+this struct" (`$point` requires `$point`'s members and instance fields). `cast` isn't
 limited to structs; it's equally useful for any value whose type the checker
 doesn't know, such as a `$json.from` result.
 
@@ -174,7 +174,7 @@ doesn't know, such as a `$json.from` result.
 ### Declaring
 
 ```shell script
-$Point := $(class {
+$point := $(class {
     |$x: $float $y: $float = 0.0 "the y coordinate"|
     len {|| ($math.sqrt($this.x*$this.x + $this.y*$this.y))}
     __add__ {|$other: $self| $self.new x=($this.x+$other.x) y=($this.y+$other.y)}
@@ -206,7 +206,7 @@ $Point := $(class {
      `|$o: $self|` annotation resolves through the stored pattern type, so it's
      complete even though the closures are still being added. Insert the methods,
      then freeze the class.
-- The class is frozen: it has no `__setattr__`, so `$Point.x = ...` fails, and no
+- The class is frozen: it has no `__setattr__`, so `$point.x = ...` fails, and no
   member can be added after `class` returns.
 
 ### No inheritance
@@ -226,7 +226,7 @@ restricted:
 
 ### `new`
 
-`$Point.new <args>` binds its arguments against the class's effective parameter
+`$point.new <args>` binds its arguments against the class's effective parameter
 list — the mixins' fields in `mixins=` order, then the class's own — exactly as a
 closure call binds arguments (positional, named, defaults, type checks), and
 creates the instance: a struct whose `class` is the class and whose own members are
@@ -242,13 +242,13 @@ instance fields. For that, a struct type carries a second, usually empty, list:
 `ValueType::Struct` holds `fields` and `instance_fields`. `instance_fields` is
 non-empty only for a class's (or mixin's) type; it doesn't affect whether the class
 itself is compatible with anything, and it's what `new`'s dynamic output and a
-struct-valued parameter type (`|$p: $Point|`, statically) read. (The builder may
+struct-valued parameter type (`|$p: $point|`, statically) read. (The builder may
 represent this differently, as long as a class's static type carries its instance
 fields.)
 
 > **Implementation note.** `new` binds exactly like a closure call: positional
 > arguments fill only fields without a default; defaulted fields are set by name
-> (`$Point.new 1.0 y=2.0`). Field defaults are stored on the struct and serialized
+> (`$point.new 1.0 y=2.0`). Field defaults are stored on the struct and serialized
 > (`ClassKind.defaults`, `MixinKind.defaults`), so a class keeps them through pup.
 > `__init__` takes no arguments and runs after binding. The root mixin's members
 > (`new`, `__setattr__`, `__getitem__`, `__setitem__`) stay in class types (user
@@ -277,17 +277,17 @@ types", "Special methods") are rewritten for the new form.
 ## Mixins
 
 ```shell script
-$Ordered := $(mixin requires={|$cmp: $command|} {
+$ordered := $(mixin requires={|$cmp: $command|} {
     max {|$o: $self| if ($($this.cmp $o) >= 0) {$this} else {$o}}
     between {|$lo $hi| and ($($this.cmp $lo) >= 0) ($($this.cmp $hi) <= 0)}
 })
 
-$Depth := $(mixin {
+$depth := $(mixin {
     |$z: $float = 0.0|
     flatten {|| $self.new x=$this.x y=$this.y}
 })
 
-$Version := $(class mixins=$(list.of $Ordered) {
+$version := $(class mixins=$(list.of $ordered) {
     |$major: $integer $minor: $integer $patch: $integer|
     cmp {|$o| ...}
 })
@@ -315,7 +315,7 @@ borrows `class`'s syntax and meaning:
   else `class` fails naming the field. After assembling the class, `class` checks
   its pattern type against every mixin's requirements and fails naming the first
   unmet one.
-- **Is-a** needs nothing extra: a parameter typed with a mixin (`|$x: $Ordered|`)
+- **Is-a** needs nothing extra: a parameter typed with a mixin (`|$x: $ordered|`)
   accepts anything with the mixin's members and fields, by the usual structural
   typing. The mixin's pattern type is its members plus its fields.
 
@@ -332,32 +332,32 @@ version through the mixin itself, with a new general-purpose `bind` method on
 commands:
 
 ```shell script
-max {|$o: $self| echo "comparing"; $($Ordered.max.bind $this) $o}
+max {|$o: $self| echo "comparing"; $($ordered.max.bind $this) $o}
 ```
 
 `$cmd.bind $value` returns the command with `$this` bound to `$value`. For a mixin
 method definition, it's compiled with `$self` set to `$value`'s class, which is the
 host. `bind` works on any closure that uses `$this`, e.g. to pass a method around as
 a callback. Compiling on each `bind` is acceptable for the prototype; it can be
-cached per class later. A mixin's members accessed directly (`$Ordered.max`) can
+cached per class later. A mixin's members accessed directly (`$ordered.max`) can
 only be called through `bind`, since they have no `$this` of their own.
 
 ## Expression mode
 
-Everything here works in expression mode too. Calls (`$Point.new(1.0, 2.0)`,
-`$p.len()`, `cast($x, $Point)`, `$struct(x=$float)`, `$P.of(1, 2)`,
-`$Ordered.max.bind($this)`) need nothing new. Class and mixin literals do: an
+Everything here works in expression mode too. Calls (`$point.new(1.0, 2.0)`,
+`$p.len()`, `cast($x, $point)`, `$struct(x=$float)`, `$xy.of(1, 2)`,
+`$ordered.max.bind($this)`) need nothing new. Class and mixin literals do: an
 expression-mode closure body is parsed as expression statements, so `class` and
 `mixin` get dedicated grammar the way `match` does, desugaring to the same
 command-mode invocation:
 
 ```shell script
-($Point := class {
+($point := class {
     |$x: $float $y: $float = 0.0|
     len {|| $math.sqrt($this.x * $this.x + $this.y * $this.y)}
 })
-($Version := class mixins=[$Ordered] { |$major: $integer| cmp {|$o| ...} })
-($Ordered := mixin requires={|$cmp: $command|} { max {|$o: $self| ...} })
+($version := class mixins=[$ordered] { |$major: $integer| cmp {|$o| ...} })
+($ordered := mixin requires={|$cmp: $command|} { max {|$o: $self| ...} })
 ```
 
 `class` and `mixin` become keywords, as `match` is, but must keep working as

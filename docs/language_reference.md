@@ -1010,7 +1010,7 @@ match $x {
     default {"something else"}
 }
 
-class mixins=[$Ordered] {
+class mixins=[$ordered] {
     |$major: $integer|
     cmp {|$o| $this.major - $o.major}
 }
@@ -1362,13 +1362,13 @@ with `name=type` arguments gives you the struct type with those fields, and its 
 checks that the values it is given match:
 
 ```shell script
-crush# $Point := $($struct x=$float y=$float)
-crush# $Point
+crush# $point := $($struct x=$float y=$float)
+crush# $point
 struct x=$float y=$float
-crush# $Point.of 1.0 y=2.0
+crush# $point.of 1.0 y=2.0
 x: 1
 y: 2
-crush# $Point.of x=1
+crush# $point.of x=1
 Error: The field `x` must be of type float, but the value given was of type integer
 ```
 
@@ -1378,7 +1378,7 @@ closure parameters, `$list.push`, reassignment, and the output of builtin comman
 which declare their fields (try `typeof $($host.memory)`).
 
 In expression mode, the same thing reads `$struct(x=$float, y=$float)` and
-`$Point.of(1.0, y=2.0)`.
+`$point.of(1.0, y=2.0)`.
 
 #### Classes
 
@@ -1387,7 +1387,7 @@ literal: its parameter list declares the *instance fields*, and every following
 statement declares a *member*, a name followed by exactly one value:
 
 ```shell script
-$Point := $(class {
+$point := $(class {
     |$x: $float $y: $float = 0.0|
     len {|| $math.sqrt ($this.x * $this.x + $this.y * $this.y)}
     __add__ {|$other: $self| $self.new x=($this.x + $other.x) y=($this.y + $other.y)}
@@ -1395,7 +1395,7 @@ $Point := $(class {
     dimensions 2
 })
 
-$p := $($Point.new 3.0 y=4.0)
+$p := $($point.new 3.0 y=4.0)
 $p.len
 ```
 
@@ -1404,28 +1404,28 @@ literal without any parentheses:
 
 ```shell script
 (
-    $Point := class {
+    $point := class {
         |$x: $float $y: $float = 0.0|
         len {|| $math.sqrt($this.x * $this.x + $this.y * $this.y)}
         dimensions 2
     }
-    $p := $Point.new(3.0, y=4.0)
+    $p := $point.new(3.0, y=4.0)
     $p.len()
 )
 ```
 
 `new` creates an instance. It binds its arguments exactly like a closure call does: a
 positional argument fills only a field *without* a default, and a field with a default
-is set by name, so `$Point.new 1.0 y=2.0` above, and `$Point.new 1.0 2.0` is an error.
+is set by name, so `$point.new 1.0 y=2.0` above, and `$point.new 1.0 2.0` is an error.
 Once the fields are bound, `__init__` (if the class declares one) runs. It takes no
 arguments, and can assign to the instance's fields through `$this`:
 
 ```shell script
-$Counter := $(class {
+$counter := $(class {
     |$start: $integer $doubled: $integer = 0|
     __init__ {|| $this.doubled = ($this.start * 2)}
 })
-$c := $($Counter.new 4)
+$c := $($counter.new 4)
 $c.doubled
 ```
 
@@ -1444,8 +1444,8 @@ Error: Can't set `z`: it isn't a field of this instance's class, whose fields ar
 A member can not have the same name as an instance field.
 
 `$self` is available inside a class's members and means the class itself, so `__add__`
-above takes and returns points. A class is also a type: a parameter declared `|$q: $Point|` accepts
-instances of `$Point`. Since an instance has its class's members, a plain struct
+above takes and returns points. A class is also a type: a parameter declared `|$q: $point|` accepts
+instances of `$point`. Since an instance has its class's members, a plain struct
 without them is rejected, naming the first missing member.
 
 A class literal's block is a signature and member declarations only. A field's type
@@ -1473,7 +1473,7 @@ crush# $f
 Error: Unknown variable `this`
 ```
 
-Calling a method on the class itself, like `$Point.from_polar` above, binds `$this` to
+Calling a method on the class itself, like `$point.from_polar` above, binds `$this` to
 the class.
 
 #### Binding a command to another `$this`: `bind`
@@ -1483,12 +1483,12 @@ is how an overriding method calls the version it overrides, and how a method can
 passed on as a callback for a different instance:
 
 ```shell script
-$Greeter := $(class {
+$greeter := $(class {
     |$name: $string|
     greet {|$greeting: $string| "{}, {}".format $greeting $this.name}
 })
-$g := $($Greeter.new "world")
-$h := $($Greeter.new "you")
+$g := $($greeter.new "world")
+$h := $($greeter.new "you")
 $callback := $($g.greet.bind $h)
 $callback "hello"
 # hello, you
@@ -1505,17 +1505,17 @@ It is declared like a class, with `mixin`, and a class lists the mixins it inclu
 with `mixins=`:
 
 ```shell script
-$Ordered := $(mixin requires={|$cmp: $command|} {
+$ordered := $(mixin requires={|$cmp: $command|} {
     max {|$o: $self| if ($($this.cmp $o) >= 0) {$this} else {$o}}
 })
 
-$Version := $(class mixins=$($list.of $Ordered) {
+$version := $(class mixins=$($list.of $ordered) {
     |$major: $integer $minor: $integer|
     cmp {|$o| (($this.major - $o.major) * 100 + ($this.minor - $o.minor))}
 })
 
-$v1 := $($Version.new 1 2)
-$v2 := $($Version.new 1 4)
+$v1 := $($version.new 1 2)
+$v2 := $($version.new 1 4)
 $m := $($v1.max $v2)
 $m.minor
 ```
@@ -1525,14 +1525,14 @@ In expression mode, `mixin` is a keyword too, and arguments such as `requires=` 
 
 ```shell script
 (
-    $Ordered := mixin requires={|$cmp: $command|} {
+    $ordered := mixin requires={|$cmp: $command|} {
         max {|$o: $self| if ($this.cmp($o) >= 0) {$this} else {$o}}
     }
-    $Version := class mixins=[$Ordered] {
+    $version := class mixins=[$ordered] {
         |$major: $integer $minor: $integer|
         cmp {|$o| ($this.major - $o.major) * 100 + ($this.minor - $o.minor)}
     }
-    $Version.new(1, 2).max($Version.new(1, 4)).minor
+    $version.new(1, 2).max($version.new(1, 4)).minor
 )
 ```
 
@@ -1547,23 +1547,23 @@ In expression mode, `mixin` is a keyword too, and arguments such as `requires=` 
   parameter type.
 * A mixin can't be instantiated, and it is frozen like a class.
 * A mixin's methods are recompiled for each class that includes it, so `$self` in
-  `max` above is `$Version` in `$Version`, and the host's own type in every other host.
-  Called directly on the mixin, `$Ordered.max ...`, `$this` is the mixin and `$self` is
+  `max` above is `$version` in `$version`, and the host's own type in every other host.
+  Called directly on the mixin, `$ordered.max ...`, `$this` is the mixin and `$self` is
   the mixin's own type. A mixin member that isn't a method (a command taken from
   somewhere else, say) is copied into each class unchanged.
 
 A class that overrides a mixin's method can still call the original through `bind`:
 
 ```shell script
-$Loud := $(class mixins=$($list.of $Ordered) {
+$loud := $(class mixins=$($list.of $ordered) {
     |$n: $integer|
     cmp {|$o| ($this.n - $o.n)}
-    max {|$o: $self| echo "comparing"; $($Ordered.max.bind $this) $o}
+    max {|$o: $self| echo "comparing"; $($ordered.max.bind $this) $o}
 })
-$($($Loud.new 1).max $($Loud.new 2)).n
+$($($loud.new 1).max $($loud.new 2)).n
 ```
 
-In expression mode that call reads `$Ordered.max.bind($this)($o)`.
+In expression mode that call reads `$ordered.max.bind($this)($o)`.
 
 #### Casting with `cast`
 
@@ -1575,11 +1575,11 @@ as is, not copied. It works for any type, and is the way to assert that a value 
 crush# $q := $(cast $($struct.of x=1.0) $($struct x=$float))
 crush# cast "a" $integer
 Error: `cast`: the value isn't of the specified type: expected `integer`, got `string`.
-crush# cast $($struct.of x=1.0) $Point
+crush# cast $($struct.of x=1.0) $point
 Error: `cast`: the value isn't of the specified type: missing field `len`.
 ```
 
-In expression mode, `cast($p, $Point)`.
+In expression mode, `cast($p, $point)`.
 
 #### Documenting a class
 
@@ -1590,12 +1590,12 @@ shown in place of the type's own (usually unhelpful, auto-generated) one, and
 like any other member:
 
 ```shell script
-$Documented := $(class {
+$documented := $(class {
     |$x: $float $y: $float|
     __short_help__ "A point in 2D space"
     __long_help__ "Uses floating point numbers to represent the x and y coordinates"
 })
-help $Documented
+help $documented
 ```
 
 This is the class-level counterpart to [documenting a
@@ -1611,7 +1611,7 @@ and `__add__` above:
 
 | Method | Called for |
 |---|---|
-| `__init__` | `$Type.new ...` -- runs after the arguments are bound to the new instance's fields; takes no arguments. |
+| `__init__` | `$some_class.new ...` -- runs after the arguments are bound to the new instance's fields; takes no arguments. |
 | `__add__`, `__sub__`, `__mul__`, `__div__`, `__mod__`, `__rem__`, `__neg__` | `+`, `-`, `*`, `/`, `mod`, `rem`, unary `-x`. |
 | `__getitem__`, `__setitem__` | `x[key]`, `x[key] = value`. |
 | `__setattr__` | `x.attr = value`. |
@@ -1622,12 +1622,12 @@ None of these are meant to be called directly -- they exist purely so the ordina
 syntax (`+`, `x[key]`, `x.attr = ...`, calling the instance, ...) has something to
 dispatch to.
 
-The `__add__` method of the `$Point` example from [Creating custom
+The `__add__` method of the `$point` example from [Creating custom
 types](#creating-custom-types) makes `+` work directly on two points:
 
 ```shell script
-$p := $($Point.new x=1.0 y=2.0)
-$q := $($Point.new x=3.0 y=4.0)
+$p := $($point.new x=1.0 y=2.0)
+$q := $($point.new x=3.0 y=4.0)
 $r := ($p + $q)
 $r.x
 4

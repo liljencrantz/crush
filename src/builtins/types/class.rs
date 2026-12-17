@@ -39,7 +39,7 @@ use types::struct_type::StructType;
     long = "",
     long = "The members of `mixins` are copied into the class, in order, and the class's own members override them; two mixins defining the same member is an error unless the class defines it too. Inside a mixin's methods, `$self` is the class. The mixins' instance fields come first, in order, then the class's own; a field declared more than once must have a type the earlier declaration accepts. The class must have every member and field the mixins require.",
     example = "# Create a class that represents a point in 2D space",
-    example = "$Point := $(class {",
+    example = "$point := $(class {",
     example = "    |$x: $float $y: $float = 0.0 \"the y coordinate\"|",
     example = "    __short_help__ \"A point in 2D space\"",
     example = "    # The distance from the origin",
@@ -50,9 +50,9 @@ use types::struct_type::StructType;
     example = "    from_polar {|$r: $float $theta: $float| $self.new x=($r * $($math.cos $theta)) y=($r * $($math.sin $theta))}",
     example = "    dimensions 2",
     example = "})",
-    example = "$p := $($Point.new x=1.0 y=2.0)",
+    example = "$p := $($point.new x=1.0 y=2.0)",
     example = "$p.len",
-    example = "$p2 := ($Point.new(x=-1.0))",
+    example = "$p2 := ($point.new(x=-1.0))",
     example = "$p3 := ($p + $p2)",
     example = "$p.x = 3.0",
 )]
@@ -246,7 +246,7 @@ impl Fields {
 }
 
 /// The mixins `mixins=` names: its values, with the elements of a list (as in
-/// `mixins=$($list.of $A $B)`) in its place.
+/// `mixins=$($list.of $a_mixin $b_mixin)`) in its place.
 fn mixin_list(mixins: &[Value]) -> Vec<Value> {
     mixins
         .iter()
@@ -466,20 +466,20 @@ fn class(mut context: CommandContext) -> CrushResult<()> {
     short = "Create a new mixin: members and instance fields a class can include.",
     long = "The last argument is a closure literal, read exactly as `class` reads its argument: its parameter list declares the instance fields the mixin contributes, and every statement in its body declares one member.",
     long = "",
-    long = "Inside a mixin's methods, `$self` is the class that includes the mixin. Called directly on the mixin, a method has the mixin as both `$self` and `$this`, so it is only useful through `bind`, e.g. `$($Ordered.max.bind $this) $other` in a class that overrides `max`.",
+    long = "Inside a mixin's methods, `$self` is the class that includes the mixin. Called directly on the mixin, a method has the mixin as both `$self` and `$this`, so it is only useful through `bind`, e.g. `$($ordered.max.bind $this) $other` in a class that overrides `max`.",
     long = "",
     long = "`requires` declares what a class including the mixin must have, as a closure literal with an empty body whose parameters name members or instance fields and their types. The members, instance fields and requirements of `mixins` become this mixin's own.",
     long = "",
     long = "A mixin is frozen, and can't be instantiated. A parameter typed with a mixin accepts an instance of any class that includes it.",
-    example = "$Ordered := $(mixin requires={|$cmp: $command|} {",
+    example = "$ordered := $(mixin requires={|$cmp: $command|} {",
     example = "    max {|$o: $self| if ($($this.cmp $o) >= 0) {$this} else {$o}}",
     example = "    between {|$lo $hi| and ($($this.cmp $lo) >= 0) ($($this.cmp $hi) <= 0)}",
     example = "})",
-    example = "$Version := $(class mixins=$($list.of $Ordered) {",
+    example = "$version := $(class mixins=$($list.of $ordered) {",
     example = "    |$major: $integer $minor: $integer|",
     example = "    cmp {|$o| ($this.major - $o.major) * 100 + ($this.minor - $o.minor)}",
     example = "})",
-    example = "$($Version.new 1 2).max $($Version.new 1 4)",
+    example = "$($version.new 1 2).max $($version.new 1 4)",
 )]
 struct Mixin {
     // First, so that the one unnamed argument is the body even when `requires` isn't given.

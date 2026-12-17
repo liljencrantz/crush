@@ -32,8 +32,8 @@ assert ($($(dir $j4).len) == 0) "joining zero structs should produce an empty st
 # An instance of a class (which has a class and other machinery $struct.of data structs
 # don't) should still work -- only its own local members (its fields) are combined, the
 # same "data struct" semantics $struct.of itself uses, not its class's members.
-$Point := $(class {|$x $y|})
-$p := $($Point.new x=5 y=6)
+$point := $(class {|$x $y|})
+$p := $($point.new x=5 y=6)
 $j5 := $($struct.join $p $($struct.of z=7))
 assert ($j5.x == 5) "a class instance's own local members should be included"
 assert ($j5.y == 6) "a class instance's own local members should be included"

@@ -439,7 +439,7 @@ fn an_unknown_caller_closure_is_not_baked_after_a_later_mutation() {
     ] {
         assert_not_baked(&format!("$f := {{|| files}}\n{}", later), "files");
         assert_not_baked(&format!("echo {{|| files}}\n{}", later), "files");
-        assert_not_baked(&format!("$P := $(class {{|| show {{|| files}}}})\n{}", later), "files");
+        assert_not_baked(&format!("$my_class := $(class {{|| show {{|| files}}}})\n{}", later), "files");
         assert_not_baked(&format!("$d := $($dict.of show={{|| files}})\n{}", later), "files");
     }
 }
@@ -449,7 +449,7 @@ fn an_unknown_caller_closure_sees_mutations_anywhere_in_its_scope_chain() {
     // A mutation in an enclosing scope's job list, after the closure...
     assert_not_baked("if $true {$f := {|| files}}\neval \"1\"", "files");
     // ...and a later plain declaration there too.
-    assert_not_baked("if $true {$P := $(class {|| show {|| files}})}\n$files := {|| 1}", "files");
+    assert_not_baked("if $true {$my_class := $(class {|| show {|| files}})}\n$files := {|| 1}", "files");
     assert_validates("if $true {$g := {|| later_helper}}\n$later_helper := {|| 1}");
     // But not a mutation inside some other closure's own, separate scope.
     assert_baked("$f := {|| files}\n$g := {|| eval \"1\"}", "files");
@@ -589,7 +589,7 @@ fn a_struct_receiver_is_never_flagged_for_a_missing_field() {
     // false positive once a class's own type became resolvable at all (confirmed
     // regression, fixed by excluding `Struct` from the "missing field" check). Whether
     // `anything` is a declared field is only checked when it's assigned.
-    let jobs = parse("$P := $(class {||})\n$p := $($P.new)\n$p.anything = 1\n", &env);
+    let jobs = parse("$my_class := $(class {||})\n$p := $($my_class.new)\n$p.anything = 1\n", &env);
     assert!(validate(jobs, &env, false, &[]).is_ok());
 }
 
@@ -652,30 +652,30 @@ fn nested_any_field_is_not_flagged() {
 
 #[test]
 fn class_member_names_are_not_resolved_as_commands() {
-    assert_validates("$P := $(class {|$x: $float| len {|| $this.x}; nosuch_member_name 2})");
+    assert_validates("$my_class := $(class {|$x: $float| len {|| $this.x}; nosuch_member_name 2})");
 }
 
 #[test]
 fn class_methods_are_still_checked() {
-    assert_rejected("$P := $(class {|| m {|| totally_bogus_command_name_nobody_has}})");
+    assert_rejected("$my_class := $(class {|| m {|| totally_bogus_command_name_nobody_has}})");
     // A shared value is evaluated in the enclosing scope, so it's checked there too.
-    assert_rejected("$P := $(class {|| v $(totally_bogus_command_name_nobody_has)})");
+    assert_rejected("$my_class := $(class {|| v $(totally_bogus_command_name_nobody_has)})");
 }
 
 #[test]
 fn class_methods_see_self_and_this() {
-    assert_validates("$P := $(class {|| m {|| $self.new; $this.m}})");
+    assert_validates("$my_class := $(class {|| m {|| $self.new; $this.m}})");
 }
 
 #[test]
 fn class_member_name_is_never_baked() {
     // `files` is a real, read-only global: a member named `files` must stay the bare
     // name `class` reads, while a reference to `files` inside a method is baked.
-    let ids = identifiers_after_validate("$P := $(class {|| files {|| files}})", "files");
+    let ids = identifiers_after_validate("$my_class := $(class {|| files {|| files}})", "files");
     assert_eq!(ids.iter().filter(|id| *id == "files").count(), 1, "{:?}", ids);
 }
 
-/// `source`, validated in a scope where `$T` is the struct type `$($struct x=$float)`, as
+/// `source`, validated in a scope where `$t` is the struct type `$($struct x=$float)`, as
 /// an earlier interactive statement could have declared it.
 fn validate_with_struct_type_t(source: &str) -> bool {
     use crate::lang::data::table::ColumnType;
@@ -684,7 +684,7 @@ fn validate_with_struct_type_t(source: &str) -> bool {
     let root = root_with_builtins();
     let env = root.create_child(&root, ScopeType::Block);
     env.declare(
-        "T",
+        "t",
         ValueType::struct_of(&[ColumnType::new("x", ValueType::Float, "x.")]).into(),
     )
     .unwrap();
@@ -700,11 +700,11 @@ fn cast_makes_the_type_known() {
     ));
     // With it, the value is known to have an `x`...
     assert!(validate_with_struct_type_t(
-        "$v := $(cast $($json.from data.json) $T)\n$q := $($struct.of x=1.0)\n$q = $v"
+        "$v := $(cast $($json.from data.json) $t)\n$q := $($struct.of x=1.0)\n$q = $v"
     ));
     // ...and nothing else, so it's flagged where a `y` is required.
     assert!(!validate_with_struct_type_t(
-        "$v := $(cast $($json.from data.json) $T)\n$q := $($struct.of y=1.0)\n$q = $v"
+        "$v := $(cast $($json.from data.json) $t)\n$q := $($struct.of y=1.0)\n$q = $v"
     ));
 }
 

@@ -1,45 +1,45 @@
-$Ordered := $(mixin requires={|$cmp: $command|} {
+$ordered := $(mixin requires={|$cmp: $command|} {
     max {|$o: $self| if ($($this.cmp $o) >= 0) {$this} else {$o}}
 })
-$Biggest := $(mixin {
+$biggest := $(mixin {
     max {|$o| $this}
 })
 
 # The class must have what every mixin requires.
 $msg := ""
-try { class mixins=$($list.of $Ordered) {|$major: $integer|} } catch {|$e| $msg = $e.message}
+try { class mixins=$($list.of $ordered) {|$major: $integer|} } catch {|$e| $msg = $e.message}
 assert ($(like $msg $($glob.new "*`cmp`*")))
 
 # Two mixins can't both define a member, unless the class defines it itself.
 $msg = ""
 try {
-    class mixins=$($list.of $Ordered $Biggest) {
+    class mixins=$($list.of $ordered $biggest) {
         |$n: $integer|
         cmp {|$o| ($this.n - $o.n)}
     }
 } catch {|$e| $msg = $e.message}
 assert ($(like $msg $($glob.new "*`max`*")))
-$Fine := $(class mixins=$($list.of $Ordered $Biggest) {
+$fine := $(class mixins=$($list.of $ordered $biggest) {
     |$n: $integer|
     cmp {|$o| ($this.n - $o.n)}
     max {|$o| $o}
 })
-$a := $($Fine.new 1)
-$b := $($Fine.new 2)
+$a := $($fine.new 1)
+$b := $($fine.new 2)
 assert ($($a.max $b).n == 2)
 assert ($($b.max $a).n == 1)
 
 # A field declared again must be accepted by the earlier declaration.
-$HasZ := $(mixin {|$z: $float|})
+$has_z := $(mixin {|$z: $float|})
 $msg = ""
-try { class mixins=$($list.of $HasZ) {|$z: $string|} } catch {|$e| $msg = $e.message}
+try { class mixins=$($list.of $has_z) {|$z: $string|} } catch {|$e| $msg = $e.message}
 assert ($(like $msg $($glob.new "*`z`*")))
-$AnyZ := $(mixin {|$z|})
-$Narrow := $(class mixins=$($list.of $AnyZ) {|$z: $integer|})
+$any_z := $(mixin {|$z|})
+$narrow := $(class mixins=$($list.of $any_z) {|$z: $integer|})
 $msg = ""
-try { $Narrow.new "a" } catch {|$e| $msg = $e.message}
+try { $narrow.new "a" } catch {|$e| $msg = $e.message}
 assert ($(like $msg $($glob.new "*`z`*")))
-assert ($($Narrow.new 3).z == 3)
+assert ($($narrow.new 3).z == 3)
 
 # `requires` is a closure literal with an empty body and no defaults.
 $msg = ""
@@ -51,11 +51,11 @@ assert ($(like $msg $($glob.new "*`size`*")))
 
 # A mixin can't be instantiated.
 $msg = ""
-try { $Ordered.new } catch {|$e| $msg = $e.message}
+try { $ordered.new } catch {|$e| $msg = $e.message}
 assert ($msg != "")
 
 # `mixins` holds only mixins.
-$Point := $(class {|$x: $float|})
+$point := $(class {|$x: $float|})
 $msg = ""
-try { class mixins=$($list.of $Point) {|$y: $float|} } catch {|$e| $msg = $e.message}
+try { class mixins=$($list.of $point) {|$y: $float|} } catch {|$e| $msg = $e.message}
 assert ($(like $msg $($glob.new "*mixin*")))

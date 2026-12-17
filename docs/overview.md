@@ -223,12 +223,12 @@ methods. A class is declared from a closure: its parameters are the instance fie
 each following statement is a member:
 
 ```shell script
-$Point := $(class {
+$point := $(class {
     |$x: $float $y: $float|
     len {|| $math.sqrt (($this.x * $this.x) + ($this.y * $this.y))}
 })
 
-$p := $($Point.new x=1.0 y=2.0)
+$p := $($point.new x=1.0 y=2.0)
 $p.len
 ```
 

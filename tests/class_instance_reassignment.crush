@@ -1,9 +1,9 @@
 # An instance's declared fields are typed by its class's declaration, not by the
 # values they currently hold, so a variable holding an instance can be reassigned to
 # another instance whose declared fields hold values of other (allowed) types.
-$Node := $(class {|$val: $integer $next: $any = 0|})
-$n := $($Node.new 1)
-$n = $($Node.new 2 next=$n)
+$node := $(class {|$val: $integer $next: $any = 0|})
+$n := $($node.new 1)
+$n = $($node.new 2 next=$n)
 assert ($n.val == 2)
 assert ($n.next.val == 1)
 

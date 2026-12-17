@@ -260,7 +260,7 @@ MatchArm: MatchArmNode = {
 }
 
 // A class or mixin literal's named arguments, written as in command mode
-// (`mixins=[$Ordered]`), with no parentheses around them.
+// (`mixins=[$ordered]`), with no parentheses around them.
 ClassArgList: Vec<Node> = {
     => vec![],
     <mut l: ClassArgList> <i: String> Equals <e: ExprLogical> => {

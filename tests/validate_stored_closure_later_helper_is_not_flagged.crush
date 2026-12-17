@@ -5,7 +5,7 @@
 # reference resolves fine at runtime and must not be rejected as unknown.
 
 # A class method, helper declared after the class.
-$Point := $(class {||
+$point := $(class {||
     show {|| helper}
     via_eval {|| eval_helper}
     via_source {|| files}
@@ -13,7 +13,7 @@ $Point := $(class {||
     via_spread {|| spread_helper}
 })
 $helper := {|| "helped"}
-$p := $($Point.new)
+$p := $($point.new)
 assert ($($p.show) == "helped")
 
 # A dict member.

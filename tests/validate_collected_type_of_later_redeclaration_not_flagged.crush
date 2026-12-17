@@ -7,8 +7,8 @@ $run := {|| timeout 5s {|| echo $($x.upper)}; $x := 1; echo $x}
 $run
 $and_case := {|| and {echo $($x.upper); $true}; $x := 2; echo $x}
 $and_case
-$P := $(class {|| m {|| echo $($x.upper)}})
-$p := $($P.new)
+$p_class := $(class {|| m {|| echo $($x.upper)}})
+$p := $($p_class.new)
 $p.m
 # A shadowing redeclaration after `$var.unset` (not a type-changing `=`).
 $f := {|| echo $($x.upper)}

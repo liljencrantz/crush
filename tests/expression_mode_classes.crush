@@ -2,61 +2,61 @@
 (
     # A class literal: the block's signature is the instance fields, each following
     # statement a member name and its value.
-    $Point := class {
+    $point := class {
         |$x: $float $y: $float = 0.0|
         len {|| $math.sqrt($this.x * $this.x + $this.y * $this.y)}
         __add__ {|$other: $self| $self.new(x=$this.x + $other.x, y=$this.y + $other.y)}
         dimensions 2
     }
     # Like a closure call, `new` binds only the fields without a default by position.
-    $p := $Point.new(1.0, y=2.0)
+    $p := $point.new(1.0, y=2.0)
     assert($p.len() == $math.sqrt(5.0))
-    assert(($p + $Point.new(1.0)).x == 2.0)
-    assert($Point.dimensions == 2)
+    assert(($p + $point.new(1.0)).x == 2.0)
+    assert($point.dimensions == 2)
 
     # A mixin with a requirement, and a class including it.
-    $Ordered := mixin requires={|$cmp: $command|} {
+    $ordered := mixin requires={|$cmp: $command|} {
         max {|$o: $self| if ($this.cmp($o) >= 0) {$this} else {$o}}
     }
-    $V := class mixins=[$Ordered] {
+    $v := class mixins=[$ordered] {
         |$major: $integer|
         cmp {|$o| $this.major - $o.major}
     }
-    $a := $V.new(1)
-    $b := $V.new(2)
+    $a := $v.new(1)
+    $b := $v.new(2)
     assert($a.max($b).major == 2)
     assert($b.max($a).major == 2)
 
     # An overriding method calls the mixin's version through `bind`.
-    $W := class mixins=[$Ordered] {
+    $w := class mixins=[$ordered] {
         |$major: $integer|
         cmp {|$o| $this.major - $o.major}
-        max {|$o: $self| $Ordered.max.bind($this)($o)}
+        max {|$o: $self| $ordered.max.bind($this)($o)}
     }
-    assert($W.new(1).max($W.new(3)).major == 3)
+    assert($w.new(1).max($w.new(3)).major == 3)
 
     # Several named arguments, written as in command mode.
-    $Named := mixin requires={|$name: $string|} mixins=[$Ordered] {
+    $named := mixin requires={|$name: $string|} mixins=[$ordered] {
         hello {|| "hello {}".format($this.name)}
     }
-    $N := class mixins=[$Named] {
+    $n := class mixins=[$named] {
         |$name: $string|
         cmp {|$o| 0}
     }
-    assert($N.new("x").hello() == "hello x")
+    assert($n.new("x").hello() == "hello x")
 
     # Struct types.
-    $P := $struct(x=$float, y=$float)
-    assert($P.of(1.0, 2.0).y == 2.0)
-    assert($P.of(x=1.0, y=2.0).x == 1.0)
+    $xy := $struct(x=$float, y=$float)
+    assert($xy.of(1.0, 2.0).y == 2.0)
+    assert($xy.of(x=1.0, y=2.0).x == 1.0)
     $msg := ""
-    try {$P.of(x=1)} catch {|$e| $msg = $e.message}
+    try {$xy.of(x=1)} catch {|$e| $msg = $e.message}
     assert(like($msg, $glob.new("*`x`*")))
 
     # `cast`.
-    assert(cast($p, $Point).x == 1.0)
+    assert(cast($p, $point).x == 1.0)
     $msg = ""
-    try {cast($($struct.of x=1.0), $Point)} catch {|$e| $msg = $e.message}
+    try {cast($($struct.of x=1.0), $point)} catch {|$e| $msg = $e.message}
     assert(like($msg, $glob.new("*`len`*")))
 
     # `class` and `mixin` keep working as ordinary words where a keyword can't

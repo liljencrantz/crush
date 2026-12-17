@@ -1,17 +1,17 @@
-$Point := $(class {
+$point := $(class {
     |$x: $float $y: $float|
     len {|| ($math.sqrt($this.x*$this.x + $this.y*$this.y))}
 })
 
 # `cast` returns the value itself, not a copy.
-$i := $($Point.new 1.0 2.0)
-$j := $(cast $i $Point)
+$i := $($point.new 1.0 2.0)
+$j := $(cast $i $point)
 $j.x = 5.0
 assert ($i.x == 5.0)
 
 # A struct without the class's members isn't one.
 $msg := ""
-try { cast $($struct.of x=1.0 y=2.0) $Point } catch {|$e| $msg = $e.message}
+try { cast $($struct.of x=1.0 y=2.0) $point } catch {|$e| $msg = $e.message}
 assert ($(like $msg $($glob.new "*`len`*")))
 
 # A mismatched field is named too.

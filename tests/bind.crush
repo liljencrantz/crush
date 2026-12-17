@@ -1,27 +1,27 @@
-$Ordered := $(mixin requires={|$cmp: $command|} {
+$ordered := $(mixin requires={|$cmp: $command|} {
     max {|$o: $self| if ($($this.cmp $o) >= 0) {$this} else {$o}}
 })
 
 # A class overriding a mixin's method can still call the mixin's version through `bind`.
 $calls := 0
-$Version := $(class mixins=$($list.of $Ordered) {
+$version := $(class mixins=$($list.of $ordered) {
     |$n: $integer|
     cmp {|$o| ($this.n - $o.n)}
-    max {|$o: $self| $calls = ($calls + 1); $($Ordered.max.bind $this) $o}
+    max {|$o: $self| $calls = ($calls + 1); $($ordered.max.bind $this) $o}
 })
-$a := $($Version.new 1)
-$b := $($Version.new 2)
+$a := $($version.new 1)
+$b := $($version.new 2)
 assert ($($a.max $b).n == 2)
 assert ($($b.max $a).n == 2)
 assert ($calls == 2)
 
 # `bind` works on any command that uses `$this`, e.g. to pass a method as a callback.
-$Greeter := $(class {
+$greeter := $(class {
     |$name: $string|
     greet {|$greeting: $string| "{}, {}".format $greeting $this.name}
 })
-$g := $($Greeter.new "world")
-$h := $($Greeter.new "you")
+$g := $($greeter.new "world")
+$h := $($greeter.new "you")
 $callback := $($g.greet.bind $h)
 $call := {|$f: $command| $f "hello"}
 assert ($($call $callback) == "hello, you")
@@ -38,21 +38,21 @@ assert ($($hello.upper) == "HELLO")
 
 # `bind` only recompiles a mixin's method for the host; any other closure keeps its own
 # `$self`, whatever class the bound value is an instance of.
-$A := $(class {
+$class_a := $(class {
     |$a: $integer|
     make {|| $self.new 1}
     same {|$o: $self| $o.a}
 })
-$B := $(class {|$b: $integer|})
-$an_a := $($A.new 5)
-$a_b := $($B.new 6)
-$made := $($($A.make.bind $a_b))
+$class_b := $(class {|$b: $integer|})
+$an_a := $($class_a.new 5)
+$a_b := $($class_b.new 6)
+$made := $($($class_a.make.bind $a_b))
 assert ($made.a == 1)
-assert ($($($A.same.bind $a_b) $an_a) == 5)
+assert ($($($class_a.same.bind $a_b) $an_a) == 5)
 
 # A mixin's method bound to a host instance still gets the host as `$self`.
-$Maker := $(mixin {make_another {|| $self.new 7}})
-$Host := $(class mixins=$($list.of $Maker) {|$h: $integer|})
-$host := $($Host.new 1)
-$another := $($($Maker.make_another.bind $host))
+$maker := $(mixin {make_another {|| $self.new 7}})
+$host_class := $(class mixins=$($list.of $maker) {|$h: $integer|})
+$hosted := $($host_class.new 1)
+$another := $($($maker.make_another.bind $hosted))
 assert ($another.h == 7)
