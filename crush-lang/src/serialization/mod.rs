@@ -793,7 +793,7 @@ fn read_length_delimited_bytes(src: &mut dyn Read, max_len: Option<usize>) -> Cr
 /// binary writes is always read back by exactly this same binary's own
 /// format, with no negotiation -- so reading checks this with an exact
 /// match, never a supported range.
-pub const PUP_FILE_FORMAT_VERSION: u32 = 0;
+pub const PUP_FILE_FORMAT_VERSION: u32 = 1;
 
 /// The `(start_inclusive, end_exclusive)` ranges of live-handshake pup
 /// protocol version this binary supports -- see `write_protocol_supported`,
@@ -801,7 +801,7 @@ pub const PUP_FILE_FORMAT_VERSION: u32 = 0;
 /// version bump adds a second entry here rather than changing an existing
 /// one, so a binary that still understands an old version can keep
 /// negotiating it with an older peer while also offering the new one.
-pub const PUP_SUPPORTED_LIVE_VERSIONS: &[(u32, u32)] = &[(0, 1)];
+pub const PUP_SUPPORTED_LIVE_VERSIONS: &[(u32, u32)] = &[(1, 2)];
 
 /// Writes the permanent, 4-(or-8-)byte preamble every pup file (or other
 /// one-shot stream with no live reader to negotiate with -- see
@@ -4207,8 +4207,15 @@ mod pup_negotiation_tests {
     #[test]
     fn file_preamble_round_trips() {
         let mut buf = Vec::new();
+        write_file_preamble(&mut buf, PUP_FILE_FORMAT_VERSION).unwrap();
+        assert_eq!(read_file_preamble(&mut Cursor::new(buf)).unwrap(), PUP_FILE_FORMAT_VERSION);
+    }
+
+    #[test]
+    fn file_version_mismatch_fails_fast() {
+        let mut buf = Vec::new();
         write_file_preamble(&mut buf, 0).unwrap();
-        assert_eq!(read_file_preamble(&mut Cursor::new(buf)).unwrap(), 0);
+        assert!(read_file_preamble(&mut Cursor::new(buf)).is_err());
     }
 
     // NOTE: the task brief's literal version of this test asserted
@@ -4217,7 +4224,7 @@ mod pup_negotiation_tests {
     // contract of `read_file_preamble` (and the design doc's own "Version
     // byte names a version this binary doesn't support: a clean 'unsupported
     // pup version' error" rule), which both say this check is an *exact*
-    // match against `PUP_FILE_FORMAT_VERSION` (currently 0) -- so 1000 must
+    // match against `PUP_FILE_FORMAT_VERSION` (currently 1) -- so 1000 must
     // be rejected exactly like the 999 case `unsupported_version_is_a_clean_
     // error_naming_both_versions` below checks. Kept the escaping assertion
     // (`buf[3] == 255`) and adjusted the read-back assertion to match the
@@ -4456,7 +4463,7 @@ mod pup_negotiation_tests {
     #[test]
     fn initiator_writes_an_uncompressed_format_header_after_agreeing() {
         let mut reply = Vec::new();
-        write_protocol_selected(&mut reply, ProtocolOutcome::Selected(0)).unwrap();
+        write_protocol_selected(&mut reply, ProtocolOutcome::Selected(1)).unwrap();
         let mut sent = Vec::new();
         negotiate_as_initiator(&mut sent, &mut Cursor::new(reply), None).unwrap();
         let mut sent = Cursor::new(sent);
@@ -4509,17 +4516,24 @@ mod pup_negotiation_tests {
     #[test]
     fn negotiation_agrees_on_the_highest_shared_version() {
         // The initiator always offers PUP_SUPPORTED_LIVE_VERSIONS (currently
-        // just version 0); give the responder a wider range that overlaps it
-        // so both sides land on the highest version in that overlap, 0.
+        // just version 1); give the responder a wider range that overlaps it
+        // so both sides land on the highest version in that overlap, 1.
         let (initiator_result, responder_result) = run_handshake(&[(0, 5)]);
-        assert_eq!(initiator_result.unwrap(), 0);
-        assert_eq!(responder_result.unwrap(), 0);
+        assert_eq!(initiator_result.unwrap(), 1);
+        assert_eq!(responder_result.unwrap(), 1);
+    }
+
+    #[test]
+    fn plain_live_initiator_fails_against_a_version_0_only_responder() {
+        let (i, r) = run_handshake(&[(0, 1)]);
+        assert!(i.is_err());
+        assert!(r.is_err());
     }
 
     #[test]
     fn negotiation_fails_cleanly_on_both_sides_without_overlap() {
         // Responder supports only versions 5..6, which never overlaps the
-        // initiator's PUP_SUPPORTED_LIVE_VERSIONS (0..1) -- both sides must
+        // initiator's PUP_SUPPORTED_LIVE_VERSIONS (1..2) -- both sides must
         // see a clean error naming their own supported ranges.
         let (initiator_result, responder_result) = run_handshake(&[(5, 6)]);
 

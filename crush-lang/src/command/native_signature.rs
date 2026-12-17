@@ -22,6 +22,9 @@
 //! - `{"table"|"table_input_stream"|"table_output_stream": [<column>...]}`, where each
 //!   `<column>` is `{"name": string, "type": <value-type>, "description": string
 //!   (optional)}`.
+//! - `{"struct": {"fields": [<column>...], "instance_fields": [<column>...] (optional)}}` --
+//!   a struct with declared fields (columns as for tables); the bare string `"struct"` is the
+//!   struct with none.
 //! - `{"one_of": [<value-type>...]}`, mirroring `ValueType::OneOf`.
 //!
 //! Anything else (`Type`, `Scope`, `Command`, `BinaryInputStream`, ...) is simply
@@ -87,6 +90,22 @@ pub fn value_type_to_json(t: &ValueType) -> Json {
         ValueType::Any => Json::String("any".to_string()),
         ValueType::Empty => Json::String("empty".to_string()),
         ValueType::Struct(s) if s.is_empty() => Json::String("struct".to_string()),
+        ValueType::Struct(s) => {
+            let mut inner = serde_json::Map::new();
+            inner.insert(
+                "fields".to_string(),
+                Json::Array(s.fields.iter().map(column_type_to_json).collect()),
+            );
+            if !s.instance_fields.is_empty() {
+                inner.insert(
+                    "instance_fields".to_string(),
+                    Json::Array(s.instance_fields.iter().map(column_type_to_json).collect()),
+                );
+            }
+            let mut map = serde_json::Map::new();
+            map.insert("struct".to_string(), Json::Object(inner));
+            Json::Object(map)
+        }
         ValueType::List(element) => {
             let mut map = serde_json::Map::new();
             map.insert("list".to_string(), value_type_to_json(element));
@@ -170,7 +189,7 @@ pub fn value_type_from_json(v: &Json) -> CrushResult<ValueType> {
         Json::Object(map) => {
             if map.len() != 1 {
                 return data_error(
-                    "A value-type object must have exactly one key (`list`, `dict`, `table`, \
+                    "A value-type object must have exactly one key (`list`, `dict`, `struct`, `table`, \
                      `table_input_stream`, `table_output_stream`, or `one_of`)",
                 );
             }
@@ -198,6 +217,26 @@ pub fn value_type_from_json(v: &Json) -> CrushResult<ValueType> {
                         Box::new(value_type_from_json(&arr[0])?),
                         Box::new(value_type_from_json(&arr[1])?),
                     ))
+                }
+                "struct" => {
+                    let obj = match value.as_object() {
+                        Some(o) => o,
+                        None => {
+                            return data_error(
+                                "A `struct` value-type must be an object with `fields` and \
+                                 optionally `instance_fields`",
+                            );
+                        }
+                    };
+                    let fields = match obj.get("fields") {
+                        Some(f) => columns_from_json(f)?,
+                        None => Vec::new(),
+                    };
+                    let instance_fields = match obj.get("instance_fields") {
+                        Some(f) => columns_from_json(f)?,
+                        None => Vec::new(),
+                    };
+                    Ok(ValueType::Struct(types::StructType { fields, instance_fields }))
                 }
                 "table" => Ok(ValueType::Table(columns_from_json(value)?)),
                 "table_input_stream" => Ok(ValueType::TableInputStream(columns_from_json(value)?)),
@@ -717,6 +756,19 @@ mod tests {
     fn unsupported_type_is_a_crush_result_err_not_a_panic() {
         let bad = serde_json::json!({"unknown_shape": "x"});
         assert!(value_type_from_json(&bad).is_err());
+    }
+
+    #[test]
+    fn parametrized_struct_type_round_trips() {
+        let t = ValueType::Struct(types::StructType {
+            fields: vec![
+                ColumnType::new("x", ValueType::Float, ""),
+                ColumnType::new("p", ValueType::struct_of(&[ColumnType::new("y", ValueType::Integer, "")]), "a point"),
+            ],
+            instance_fields: vec![ColumnType::new("z", ValueType::String, "")],
+        });
+        assert_eq!(value_type_from_json(&value_type_to_json(&t)).unwrap(), t);
+        assert_eq!(value_type_to_json(&ValueType::empty_struct()), serde_json::json!("struct"));
     }
 
     #[test]

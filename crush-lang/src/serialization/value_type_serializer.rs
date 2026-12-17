@@ -43,7 +43,6 @@ pub(super) fn deserialize_value_type_sized(
                     12 => ValueType::Empty,
                     13 => ValueType::Type,
                     14 => ValueType::Time,
-                    15 => ValueType::empty_struct(),
                     16 => ValueType::Any,
                     17 => ValueType::BinaryInputStream,
                     _ => return error("Unrecognised type"),
@@ -69,6 +68,16 @@ pub(super) fn deserialize_value_type_sized(
                         .map(|t| super::table_serializer::deserialize_column_type_sized_into(&mut size, *t as usize, elements, state))
                         .collect::<CrushResult<Vec<_>>>()?,
                 )),
+                model::r#type::Type::StructType(st) => {
+                    let mut columns = |ids: &[u64]| {
+                        ids.iter()
+                            .map(|t| super::table_serializer::deserialize_column_type_sized_into(&mut size, *t as usize, elements, state))
+                            .collect::<CrushResult<Vec<_>>>()
+                    };
+                    let fields = columns(&st.fields)?;
+                    let instance_fields = columns(&st.instance_fields)?;
+                    Ok(ValueType::Struct(types::StructType { fields, instance_fields }))
+                }
                 model::r#type::Type::TableInputStreamType(tt) => Ok(ValueType::TableInputStream(
                     tt.column_types
                         .iter()
@@ -139,7 +148,27 @@ fn serialize_value_type_unguarded(
         ValueType::Regex => SimpleTypeKind::Regex,
         ValueType::Command => SimpleTypeKind::Command,
         ValueType::File => SimpleTypeKind::File,
-        ValueType::Struct(_) => SimpleTypeKind::Struct,
+        ValueType::Struct(st) => {
+            let d = model::StructType {
+                fields: st
+                    .fields
+                    .iter()
+                    .map(|t| t.serialize(elements, state).map(|c| c as u64))
+                    .collect::<CrushResult<Vec<_>>>()?,
+                instance_fields: st
+                    .instance_fields
+                    .iter()
+                    .map(|t| t.serialize(elements, state).map(|c| c as u64))
+                    .collect::<CrushResult<Vec<_>>>()?,
+            };
+            let idx = elements.len();
+            elements.push(model::Element {
+                element: Some(element::Element::Type(model::Type {
+                    r#type: Some(model::r#type::Type::StructType(d)),
+                })),
+            });
+            return Ok(idx);
+        }
         ValueType::Scope => SimpleTypeKind::Scope,
         ValueType::Bool => SimpleTypeKind::Bool,
         ValueType::Float => SimpleTypeKind::Float,
@@ -222,4 +251,57 @@ fn serialize_value_type_unguarded(
         })),
     });
     Ok(idx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::data::table::ColumnType;
+    use crate::lang::serialization::{deserialize_reader_sync, serialize_writer_sync};
+    use crate::lang::state::scope::Scope;
+    use crate::lang::value::Value;
+    use std::io::Cursor;
+
+    fn round_trip(t: &ValueType) -> CrushResult<ValueType> {
+        let mut buf = Vec::new();
+        serialize_writer_sync(Value::Type(std::sync::Arc::new(t.clone())), &mut buf)?;
+        match deserialize_reader_sync(&mut Cursor::new(buf), &Scope::create_root())? {
+            Value::Type(t) => Ok((*t).clone()),
+            other => panic!("expected a type, got {}", other.value_type()),
+        }
+    }
+
+    #[test]
+    fn struct_type_round_trips() {
+        let t = ValueType::Struct(types::StructType {
+            fields: vec![
+                ColumnType::new("x", ValueType::Float, ""),
+                ColumnType::new("p", ValueType::struct_of(&[ColumnType::new("y", ValueType::Integer, "")]), ""),
+            ],
+            instance_fields: vec![ColumnType::new("z", ValueType::String, "")],
+        });
+        let back = round_trip(&t).unwrap();
+        assert_eq!(back, t);
+        // Equality ignores order, so also check the order survived.
+        match back {
+            ValueType::Struct(s) => {
+                assert_eq!(s.fields[0].name(), "x");
+                assert_eq!(s.fields[1].name(), "p");
+                assert_eq!(s.instance_fields[0].name(), "z");
+            }
+            _ => panic!("not a struct"),
+        }
+        assert_eq!(round_trip(&ValueType::empty_struct()).unwrap(), ValueType::empty_struct());
+    }
+
+    #[test]
+    fn simple_type_15_is_rejected() {
+        let elements = vec![Element {
+            element: Some(element::Element::Type(model::Type {
+                r#type: Some(SimpleType(15)),
+            })),
+        }];
+        let mut state = crate::lang::serialization::new_deserialization_state(&Scope::create_root(), 1);
+        assert!(deserialize_value_type_sized(0, &elements, &mut state).is_err());
+    }
 }

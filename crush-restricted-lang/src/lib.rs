@@ -263,7 +263,7 @@ impl<R: Read> Read for ByteCappedReader<R> {
 /// `PUP_SUPPORTED_LIVE_VERSIONS`) -- see this module's own "pup protocol
 /// negotiation" doc comment above for why a single constant is the right
 /// shape here.
-pub const RESTRICTED_PUP_VERSION: u32 = 0;
+pub const RESTRICTED_PUP_VERSION: u32 = 1;
 
 /// Runs this crate's own responder side of the live pup version handshake:
 /// the counterpart to `crush_lang::serialization::negotiate_as_initiator`,

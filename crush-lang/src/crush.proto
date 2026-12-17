@@ -534,7 +534,7 @@ message Type {
     EMPTY = 12;
     TYPE = 13;
     TIME = 14;
-    STRUCT = 15;
+    STRUCT = 15; // Reserved: never produced or accepted. Structs use StructType.
     ANY = 16;
     BINARY_STREAM = 17;
   }
@@ -546,7 +546,13 @@ message Type {
     TableType table_input_stream_type = 5;
     TableType table_output_stream_type = 6;
     OneOf one_of = 7;
+    StructType struct_type = 8;
   }
+}
+
+message StructType {
+  repeated uint64 fields = 1;
+  repeated uint64 instance_fields = 2;
 }
 
 message TableType {
