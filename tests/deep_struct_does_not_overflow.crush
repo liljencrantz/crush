@@ -1,0 +1,13 @@
+# A struct nested 20000 levels deep (built in a list holder, since a variable can't be
+# reassigned to an incompatible struct). Member access, `=~` and reassignment used to
+# derive the struct's full type, recursing once per level.
+$st := $($(list $any).new)
+$st.push $($struct.of next=1)
+for i=$(seq 10000) { $top := $($st.pop); $st.push $($struct.of next=$top) }
+$deep := $($st.peek)
+$q := $deep.next
+assert ($q =~ $struct)
+assert ($deep =~ $struct)
+assert (not ($deep =~ $string))
+$deep = $deep
+$deep = $($struct.of next=$deep.next extra=1)

@@ -105,6 +105,9 @@ impl ValueTypeExt for ValueType {
                 s.get(field.name())
                     .is_some_and(|member| field.cell_type.is(&member))
             }),
+            // Only a struct type accepts a struct (`Any`/`OneOf` were handled above); decide
+            // without deriving the struct's type.
+            (_, Value::Struct(_)) => false,
             (ValueType::List(expected), Value::List(l)) => match l.element_type() {
                 ValueType::Any => l.iter().all(|e| expected.is(&e)),
                 declared => expected.is_compatible_with(&declared),

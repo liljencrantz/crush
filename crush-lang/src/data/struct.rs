@@ -76,6 +76,10 @@ impl PartialEq for Struct {
     }
 }
 
+/// How many levels of nested struct members `Struct::struct_type` derives before it
+/// approximates the rest as `empty_struct()`.
+const MAX_TYPE_DEPTH: usize = 100;
+
 impl Struct {
     pub fn empty(parent: Option<Struct>) -> Struct {
         let v: Vec<(AnyStr, Value)> = Vec::new();
@@ -118,7 +122,7 @@ impl Struct {
     /// The type of this struct, derived from its members: one field per member in `keys()`
     /// order, typed by the member's current value.
     pub fn struct_type(&self) -> StructType {
-        self.struct_type_guarded(&mut HashSet::new(), &mut HashMap::new())
+        self.struct_type_guarded(&mut HashSet::new(), &mut HashMap::new(), 0)
     }
 
     // `path` holds the identities of the structs currently being typed. A struct that is
@@ -133,6 +137,7 @@ impl Struct {
         &self,
         path: &mut HashSet<u64>,
         memo: &mut HashMap<u64, StructType>,
+        depth: usize,
     ) -> StructType {
         if let Some(t) = memo.get(&self.id()) {
             return t.clone();
@@ -145,8 +150,11 @@ impl Struct {
                 let value = self.get(&name).unwrap_or(Value::Empty);
                 let cell_type = match &value {
                     Value::Struct(inner) if path.contains(&inner.id()) => ValueType::empty_struct(),
+                    // Past this depth the type is approximated, like a cycle, so that
+                    // deriving the type of an arbitrarily deep struct can't overflow the stack.
+                    Value::Struct(_) if depth >= MAX_TYPE_DEPTH => ValueType::empty_struct(),
                     Value::Struct(inner) => {
-                        ValueType::Struct(inner.struct_type_guarded(path, memo))
+                        ValueType::Struct(inner.struct_type_guarded(path, memo, depth + 1))
                     }
                     other => other.value_type(),
                 };

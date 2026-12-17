@@ -263,11 +263,13 @@ impl ValueDefinition {
                 // GetAttr used as a job's command (e.g. `5.no_such_method`) goes through
                 // CommandInvocation::eval() instead of this method, and that's where the
                 // actual bug lives (see the CommandInvocation::eval fix below).
-                let val = parent.field(&entry.text())?.ok_or(&format!(
-                    "Missing field `{}` in value of type `{}`",
-                    entry.text(),
-                    parent.value_type()
-                ))?;
+                let val = parent.field(&entry.text())?.ok_or_else(|| {
+                    format!(
+                        "Missing field `{}` in value of type `{}`",
+                        entry.text(),
+                        parent.value_type()
+                    )
+                })?;
                 (Some(parent), val)
             }
         })

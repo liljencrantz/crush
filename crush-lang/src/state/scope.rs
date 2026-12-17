@@ -1118,7 +1118,7 @@ impl Scope {
                 "Tried to modify {}, a member of a read-only scope",
                 name
             ))
-        } else if !data.mapping[name.as_ref()].value_type().is(&value) {
+        } else if !replacement_is_compatible(&data.mapping[name.as_ref()], &value) {
             error(format!(
                 "Type mismatch when reassigning variable {}. Use `$var.unset \"{}\"` to remove the old variable if you want to reassign it.",
                 name,
@@ -2129,4 +2129,36 @@ mod tests {
         }
         Ok(())
     }
+}
+
+/// Whether `new` may replace `old` as a variable's value: `new` must be compatible with
+/// `old`'s type. Struct values are compared member by member, iteratively and without
+/// deriving either one's full `StructType`, so a very deep struct neither costs a type
+/// derivation nor can overflow the stack here. A struct is trivially compatible with itself.
+fn replacement_is_compatible(old: &Value, new: &Value) -> bool {
+    use crate::lang::util::identity_arc::Identity;
+    let mut work = vec![(old.clone(), new.clone())];
+    let mut seen = std::collections::HashSet::new();
+    while let Some((old, new)) = work.pop() {
+        match (&old, &new) {
+            (Value::Struct(o), Value::Struct(n)) => {
+                if o.id() == n.id() || !seen.insert((o.id(), n.id())) {
+                    continue;
+                }
+                for key in o.keys() {
+                    match (o.get(&key), n.get(&key)) {
+                        (Some(ov), Some(nv)) => work.push((ov, nv)),
+                        _ => return false,
+                    }
+                }
+            }
+            (Value::Struct(_), _) => return false,
+            _ => {
+                if !old.value_type().is(&new) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
