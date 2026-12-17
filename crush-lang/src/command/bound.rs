@@ -77,8 +77,17 @@ impl CrushCommand for BoundCommand {
         })
     }
 
-    fn defining_self(&self) -> Option<Value> {
-        self.command.defining_self()
+    fn is_mixin_method(&self) -> bool {
+        self.command.is_mixin_method()
+    }
+
+    fn as_mixin_method(&self) -> Option<Command> {
+        self.command.as_mixin_method().map(|command| -> Command {
+            Arc::new(BoundCommand {
+                command,
+                this: self.this.clone(),
+            })
+        })
     }
 
     /// The wrapped command recompiled, still bound to the same value.

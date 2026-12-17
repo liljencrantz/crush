@@ -127,7 +127,7 @@ async fn connect_async(mut context: CommandContext) -> CrushResult<()> {
             ],
             None,
         )),
-    );
+    )?;
 
     for service in &filtered {
         let out = grpc_client.list_methods(service).await?;
@@ -183,7 +183,7 @@ async fn connect_async(mut context: CommandContext) -> CrushResult<()> {
                         ],
                         None,
                     )),
-                );
+                )?;
             }
         }
     }

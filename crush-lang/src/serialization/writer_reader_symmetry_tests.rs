@@ -24,7 +24,17 @@ use std::io::Cursor;
 
 /// A class with the given members and no declared fields.
 fn class(members: Vec<(impl Into<AnyStr>, Value)>) -> Struct {
-    Struct::new_class(members, Vec::new(), std::sync::Arc::new(types::struct_type::StructType::empty()))
+    class_with_fields(members, &[])
+}
+
+/// A class with the given members and declared fields (of any type).
+fn class_with_fields(members: Vec<(impl Into<AnyStr>, Value)>, fields: &[&'static str]) -> Struct {
+    Struct::new_class(
+        members,
+        fields.iter().map(|f| ColumnType::new(f, ValueType::Any, "")).collect(),
+        std::sync::Arc::new(types::struct_type::StructType::empty()),
+    )
+    .unwrap()
 }
 
 fn block() -> Scope {
@@ -342,11 +352,11 @@ fn closures_with_deeply_shared_envs_are_symmetric() {
 fn bound_command_chains_are_symmetric() {
     let env = block();
     let shared = chain_onto(3, None);
-    let class = class(vec![("m", shared.clone())]);
+    let class = class_with_fields(vec![("m", shared.clone())], &["f"]);
     env.redeclare("class", Value::Struct(class.clone())).unwrap();
     let mut cmd = closure(&env, Some(shared.clone()));
-    for i in 0..5 {
-        let this = Struct::new(vec![(format!("f{}", i), chain_onto(2, Some(shared.clone())))], Some(class.clone()));
+    for _ in 0..5 {
+        let this = Struct::new(vec![("f", chain_onto(2, Some(shared.clone())))], Some(class.clone()));
         cmd = cmd.bind(Value::Struct(this));
     }
     env.redeclare("cmd", Value::Command(cmd.clone())).unwrap();
@@ -370,7 +380,10 @@ fn struct_class_shapes_are_symmetric() {
         classes.push(q.clone());
         next = Some(q);
     }
-    let p = class(vec![("n", Value::Struct(Struct::new(Vec::<(&str, Value)>::new(), Some(classes[k - 1].clone()))))]);
+    let p = class_with_fields(
+        vec![("n", Value::Struct(Struct::new(Vec::<(&str, Value)>::new(), Some(classes[k - 1].clone()))))],
+        &["x0", "x1", "x2", "x3"][..k],
+    );
     let members: Vec<(String, Value)> = classes
         .iter()
         .enumerate()
@@ -390,12 +403,13 @@ fn struct_class_shapes_are_symmetric() {
 /// the same way.
 #[test]
 fn links_to_nodes_still_queued_are_symmetric() {
-    let grand = class(vec![("g", chain_onto(3, None))]);
-    let holder = class(vec![("p", chain_onto(2, None))]);
-    // An instance of the still-unfilled `grand`, reached through `holder`'s
-    // members while `holder` itself is being filled.
+    let grand = class_with_fields(vec![("g", chain_onto(3, None))], &["l"]);
+    let held = Struct::empty();
+    let holder = class_with_fields(vec![("p", chain_onto(2, None)), ("held", Value::Struct(held.clone()))], &["m"]);
+    // An instance of `grand`, reached through a mutable member of `holder`, while
+    // `holder` itself is being filled.
     let late = Struct::new(vec![("l", chain_onto(2, None))], Some(grand.clone()));
-    holder.set("late", Value::Struct(late));
+    held.set("late", Value::Struct(late)).unwrap();
     let me = Struct::new(vec![("m", Value::Struct(grand.clone()))], Some(holder));
     assert_symmetric("struct queued", Value::Struct(me));
 
@@ -506,18 +520,18 @@ fn random_graph(rng: &mut Rng, n: usize, global: &Scope, state: &GlobalState) ->
                 let members: Vec<(String, Value)> = (0..rng.below(4))
                     .filter_map(|m| pick(rng, &nodes).map(|v| (format!("m{}", m), v)))
                     .collect();
-                // Either a class, or a data struct that may be an instance of one.
+                // A class, an instance of one (whose fields are always `f0` and `f1`),
+                // or a data struct.
                 let s = if rng.chance(30) {
-                    let c = class(members);
+                    let c = class_with_fields(members, &["f0", "f1"]);
                     classes.push(c.clone());
                     c
+                } else if !classes.is_empty() && rng.chance(60) {
+                    let c = classes[rng.below(classes.len())].clone();
+                    let mut field = || pick(rng, &nodes).unwrap_or(Value::Empty);
+                    Struct::new(vec![("f0", field()), ("f1", field())], Some(c))
                 } else {
-                    let c = if !classes.is_empty() && rng.chance(60) {
-                        Some(classes[rng.below(classes.len())].clone())
-                    } else {
-                        None
-                    };
-                    Struct::new(members, c)
+                    Struct::new(members, None)
                 };
                 Value::Struct(s)
             }
@@ -586,8 +600,13 @@ fn random_graph(rng: &mut Rng, n: usize, global: &Scope, state: &GlobalState) ->
         }
         let target = nodes[rng.below(nodes.len())].clone();
         match v {
+            // A class can't change; an instance can only have a field set.
+            Value::Struct(s) if s.is_frozen() => {}
+            Value::Struct(s) if s.class().is_some() => {
+                s.set("f1", target).unwrap();
+            }
             Value::Struct(s) => {
-                s.set("late", target);
+                s.set("late", target).unwrap();
             }
             Value::List(l) => l.append(&mut vec![target]).unwrap(),
             Value::Dict(d) => {

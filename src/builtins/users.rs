@@ -111,6 +111,7 @@ pub fn user_struct() -> &'static Struct {
             USER_OUTPUT_TYPE[1..].to_vec(),
             Arc::new(StructType::new(USER_OUTPUT_TYPE.to_vec())),
         )
+        .expect("the user class is a valid class")
     })
 }
 

@@ -3,7 +3,6 @@
 use crate::lang::any_str::AnyStr;
 use crate::lang::command::OutputType::Known;
 use crate::lang::command::{Command, CommandBinder};
-use crate::lang::data::r#struct::StructKind;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::value::{Value, ValueType};
@@ -43,20 +42,17 @@ fn bind(mut context: CommandContext) -> CrushResult<()> {
         Some(Value::Command(command)) => command,
         _ => return command_error("`bind`: expected a command to bind."),
     };
-    // Only a mixin's own method is compiled again for the host: any other command keeps
-    // the `$self` it was compiled with.
-    let command = match (&cfg.this, command.defining_self()) {
-        (Value::Struct(instance), Some(Value::Struct(defined_in)))
-            if matches!(defined_in.kind(), StructKind::Mixin { .. }) =>
-        {
-            match instance.class() {
-                Some(class) => match command.recompile_with_self(&Value::Struct(class), &context.global_state) {
-                    Some(recompiled) => recompiled?,
-                    None => command,
-                },
+    // Only a mixin's own method is compiled again for the host -- as recorded on the
+    // command when its mixin compiled it, not guessed from what `$self` it sees: any
+    // other command keeps the `$self` it was compiled with.
+    let command = match &cfg.this {
+        Value::Struct(instance) if command.is_mixin_method() => match instance.class() {
+            Some(class) => match command.recompile_with_self(&Value::Struct(class), &context.global_state) {
+                Some(recompiled) => recompiled?,
                 None => command,
-            }
-        }
+            },
+            None => command,
+        },
         _ => command,
     };
     context.output.send(Value::Command(command.bind(cfg.this)))

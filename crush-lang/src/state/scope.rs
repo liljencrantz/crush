@@ -2147,12 +2147,11 @@ fn replacement_is_compatible(old: &Value, new: &Value) -> bool {
                 if o.id() == n.id() || !seen.insert((o.id(), n.id())) {
                     continue;
                 }
-                // Fetched once per struct; each member then costs one lookup in it.
-                let declared = o.declared_field_types();
                 for key in o.keys() {
                     match (o.get(&key), n.get(&key)) {
                         (Some(ov), Some(nv)) => {
-                            match declared.as_ref().and_then(|d| d.get(&key)) {
+                            // One hash lookup in old's class, if it has one.
+                            match o.declared_field_type(&key) {
                                 // A field old's class declares keeps its declared type,
                                 // whatever old currently holds there.
                                 Some(cell_type) => {

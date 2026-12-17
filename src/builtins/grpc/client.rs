@@ -656,7 +656,7 @@ impl GrpcClient {
             let protobuf_value = message.get_field(&column_type);
             let crush_value =
                 Self::convert_protobuf_value_to_crush_value(&column_type, &protobuf_value)?;
-            res.set(column_type.name(), crush_value);
+            res.set(column_type.name(), crush_value)?;
         }
         Ok(Value::Struct(res))
     }

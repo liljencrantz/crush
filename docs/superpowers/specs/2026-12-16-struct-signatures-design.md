@@ -281,6 +281,51 @@ fields.)
 - Instances are compatible with their class as a type: they have its members
   through `class` and its fields as their own members.
 
+> **Implementation note: representation.** `Struct` (the value behind
+> `Value::Struct`) wraps one of four shapes, each a single `Arc`:
+>
+> - a data struct (`$struct.of`, rows): `Arc<Mutex<DataStruct>>`, its own ordered
+>   name -> index map and values; it can grow.
+> - a class: `Arc<ClassData>`, immutable and never locked. It holds its members (an
+>   immutable `Members` list with a name -> index map built once), `instance_fields`
+>   in declaration order, `field_index` (name -> position in `instance_fields`), the
+>   field defaults and its pattern (instance type). Everything is built before the
+>   `Arc` is created; there are no setters.
+> - a mixin: `Arc<MixinData>`, immutable likewise: members, `instance_fields`,
+>   `requires`, defaults, method names and its pattern (members then fields).
+> - an instance: `Arc<InstanceData { class: Arc<ClassData>, values: Mutex<Vec<Value>> }>`,
+>   its values in the class's `instance_fields` order, with no name map of its own.
+>
+> Reading or writing an instance's field is one lock-free hash lookup in the class,
+> then the value under the instance's one lock; any other member is a second lookup,
+> in the class's members. Listing an instance's members (`keys`, `map`, its type,
+> printing) is its class's members, then its fields -- the two never share a name, so
+> no set is built. No operation holds two struct locks at once, or a lock while it
+> calls out (values are cloned out first); comparing two structs snapshots one, then
+> the other.
+>
+> Because a class can't be changed after it is created, `class` and `mixin` create
+> their methods with `$self` bound to a *placeholder* -- the class (or mixin) with all
+> its members but its methods, and the same pattern -- then build the real one and
+> rebind `$self` to it in every scope the methods see it in, before anything else can
+> see them. A parameter typed `|$o: $self|` only reads the pattern, which is the
+> same. (A method that stores `$self` itself while it is created, e.g. as a parameter
+> default, keeps the placeholder.)
+>
+> Pup reads a class or mixin whole -- its kind, then its members and defaults -- and
+> only then creates it. A runtime class refers to itself only through mutable values
+> (a method's `$self` lives in a scope; a list member can hold instances), so while
+> any class, mixin, or instance whose class is still being read is being built, the
+> contents of every mutable value -- data struct, instance, scope, list, dict -- are
+> queued (the same mark-bounded queue the link windows use) and filled in only once
+> it exists. Anything that refers to a node being built any other way can't be an
+> honest value; the reader rejects it, and the writer, which runs the same traversal,
+> refuses to write it.
+>
+> `bind` recompiles only a mixin's methods, as recorded on the closure itself (a flag
+> set when the mixin compiles its methods, and serialized with it), never merely
+> because the closure sees a variable named `self`.
+
 ### Migration
 
 The old form (`$(class)` or `$(class $parent)` followed by assigning members,

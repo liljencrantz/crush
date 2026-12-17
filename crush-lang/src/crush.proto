@@ -318,6 +318,8 @@ message Closure {
   }
   uint64 env = 4;
   uint64 source = 5;
+  // Whether this is a mixin's method, which `bind` compiles again for the host class.
+  bool mixin_method = 6;
 }
 
 message ClosureDefinition {

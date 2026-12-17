@@ -32,6 +32,7 @@ use std::collections::{HashSet, VecDeque};
 use std::fmt::Display;
 use std::sync::Arc;
 
+#[derive(Clone)]
 enum ClosureType {
     Block,
     Command {
@@ -451,6 +452,12 @@ pub struct Closure {
     /// `Closure::command`/`Closure::block`) -- never recomputed afterward, even if
     /// `parent_scope` later gains bindings that would resolve something this missed.
     return_type: Option<ValueType>,
+    /// Whether this is a mixin's method: a closure literal in a mixin's body, or a method
+    /// a mixin took over from one of its own mixins. Set when the mixin compiles its
+    /// methods (`as_mixin_method`), and only then -- never inferred from where the
+    /// closure was defined -- so that `bind` recompiles exactly these for the host
+    /// class, never a closure that merely sees a variable named `self`.
+    mixin_method: bool,
 }
 
 /// Whether `value_def` is the exact, hardcoded `$global.control.return` reference every
@@ -744,8 +751,19 @@ impl CrushCommand for Closure {
         Some(self.parent_scope.clone())
     }
 
-    fn defining_self(&self) -> Option<Value> {
-        self.parent_scope.get("self").ok().flatten()
+    fn is_mixin_method(&self) -> bool {
+        self.mixin_method
+    }
+
+    fn as_mixin_method(&self) -> Option<Command> {
+        Some(Arc::new(Closure {
+            jobs: self.jobs.clone(),
+            parent_scope: self.parent_scope.clone(),
+            closure_type: self.closure_type.clone(),
+            source: self.source.clone(),
+            return_type: self.return_type.clone(),
+            mixin_method: true,
+        }))
     }
 
     fn recompile_with_self(
@@ -1165,6 +1183,7 @@ impl Closure {
             },
             source,
             return_type,
+            mixin_method: false,
         }
     }
 
@@ -1204,6 +1223,7 @@ impl Closure {
             closure_type: ClosureType::Block,
             source,
             return_type,
+            mixin_method: false,
         }
     }
 
@@ -1545,6 +1565,7 @@ impl<'a> ClosureSerializer<'a> {
         }
 
         serialized.source = closure.source.serialize(self.elements, self.state)? as u64;
+        serialized.mixin_method = closure.mixin_method;
 
         let idx = self.elements.len();
         self.elements.push(model::Element {
@@ -1889,6 +1910,7 @@ impl<'a> ClosureDeserializer<'a> {
                     closure_type,
                     parent_scope: env,
                     source: Source::deserialize(s.source as usize, self.elements, self.state)?,
+                    mixin_method: s.mixin_method,
                 }))
             }
             _ => error("Expected a closure"),

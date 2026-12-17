@@ -1,0 +1,10 @@
+# `bind` compiles a closure again for the host class only if it is a mixin's method,
+# as recorded when the mixin compiled it -- not merely because it can see a variable
+# named `self`. Here `$self` is an ordinary user variable holding a mixin, and `$f`,
+# defined beside it, must keep seeing that mixin once bound to an instance.
+$self := $(mixin { foo 1 })
+$f := {|| $self}
+$c := $(class {|$x: $integer|})
+$i := $($c.new 1)
+$g := $($f.bind $i)
+assert ($($g).foo == 1)

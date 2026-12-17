@@ -1,0 +1,22 @@
+# A class refers back to itself through its methods (`$self`, in their scope) and,
+# here, through a list it holds, which its `__init__` adds every instance to. Classes
+# are immutable, so pup reads one whole before creating it; whatever mutable value
+# refers back to it -- a scope, a list -- is filled in only once it exists.
+$registry := $($($list $any).new)
+$point := $(class {
+    |$x: $integer|
+    all $registry
+    twice {|| $self.new x=($this.x * 2)}
+    __init__ {|| $self.all.push $this}
+})
+$p := $($point.new 3)
+val $p | $pup.to ./.test_pup_round_trips_class_referring_to_itself
+$back := $($pup.from ./.test_pup_round_trips_class_referring_to_itself)
+assert ($back.x == 3)
+assert ($($back.all.len) == 1)
+assert ($back.all[0].x == 3)
+# `$self` in the copy's methods is the copy's own class.
+$t := $($back.twice)
+assert ($t.x == 6)
+assert ($($back.all.len) == 2)
+assert ($($registry.len) == 1)

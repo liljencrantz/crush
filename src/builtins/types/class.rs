@@ -9,7 +9,7 @@ use crate::lang::command::OutputType::Known;
 use crate::lang::command::{
     Command, CrushCommand, OutputType, Parameter, PipeInputType, bind_parameter_values,
 };
-use crate::lang::data::r#struct::{Struct, StructKind};
+use crate::lang::data::r#struct::Struct;
 use crate::lang::data::table::{ColumnFormat, ColumnType};
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::job::Job;
@@ -281,12 +281,10 @@ fn inherit(mixins: &[Value], own_members: &[MemberDefinition], what: &str) -> Cr
     let mut res = Inherited::default();
     for (idx, mixin) in mixin_list(mixins).iter().enumerate() {
         let position = idx + 1;
-        let (mixin, instance_fields, requires, methods) = match mixin {
-            Value::Struct(s) => match s.kind() {
-                StructKind::Mixin { instance_fields, requires, methods } => {
-                    (s, instance_fields, requires, methods)
-                }
-                _ => {
+        let mixin = match mixin {
+            Value::Struct(s) => match s.as_mixin() {
+                Some(mixin) => mixin,
+                None => {
                     return command_error(format!(
                         "`{}`: `mixins` must hold only mixins, but its element {} is a struct that isn't a mixin.",
                         what, position
@@ -302,9 +300,9 @@ fn inherit(mixins: &[Value], own_members: &[MemberDefinition], what: &str) -> Cr
                 ));
             }
         };
-        for (name, value) in mixin.local_elements() {
-            if let Some((_, other, _)) = res.members.get(&name) {
-                if !own_members.iter().any(|m| m.name == name) {
+        for (name, value) in mixin.members().iter() {
+            if let Some((_, other, _)) = res.members.get(name) {
+                if !own_members.iter().any(|m| &m.name == name) {
                     return command_error(format!(
                         "`{}`: member `{}` is defined by both mixin {} and mixin {} of `mixins`; define it in the {} itself to choose.",
                         what, name, other, position, what
@@ -312,11 +310,11 @@ fn inherit(mixins: &[Value], own_members: &[MemberDefinition], what: &str) -> Cr
                 }
                 continue;
             }
-            let is_method = methods.contains(&name);
-            res.members.insert(name, (value, position, is_method));
+            let is_method = mixin.methods().contains(name);
+            res.members.insert(name.clone(), (value.clone(), position, is_method));
         }
-        res.fields.add_all(instance_fields, &mixin.field_defaults(), what)?;
-        res.requires.extend(requires.into_iter().map(|r| (r, position)));
+        res.fields.add_all(mixin.instance_fields().to_vec(), mixin.defaults(), what)?;
+        res.requires.extend(mixin.requires().iter().map(|r| (r.clone(), position)));
     }
     Ok(res)
 }
@@ -382,30 +380,68 @@ fn evaluate_members(
     Ok(values)
 }
 
-/// Pass 2: the methods of `target`, which `$self` is in them: every inherited method is
-/// recompiled, and every own closure literal created, with `$self` bound to `target`. An
-/// inherited member that isn't a method is left as it is, even if it holds a command (a
-/// method of some other class, say, whose `$self` is that class).
-fn create_methods(declaration: &Declaration, target: &Struct, context: &CommandContext) -> CrushResult<()> {
-    let self_value = Value::Struct(target.clone());
+/// Pass 2: the methods of the class or mixin being declared, and the scopes in which
+/// they see `$self`, bound to `placeholder` for now: every inherited method is
+/// recompiled, and every own closure literal created. An inherited member that isn't a
+/// method is left as it is, even if it holds a command (a method of some other class,
+/// say, whose `$self` is that class). For a mixin (`for_mixin`), every method is marked
+/// as a mixin's method, which `bind` compiles again for its host.
+///
+/// Classes and mixins are immutable, so the real one can only be created once its
+/// methods exist, and the methods need `$self` while they are created: a parameter typed
+/// `|$o: $self|` is evaluated then. So they are created with `$self` bound to a
+/// placeholder -- the class or mixin with every member but its methods, and the same
+/// pattern type, which is all creating them can look at -- and the caller rebinds
+/// `$self` in the returned scopes to the real one (`bind_self`) before anything else can
+/// see them.
+fn create_methods(
+    declaration: &Declaration,
+    placeholder: &Struct,
+    for_mixin: bool,
+    context: &CommandContext,
+) -> CrushResult<(Vec<(AnyStr, Value)>, Vec<Scope>)> {
+    let self_value = Value::Struct(placeholder.clone());
+    let mark = |command: Command| -> Value {
+        Value::Command(match for_mixin {
+            true => command.as_mixin_method().unwrap_or(command),
+            false => command,
+        })
+    };
+    let mut methods = Vec::new();
+    let mut self_scopes = Vec::new();
     for (name, (value, _, is_method)) in declaration.inherited.iter() {
         if !is_method || declaration.members.iter().any(|m| &m.name == name) {
             continue;
         }
         if let Value::Command(command) = value {
             if let Some(recompiled) = command.recompile_with_self(&self_value, &context.global_state) {
-                target.set(name, Value::Command(recompiled?));
+                let recompiled = recompiled?;
+                // The child scope `$self` was declared in.
+                self_scopes.extend(recompiled.definition_scope());
+                methods.push((name.clone(), mark(recompiled)));
             }
         }
     }
     let self_scope = declaration.scope.create_child(&declaration.scope, ScopeType::Block);
     self_scope.declare("self", self_value)?;
+    self_scopes.push(self_scope.clone());
     let mut eval_context = EvalContext::from(context).with_scope(&self_scope);
     for member in &declaration.members {
         if let ValueDefinition::ClosureDefinition { .. } = member.value {
-            let method = member.value.eval_and_bind(&mut eval_context)?;
-            target.set(&member.name, method);
+            let method = match member.value.eval_and_bind(&mut eval_context)? {
+                Value::Command(command) => mark(command),
+                other => other,
+            };
+            methods.push((member.name.clone(), method));
         }
+    }
+    Ok((methods, self_scopes))
+}
+
+/// Binds `$self` to `target` in every scope `create_methods` bound it to a placeholder in.
+fn bind_self(scopes: Vec<Scope>, target: &Struct) -> CrushResult<()> {
+    for scope in scopes {
+        scope.redeclare("self", Value::Struct(target.clone()))?;
     }
     Ok(())
 }
@@ -454,13 +490,19 @@ fn class(mut context: CommandContext) -> CrushResult<()> {
         }
     }
 
-    let class = Struct::new_class_with_defaults(
-        values.into_iter().collect::<Vec<_>>(),
-        fields,
-        declaration.fields.defaults.clone(),
-        pattern,
-    );
-    create_methods(&declaration, &class, &context)?;
+    let defaults = declaration.fields.defaults.clone();
+    let placeholder = Struct::new_class_with_defaults(
+        values.iter().map(|(n, v)| (n.clone(), v.clone())).collect::<Vec<_>>(),
+        fields.clone(),
+        defaults.clone(),
+        pattern.clone(),
+    )?;
+    let (methods, self_scopes) = create_methods(&declaration, &placeholder, false, &context)?;
+    for (name, method) in methods {
+        values.insert(name, method);
+    }
+    let class = Struct::new_class_with_defaults(values.into_iter().collect::<Vec<_>>(), fields, defaults, pattern)?;
+    bind_self(self_scopes, &class)?;
     context.output.send(Value::Struct(class))
 }
 
@@ -544,21 +586,33 @@ fn mixin(mut context: CommandContext) -> CrushResult<()> {
     let declaration = read_declaration(&cfg.body, &cfg.mixins, "mixin")?;
     // A mixin's type is derived from its members, so a method's placeholder is a command
     // too, keeping the type that `$self` has while the methods are being created right.
-    let values = evaluate_members(&declaration, &Value::Command(cfg.body.clone()), &context)?;
+    let mut values = evaluate_members(&declaration, &Value::Command(cfg.body.clone()), &context)?;
     let requires = declaration
         .requires
         .iter()
         .map(|(r, _)| r.clone())
         .chain(own_requires)
         .collect();
+    let requires: Vec<ColumnType> = requires;
+    let placeholder = Struct::new_mixin_with_defaults(
+        values.iter().map(|(n, v)| (n.clone(), v.clone())).collect::<Vec<_>>(),
+        declaration.fields.fields.clone(),
+        declaration.fields.defaults.clone(),
+        requires.clone(),
+        method_names(&declaration),
+    )?;
+    let (methods, self_scopes) = create_methods(&declaration, &placeholder, true, &context)?;
+    for (name, method) in methods {
+        values.insert(name, method);
+    }
     let mixin = Struct::new_mixin_with_defaults(
         values.into_iter().collect::<Vec<_>>(),
         declaration.fields.fields.clone(),
         declaration.fields.defaults.clone(),
         requires,
         method_names(&declaration),
-    );
-    create_methods(&declaration, &mixin, &context)?;
+    )?;
+    bind_self(self_scopes, &mixin)?;
     context.output.send(Value::Struct(mixin))
 }
 
@@ -585,15 +639,13 @@ fn declared_type(
             let Value::Struct(mixin) = mixin else {
                 return None;
             };
-            let StructKind::Mixin { instance_fields, .. } = mixin.kind() else {
-                return None;
-            };
-            for column in mixin.struct_type().fields.iter() {
-                if !types.contains_key(column.name_any()) {
-                    types.insert(column.name_any().clone(), column.cell_type.clone());
+            let mixin = mixin.as_mixin()?;
+            for (name, value) in mixin.members().iter() {
+                if !types.contains_key(name) {
+                    types.insert(name.clone(), value.value_type());
                 }
             }
-            fields.add_all(instance_fields, &[], what).ok()?;
+            fields.add_all(mixin.instance_fields().to_vec(), &[], what).ok()?;
         }
     }
     let parameters = match body.signature_parameters() {
@@ -659,16 +711,17 @@ fn mixin_dynamic_output(
 /// the class's `__init__`, if any, with no arguments and the instance as `this`.
 fn new(mut context: CommandContext) -> CrushResult<()> {
     let class = context.this.clone().r#struct()?;
-    let StructKind::Class { instance_fields, .. } = class.kind() else {
+    let Some(class_data) = class.as_class().cloned() else {
         return command_error("`new`: only a class can be instantiated.");
     };
-    let defaults: HashMap<AnyStr, Value> = class.field_defaults().into_iter().collect();
-    let parameters = instance_fields
+    let defaults: HashMap<&AnyStr, &Value> = class_data.defaults().iter().map(|(n, v)| (n, v)).collect();
+    let parameters = class_data
+        .instance_fields()
         .iter()
         .map(|field| Parameter {
             name: field.name_any().clone(),
             value_type: field.cell_type.clone(),
-            default: defaults.get(field.name_any()).cloned(),
+            default: defaults.get(field.name_any()).map(|v| (*v).clone()),
             allowed: None,
             description: None,
             complete: None,
@@ -730,12 +783,12 @@ fn set_field(target: &Struct, name: &str, value: Value) -> CrushResult<()> {
             name
         ));
     };
-    let Some(cell_type) = target.declared_field_types().and_then(|d| d.get(name).cloned()) else {
+    let Some(cell_type) = target.declared_field_type(name) else {
         // Only on this error path are all the class's fields listed.
-        let fields = match class.kind() {
-            StructKind::Class { instance_fields, .. } => instance_fields,
-            _ => Vec::new(),
-        };
+        let fields = class
+            .as_class()
+            .map(|c| c.instance_fields().to_vec())
+            .unwrap_or_default();
         return command_error(format!(
             "Can't set `{}`: it isn't a field of this instance's class, whose fields are {}.",
             name,
@@ -749,7 +802,7 @@ fn set_field(target: &Struct, name: &str, value: Value) -> CrushResult<()> {
     if let Some(reason) = cell_type.mismatch(&value) {
         return command_error(format!("Can't set field `{}`: {}.", name, reason));
     }
-    target.set(name, value);
+    target.set(name, value)?;
     Ok(())
 }
 
@@ -841,7 +894,8 @@ pub(super) fn root_struct_value() -> Value {
         ],
         Vec::new(),
         Vec::new(),
-    );
+    )
+    .expect("the root mixin is a valid mixin");
     debug_assert!(root.keys().iter().map(|k| k.as_ref()).eq(ROOT_MEMBERS.iter().copied()));
     Value::Struct(root)
 }

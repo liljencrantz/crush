@@ -85,9 +85,15 @@ fn a_list_argument_is_rejected() {
     assert!(read_restricted_request_minimal(Cursor::new(buf)).is_err());
 }
 
+/// A class with the given members and the one instance field `n`.
 fn class(members: Vec<(&'static str, Value)>) -> Struct {
     // An empty pattern, without naming `StructType` (crush-lang doesn't re-export it).
-    Struct::new_class(members, Vec::new(), Struct::empty().struct_type())
+    Struct::new_class(
+        members,
+        vec![crush_lang::data::table::ColumnType::new("n", crush_lang::value::ValueType::Any, "")],
+        Struct::empty().struct_type(),
+    )
+    .unwrap()
 }
 
 /// Same wire-constructible class-link bypass crush-lang's own
@@ -107,7 +113,7 @@ fn a_struct_with_a_class_is_rejected() {
 /// allowed scalars is still rejected.
 #[test]
 fn an_arguments_struct_that_is_a_class_is_rejected() {
-    let args = Value::Struct(class(vec![("n", Value::from(5i128))]));
+    let args = Value::Struct(class(vec![("m", Value::from(5i128))]));
     let mut buf = Vec::new();
     crush_lang::serialization::write_native_request(args, false, &mut buf).unwrap();
     assert!(read_restricted_request_minimal(Cursor::new(buf)).is_err());

@@ -1,4 +1,4 @@
-use super::super::errors::{CrushResult, error};
+use super::super::errors::{CrushResult, data_error, error};
 use super::super::value::Value;
 use super::model;
 use super::model::{Element, element};
@@ -8,10 +8,13 @@ use crate::lang::data::r#struct::{Struct, StructKind};
 use crate::lang::data::table::ColumnType;
 use types::struct_type::StructType;
 use crate::util::identity_arc::Identity;
+use std::collections::HashSet;
+use std::sync::Arc;
 
-/// Fills in `res`'s own members from struct element `id` -- the half of
-/// `Struct::deserialize` that `DeserializationState::fill_or_defer` may postpone
-/// until no struct/scope is mid-way through resolving its links.
+/// Fills in the own members of the data struct or instance `res` from struct element
+/// `id` -- the half of `Struct::deserialize` that `DeserializationState::fill_or_defer`
+/// may postpone. Classes and mixins are never filled in afterwards: they are immutable,
+/// so `Struct::deserialize` reads them whole before creating them.
 pub(super) fn fill_struct_members(
     id: usize,
     res: &Struct,
@@ -21,16 +24,33 @@ pub(super) fn fill_struct_members(
     let element::Element::Struct(s) = element_at(id, elements)? else {
         return error("Expected struct");
     };
-    for (name, value) in deserialize_members(&s.members, elements, state)? {
-        res.set(&name, value);
+    let members = deserialize_members(&s.members, elements, state)?;
+    match res.class() {
+        None => {
+            for (name, value) in members {
+                res.set(&name, value)?;
+            }
+        }
+        // An instance has exactly the fields its class declares.
+        Some(class) => {
+            let mut given = HashSet::new();
+            for (name, value) in members {
+                if !given.insert(name.clone()) {
+                    return data_error(format!("Corrupt pup value: instance field `{}` given twice", name));
+                }
+                res.set(&name, value)?;
+            }
+            if let Some(missing) = class
+                .as_class()
+                .and_then(|c| c.instance_fields().iter().find(|f| !given.contains(f.name())))
+            {
+                return data_error(format!(
+                    "Corrupt pup value: instance lacks the field `{}`",
+                    missing.name()
+                ));
+            }
+        }
     }
-    let defaults = match &s.kind {
-        Some(model::r#struct::Kind::ClassKind(c)) => &c.defaults,
-        Some(model::r#struct::Kind::MixinKind(m)) => &m.defaults,
-        _ => return Ok(()),
-    };
-    let defaults = deserialize_members(defaults, elements, state)?;
-    res.set_field_defaults(defaults.into_iter().map(|(n, v)| (AnyStr::from(n), v)).collect());
     Ok(())
 }
 
@@ -48,6 +68,10 @@ fn deserialize_members(
             _ => error("Expected a member"),
         })
         .collect()
+}
+
+fn any_str_pairs(pairs: Vec<(String, Value)>) -> Vec<(AnyStr, Value)> {
+    pairs.into_iter().map(|(n, v)| (AnyStr::from(n), v)).collect()
 }
 
 fn deserialize_columns(
@@ -71,57 +95,62 @@ fn serialize_columns(
         .collect()
 }
 
-fn deserialize_kind(
-    kind: &Option<model::r#struct::Kind>,
+/// A class or mixin is immutable, so it is read whole -- its kind, then its members and
+/// field defaults -- and only then created and cached. While it is being read (`building`),
+/// nothing may refer to it: no value can, since it doesn't exist yet. A runtime class can
+/// still refer to itself, but only through something mutable (a method's `$self` lives in
+/// a scope), and every mutable value's contents -- a data struct's, an instance's, a
+/// scope's, a list's or a dict's -- are deferred while any class is being built (see
+/// `DeserializationState::fill_or_defer`), so they are only read once the class is
+/// cached. The writer runs the same algorithm, and refuses a value that refers to a
+/// class being built any other way.
+fn deserialize_frozen(
+    id: usize,
+    s: &model::Struct,
+    mark: usize,
     elements: &[Element],
     state: &mut DeserializationState,
-) -> CrushResult<StructKind> {
-    Ok(match kind {
-        None | Some(model::r#struct::Kind::Data(_)) => StructKind::Data,
+) -> CrushResult<Struct> {
+    if let Some(model::r#struct::Class::ClassValue(_)) = s.class {
+        return error("Only a data struct can be an instance of a class");
+    }
+    // The kind holds only types, never values, so it can't reach anything being built.
+    let res = match &s.kind {
         Some(model::r#struct::Kind::ClassKind(c)) => {
+            let instance_fields = deserialize_columns(&c.instance_fields, elements, state)?;
             let pattern = c.pattern.clone().unwrap_or_default();
-            StructKind::class(
-                deserialize_columns(&c.instance_fields, elements, state)?,
-                std::sync::Arc::new(StructType {
-                    fields: deserialize_columns(&pattern.fields, elements, state)?,
-                }),
-            )
+            let pattern = Arc::new(StructType::new(deserialize_columns(&pattern.fields, elements, state)?));
+            state.building.insert(id);
+            let members = deserialize_members(&s.members, elements, state)?;
+            let defaults = deserialize_members(&c.defaults, elements, state)?;
+            state.building.remove(&id);
+            Struct::new_class_with_defaults(
+                any_str_pairs(members),
+                instance_fields,
+                any_str_pairs(defaults),
+                pattern,
+            )?
         }
-        Some(model::r#struct::Kind::MixinKind(m)) => StructKind::Mixin {
-            instance_fields: deserialize_columns(&m.instance_fields, elements, state)?,
-            requires: deserialize_columns(&m.requires, elements, state)?,
-            methods: m.methods.iter().map(|name| AnyStr::from(name.clone())).collect(),
-        },
-    })
-}
-
-fn serialize_kind(
-    kind: &StructKind,
-    elements: &mut Vec<Element>,
-    state: &mut SerializationState,
-) -> CrushResult<Option<model::r#struct::Kind>> {
-    Ok(match kind {
-        StructKind::Data => None,
-        StructKind::Class { instance_fields, pattern, .. } => {
-            Some(model::r#struct::Kind::ClassKind(model::ClassKind {
-                instance_fields: serialize_columns(instance_fields, elements, state)?,
-                pattern: Some(model::StructType {
-                    fields: serialize_columns(&pattern.fields, elements, state)?,
-                }),
-                // Written with the members, see `write_struct_members`.
-                defaults: Vec::new(),
-            }))
+        Some(model::r#struct::Kind::MixinKind(m)) => {
+            let instance_fields = deserialize_columns(&m.instance_fields, elements, state)?;
+            let requires = deserialize_columns(&m.requires, elements, state)?;
+            state.building.insert(id);
+            let members = deserialize_members(&s.members, elements, state)?;
+            let defaults = deserialize_members(&m.defaults, elements, state)?;
+            state.building.remove(&id);
+            Struct::new_mixin_with_defaults(
+                any_str_pairs(members),
+                instance_fields,
+                any_str_pairs(defaults),
+                requires,
+                m.methods.iter().map(|name| AnyStr::from(name.clone())).collect(),
+            )?
         }
-        StructKind::Mixin { instance_fields, requires, methods } => {
-            Some(model::r#struct::Kind::MixinKind(model::MixinKind {
-                instance_fields: serialize_columns(instance_fields, elements, state)?,
-                requires: serialize_columns(requires, elements, state)?,
-                methods: methods.iter().map(|name| name.to_string()).collect(),
-                // Written with the members, see `write_struct_members`.
-                defaults: Vec::new(),
-            }))
-        }
-    })
+        _ => return error("Expected a class or a mixin"),
+    };
+    state.structs.insert(id, res.clone());
+    state.fill_deferred(mark, elements)?;
+    Ok(res)
 }
 
 impl Serializable<Struct> for Struct {
@@ -133,46 +162,47 @@ impl Serializable<Struct> for Struct {
         if let Some(s) = state.structs.get(&id) {
             return Ok(s.clone());
         }
+        if state.building.contains(&id) {
+            return data_error(
+                "Corrupt pup value: a class or mixin contains itself or one of its own instances",
+            );
+        }
         // Taken before this node's link window opens: see `fill_or_defer`.
         let mark = state.deferred_mark();
         // Not itself depth-guarded: reached through `Value::deserialize` (which is),
         // a struct's members are one level deeper than it, not two. Only its own
         // class link, which recurses without going through a `Value`, is guarded.
-        match element_at(id, elements)? {
-            element::Element::Struct(s) => {
-                state.trace_first_visit(id);
-                // The kind holds only types, never values, so it can be decoded before
-                // the struct exists without any risk of reaching the struct itself.
-                let kind = deserialize_kind(&s.kind, elements, state)?;
-                let is_data = kind == StructKind::Data;
-                let res = Struct::empty_of_kind(kind);
-                state.structs.insert(id, res.clone());
-                match s.class {
-                    None | Some(model::r#struct::Class::HasClass(_)) => {}
-                    Some(model::r#struct::Class::ClassValue(class_id)) => {
-                        if !is_data {
-                            return error("Only a data struct can be an instance of a class");
-                        }
-                        let class_id = class_id as usize;
-                        state.linking.insert(id);
-                        let class =
-                            state.nested(|state| Struct::deserialize(class_id, elements, state))?;
-                        // See `DeserializationState::check_link`.
-                        state.check_link(id, class_id)?;
-                        state.linking.remove(&id);
-                        // A class never has a class itself, so member lookup through
-                        // the link is always exactly one step.
-                        if !class.is_class() || class.class().is_some() {
-                            return error("A struct's class must be a class");
-                        }
-                        res.link_class(class);
-                    }
-                }
-                state.fill_or_defer(mark, DeferredFill::Struct(id, res.clone()), elements)?;
-                Ok(res)
-            }
-            _ => error("Expected struct"),
+        let element::Element::Struct(s) = element_at(id, elements)? else {
+            return error("Expected struct");
+        };
+        state.trace_first_visit(id);
+        if !matches!(s.kind, None | Some(model::r#struct::Kind::Data(_))) {
+            return deserialize_frozen(id, s, mark, elements, state);
         }
+        let res = match s.class {
+            None | Some(model::r#struct::Class::HasClass(_)) => Struct::empty(),
+            Some(model::r#struct::Class::ClassValue(class_id)) => {
+                // An instance can only be created once its class exists, so until then it
+                // is being built: nothing may refer to it, which its class's members (the
+                // only values read in the meantime, other than mutable ones, which are
+                // deferred) never honestly do.
+                let class_id = class_id as usize;
+                state.building.insert(id);
+                state.linking.insert(id);
+                let class = state.nested(|state| Struct::deserialize(class_id, elements, state))?;
+                // See `DeserializationState::check_link`.
+                state.check_link(id, class_id)?;
+                state.linking.remove(&id);
+                state.building.remove(&id);
+                match Struct::unfilled_instance(&class) {
+                    Some(instance) => instance,
+                    None => return error("A struct's class must be a class"),
+                }
+            }
+        };
+        state.structs.insert(id, res.clone());
+        state.fill_or_defer(mark, DeferredFill::Struct(id, res.clone()), elements)?;
+        Ok(res)
     }
 
     fn serialize(
@@ -182,66 +212,110 @@ impl Serializable<Struct> for Struct {
     ) -> CrushResult<usize> {
         let id = self.id();
         if let Some(idx) = state.with_id.get(&id) {
+            if state.building.contains(idx) {
+                return data_error(
+                    "Value has a class or mixin that contains itself or one of its own instances other than through a mutable value (a struct, list, dict or scope), which pup can't serialize",
+                );
+            }
             return Ok(*idx);
         }
         // Step for step what `Struct::deserialize` does when reading this element
         // back (see `MAX_SERIALIZATION_DEPTH`): take the mark, cache the node, write
-        // the class link -- just the link, any of the class's own members are
+        // the class link -- just the link, any of the class's own mutable contents are
         // queued, not written, while this node is linking -- and only then write
-        // the members, through the same mark-bounded queue.
+        // the members, through the same mark-bounded queue. A class or mixin is
+        // written whole instead, with every mutable value it holds queued.
         let mark = state.deferred_mark();
         let idx = elements.len();
         elements.push(model::Element::default());
         state.with_id.insert(id, idx);
         state.trace_first_visit(idx);
-        let members = self.local_elements();
 
-        let kind = serialize_kind(&self.kind(), elements, state)?;
-        let class = match self.class() {
-            Some(c) => {
-                state.begin_linking(idx);
-                let class_idx = state.nested(|state| c.serialize(elements, state))?;
-                state.check_link(idx, class_idx)?;
-                state.end_linking(idx);
-                Some(model::r#struct::Class::ClassValue(class_idx as u64))
+        match self.kind() {
+            StructKind::Class | StructKind::Mixin => {
+                let kind = if let Some(c) = self.as_class() {
+                    let instance_fields = serialize_columns(c.instance_fields(), elements, state)?;
+                    let pattern = serialize_columns(&c.pattern().fields, elements, state)?;
+                    state.building.insert(idx);
+                    let members = serialize_members(c.members().iter().cloned().collect(), elements, state)?;
+                    let defaults = serialize_members(c.defaults().to_vec(), elements, state)?;
+                    state.building.remove(&idx);
+                    (
+                        members,
+                        model::r#struct::Kind::ClassKind(model::ClassKind {
+                            instance_fields,
+                            pattern: Some(model::StructType { fields: pattern }),
+                            defaults,
+                        }),
+                    )
+                } else if let Some(m) = self.as_mixin() {
+                    let instance_fields = serialize_columns(m.instance_fields(), elements, state)?;
+                    let requires = serialize_columns(m.requires(), elements, state)?;
+                    state.building.insert(idx);
+                    let members = serialize_members(m.members().iter().cloned().collect(), elements, state)?;
+                    let defaults = serialize_members(m.defaults().to_vec(), elements, state)?;
+                    state.building.remove(&idx);
+                    (
+                        members,
+                        model::r#struct::Kind::MixinKind(model::MixinKind {
+                            instance_fields,
+                            requires,
+                            defaults,
+                            methods: m.methods().iter().map(|name| name.to_string()).collect(),
+                        }),
+                    )
+                } else {
+                    return error("Expected a class or a mixin");
+                };
+                elements[idx] = model::Element {
+                    element: Some(element::Element::Struct(model::Struct {
+                        class: None,
+                        members: kind.0,
+                        kind: Some(kind.1),
+                    })),
+                };
+                state.write_deferred(mark, elements)?;
             }
-            None => None,
-        };
-        elements[idx] = model::Element {
-            element: Some(element::Element::Struct(model::Struct {
-                class,
-                members: Vec::new(),
-                kind,
-            })),
-        };
-        let defaults = self.field_defaults();
-        state.write_or_defer(mark, DeferredWrite::Struct { idx, members, defaults }, elements)?;
+            StructKind::Data | StructKind::Instance => {
+                let members = self.local_elements();
+                let class = match self.class() {
+                    Some(c) => {
+                        state.building.insert(idx);
+                        state.begin_linking(idx);
+                        let class_idx = state.nested(|state| c.serialize(elements, state))?;
+                        state.check_link(idx, class_idx)?;
+                        state.end_linking(idx);
+                        state.building.remove(&idx);
+                        Some(model::r#struct::Class::ClassValue(class_idx as u64))
+                    }
+                    None => None,
+                };
+                elements[idx] = model::Element {
+                    element: Some(element::Element::Struct(model::Struct {
+                        class,
+                        members: Vec::new(),
+                        kind: None,
+                    })),
+                };
+                state.write_or_defer(mark, DeferredWrite::Struct { idx, members }, elements)?;
+            }
+        }
         Ok(idx)
     }
 }
 
-/// Writes the members of the struct whose element is at `idx` -- the half of
-/// `Struct::serialize` that `SerializationState::write_or_defer` may postpone,
+/// Writes the members of the data struct or instance whose element is at `idx` -- the
+/// half of `Struct::serialize` that `SerializationState::write_or_defer` may postpone,
 /// mirroring `fill_struct_members`.
 pub(super) fn write_struct_members(
     idx: usize,
     members: Vec<(AnyStr, Value)>,
-    defaults: Vec<(AnyStr, Value)>,
     elements: &mut Vec<Element>,
     state: &mut SerializationState,
 ) -> CrushResult<()> {
     let member_idxs = serialize_members(members, elements, state)?;
-    let default_idxs = serialize_members(defaults, elements, state)?;
     match &mut elements[idx].element {
-        Some(element::Element::Struct(s)) => {
-            s.members = member_idxs;
-            match &mut s.kind {
-                Some(model::r#struct::Kind::ClassKind(c)) => c.defaults = default_idxs,
-                Some(model::r#struct::Kind::MixinKind(m)) => m.defaults = default_idxs,
-                _ if default_idxs.is_empty() => {}
-                _ => return error("Only a class or a mixin has field defaults"),
-            }
-        }
+        Some(element::Element::Struct(s)) => s.members = member_idxs,
         _ => return error("Expected struct"),
     }
     Ok(())
@@ -298,7 +372,8 @@ mod tests {
             vec![("greeting", crate::value_literal!("hello from class"))],
             instance_fields.clone(),
             pattern.clone(),
-        );
+        )
+        .unwrap();
         let a = Struct::new_instance(vec![("name".into(), crate::value_literal!("a"))], class.clone()).unwrap();
         let b = Struct::new_instance(vec![("name".into(), crate::value_literal!("b"))], class.clone()).unwrap();
         let pair = Struct::new(vec![("a", Value::Struct(a)), ("b", Value::Struct(b))], None);
@@ -309,19 +384,15 @@ mod tests {
         };
         assert!(a.get("name") == Some(crate::value_literal!("a")));
         assert!(a.get("greeting") == Some(crate::value_literal!("hello from class")));
-        assert!(matches!(a.kind(), StructKind::Data));
+        assert_eq!(a.kind(), StructKind::Instance);
         let class_a = a.class().expect("class link lost");
         let class_b = b.class().expect("class link lost");
         assert_eq!(class_a.id(), class_b.id(), "the two instances no longer share one class");
-        match class_a.kind() {
-            StructKind::Class { instance_fields: f, pattern: p, .. } => {
-                assert_eq!(f, instance_fields);
-                assert!(p == pattern);
-            }
-            _ => panic!("class kind lost"),
-        }
+        let data = class_a.as_class().expect("class kind lost");
+        assert_eq!(data.instance_fields(), &instance_fields[..]);
+        assert!(*data.pattern() == pattern);
         assert!(class_a.class().is_none());
-        // The class's map of declared field types isn't written; it is rebuilt on read.
+        // The class's map of field positions isn't written; it is rebuilt on read.
         assert!(a.declared_field_type("name") == Some(ValueType::String));
         assert!(a.declared_field_type("greeting").is_none());
     }
@@ -334,20 +405,64 @@ mod tests {
             vec![("z".into(), Value::Float(1.5))],
             vec![ColumnType::new("cmp", ValueType::Command, "cmp.")],
             vec!["len".into()],
-        );
+        )
+        .unwrap();
         let Value::Struct(back) = round_trip(Value::Struct(mixin)) else { panic!("expected a struct") };
-        match back.kind() {
-            StructKind::Mixin { instance_fields, requires, methods } => {
-                assert_eq!(instance_fields[0].name(), "z");
-                assert_eq!(requires[0].name(), "cmp");
-                assert_eq!(methods, vec![AnyStr::from("len")]);
-            }
-            _ => panic!("mixin kind lost"),
-        }
+        let data = back.as_mixin().expect("mixin kind lost");
+        assert_eq!(data.instance_fields()[0].name(), "z");
+        assert_eq!(data.requires()[0].name(), "cmp");
+        assert_eq!(data.methods(), &[AnyStr::from("len")][..]);
         assert!(back.get("len") == Some(Value::Integer(3)));
         let defaults = back.field_defaults();
         assert_eq!(defaults.len(), 1);
         assert_eq!(defaults[0].0.as_ref(), "z");
         assert!(defaults[0].1 == Value::Float(1.5));
+    }
+
+    fn class_with(members: Vec<(&'static str, Value)>, fields: Vec<ColumnType>) -> Struct {
+        Struct::new_class(members, fields, std::sync::Arc::new(StructType::empty())).unwrap()
+    }
+
+    /// A class refers back to itself the way every class with methods does: a member's
+    /// scope (a method's defining scope) holds `$self`. The class is read whole before
+    /// it exists, so the scope's contents wait until it does, and find it.
+    #[test]
+    fn class_referring_to_itself_through_a_scope_round_trips() {
+        let env = Scope::create_root().create_child(&Scope::create_root(), crate::lang::state::scope::ScopeType::Block);
+        let class = class_with(vec![("env", Value::Scope(env.clone()))], vec![]);
+        env.declare("self", Value::Struct(class.clone())).unwrap();
+        let Value::Struct(back) = round_trip(Value::Struct(class)) else { panic!("expected a struct") };
+        let Some(Value::Scope(env)) = back.get("env") else { panic!("scope lost") };
+        let Ok(Some(Value::Struct(me))) = env.get("self") else { panic!("$self lost") };
+        assert_eq!(me.id(), back.id());
+    }
+
+    /// A class-level registry: a list member of a class, holding instances of the class.
+    /// Reading the instance reads its class whole, whose list waits until the class --
+    /// and then the instance -- exists.
+    #[test]
+    fn instances_in_a_list_held_by_their_class_round_trip() {
+        let registry = std::sync::Arc::new(crate::lang::data::list::List::new(ValueType::Any, []));
+        let class = class_with(
+            vec![("instances", Value::List(registry.clone()))],
+            vec![ColumnType::new("n", ValueType::Integer, "n.")],
+        );
+        let a = Struct::new(vec![("n", Value::Integer(1))], Some(class.clone()));
+        let b = Struct::new(vec![("n", Value::Integer(2))], Some(class.clone()));
+        registry.append(&mut vec![Value::Struct(a.clone()), Value::Struct(b)]).unwrap();
+        for root in [Value::Struct(a), Value::Struct(class)] {
+            let Value::Struct(back) = round_trip(root) else { panic!("expected a struct") };
+            let class = back.class().unwrap_or(back.clone());
+            let Some(Value::List(l)) = class.get("instances") else { panic!("registry lost") };
+            assert_eq!(l.len(), 2);
+            for (i, v) in l.iter().enumerate() {
+                let Value::Struct(inst) = v else { panic!("instance lost") };
+                assert!(inst.get("n") == Some(Value::Integer(i as i128 + 1)));
+                assert_eq!(inst.class().unwrap().id(), class.id());
+            }
+            if back.kind() == StructKind::Instance {
+                assert_eq!(l.get(0).ok().map(|v| matches!(v, Value::Struct(s) if s.id() == back.id())), Some(true));
+            }
+        }
     }
 }

@@ -2,11 +2,47 @@ use super::super::errors::{CrushResult, error};
 use super::super::value::{Value, ValueType};
 use super::model;
 use super::model::{Element, element};
-use super::{DeserializationState, Serializable, SerializationState, element_at, memoize_serialize};
+use super::{DeferredFill, DeferredWrite, DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::data::list::List;
 use crate::util::identity_arc::Identity;
-use std::collections::hash_map::Entry;
 use std::sync::Arc;
+
+/// Fills in the elements of `list` from list element `id` -- the half of
+/// `List::deserialize` that `DeserializationState::fill_or_defer` may postpone, as it
+/// does a struct's members.
+pub(super) fn fill_list_elements(
+    id: usize,
+    list: &Arc<List>,
+    elements: &[Element],
+    state: &mut DeserializationState,
+) -> CrushResult<()> {
+    let element::Element::List(l) = element_at(id, elements)? else {
+        return error("Expected a list");
+    };
+    for el_id in &l.elements {
+        list.append(&mut vec![Value::deserialize(*el_id as usize, elements, state)?])?;
+    }
+    Ok(())
+}
+
+/// Writes the elements of the list whose element is at `idx`, mirroring
+/// `fill_list_elements`.
+pub(super) fn write_list_elements(
+    idx: usize,
+    values: Vec<Value>,
+    elements: &mut Vec<Element>,
+    state: &mut SerializationState,
+) -> CrushResult<()> {
+    let mut idxs = Vec::with_capacity(values.len());
+    for value in values {
+        idxs.push(value.serialize(elements, state)? as u64);
+    }
+    match &mut elements[idx].element {
+        Some(element::Element::List(l)) => l.elements = idxs,
+        _ => return error("Expected a list"),
+    }
+    Ok(())
+}
 
 impl Serializable<Arc<List>> for Arc<List> {
     fn deserialize(
@@ -14,29 +50,19 @@ impl Serializable<Arc<List>> for Arc<List> {
         elements: &[Element],
         state: &mut DeserializationState,
     ) -> CrushResult<Arc<List>> {
-        match state.lists.entry(id) {
-            Entry::Occupied(o) => Ok(o.get().clone()),
-            Entry::Vacant(_) => {
-                if let element::Element::List(l) = element_at(id, elements)? {
-                    state.trace_first_visit(id);
-                    let element_type =
-                        ValueType::deserialize(l.element_type as usize, elements, state)?;
-                    let list = Arc::new(List::new(element_type, []));
-                    state.lists.insert(id, list.clone());
-
-                    for el_id in &l.elements {
-                        list.append(&mut vec![Value::deserialize(
-                            *el_id as usize,
-                            elements,
-                            state,
-                        )?])?;
-                    }
-                    Ok(list)
-                } else {
-                    error("Expected a list")
-                }
-            }
+        if let Some(list) = state.lists.get(&id) {
+            return Ok(list.clone());
         }
+        let element::Element::List(l) = element_at(id, elements)? else {
+            return error("Expected a list");
+        };
+        let mark = state.deferred_mark();
+        state.trace_first_visit(id);
+        let element_type = ValueType::deserialize(l.element_type as usize, elements, state)?;
+        let list = Arc::new(List::new(element_type, []));
+        state.lists.insert(id, list.clone());
+        state.fill_or_defer(mark, DeferredFill::List(id, list.clone()), elements)?;
+        Ok(list)
     }
 
     fn serialize(
@@ -44,19 +70,25 @@ impl Serializable<Arc<List>> for Arc<List> {
         elements: &mut Vec<Element>,
         state: &mut SerializationState,
     ) -> CrushResult<usize> {
-        memoize_serialize(self.id(), elements, state, |elements, state| {
-            // The type directly, not wrapped in a `Value`: the reader reads it as a
-            // bare `ValueType`, one nesting level, not two. As is, not
-            // materialized: a stream element arrives as a live stream (see
-            // `stream_mux`), so a `list<table_input_stream>` still holds streams.
-            let type_idx = self.element_type().serialize(elements, state)?;
-            let mut ll = model::List::default();
-            ll.elements.reserve(self.len());
-            for el in self.iter() {
-                ll.elements.push(el.serialize(elements, state)? as u64)
-            }
-            ll.element_type = type_idx as u64;
-            Ok(element::Element::List(ll))
-        })
+        if let Some(idx) = state.with_id.get(&self.id()) {
+            return Ok(*idx);
+        }
+        let mark = state.deferred_mark();
+        let idx = elements.len();
+        elements.push(Element::default());
+        state.with_id.insert(self.id(), idx);
+        state.trace_first_visit(idx);
+        // The type directly, not wrapped in a `Value`: the reader reads it as a
+        // bare `ValueType`, one nesting level, not two. As is, not
+        // materialized: a stream element arrives as a live stream (see
+        // `stream_mux`), so a `list<table_input_stream>` still holds streams.
+        let type_idx = self.element_type().serialize(elements, state)?;
+        elements[idx].element = Some(element::Element::List(model::List {
+            element_type: type_idx as u64,
+            elements: Vec::new(),
+        }));
+        let values = self.iter().collect();
+        state.write_or_defer(mark, DeferredWrite::List { idx, values }, elements)?;
+        Ok(idx)
     }
 }

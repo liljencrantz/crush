@@ -68,6 +68,8 @@ pub struct SerializationState {
     linking: HashSet<usize>,
     link_depth: HashMap<usize, usize>,
     deferred: Vec<DeferredWrite>,
+    /// The writing-side mirror of `DeserializationState::building`.
+    pub(crate) building: HashSet<usize>,
     /// Test-only instrumentation, see `Trace`.
     trace: Option<Trace>,
     /// Which captured variables to write, see `capture`.
@@ -81,16 +83,22 @@ pub struct SerializationState {
     pub(crate) struct_types: HashMap<usize, (std::sync::Arc<types::StructType>, usize)>,
 }
 
-/// A struct or scope (with the element index it is written at) whose links are
-/// written but whose members aren't yet -- the writing-side counterpart of
+/// A mutable value (with the element index it is written at) whose links, if any, are
+/// written but whose contents aren't yet -- the writing-side counterpart of
 /// `DeferredFill`, see `SerializationState::write_or_defer`. Carries the
-/// members as they were snapshotted when the node was first reached.
+/// contents as they were snapshotted when the node was first reached.
 pub(crate) enum DeferredWrite {
     Struct {
         idx: usize,
         members: Vec<(AnyStr, Value)>,
-        /// A class's field defaults (`Struct::field_defaults`), written after `members`.
-        defaults: Vec<(AnyStr, Value)>,
+    },
+    List {
+        idx: usize,
+        values: Vec<Value>,
+    },
+    Dict {
+        idx: usize,
+        pairs: Vec<(Value, Value)>,
     },
     Scope {
         idx: usize,
@@ -194,7 +202,22 @@ impl SerializationState {
         elements: &mut Vec<Element>,
     ) -> CrushResult<()> {
         self.deferred.push(write);
-        if !self.linking.is_empty() {
+        self.write_deferred(mark, elements)
+    }
+
+    /// Whether contents are being queued rather than written: while any node is
+    /// writing its links, or any class or mixin is being written -- see
+    /// `DeserializationState::deferring`.
+    fn deferring(&self) -> bool {
+        !self.linking.is_empty() || !self.building.is_empty()
+    }
+
+    /// Unless contents are still being queued, writes every entry queued since `mark`,
+    /// in queue order, then truncates the queue back to `mark` -- the drain half of
+    /// `write_or_defer`, also run by a class or mixin once it is written, which queues
+    /// nothing of its own.
+    pub(crate) fn write_deferred(&mut self, mark: usize, elements: &mut Vec<Element>) -> CrushResult<()> {
+        if self.deferring() {
             return Ok(());
         }
         let mut next = mark;
@@ -204,15 +227,21 @@ impl SerializationState {
             // cloning them.
             let write = std::mem::replace(
                 &mut self.deferred[next],
-                DeferredWrite::Struct { idx: usize::MAX, members: Vec::new(), defaults: Vec::new() },
+                DeferredWrite::Struct { idx: usize::MAX, members: Vec::new() },
             );
             next += 1;
             match write {
-                DeferredWrite::Struct { idx, members, defaults } => {
-                    struct_serializer::write_struct_members(idx, members, defaults, elements, self)?
+                DeferredWrite::Struct { idx, members } => {
+                    struct_serializer::write_struct_members(idx, members, elements, self)?
                 }
                 DeferredWrite::Scope { idx, return_value, members } => {
                     scope_serializer::write_scope_members(idx, return_value, members, elements, self)?
+                }
+                DeferredWrite::List { idx, values } => {
+                    list_serializer::write_list_elements(idx, values, elements, self)?
+                }
+                DeferredWrite::Dict { idx, pairs } => {
+                    dict_serializer::write_dict_elements(idx, pairs, elements, self)?
                 }
             }
         }
@@ -278,9 +307,13 @@ pub struct DeserializationState {
     /// For each already-linked struct/scope: the longest link chain hanging off
     /// it -- see `check_link`.
     pub(crate) link_depth: HashMap<usize, usize>,
-    /// Structs/scopes whose members are still to be filled in -- see
+    /// Structs/scopes/lists/dicts whose contents are still to be filled in -- see
     /// `fill_or_defer`.
     deferred: Vec<DeferredFill>,
+    /// Classes and mixins being read, and instances whose class is being read: nodes
+    /// that don't exist yet, since they are immutable (an instance's class is), so
+    /// nothing may refer to them -- see `struct_serializer::deserialize_frozen`.
+    pub(crate) building: HashSet<usize>,
     /// Test-only instrumentation, see `Trace`.
     trace: Option<Trace>,
     /// Streams declared by the value, whose data follows it out of band -- `None`
@@ -288,13 +321,15 @@ pub struct DeserializationState {
     pub(crate) streams: Option<stream_mux::SinkCollector>,
 }
 
-/// A struct or scope (with its element id) whose links are final but whose
-/// members haven't been deserialized yet -- see
-/// `DeserializationState::fill_or_defer`.
+/// A mutable value -- a data struct, instance, scope, list or dict -- (with its element
+/// id) whose links, if any, are final but whose contents haven't been deserialized yet --
+/// see `DeserializationState::fill_or_defer`.
 #[derive(Clone)]
 pub(crate) enum DeferredFill {
     Struct(usize, Struct),
     Scope(usize, Scope),
+    List(usize, Arc<List>),
+    Dict(usize, Arc<Dict>),
 }
 
 /// How deeply nested a value `$pup.to` & co. will serialize. Counted the same way
@@ -541,7 +576,25 @@ impl DeserializationState {
         elements: &[Element],
     ) -> CrushResult<()> {
         self.deferred.push(fill);
-        if !self.linking.is_empty() {
+        self.fill_deferred(mark, elements)
+    }
+
+    /// Whether contents are being queued rather than filled in: while any node is
+    /// resolving its links (see `check_link`), or any class or mixin is being read
+    /// (`building`). A class or mixin is immutable, so it is read whole, members
+    /// included, before it is created; everything mutable it holds is queued until it
+    /// exists, so that whatever refers back to it -- a method's `$self`, in a scope --
+    /// finds it.
+    fn deferring(&self) -> bool {
+        !self.linking.is_empty() || !self.building.is_empty()
+    }
+
+    /// Unless contents are still being queued, fills in every entry queued since
+    /// `mark`, in queue order, then truncates the queue back to `mark` -- the drain half
+    /// of `fill_or_defer`, also run by a class or mixin once it is created, which queues
+    /// nothing of its own.
+    pub(crate) fn fill_deferred(&mut self, mark: usize, elements: &[Element]) -> CrushResult<()> {
+        if self.deferring() {
             return Ok(());
         }
         let mut next = mark;
@@ -551,38 +604,12 @@ impl DeserializationState {
             match fill {
                 DeferredFill::Struct(id, s) => struct_serializer::fill_struct_members(id, &s, elements, self)?,
                 DeferredFill::Scope(id, s) => scope_serializer::fill_scope_members(id, &s, elements, self)?,
+                DeferredFill::List(id, l) => list_serializer::fill_list_elements(id, &l, elements, self)?,
+                DeferredFill::Dict(id, d) => dict_serializer::fill_dict_elements(id, &d, elements, self)?,
             }
         }
         self.deferred.truncate(mark);
         Ok(())
-    }
-}
-
-/// The identity-memoization shape behind `Arc<Dict>`/`Arc<List>`'s own `serialize`:
-/// looks `id` (the value's own `Identity`) up in `state.with_id`, returning its
-/// existing element index if already serialized this pass -- otherwise reserves a
-/// slot (a placeholder `Element::default()`, so a self-referential graph serialized
-/// while `build` runs can still point back at this id), traces the first visit, runs
-/// `build` to produce the real `element::Element`, and writes it into the reserved
-/// slot.
-pub(crate) fn memoize_serialize(
-    id: u64,
-    elements: &mut Vec<Element>,
-    state: &mut SerializationState,
-    build: impl FnOnce(&mut Vec<Element>, &mut SerializationState) -> CrushResult<model::element::Element>,
-) -> CrushResult<usize> {
-    use std::collections::hash_map::Entry;
-    match state.with_id.entry(id) {
-        Entry::Occupied(o) => Ok(*o.get()),
-        Entry::Vacant(v) => {
-            let idx = elements.len();
-            elements.push(Element::default());
-            v.insert(idx);
-            state.trace_first_visit(idx);
-            let built = build(elements, state)?;
-            elements[idx].element = Some(built);
-            Ok(idx)
-        }
     }
 }
 
@@ -610,6 +637,7 @@ fn new_serialization_state(capture: capture::CapturePlan) -> SerializationState 
         linking: HashSet::new(),
         link_depth: HashMap::new(),
         deferred: Vec::new(),
+        building: HashSet::new(),
         trace: None,
         streams: None,
         struct_types: HashMap::new(),
@@ -635,6 +663,7 @@ fn new_deserialization_state(env: &Scope, element_count: usize) -> Deserializati
         linking: HashSet::new(),
         link_depth: HashMap::new(),
         deferred: Vec::new(),
+        building: HashSet::new(),
         trace: None,
         streams: None,
     }
@@ -3840,7 +3869,7 @@ mod restricted_native_request_tests {
             &env,
             Source::new(SourceType::Input, ""),
         );
-        let class = Struct::new_class(vec![("c", Value::Command(closure))], Vec::<crate::lang::data::table::ColumnType>::new(), std::sync::Arc::new(types::struct_type::StructType::empty()));
+        let class = Struct::new_class(vec![("c", Value::Command(closure))], vec![crate::lang::data::table::ColumnType::new("n", ValueType::Any, "")], std::sync::Arc::new(types::struct_type::StructType::empty())).unwrap();
         let args = Value::Struct(Struct::new(
             vec![("n", Value::from(5i128))],
             Some(class),
@@ -3861,8 +3890,9 @@ mod restricted_native_request_tests {
                 "l",
                 List::new(ValueType::Integer, vec![Value::from(1i128)]).into(),
             )],
-            Vec::<crate::lang::data::table::ColumnType>::new(), std::sync::Arc::new(types::struct_type::StructType::empty()),
-        );
+            vec![crate::lang::data::table::ColumnType::new("n", ValueType::Any, "")], std::sync::Arc::new(types::struct_type::StructType::empty()),
+        )
+        .unwrap();
         let args = Value::Struct(Struct::new(
             vec![("n", Value::from(5i128))],
             Some(class),
@@ -3877,7 +3907,7 @@ mod restricted_native_request_tests {
     #[test]
     fn an_arguments_struct_that_is_a_class_is_rejected() {
         let env = Scope::create_root();
-        let args = Value::Struct(Struct::new_class(vec![("n", Value::from(5i128))], Vec::<crate::lang::data::table::ColumnType>::new(), std::sync::Arc::new(types::struct_type::StructType::empty())));
+        let args = Value::Struct(Struct::new_class(vec![("n", Value::from(5i128))], Vec::<crate::lang::data::table::ColumnType>::new(), std::sync::Arc::new(types::struct_type::StructType::empty())).unwrap());
         let mut buf = Vec::new();
         write_native_request(args, false, &mut buf).unwrap();
         assert!(read_native_request_restricted(Cursor::new(buf), &env).is_err());

@@ -2,4 +2,4 @@
 # evaluated when the class's closure literal is created, before the class exists.
 $msg := ""
 try { class {|$next: $self| len 1} } catch {|$e| $msg = $e.message}
-assert ($(like $msg $($glob.new "*self*")))
+assert ($(like $msg $($glob.new "*variable*self*")))

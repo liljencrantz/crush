@@ -84,7 +84,17 @@ fn class_el(class: Option<u64>, members: Vec<u64>) -> Element {
 
 /// A class with the given members and no declared fields.
 fn class(members: Vec<(impl Into<AnyStr>, Value)>) -> Struct {
-    Struct::new_class(members, Vec::new(), std::sync::Arc::new(types::struct_type::StructType::empty()))
+    class_with_fields(members, &[])
+}
+
+/// A class with the given members and declared fields (of any type).
+fn class_with_fields(members: Vec<(impl Into<AnyStr>, Value)>, fields: &[&'static str]) -> Struct {
+    Struct::new_class(
+        members,
+        fields.iter().map(|f| crate::lang::data::table::ColumnType::new(f, ValueType::Any, "")).collect(),
+        std::sync::Arc::new(types::struct_type::StructType::empty()),
+    )
+    .unwrap()
 }
 
 // --- out-of-range indices and empty elements ---------------------------------
@@ -252,6 +262,7 @@ fn closure_with_out_of_range_env_is_a_clean_error() {
                 closure_type: Some(model::closure::ClosureType::Block(true)),
                 env: 9,
                 source: 9,
+                mixin_method: false,
             }))],
         ),
         "closure env",
@@ -516,36 +527,45 @@ fn absurdly_long_acyclic_struct_class_chain_is_a_clean_error() {
     }
 }
 
-/// A class instance stored as a field of its own class -- the struct's member
-/// refers back to a struct whose class is the outer one. Honest, acyclic, and
-/// must keep working.
+/// A class instance stored in a mutable member of its own class -- a class is
+/// immutable, so that is the only way one can hold its own instance. Honest, acyclic
+/// as far as links go, and must keep working.
 #[test]
 fn struct_member_whose_class_is_the_outer_struct_still_round_trips() {
-    let class = class(vec![("greeting", Value::from("hi"))]);
+    let holder = Struct::empty();
+    let class = class_with_fields(
+        vec![("greeting", Value::from("hi")), ("holder", Value::Struct(holder.clone()))],
+        &["name"],
+    );
     let instance = Struct::new(vec![("name", Value::from("x"))], Some(class.clone()));
-    class.set("instance", Value::Struct(instance));
+    holder.set("instance", Value::Struct(instance)).unwrap();
     let mut buf = Vec::new();
     serialize_writer_sync(Value::Struct(class), &mut buf).unwrap();
     let back = match deserialize_reader_sync(&mut Cursor::new(buf), &Scope::create_root()) {
         Ok(Value::Struct(s)) => s,
         _ => panic!("expected a struct"),
     };
-    let Some(Value::Struct(inst)) = back.get("instance") else { panic!("instance lost") };
+    let Some(Value::Struct(holder)) = back.get("holder") else { panic!("holder lost") };
+    let Some(Value::Struct(inst)) = holder.get("instance") else { panic!("instance lost") };
     assert!(inst.get("greeting") == Some(Value::from("hi")));
     assert!(inst.get("missing").is_none());
+    assert_eq!(inst.class().unwrap().id(), back.id());
 }
 
 /// The trickier honest shape: an instance `a` of class `p`, while another instance
-/// `c` of `p` is stored as a field of `p` itself. Deserializing `a` resolves its
-/// class `p`, whose field leads to `c`, whose class is `p` again -- reached while
-/// `a`'s own class link is still being resolved. Acyclic (`c -> p`, `a -> p`), so
-/// it must not be mistaken for a class cycle.
+/// `c` of `p` is stored in a mutable member of `p` itself. Deserializing `a` resolves
+/// its class `p`, whose member leads to `c`, whose class is `p` again -- which must
+/// wait until `p` exists, and must not be mistaken for a class cycle.
 #[test]
 fn struct_reached_again_through_its_class_field_still_round_trips() {
-    let p = class(vec![("greeting", Value::from("hi"))]);
-    let a = Struct::new(vec![("kind", Value::from("a"))], Some(p.clone()));
+    let holder = Struct::empty();
+    let p = class_with_fields(
+        vec![("greeting", Value::from("hi")), ("holder", Value::Struct(holder.clone()))],
+        &["name"],
+    );
+    let a = Struct::new(vec![("name", Value::from("a"))], Some(p.clone()));
     let c = Struct::new(vec![("name", Value::from("c"))], Some(p.clone()));
-    p.set("c", Value::Struct(c));
+    holder.set("c", Value::Struct(c)).unwrap();
     let mut buf = Vec::new();
     serialize_writer_sync(Value::Struct(a), &mut buf).unwrap();
     let back = match deserialize_reader_sync(&mut Cursor::new(buf), &Scope::create_root()) {
@@ -553,11 +573,36 @@ fn struct_reached_again_through_its_class_field_still_round_trips() {
         Ok(v) => panic!("expected a struct, got {}", v.value_type()),
         Err(e) => panic!("honest value rejected: {}", e.message()),
     };
-    let Some(Value::Struct(c)) = back.get("c") else { panic!("c lost") };
+    let Some(Value::Struct(holder)) = back.get("holder") else { panic!("holder lost") };
+    let Some(Value::Struct(c)) = holder.get("c") else { panic!("c lost") };
     assert!(c.get("name") == Some(Value::from("c")));
     assert!(c.get("greeting") == Some(Value::from("hi")));
     assert!(c.get("missing").is_none());
     assert_eq!(c.class().unwrap().id(), back.class().unwrap().id());
+}
+
+/// A class whose member is the class itself, directly: a class is immutable, so no
+/// runtime class can be one, and reading it would need the class before it exists.
+#[test]
+fn class_that_is_its_own_member_is_a_clean_error() {
+    let member = el(E::Member(model::Member { name: 1, value: 0 }));
+    assert_clean_error(decode(0, vec![class_el(None, vec![2]), string("me"), member]), "class in itself");
+    // Or holds an instance of itself, directly.
+    let member = el(E::Member(model::Member { name: 1, value: 3 }));
+    assert_clean_error(
+        decode(0, vec![class_el(None, vec![2]), string("me"), member, struct_el(Some(0), vec![])]),
+        "instance in its class",
+    );
+}
+
+/// An instance must have exactly its class's declared fields.
+#[test]
+fn instance_with_an_undeclared_field_is_a_clean_error() {
+    let member = el(E::Member(model::Member { name: 2, value: 2 }));
+    assert_clean_error(
+        decode(0, vec![struct_el(Some(1), vec![3]), class_el(None, vec![]), string("x"), member]),
+        "undeclared field",
+    );
 }
 
 fn assert_scope_rejected(elements: Vec<Element>, what: &str) {
@@ -830,7 +875,9 @@ fn shared_through_class_and_instances(k: usize, len: usize) -> Value {
     }
     // classes[0] is q_k, classes[k-1] is q_1.
     let q_1 = classes[k - 1].clone();
-    let p = class(vec![("n", chain(len, Some(q_1)))]);
+    // The root's fields, `x_k .. x_1`.
+    let fields: Vec<&'static str> = ["x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8"][..k].to_vec();
+    let p = class_with_fields(vec![("n", chain(len, Some(q_1)))], &fields);
     let members: Vec<(String, Value)> = classes
         .iter()
         .enumerate()

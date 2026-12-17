@@ -216,8 +216,8 @@ fn pipe(mut context: CommandContext) -> CrushResult<()> {
 /// This is done be clearing the `read` and `output` fields.
 fn close(mut context: CommandContext) -> CrushResult<()> {
     let pipe = context.this.r#struct()?;
-    pipe.set("read", Value::Empty);
-    pipe.set("output", Value::Empty);
+    pipe.set("read", Value::Empty)?;
+    pipe.set("output", Value::Empty)?;
     context.output.send(Value::Empty)
 }
 

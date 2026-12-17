@@ -231,10 +231,15 @@ pub trait CrushCommand: Help + Display {
     ) -> Option<CrushResult<Command>> {
         None
     }
-    /// What `$self` is where this command was compiled -- the class or mixin a method
-    /// was defined in. `None` for a command that isn't compiled from source, or that
-    /// was compiled where no `$self` is visible.
-    fn defining_self(&self) -> Option<Value> {
+    /// Whether this command is a mixin's method, which `bind` compiles again with `$self`
+    /// bound to the class of the value it binds to. Recorded on the command when the
+    /// mixin compiles its methods (see `as_mixin_method`).
+    fn is_mixin_method(&self) -> bool {
+        false
+    }
+    /// This command, marked as a mixin's method (see `is_mixin_method`). `None` for a
+    /// command that isn't compiled from source, and so can't be one.
+    fn as_mixin_method(&self) -> Option<Command> {
         None
     }
     /// The compiled parameter list of a closure declared with a signature (`{|...| ...}`,
