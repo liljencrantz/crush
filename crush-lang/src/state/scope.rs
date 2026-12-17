@@ -2135,6 +2135,8 @@ mod tests {
 /// `old`'s type. Struct values are compared member by member, iteratively and without
 /// deriving either one's full `StructType`, so a very deep struct neither costs a type
 /// derivation nor can overflow the stack here. A struct is trivially compatible with itself.
+/// A field `old`'s class declares is checked against its declared type, not against the
+/// value `old` currently holds there (as `Struct::struct_type` types it).
 fn replacement_is_compatible(old: &Value, new: &Value) -> bool {
     use crate::lang::util::identity_arc::Identity;
     let mut work = vec![(old.clone(), new.clone())];
@@ -2145,9 +2147,21 @@ fn replacement_is_compatible(old: &Value, new: &Value) -> bool {
                 if o.id() == n.id() || !seen.insert((o.id(), n.id())) {
                     continue;
                 }
+                let declared = o.declared_fields();
                 for key in o.keys() {
                     match (o.get(&key), n.get(&key)) {
-                        (Some(ov), Some(nv)) => work.push((ov, nv)),
+                        (Some(ov), Some(nv)) => {
+                            match declared.iter().find(|f| *f.name_any() == key) {
+                                // A field old's class declares keeps its declared type,
+                                // whatever old currently holds there.
+                                Some(field) => {
+                                    if !field.cell_type.is(&nv) {
+                                        return false;
+                                    }
+                                }
+                                None => work.push((ov, nv)),
+                            }
+                        }
                         _ => return false,
                     }
                 }

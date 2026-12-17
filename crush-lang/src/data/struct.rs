@@ -279,8 +279,9 @@ impl Struct {
 
     /// The type of this struct. For a class, its pattern, as computed when the class was
     /// created. Otherwise derived from its members: one field per member in `keys()`
-    /// order (class members first, for an instance), typed by the member's current value;
-    /// a mixin's type also lists the instance fields it contributes.
+    /// order (class members first, for an instance), typed by the member's current value
+    /// -- except that a field an instance's class declares has its declared type, whatever
+    /// it currently holds. A mixin's type also lists the instance fields it contributes.
     pub fn struct_type(&self) -> StructType {
         self.struct_type_guarded(&mut HashSet::new(), &mut HashMap::new(), 0)
     }
@@ -307,11 +308,20 @@ impl Struct {
             StructKind::Mixin { instance_fields, .. } => instance_fields.clone(),
             StructKind::Data => Vec::new(),
         };
+        let declared = self.declared_fields();
         path.insert(self.id());
         let columns = self
             .keys()
             .into_iter()
             .map(|name| {
+                if let Some(field) = declared.iter().find(|f| *f.name_any() == name) {
+                    return ColumnType::with_any(
+                        name,
+                        ColumnFormat::None,
+                        field.cell_type.clone(),
+                        AnyStr::Borrowed("a field of this struct."),
+                    );
+                }
                 let value = self.get(&name).unwrap_or(Value::Empty);
                 let cell_type = match &value {
                     Value::Struct(inner) if path.contains(&inner.id()) => ValueType::empty_struct(),
@@ -338,6 +348,16 @@ impl Struct {
         };
         memo.insert(self.id(), t.clone());
         t
+    }
+
+    /// The fields an instance's class declares, with their declared types: its class's
+    /// `instance_fields` (which include those its mixins contribute). Empty for a struct
+    /// that isn't an instance of a class.
+    pub fn declared_fields(&self) -> Vec<ColumnType> {
+        match self.class().map(|c| c.kind()) {
+            Some(StructKind::Class { instance_fields, .. }) => instance_fields,
+            _ => Vec::new(),
+        }
     }
 
     pub fn local_signature(&self) -> Vec<ColumnType> {
@@ -670,6 +690,40 @@ mod tests {
         assert_eq!(names, vec!["len", "x"]);
         // Its type isn't derived from its members, which here lack `x` altogether.
         assert_eq!(class.local_elements().len(), 1);
+    }
+
+    #[test]
+    fn instance_struct_type_uses_declared_field_types() {
+        let class = Struct::new_class(
+            vec![("len", Value::Integer(3))],
+            vec![ColumnType::new("next", ValueType::Any, "the next node.")],
+            StructType::empty(),
+        );
+        let inner = Struct::new(vec![("a", Value::Integer(1))], None);
+        let instance = Struct::new_instance(
+            vec![
+                ("next".into(), Value::Struct(inner)),
+                ("extra".into(), Value::Integer(2)),
+            ],
+            class,
+        )
+        .unwrap();
+        let t = instance.struct_type();
+        let fields: Vec<(String, ValueType)> = t
+            .fields
+            .iter()
+            .map(|c| (c.name().to_string(), c.cell_type.clone()))
+            .collect();
+        // `next` has its declared type, not its value's; the undeclared `len` and `extra`
+        // are typed by their values.
+        assert_eq!(
+            fields,
+            vec![
+                ("len".to_string(), ValueType::Integer),
+                ("next".to_string(), ValueType::Any),
+                ("extra".to_string(), ValueType::Integer),
+            ]
+        );
     }
 
     #[test]
