@@ -49,8 +49,8 @@ assert ($($users.me.do {$var.get by_name}) == 23) "a name read by \$var.get shou
 assert ($($users.me.do {eval "val \$by_name"}) == 23) "a name read by eval should be sent"
 
 # Sharing between the values that are sent survives the narrowing.
-$inner := $(class)
-$inner.leaf = 1
+$Leaf := $(class {|$leaf: $integer|})
+$inner := $($Leaf.new 1)
 $outer := $($struct.of x=$inner y=$inner)
 $alias := $inner
 assert ($($users.me.do { $outer.x.leaf = 3; val $outer.y.leaf }) == 3) "a struct shared within a sent variable should stay shared"
@@ -89,8 +89,7 @@ $in_default := 5
 $with_default := {|$x = {val $in_default}| x}
 assert ($($users.me.do {with_default}) == 5) "a closure in a parameter default should have its references sent"
 $in_method := 6
-$obj := $(class)
-$obj.get_it = {val $in_method}
+$obj := $(class {|| get_it {val $in_method}})
 assert ($($users.me.do {$obj.get_it}) == 6) "a method closure should have its references sent"
 $in_struct_list := 7
 $deep := $($struct.of l=$($list.of $($struct.of f={val $in_struct_list})))

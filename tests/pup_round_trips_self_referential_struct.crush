@@ -3,8 +3,8 @@
 # `Value::materialize` first, and `Struct::materialize` holds the struct's own mutex
 # while materializing each member, so the `self` member re-locked it. pup no longer
 # materializes; the writer's identity dedup handles the cycle.)
-$s := $(class)
-$s.v = 1
+$Node := $(class {|$v: $integer $self: $any = 0|})
+$s := $($Node.new 1)
 $s.self = $s
 val $s | $pup.to ./.test_pup_round_trips_self_referential_struct
 $back := $($pup.from ./.test_pup_round_trips_self_referential_struct)

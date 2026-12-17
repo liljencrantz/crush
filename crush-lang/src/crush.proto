@@ -611,6 +611,9 @@ message Struct {
 message ClassKind {
   repeated uint64 instance_fields = 1; // ColumnType elements
   StructType pattern = 2; // the class's complete type, as stored
+  // Member elements: default values of instance fields, by name. Values, so written
+  // and read with the struct's members, not with its kind.
+  repeated uint64 defaults = 3;
 }
 
 message MixinKind {

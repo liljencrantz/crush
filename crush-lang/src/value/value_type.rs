@@ -54,6 +54,18 @@ pub fn set_fields_resolver(resolver: FieldsResolver) {
     let _ = FIELDS_RESOLVER.set(resolver);
 }
 
+/// The type a type annotation's value stands for, as a closure parameter (`|$p: ...|`)
+/// and `cast` read it: a type as itself, and a struct as "compatible with this struct" --
+/// the type of its instances (`StructType::instance_type`), so a class requires its
+/// members and its instance fields. `None` for any other value.
+pub fn annotation_type(value: &Value) -> Option<ValueType> {
+    match value {
+        Value::Type(t) => Some((**t).clone()),
+        Value::Struct(s) => Some(ValueType::Struct(s.struct_type().instance_type())),
+        _ => None,
+    }
+}
+
 impl From<ValueType> for Value {
     fn from(value: ValueType) -> Value {
         Value::Type(Arc::new(value))
@@ -73,6 +85,10 @@ impl From<Arc<ValueType>> for Value {
 pub trait ValueTypeExt {
     fn fields(&self) -> &OrderedMap<AnyStr, Command>;
     fn is(&self, value: &Value) -> bool;
+    /// Why `value` isn't of this type: `None` exactly when `is` is true, otherwise a
+    /// description of the first failure -- for a struct type, the first required field
+    /// that is missing or (recursively) mismatched.
+    fn mismatch(&self, value: &Value) -> Option<String>;
     fn materialize(&self) -> CrushResult<ValueType>;
     fn parse(&self, s: &str) -> CrushResult<Value>;
 }
@@ -123,6 +139,30 @@ impl ValueTypeExt for ValueType {
                 }
             }
             _ => self.is_compatible_with(&value.value_type()),
+        }
+    }
+
+    fn mismatch(&self, value: &Value) -> Option<String> {
+        match (self, value) {
+            (ValueType::Struct(expected), Value::Struct(s)) => {
+                for field in expected.required() {
+                    match s.get(field.name()) {
+                        None => return Some(format!("missing field `{}`", field.name())),
+                        Some(member) => {
+                            if let Some(reason) = field.cell_type.mismatch(&member) {
+                                return Some(format!("field `{}`: {}", field.name(), reason));
+                            }
+                        }
+                    }
+                }
+                None
+            }
+            _ if self.is(value) => None,
+            _ => Some(format!(
+                "expected `{}`, got `{}`",
+                self,
+                value.value_type()
+            )),
         }
     }
 

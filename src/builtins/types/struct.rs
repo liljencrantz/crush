@@ -38,7 +38,7 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
     long = "",
     long = "If called on a struct type with fields (e.g. `$($struct x=$float).of`), the new struct must have exactly those fields: unnamed arguments fill the fields positionally in order, then named arguments are matched by name. Each value must already be of the field's type; no conversion is done.",
     long = "",
-    long = "Unlike a struct created via the `class` command, a struct created via `$struct.of` does not have a parent or a `__setattr__` method. The lack of a `__setattr__` method means that a \"data struct\" is immutable, though its members may potentially be modified, depending on their type.",
+    long = "Unlike an instance of a class created via the `class` command, a struct created via `$struct.of` has no class, and so no `__setattr__` method. The lack of a `__setattr__` method means that a \"data struct\" is immutable, though its members may potentially be modified, depending on their type.",
     example = "$struct.of foo=5 bar=\"baz\" false",
 )]
 #[allow(unused)]

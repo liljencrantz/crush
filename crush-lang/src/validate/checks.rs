@@ -165,6 +165,15 @@ pub(super) fn value_def_to_argument_value(
             Some(cmd) => ArgumentValue::Value(Value::Command(cmd)),
             None => ArgumentValue::Unknown,
         },
+        // A name bound to a type value (`$integer`, or a type an earlier interactive
+        // statement declared) is that very value, as far as a `dynamic_output` needing
+        // a type argument (`convert`, `cast`) is concerned -- through the same
+        // trusted-binding lookup a closure parameter's annotation is resolved with.
+        ValueDefinition::Identifier(_, _)
+            if matches!(super::resolve_known_value(value_def, type_env, env), Some(Value::Type(_))) =>
+        {
+            ArgumentValue::Value(super::resolve_known_value(value_def, type_env, env).unwrap())
+        }
         other => match super::static_type_of(other, type_env, env, access) {
             Some(t) => ArgumentValue::Type(t),
             None => ArgumentValue::Unknown,

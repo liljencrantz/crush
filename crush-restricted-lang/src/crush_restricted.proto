@@ -156,6 +156,7 @@ message Struct {
 message ClassKind {
   repeated uint64 instance_fields = 1;
   StructType pattern = 2;
+  repeated uint64 defaults = 3;
 }
 
 message MixinKind {

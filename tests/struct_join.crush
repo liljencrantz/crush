@@ -29,11 +29,10 @@ $j4 := $($struct.join)
 assert ($(typeof $j4) == $struct) "joining zero structs should still produce a struct"
 assert ($($(dir $j4).len) == 0) "joining zero structs should produce an empty struct"
 
-# A struct created via `class` (which has a parent and other machinery $struct.of data
-# structs don't) should still work -- only its own local members are combined, the same
-# "data struct" semantics $struct.of itself uses, not anything inherited.
-$Point := $(class)
-$Point.__init__ = {|$x $y| $this.x = $x; $this.y = $y}
+# An instance of a class (which has a class and other machinery $struct.of data structs
+# don't) should still work -- only its own local members (its fields) are combined, the
+# same "data struct" semantics $struct.of itself uses, not its class's members.
+$Point := $(class {|$x $y|})
 $p := $($Point.new x=5 y=6)
 $j5 := $($struct.join $p $($struct.of z=7))
 assert ($j5.x == 5) "a class instance's own local members should be included"

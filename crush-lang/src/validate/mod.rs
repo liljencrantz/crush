@@ -400,6 +400,7 @@ struct CarveOutCommands {
     any_match: Option<Command>,
     all_match: Option<Command>,
     inline: Vec<Command>,
+    class: Option<Command>,
 }
 
 fn carve_out_commands(env: &Scope) -> CarveOutCommands {
@@ -423,6 +424,7 @@ fn carve_out_commands(env: &Scope) -> CarveOutCommands {
             .filter_map(|name| resolve(["global", "control", name]))
             .chain(["and", "or"].into_iter().filter_map(|name| resolve(["global", "cond", name])))
             .collect(),
+        class: resolve(["global", "types", "class"]),
     }
 }
 
@@ -447,6 +449,8 @@ enum CarveOutKind {
     RowBinding { extra_seeds: &'static [&'static str] },
     /// `if`/`while`/`loop`/`try`/`timeit`/`timer`/`and`/`or`.
     Inline,
+    /// `class`: see `handle_class_body`.
+    ClassBody,
     Other,
 }
 
@@ -466,6 +470,8 @@ fn classify_invocation(command: &ValueDefinition, cmds: &CarveOutCommands, env: 
         CarveOutKind::RowBinding { extra_seeds: &[] }
     } else if cmds.inline.iter().any(|c| Arc::ptr_eq(&resolved, c)) {
         CarveOutKind::Inline
+    } else if is(&cmds.class) {
+        CarveOutKind::ClassBody
     } else {
         CarveOutKind::Other
     }
@@ -1405,6 +1411,92 @@ fn handle_match_body(
         .collect()
 }
 
+/// The `class` carve-out: recurses into every argument of a `CommandInvocation` already
+/// identified as a real call to `global.types.class`. `class` never runs its closure
+/// literal argument; it reads its body off the AST (`src/builtins/types/class.rs`), where
+/// every statement is a member: a bare member name in command position -- not a command,
+/// so never resolved or baked -- followed by one value. A closure-literal value becomes a
+/// method, called at some unknown later time with `$this` and `$Self` bound
+/// (`Caller::Unknown`, seeded with both, their types unknown); any other value is
+/// evaluated by `class` itself in the body's enclosing scope, so it's walked as an
+/// ordinary argument of this invocation. The body's own parameters (the instance fields)
+/// are never bound as variables anywhere, so nothing is seeded with them.
+#[must_use]
+fn handle_class_body(
+    invocation: &CommandInvocation,
+    scope_chain: &ScopeChain,
+    type_env: &mut TypeEnv,
+    env: &Scope,
+    ctx: &ValidationContext,
+    inherited: Inherited,
+    past_dynamic_scope_mutation: &mut bool,
+    errors: &mut Vec<ValidationError>,
+) -> Vec<Option<ValueDefinition>> {
+    invocation
+        .arguments()
+        .iter()
+        .map(|arg| match &arg.value {
+            ValueDefinition::ClosureDefinition { jobs, .. } => {
+                let new_jobs = jobs
+                    .iter()
+                    .map(|job| {
+                        let new_commands = job
+                            .commands()
+                            .iter()
+                            .map(|member| {
+                                let new_arguments = member
+                                    .arguments()
+                                    .iter()
+                                    .map(|member_arg| match &member_arg.value {
+                                        ValueDefinition::ClosureDefinition { .. } => walk_closure(
+                                            &member_arg.value,
+                                            Caller::Unknown,
+                                            WalkMode::NORMAL,
+                                            vec![(AnyStr::from("this"), None), (AnyStr::from("Self"), None)],
+                                            scope_chain,
+                                            type_env,
+                                            env,
+                                            ctx,
+                                            inherited,
+                                            *past_dynamic_scope_mutation,
+                                            errors,
+                                        ),
+                                        value => recurse_into_argument_value(
+                                            value,
+                                            Caller::Unknown,
+                                            scope_chain,
+                                            type_env,
+                                            env,
+                                            ctx,
+                                            inherited,
+                                            past_dynamic_scope_mutation,
+                                            errors,
+                                        ),
+                                    })
+                                    .collect();
+                                rewrite::rebuild_invocation(member, None, new_arguments, env)
+                            })
+                            .collect();
+                        rewrite::rebuild_job(job, new_commands)
+                    })
+                    .collect();
+                rewrite::rebuild_jobs(jobs, new_jobs).map(|new_jobs| rewrite::with_closure_jobs(&arg.value, new_jobs))
+            }
+            value => recurse_into_argument_value(
+                value,
+                Caller::Unknown,
+                scope_chain,
+                type_env,
+                env,
+                ctx,
+                inherited,
+                past_dynamic_scope_mutation,
+                errors,
+            ),
+        })
+        .collect()
+}
+
 /// The `for` carve-out (Step 6): recurses into every argument of a `CommandInvocation`
 /// already identified as a real call to `global.control.for`. `for`'s own loop-variable
 /// name is read directly off its *named* argument's own name (`ArgumentType::Named`,
@@ -2147,6 +2239,16 @@ fn walk_jobs(
                         CarveOutKind::Inline => {
                             plain_arguments(Caller::Inline, type_env, past_dynamic_scope_mutation, errors)
                         }
+                        CarveOutKind::ClassBody => handle_class_body(
+                            invocation,
+                            scope_chain,
+                            type_env,
+                            env,
+                            ctx,
+                            mode.inherited(),
+                            past_dynamic_scope_mutation,
+                            errors,
+                        ),
                         CarveOutKind::Other if is_arm_keyword_position => {
                             plain_arguments(Caller::Inline, type_env, past_dynamic_scope_mutation, errors)
                         }

@@ -34,6 +34,7 @@ use crate::lang::util::repr::{Repr, ReprExt};
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueDefinition, ValueType};
 use closure::Closure;
+pub use closure::bind_parameter_values;
 pub use native::NativeCommand;
 use std::fmt::{Display, Formatter};
 use std::path::PathBuf;
@@ -210,6 +211,17 @@ pub trait CrushCommand: Help + Display {
     /// a command like `match` interpret its own block argument's structure directly,
     /// instead of evaluating it as an ordinary sequence of jobs.
     fn jobs(&self) -> Option<&[Job]> {
+        None
+    }
+    /// The scope a literal closure/block was created in, which its body runs in a child
+    /// of -- None for anything else. Lets `class` evaluate its body's member expressions
+    /// where the body itself was written.
+    fn definition_scope(&self) -> Option<Scope> {
+        None
+    }
+    /// The compiled parameter list of a closure declared with a signature (`{|...| ...}`,
+    /// even an empty one) -- None for a block (`{...}`) or anything that isn't a closure.
+    fn signature_parameters(&self) -> Option<&[Parameter]> {
         None
     }
     /// What kind of command this is, for the `commands` builtin's own `type` column --

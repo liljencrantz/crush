@@ -1,24 +1,22 @@
-use crate::lang::any_sequence::AnySequence;
 use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::command::OutputType::Known;
-use crate::lang::command::{Command, CrushCommand, OutputType, PipeInputType};
+use crate::lang::command::{Command, OutputType, PipeInputType};
 use crate::lang::data::list::List;
 use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::ordered_string_map::OrderedStringMap;
-use crate::lang::pipe::black_hole;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
-use crate::lang::state::this::This;
 use crate::lang::value::ValueType;
-use crate::lang::value::value_type::ValueTypeExt;
+use crate::lang::value::value_type::{ValueTypeExt, annotation_type};
 use ordered_map::OrderedMap;
-use crate::lang::{data::r#struct::Struct, value::Value};
+use crate::lang::value::Value;
 use signature::signature;
 
 pub mod binary;
+mod class;
 pub mod dict;
 pub mod duration;
 pub mod file;
@@ -131,80 +129,6 @@ fn definition(mut context: CommandContext) -> CrushResult<()> {
     )
 }
 
-fn new(mut context: CommandContext) -> CrushResult<()> {
-    let class = context.this.clone().r#struct()?;
-    let res = Struct::new_instance(Vec::new(), class)?;
-    let o = context.output;
-
-    // Call constructor if one exists. Propagate a failure rather than warning and
-    // returning the struct anyway -- a half-initialized instance (with whatever fields
-    // __init__ managed to set before failing) is worse than no instance at all, and
-    // every other command's failure already halts the calling script, so `new` should
-    // behave the same way instead of being the one place a failure is fully absorbed.
-    if let Some(Value::Command(c)) = res.get("__init__") {
-        context.output = black_hole();
-        context.this = Some(Value::Struct(res.clone()));
-        c.eval(context)?;
-    }
-    o.send(Value::Struct(res))
-}
-
-#[signature(
-    types.class,
-    can_block = false,
-    output = Known(ValueType::empty_struct()),
-    short = "Create an empty new class.",
-    example = "# Create a class that represents a point in 2D space",
-    example = "$Point := $(class)",
-    example = "$Point.__short_help__ = \"A point in 2D space\"",
-    example = "$Point.__signature__ = \"class Point\"",
-    example = "$Point.__long_help__ = \"Uses floating point numbers to represent the x and y coordinates\"",
-    example = "$Point.__example__ = \"$p := ($Point.new(1.0, 2.0))\"",
-    example = "# Constructor takes two arguments, x and y",
-    example = "$Point.__init__ = {",
-    example = "  |$x:$float $y:$float|",
-    example = "  $this.x = $x",
-    example = "  $this.y = $y",
-    example = "}",
-    example = "",
-    example = "$Point.len = {",
-    example = "  |",
-    example = "  short_help = \"Returns the distance from the origin\"",
-    example = "  |",
-    example = "  ($math.sqrt($this.x*$this.x + $this.y*$this.y))",
-    example = "}",
-    example = "# Overload the `+` operator to add two points. (Only available in expression mode)",
-    example = "$Point.__add__ = {",
-    example = "  |",
-    example = "  short_help = \"Add two points together\"",
-    example = "  $other : $struct \"the other point.\"",
-    example = "  |",
-    example = "  ($Point.new(x=($this.x+$other.x), y=($this.y+$other.y)))",
-    example = "}",
-    example = "$p := $($Point.new x=1.0 y=2.0)",
-    example = "$p.len",
-    example = "$p2 := ($Point.new(x=-1.0, y=2.0))",
-    example = "$p3 := ($p + $p2)",
-)]
-struct Class {
-    #[description("the parent type to inherit members from (if any).")]
-    parent: Option<Struct>,
-}
-
-fn class(mut context: CommandContext) -> CrushResult<()> {
-    let cfg: Class = Class::parse(context.remove_arguments(), &context.global_state.printer())?;
-    if cfg.parent.is_some() {
-        return command_error("class: classes can no longer inherit from a parent class");
-    }
-    // Until `class` is replaced by the declarative form, a class starts out with a copy
-    // of the root object's members, since classes no longer have a parent to inherit
-    // them through. Members assigned afterwards aren't part of its (stored) pattern.
-    let root = context.scope.root_object();
-    let pattern = Struct::new(root.local_elements(), None).struct_type();
-    let res = Struct::new_class(root.local_elements(), Vec::new(), pattern);
-    context.output.send(Value::Struct(res))
-}
-
 pub fn column_types(columns: &OrderedStringMap<ValueType>) -> Vec<ColumnType> {
     columns
         .iter()
@@ -274,6 +198,64 @@ pub fn convert(mut context: CommandContext) -> CrushResult<()> {
 }
 
 #[signature(
+    types.cast,
+    can_block = false,
+    dynamic_output = cast_dynamic_output,
+    short = "Check that a value is of the specified type, and return it unchanged.",
+    long = "`target` is read exactly as a closure parameter's type annotation is: a type (`$integer`, `$($struct x=$float)`, ...), or a struct value, meaning \"compatible with this struct\" -- a class requires its members and its instance fields.",
+    long = "",
+    long = "If `value` is of that type, `cast` returns `value` itself: the same value, not a copy or a conversion. Otherwise it fails, naming the first missing or mismatched field of a struct. Its only other effect is on what the static checker knows: the result's type is `target`'s, so code after it can rely on that, e.g. for the output of `$json.from`.",
+    example = "# Fails unless $p has every member and field of the class $Point",
+    example = "$q := $(cast $p $Point)",
+    example = "$config := $(cast $($json.from config.json) $($struct name=$string port=$integer))",
+)]
+struct Cast {
+    #[description("the value to check.")]
+    value: Value,
+    #[description("the type to check the value against: a type, or a struct.")]
+    target: Value,
+}
+
+/// `cast`'s output is `target`'s type whenever `target` is known statically.
+fn cast_dynamic_output(
+    _receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    let mut seen = 0usize;
+    for arg in arguments {
+        let is_target = match &arg.argument_type {
+            Some(name) => name == "target",
+            None => {
+                seen += 1;
+                seen == 2
+            }
+        };
+        if is_target {
+            return Ok(match &arg.value {
+                ArgumentValue::Value(v) => annotation_type(v).map(Known).unwrap_or(OutputType::Unknown),
+                _ => OutputType::Unknown,
+            });
+        }
+    }
+    Ok(OutputType::Unknown)
+}
+
+fn cast(mut context: CommandContext) -> CrushResult<()> {
+    let cfg: Cast = Cast::parse(context.remove_arguments(), &context.global_state.printer())?;
+    let Some(target) = annotation_type(&cfg.target) else {
+        return command_error(format!(
+            "`cast`: `target` must be a type or a struct, got a value of type `{}`.",
+            cfg.target.value_type()
+        ));
+    };
+    match target.mismatch(&cfg.value) {
+        None => context.output.send(cfg.value),
+        Some(reason) => command_error(format!("`cast`: the value isn't of the specified type: {}.", reason)),
+    }
+}
+
+#[signature(
     types.r#typeof,
     can_block = false,
     output = Known(ValueType::Type),
@@ -293,66 +275,6 @@ pub fn r#typeof(mut context: CommandContext) -> CrushResult<()> {
     let cfg: TypeOf = TypeOf::parse(context.remove_arguments(), &context.global_state.printer())?;
     let value = context.input.recv_or(cfg.value)?;
     context.output.send(value.value_type().into())
-}
-
-#[signature(
-    types.root.__setitem__,
-    can_block = false,
-    output = Known(ValueType::Empty),
-    short = "Modify the specified field to hold the specified value.",
-)]
-struct SetItem {
-    #[description("the name of the field to set the value of.")]
-    name: String,
-    #[description("the new value for the field.")]
-    value: Value,
-}
-
-fn __setitem__(mut context: CommandContext) -> CrushResult<()> {
-    let cfg = SetItem::parse(context.remove_arguments(), context.global_state.printer())?;
-    let this = context.this.r#struct()?;
-    this.set(&cfg.name, cfg.value);
-    context.output.send(Value::Empty)
-}
-
-#[signature(
-    types.root.__setattr__,
-    can_block = false,
-    output = Known(ValueType::Empty),
-    short = "Modify the specified field to hold the specified value.",
-)]
-struct SetAttr {
-    #[description("the name of the field to set the value of.")]
-    name: String,
-    #[description("the new value for the field.")]
-    value: Value,
-}
-
-fn __setattr__(mut context: CommandContext) -> CrushResult<()> {
-    let cfg = SetAttr::parse(context.remove_arguments(), context.global_state.printer())?;
-    let this = context.this.r#struct()?;
-    this.set(&cfg.name, cfg.value);
-    context.output.send(Value::Empty)
-}
-
-#[signature(
-    types.root.__getitem__,
-    can_block = false,
-    output = Known(ValueType::Any),
-    short = "Return the value of the specified field.",
-)]
-struct GetItem {
-    #[description("the name of the field to get the value of.")]
-    name: String,
-}
-
-fn __getitem__(mut context: CommandContext) -> CrushResult<()> {
-    let cfg = GetItem::parse(context.remove_arguments(), context.global_state.printer())?;
-    let this = context.this.r#struct()?;
-    context.output.send(
-        this.get(&cfg.name)
-            .ok_or(format!("Unknown field {}", cfg.name).as_str())?,
-    )
 }
 
 #[signature(
@@ -555,36 +477,11 @@ fn members(mut context: CommandContext) -> CrushResult<()> {
     Ok(())
 }
 
-fn root_struct_value() -> Value {
-    let root =
-        Struct::new(vec![
-            ("__setattr__", Value::Command(SetAttr::create_command())),
-            ("__getitem__", Value::Command(GetItem::create_command())),
-            ("__setitem__", Value::Command(SetItem::create_command())),
-            ("new", Value::Command(<dyn CrushCommand>::command(
-                new, true, true,
-                AnySequence::Borrowed(&[
-                    AnyStr::Borrowed("global"),
-                    AnyStr::Borrowed("types"),
-                    AnyStr::Borrowed("root"),
-                    AnyStr::Borrowed("new"),
-                ]),
-                "root.new @unnamed @@named",
-                "Create a new instance of the specified type.",
-                Some("The `new` method ignores any arguments and returns a new instance of the type. If there parent struct has a `__init__` method, it will be called with all the named and unnnamed arguments passed in."),
-                Known(ValueType::empty_struct()),
-                AnySequence::Borrowed(&[]),
-                None,
-                None,
-            ))),
-        ], None);
-    Value::Struct(root)
-}
-
 static TYPES_ENTRIES: phf::Map<&'static str, Entry> = phf::phf_map! {
-    "root" => Entry::Value(|| Ok(root_struct_value())),
-    "class" => Entry::Value(|| Ok(Value::Command(Class::create_command()))),
+    "root" => Entry::Value(|| Ok(class::root_struct_value())),
+    "class" => Entry::Value(|| Ok(Value::Command(class::class_command()))),
     "convert" => Entry::Value(|| Ok(Value::Command(Convert::create_command()))),
+    "cast" => Entry::Value(|| Ok(Value::Command(Cast::create_command()))),
     "typeof" => Entry::Value(|| Ok(Value::Command(TypeOf::create_command()))),
     "like" => Entry::Value(|| Ok(Value::Command(Like::create_command()))),
     "materialize" => Entry::Value(|| Ok(Value::Command(Materialize::create_command()))),

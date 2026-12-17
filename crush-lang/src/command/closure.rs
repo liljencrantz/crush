@@ -24,7 +24,7 @@ use crate::lang::state::contexts::{CommandContext, EvalContext, JobContext};
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::handles::JobHandle;
 use crate::lang::state::scope::{Scope, ScopeType};
-use crate::lang::value::value_type::ValueTypeExt;
+use crate::lang::value::value_type::{ValueTypeExt, annotation_type};
 use crate::lang::value::{Value, ValueDefinition, ValueType};
 use crate::util::escape::unescape;
 use ordered_map::{Entry, OrderedMap};
@@ -155,6 +155,32 @@ pub(crate) enum PositionalBinding {
     InOrder,
 }
 
+/// The error message for `value` not being of the `expected` type of the parameter
+/// `name` (`what` says which kind of parameter). A struct value names the first missing
+/// or mismatched field (`ValueTypeExt::mismatch`) rather than spelling out both struct
+/// types in full.
+fn wrong_type(
+    closure_name: &AnyStr,
+    what: &str,
+    name: &str,
+    expected: &ValueType,
+    value: &Value,
+) -> String {
+    match (value, expected.mismatch(value)) {
+        (Value::Struct(_), Some(reason)) => {
+            format!("`{}`: Wrong type for {} `{}`: {}.", closure_name, what, name, reason)
+        }
+        _ => format!(
+            "`{}`: Wrong type `{}` for {} `{}`, expected `{}`.",
+            closure_name,
+            value.value_type(),
+            what,
+            name,
+            expected,
+        ),
+    }
+}
+
 pub(crate) fn bind_arguments(
     signature_data: &[Parameter],
     closure_name: &AnyStr,
@@ -198,13 +224,7 @@ pub(crate) fn bind_arguments(
                             nn.insert(Value::from(argument_name.clone()), arg.value);
                         } else {
                             return argument_error(
-                                format!(
-                                    "`{}`: Wrong type `{}` for named argument `{}`, expected `{}`.",
-                                    closure_name,
-                                    arg.value.value_type(),
-                                    argument_name,
-                                    value_type,
-                                ),
+                                wrong_type(closure_name, "named argument", &argument_name, value_type, &arg.value),
                                 &arg.source,
                             );
                         }
@@ -287,13 +307,7 @@ pub(crate) fn bind_arguments(
                             });
                         } else {
                             return argument_error(
-                                format!(
-                                    "`{}`: Wrong type `{}` for argument `{}`, expected `{}`.",
-                                    closure_name,
-                                    arg.value.value_type(),
-                                    argument_name,
-                                    e.value().value_type,
-                                ),
+                                wrong_type(closure_name, "argument", &argument_name, &e.value().value_type, &arg.value),
                                 &arg.source,
                             );
                         }
@@ -325,13 +339,7 @@ pub(crate) fn bind_arguments(
                         context.env.redeclare(data.0, arg.value)?;
                     } else {
                         return argument_error(
-                            format!(
-                                "`{}`: Wrong type `{}` for argument `{}`, expected `{}`.",
-                                closure_name,
-                                arg.value.value_type(),
-                                data.0,
-                                data.1.value_type
-                            ),
+                            wrong_type(closure_name, "argument", &data.0, &data.1.value_type, &arg.value),
                             &arg.source,
                         );
                     }
@@ -364,13 +372,7 @@ pub(crate) fn bind_arguments(
                     values.push(a.value);
                 } else {
                     return argument_error(
-                        format!(
-                            "`{}`: Wrong type `{}` for unnamed argument `{}`, expected `{}`.",
-                            closure_name,
-                            a.value.value_type(),
-                            name,
-                            value_type,
-                        ),
+                        wrong_type(closure_name, "unnamed argument", &name, &value_type, &a.value),
                         &a.source,
                     );
                 }
@@ -401,6 +403,40 @@ pub(crate) fn bind_arguments(
         }
     }
     Ok(())
+}
+
+/// Binds `arguments` against `parameters` exactly as a call to a closure with that
+/// signature binds them (`PositionalBinding::RequiredOnly`, defaults, type checks), in a
+/// throwaway child scope of `parent_scope`, and returns each parameter's bound value, in
+/// `parameters` order. Used by a class's `new` to bind its instance fields.
+pub fn bind_parameter_values(
+    parameters: &[Parameter],
+    name: &AnyStr,
+    source: &Source,
+    arguments: Vec<Argument>,
+    parent_scope: &Scope,
+    global_state: &GlobalState,
+) -> CrushResult<Vec<(AnyStr, Value)>> {
+    let child_scope = parent_scope.create_child(parent_scope, ScopeType::Block);
+    let mut context = EvalContext::new(child_scope, global_state.clone(), None);
+    bind_arguments(
+        parameters,
+        name,
+        source,
+        arguments,
+        &mut context,
+        PositionalBinding::RequiredOnly,
+    )?;
+    parameters
+        .iter()
+        .map(|p| match context.env.get(&p.name)? {
+            Some(value) => Ok((p.name.clone(), value)),
+            None => error(format!(
+                "`{}`: Internal error: parameter `{}` was not bound.",
+                name, p.name
+            )),
+        })
+        .collect()
 }
 
 pub struct Closure {
@@ -699,8 +735,40 @@ impl CrushCommand for Closure {
         Some(&self.jobs)
     }
 
+    fn definition_scope(&self) -> Option<Scope> {
+        Some(self.parent_scope.clone())
+    }
+
+    fn signature_parameters(&self) -> Option<&[Parameter]> {
+        match &self.closure_type {
+            ClosureType::Block => None,
+            ClosureType::Command { signature_data, .. } => Some(signature_data),
+        }
+    }
+
     fn kind(&self) -> &'static str {
         "closure"
+    }
+}
+
+/// The type a parameter's annotation (`value_type`, the `$float` in `|$x: $float|`)
+/// evaluates to, read by `annotation_type` -- the same reading `cast` gives its type
+/// argument.
+fn parameter_type(
+    value_type: &ValueDefinition,
+    name: &str,
+    env: &Scope,
+    state: &GlobalState,
+) -> CrushResult<ValueType> {
+    let value = value_type
+        .eval(&mut EvalContext::new(env.clone(), state.clone(), None))?
+        .1;
+    match annotation_type(&value) {
+        Some(t) => Ok(t),
+        None => argument_error(
+            format!("Invalid type for argument `{}`.", name),
+            value_type.source(),
+        ),
     }
 }
 
@@ -721,19 +789,7 @@ fn compile_signature(
                             .1,
                     ),
                 };
-                let value_type = match value_type
-                    .eval(&mut EvalContext::new(env.clone(), state.clone(), None))?
-                    .1
-                {
-                    Value::Type(vt) => (*vt).clone(),
-                    Value::Struct(s) => ValueType::Struct(s.struct_type().instance_type()),
-                    _ => {
-                        return argument_error(
-                            format!("Invalid type for argument `{}`.", &name.string),
-                            value_type.source(),
-                        );
-                    }
-                };
+                let value_type = parameter_type(value_type, &name.string, env, state)?;
 
                 result.push(Parameter {
                     name: name.string.clone().into(),
@@ -748,19 +804,7 @@ fn compile_signature(
                 })
             }
             ParameterDefinition::Named { name, value_type, description } => {
-                let value_type = match value_type
-                    .eval(&mut EvalContext::new(env.clone(), state.clone(), None))?
-                    .1
-                {
-                    Value::Type(vt) => (*vt).clone(),
-                    Value::Struct(s) => ValueType::Struct(s.struct_type().instance_type()),
-                    _ => {
-                        return argument_error(
-                            format!("Invalid type for argument `{}`.", &name.string),
-                            value_type.source(),
-                        );
-                    }
-                };
+                let value_type = parameter_type(value_type, &name.string, env, state)?;
                 result.push(Parameter {
                     name: name.string.clone().into(),
                     value_type,
@@ -774,19 +818,7 @@ fn compile_signature(
                 })
             }
             ParameterDefinition::Unnamed { name, value_type, description } => {
-                let value_type = match value_type
-                    .eval(&mut EvalContext::new(env.clone(), state.clone(), None))?
-                    .1
-                {
-                    Value::Type(vt) => (*vt).clone(),
-                    Value::Struct(s) => ValueType::Struct(s.struct_type().instance_type()),
-                    _ => {
-                        return argument_error(
-                            format!("Invalid type for argument `{}`.", &name.string),
-                            value_type.source(),
-                        );
-                    }
-                };
+                let value_type = parameter_type(value_type, &name.string, env, state)?;
                 result.push(Parameter {
                     name: name.string.clone().into(),
                     value_type,
@@ -825,11 +857,7 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
                     None => None,
                     Some(definition) => Some(definition.eval_pure(env)?),
                 };
-                let value_type = match value_type.eval_pure(env)? {
-                    Value::Type(vt) => (*vt).clone(),
-                    Value::Struct(s) => ValueType::Struct(s.struct_type().instance_type()),
-                    _ => return None,
-                };
+                let value_type = annotation_type(&value_type.eval_pure(env)?)?;
                 result.push(Parameter {
                     name: name.string.clone().into(),
                     value_type,
@@ -843,11 +871,7 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
                 })
             }
             ParameterDefinition::Named { name, value_type, description } => {
-                let value_type = match value_type.eval_pure(env)? {
-                    Value::Type(vt) => (*vt).clone(),
-                    Value::Struct(s) => ValueType::Struct(s.struct_type().instance_type()),
-                    _ => return None,
-                };
+                let value_type = annotation_type(&value_type.eval_pure(env)?)?;
                 result.push(Parameter {
                     name: name.string.clone().into(),
                     value_type,
@@ -861,11 +885,7 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
                 })
             }
             ParameterDefinition::Unnamed { name, value_type, description } => {
-                let value_type = match value_type.eval_pure(env)? {
-                    Value::Type(vt) => (*vt).clone(),
-                    Value::Struct(s) => ValueType::Struct(s.struct_type().instance_type()),
-                    _ => return None,
-                };
+                let value_type = annotation_type(&value_type.eval_pure(env)?)?;
                 result.push(Parameter {
                     name: name.string.clone().into(),
                     value_type,

@@ -61,6 +61,11 @@ struct StructData {
     // handles for free where a String clone would copy.
     lookup: OrderedMap<AnyStr, usize>,
     cells: Vec<Value>,
+    /// A class's default values for those of its instance fields that have one, by
+    /// name. Values rather than types, so kept here, next to the members, rather than
+    /// in `kind`: pup writes and reads them with the members. Always empty for a data
+    /// struct.
+    defaults: Vec<(AnyStr, Value)>,
 }
 
 #[derive(Clone)]
@@ -131,6 +136,7 @@ impl Struct {
                 kind,
                 cells,
                 lookup,
+                defaults: Vec::new(),
             })),
         }
     }
@@ -163,7 +169,30 @@ impl Struct {
         instance_fields: Vec<ColumnType>,
         pattern: StructType,
     ) -> Struct {
-        Struct::build(members, None, StructKind::Class { instance_fields, pattern })
+        Struct::new_class_with_defaults(members, instance_fields, Vec::new(), pattern)
+    }
+
+    /// `new_class`, with default values for some of the instance fields, by name.
+    pub fn new_class_with_defaults(
+        members: Vec<(impl Into<AnyStr>, Value)>,
+        instance_fields: Vec<ColumnType>,
+        defaults: Vec<(AnyStr, Value)>,
+        pattern: StructType,
+    ) -> Struct {
+        let res = Struct::build(members, None, StructKind::Class { instance_fields, pattern });
+        res.data.lock().defaults = defaults;
+        res
+    }
+
+    /// A class's default values for its instance fields, by name (see `new_class_with_defaults`).
+    pub fn field_defaults(&self) -> Vec<(AnyStr, Value)> {
+        self.data.lock().defaults.clone()
+    }
+
+    /// Sets the field defaults of a class created by `empty_of_kind`, for the
+    /// deserializer, which reads them with the members.
+    pub(crate) fn set_field_defaults(&self, defaults: Vec<(AnyStr, Value)>) {
+        self.data.lock().defaults = defaults;
     }
 
     /// A (frozen) mixin with the given members, contributed instance fields and
@@ -221,6 +250,7 @@ impl Struct {
                 kind: StructKind::Data,
                 lookup,
                 cells,
+                defaults: Vec::new(),
             })),
         }
     }
@@ -362,22 +392,22 @@ impl Struct {
         fields.into_iter().collect()
     }
 
-    /// The struct's members by name: its own, then those of its class's it doesn't shadow.
+    /// The struct's members by name, in `keys()` order: its class's members first, then
+    /// its own, each in insertion order. An own member shadows the class member of the
+    /// same name, in the class member's position.
     pub fn map(&self) -> OrderedMap<AnyStr, Value> {
         let mut map = OrderedMap::new();
-        Self::fill_own(&self.data.lock(), &mut map);
         if let Some(c) = self.class() {
-            Self::fill_own(&c.data.lock(), &mut map);
+            let class = c.data.lock();
+            class.lookup.iter().for_each(|(name, idx)| {
+                map.insert(name.clone(), class.cells[*idx].clone());
+            });
         }
-        map
-    }
-
-    fn fill_own(data: &StructData, dest: &mut OrderedMap<AnyStr, Value>) {
+        let data = self.data.lock();
         data.lookup.iter().for_each(|(name, idx)| {
-            if !dest.contains_key(name) {
-                dest.insert(name.clone(), data.cells[*idx].clone());
-            }
+            map.insert(name.clone(), data.cells[*idx].clone());
         });
+        map
     }
 
     pub fn set(&self, name: &str, value: Value) -> Option<Value> {
@@ -404,6 +434,11 @@ impl Struct {
                     .cells
                     .iter()
                     .map(|value| value.clone().materialize())
+                    .collect::<CrushResult<Vec<_>>>()?,
+                defaults: data
+                    .defaults
+                    .iter()
+                    .map(|(name, value)| Ok((name.clone(), value.clone().materialize()?)))
                     .collect::<CrushResult<Vec<_>>>()?,
             })),
         })
@@ -585,6 +620,9 @@ mod tests {
         assert!(instance.get("missing").is_none());
         let keys: Vec<String> = instance.keys().iter().map(|k| k.to_string()).collect();
         assert_eq!(keys, vec!["len", "x"]);
+        // `map` lists members in the same order as `keys`: class members first.
+        let map_keys: Vec<String> = instance.map().keys().map(|k| k.to_string()).collect();
+        assert_eq!(map_keys, keys);
         assert!(instance.class().map(|c| c.id()) == Some(class.id()));
         assert!(matches!(instance.kind(), StructKind::Data));
         assert!(!instance.is_frozen());
@@ -608,9 +646,8 @@ mod tests {
         let t = class.struct_type();
         let names: Vec<String> = t.fields.iter().map(|c| c.name().to_string()).collect();
         assert_eq!(names, vec!["len", "x"]);
-        // A later member doesn't change a class's type: it was computed at creation.
-        class.set("late", Value::Integer(1));
-        assert_eq!(class.struct_type().fields.len(), 2);
+        // Its type isn't derived from its members, which here lack `x` altogether.
+        assert_eq!(class.local_elements().len(), 1);
     }
 
     #[test]

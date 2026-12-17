@@ -85,6 +85,8 @@ pub(crate) enum DeferredWrite {
     Struct {
         idx: usize,
         members: Vec<(AnyStr, Value)>,
+        /// A class's field defaults (`Struct::field_defaults`), written after `members`.
+        defaults: Vec<(AnyStr, Value)>,
     },
     Scope {
         idx: usize,
@@ -198,12 +200,12 @@ impl SerializationState {
             // cloning them.
             let write = std::mem::replace(
                 &mut self.deferred[next],
-                DeferredWrite::Struct { idx: usize::MAX, members: Vec::new() },
+                DeferredWrite::Struct { idx: usize::MAX, members: Vec::new(), defaults: Vec::new() },
             );
             next += 1;
             match write {
-                DeferredWrite::Struct { idx, members } => {
-                    struct_serializer::write_struct_members(idx, members, elements, self)?
+                DeferredWrite::Struct { idx, members, defaults } => {
+                    struct_serializer::write_struct_members(idx, members, defaults, elements, self)?
                 }
                 DeferredWrite::Scope { idx, return_value, members } => {
                     scope_serializer::write_scope_members(idx, return_value, members, elements, self)?

@@ -940,7 +940,7 @@ impl Scope {
     }
 
     /**
-    Returns the "root" object, which is the object that classes inherit from.
+    Returns the root mixin, whose members every class includes first.
      */
     pub fn root_object(&self) -> Struct {
         static PATH: [AnyStr; 3] = [

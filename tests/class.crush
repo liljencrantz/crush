@@ -1,19 +1,76 @@
-$Point := $(class)
-$Point.__init__ = { |$x:$float $y:$float| $this.x = $x; $this.y = $y}
+# A class is declared from a closure literal: its parameters are the instance
+# fields, its body declares the members.
+$Point := $(class {
+    |$x: $float $y: $float = 0.0 "the y coordinate"|
+    len {|| ($math.sqrt($this.x*$this.x + $this.y*$this.y))}
+    __add__ {|$other: $Self| $Self.new x=($this.x+$other.x) y=($this.y+$other.y)}
+    from_polar {|$r: $float $theta: $float| $Self.new x=($r * $($math.cos $theta)) y=($r * $($math.sin $theta))}
+    dimensions 2
+})
 
-$Point.len = {
-    ||
-    (math.sqrt($this.x*$this.x + $this.y*$this.y))
-}
+# A field with a default can be left out.
+$o := $($Point.new 1.0)
+assert ($o.x == 1.0)
+assert ($o.y == 0.0)
 
-$Point.__add__ = {
-    |$other|
-    $Point.new x=($this.x + $other.x) y=($this.y + $other.y)
-}
+$p := $($Point.new x=3.0 y=4.0)
+assert ($($p.len) == 5.0)
 
-$p1 := $($Point.new x=0.0 y=4.0)
-$p2 := (Point.new(x=3.0, y=0.0))
-$p3 := ($p1 + $p2)
+# `$Self` is the class itself, so `+` returns a new point.
+$sum := ($o + $p)
+assert ($sum.x == 4.0)
+assert ($sum.y == 4.0)
+assert ($($sum.len) == 5.656854249492381)
 
-$len := $($p3.len)
-assert ($len == 5.0)
+# A shared method, called on the class.
+$q := $($Point.from_polar 2.0 0.0)
+assert ($q.x == 2.0)
+assert ($q.y == 0.0)
+
+# A shared value.
+assert ($Point.dimensions == 2)
+assert ($p.dimensions == 2)
+
+# `__init__` runs after the fields are bound, with no arguments, and can set a field.
+$Counter := $(class {
+    |$start: $integer $doubled: $integer = 0|
+    __init__ {|| $this.doubled = ($this.start * 2)}
+})
+$c := $($Counter.new 4)
+assert ($c.doubled == 8)
+
+# A failing `__init__` fails `new`.
+$Checked := $(class {
+    |$n: $integer|
+    __init__ {|| if ($this.n < 0) {throw Negative "n must not be negative"}}
+})
+$msg := ""
+try { $Checked.new (0 - 1) } catch {|$e| $msg = $e.message}
+assert ($msg == "n must not be negative")
+
+# Arguments are bound like a closure call's.
+$msg = ""
+try { $Point.new } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*`x`*")))
+$msg = ""
+try { $Point.new "a" } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*`x`*")))
+
+# Only a class can be instantiated.
+$msg = ""
+try { $p.new 1.0 } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*class*")))
+
+# Every member statement is a bare name and exactly one value.
+$msg = ""
+try { class {|$x: $float| len {|| 1} {|| 2}} } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*`len`*")))
+$msg = ""
+try { class {|$x: $float| len 1; len 2} } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*`len`*twice*")))
+$msg = ""
+try { class {|@ $rest| len 1} } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*`rest`*")))
+$msg = ""
+try { class {len 1} } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*signature*")))

@@ -1,0 +1,24 @@
+# An instance whose class has a member closure capturing another instance (and so,
+# through it, the class again) round-trips through pup.
+$Node := $(class {
+    |$name: $string $depth: $integer = 0|
+    describe {|| "{}@{}".format $this.name $this.depth}
+})
+$origin := $($Node.new "origin")
+$Pair := $(class {
+    |$label: $string|
+    origin_name {|| $origin.name}
+    deeper {|| $Node.new $origin.name depth=($origin.depth + 1)}
+})
+$p := $($Pair.new "p")
+val $p | $pup.to ./.test_pup_round_trips_class_instance
+$back := $($pup.from ./.test_pup_round_trips_class_instance)
+assert ($back.label == "p")
+assert ($($back.origin_name) == "origin")
+$d := $($back.deeper)
+assert ($d.depth == 1)
+assert ($($d.describe) == "origin@1")
+# The copy is still frozen and field-checked.
+$msg := ""
+try { $back.label = 1 } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*`label`*")))

@@ -282,7 +282,7 @@ impl Discovery {
             }
             Value::Struct(s) => {
                 if self.first_visit(s.id()) {
-                    for (_, v) in s.local_elements() {
+                    for (_, v) in s.local_elements().into_iter().chain(s.field_defaults()) {
                         self.push(v);
                     }
                     if let Some(c) = s.class() {

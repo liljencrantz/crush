@@ -1,0 +1,35 @@
+# Classes are frozen; an instance can only have its declared fields assigned, with
+# values of the declared type.
+$Point := $(class {
+    |$x: $float $y: $float = 0.0|
+    len {|| ($math.sqrt($this.x*$this.x + $this.y*$this.y))}
+})
+
+$msg := ""
+try { $Point.len = {|| 1} } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*`len`*frozen*")))
+$msg = ""
+try { $Point.extra = 1 } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*`extra`*frozen*")))
+
+$p := $($Point.new 1.0 y=2.0)
+$msg = ""
+try { $p.z = 1.0 } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*`z`*")))
+$msg = ""
+try { $p.x = "s" } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*`x`*")))
+assert ($p.x == 1.0)
+# A class member isn't a field of the instance either.
+$msg = ""
+try { $p.len = {|| 1} } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*`len`*")))
+$msg = ""
+try { $p["z"] = 1.0 } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*`z`*")))
+
+$p.x = 5.0
+assert ($p.x == 5.0)
+$p["y"] = 7.0
+assert ($p.y == 7.0)
+assert ($p["y"] == 7.0)

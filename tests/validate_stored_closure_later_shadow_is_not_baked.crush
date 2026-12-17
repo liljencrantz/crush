@@ -58,10 +58,9 @@ $case_struct := {||
 }
 $case_struct
 
-# The documented class-method idiom.
+# A class method.
 $case_class := {||
-    $Point := $(class)
-    $Point.show = {|| files}
+    $Point := $(class {|| show {|| files}})
     $files := {|| "shadowed"}
     $p := $($Point.new)
     assert ($($p.show) == "shadowed")
@@ -70,8 +69,7 @@ $case_class
 
 # The same, shadowed via eval.
 $case_class_eval := {||
-    $Point := $(class)
-    $Point.show = {|| files}
+    $Point := $(class {|| show {|| files}})
     eval "$files := {|| \"shadowed\"}"
     $p := $($Point.new)
     assert ($($p.show) == "shadowed")

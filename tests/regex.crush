@@ -44,9 +44,10 @@ assert ($matched == $expected_matched)
 assert (($($t | ^(eng).filter name | materialize | count)) == 0)
 assert (($($t | ^(zzz).filter | materialize | count)) == 0)
 
-# filter on a non-textual column errors
+# filter on a non-textual column errors (through `eval`, since the static checker
+# already rejects it, knowing the column's type)
 $filter_type_errored := $false
-try { $t | ^(eng).filter age } catch { |$e| $filter_type_errored = $true }
+try { eval "\$t | ^(eng).filter age" } catch { |$e| $filter_type_errored = $true }
 assert $filter_type_errored "filter on a non-textual column should error"
 
 # $re.new on an invalid pattern errors

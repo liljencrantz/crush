@@ -4,9 +4,14 @@
 # same job list (or only becomes visible after a later eval/source/spread) -- that
 # reference resolves fine at runtime and must not be rejected as unknown.
 
-# The documented class-method idiom, helper declared after the method.
-$Point := $(class)
-$Point.show = {|| helper}
+# A class method, helper declared after the class.
+$Point := $(class {||
+    show {|| helper}
+    via_eval {|| eval_helper}
+    via_source {|| files}
+    via_substitution {|| substitution_helper}
+    via_spread {|| spread_helper}
+})
 $helper := {|| "helped"}
 $p := $($Point.new)
 assert ($($p.show) == "helped")
@@ -23,18 +28,14 @@ $struct_helper := {|| "struct helped"}
 assert ($($s.show) == "struct helped")
 
 # Helpers only declared by a later eval, source, substitution and spread.
-$Point.via_eval = {|| eval_helper}
 eval "$eval_helper := {|| \"eval helped\"}"
 assert ($($p.via_eval) == "eval helped")
 
-$Point.via_source = {|| files}
 source "tests/fixtures/validate_shadow_files.crush"
 assert ($($p.via_source) == "shadowed by source")
 
-$Point.via_substitution = {|| substitution_helper}
 $ignored := $($substitution_helper := {|| "substitution helped"})
 assert ($($p.via_substitution) == "substitution helped")
 
-$Point.via_spread = {|| spread_helper}
 $var.let @@ $($dict.of spread_helper={|| "spread helped"})
 assert ($($p.via_spread) == "spread helped")

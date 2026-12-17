@@ -70,8 +70,10 @@ assert ($w2 == 4) "a failing each body should add a fourth warning"
 # error, rather than reporting a warning and returning a half-initialized object (with
 # whatever fields __init__ managed to set before failing) -- so unlike where/each above,
 # this does *not* add a new warning to the log.
-$Point := $(class)
-$Point.__init__ = { |$x:$float| convert $integer "notanumber"; $this.x = $x }
+$Point := $(class {
+    |$x: $float|
+    __init__ {|| convert $integer "notanumber"; $this.x = 2.0}
+})
 $init_errored := $false
 try {
     $p := $($Point.new x=1.0)

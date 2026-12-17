@@ -3,13 +3,13 @@ $f := {|$p: $sample| $p.x}
 assert ($($f $($struct.of x=3.0 y=4.0 z=5.0)) == 3.0)
 $msg := ""
 try { $f $($struct.of x=3.0) } catch { |$e| $msg = $e.message }
-assert ($(like $msg $($glob.new "*expected*y=*"))) "missing field should be named"
+assert ($(like $msg $($glob.new "*missing field `y`*"))) "missing field should be named"
 
 $g := {|$p: $($struct x=$float)| $p.x}
 assert ($($g $($struct.of x=1.5 w=1)) == 1.5)
 $msg = ""
 try { $g $($struct.of x=1) } catch { |$e| $msg = $e.message }
-assert ($msg != "") "integer x should be rejected"
+assert ($(like $msg $($glob.new "*field `x`*expected `float`*"))) "integer x should be rejected, naming x"
 
 $h := {|$p: $($struct x=$float y=$float)| $p.y}
 assert ($($h $($struct.of x=1.0 y=2.0 q=3)) == 2.0)

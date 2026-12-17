@@ -21,17 +21,30 @@ pub(super) fn fill_struct_members(
     let element::Element::Struct(s) = element_at(id, elements)? else {
         return error("Expected struct");
     };
-    for member_idx in &s.members {
-        match element_at(*member_idx as usize, elements)? {
-            element::Element::Member(smember) => {
-                let name = String::deserialize(smember.name as usize, elements, state)?;
-                let value = Value::deserialize(smember.value as usize, elements, state)?;
-                res.set(&name, value);
-            }
-            _ => return error("Expected a member"),
-        }
+    for (name, value) in deserialize_members(&s.members, elements, state)? {
+        res.set(&name, value);
+    }
+    if let Some(model::r#struct::Kind::ClassKind(c)) = &s.kind {
+        let defaults = deserialize_members(&c.defaults, elements, state)?;
+        res.set_field_defaults(defaults.into_iter().map(|(n, v)| (AnyStr::from(n), v)).collect());
     }
     Ok(())
+}
+
+fn deserialize_members(
+    ids: &[u64],
+    elements: &[Element],
+    state: &mut DeserializationState,
+) -> CrushResult<Vec<(String, Value)>> {
+    ids.iter()
+        .map(|member_idx| match element_at(*member_idx as usize, elements)? {
+            element::Element::Member(smember) => Ok((
+                String::deserialize(smember.name as usize, elements, state)?,
+                Value::deserialize(smember.value as usize, elements, state)?,
+            )),
+            _ => error("Expected a member"),
+        })
+        .collect()
 }
 
 fn deserialize_columns(
@@ -94,6 +107,8 @@ fn serialize_kind(
                     fields: serialize_columns(&pattern.fields, elements, state)?,
                     instance_fields: serialize_columns(&pattern.instance_fields, elements, state)?,
                 }),
+                // Written with the members, see `write_struct_members`.
+                defaults: Vec::new(),
             }))
         }
         StructKind::Mixin { instance_fields, requires } => {
@@ -195,7 +210,8 @@ impl Serializable<Struct> for Struct {
                 kind,
             })),
         };
-        state.write_or_defer(mark, DeferredWrite::Struct { idx, members }, elements)?;
+        let defaults = self.field_defaults();
+        state.write_or_defer(mark, DeferredWrite::Struct { idx, members, defaults }, elements)?;
         Ok(idx)
     }
 }
@@ -206,10 +222,32 @@ impl Serializable<Struct> for Struct {
 pub(super) fn write_struct_members(
     idx: usize,
     members: Vec<(AnyStr, Value)>,
+    defaults: Vec<(AnyStr, Value)>,
     elements: &mut Vec<Element>,
     state: &mut SerializationState,
 ) -> CrushResult<()> {
-    let mut member_idxs = Vec::with_capacity(members.len());
+    let member_idxs = serialize_members(members, elements, state)?;
+    let default_idxs = serialize_members(defaults, elements, state)?;
+    match &mut elements[idx].element {
+        Some(element::Element::Struct(s)) => {
+            s.members = member_idxs;
+            match &mut s.kind {
+                Some(model::r#struct::Kind::ClassKind(c)) => c.defaults = default_idxs,
+                _ if default_idxs.is_empty() => {}
+                _ => return error("Only a class has field defaults"),
+            }
+        }
+        _ => return error("Expected struct"),
+    }
+    Ok(())
+}
+
+fn serialize_members(
+    members: Vec<(AnyStr, Value)>,
+    elements: &mut Vec<Element>,
+    state: &mut SerializationState,
+) -> CrushResult<Vec<u64>> {
+    let mut idxs = Vec::with_capacity(members.len());
     for (name, value) in members {
         let el = model::Element {
             element: Some(element::Element::Member(model::Member {
@@ -217,14 +255,10 @@ pub(super) fn write_struct_members(
                 value: value.serialize(elements, state)? as u64,
             })),
         };
-        member_idxs.push(elements.len() as u64);
+        idxs.push(elements.len() as u64);
         elements.push(el);
     }
-    match &mut elements[idx].element {
-        Some(element::Element::Struct(s)) => s.members = member_idxs,
-        _ => return error("Expected struct"),
-    }
-    Ok(())
+    Ok(idxs)
 }
 
 #[cfg(test)]
