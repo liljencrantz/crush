@@ -14,7 +14,7 @@
 //! glob/regex, no containers, no closures, no streams) -- but it does so as
 //! a *post-hoc check*, after calling the fully generic `Value::deserialize`,
 //! which has a match arm for every value kind that exists (`Dict`, `List`,
-//! `Scope`, a `Struct` with an arbitrary `parent` chain, `Command`
+//! `Scope`, a `Struct` with a `class` link, `Command`
 //! closures, ...). That generic function is reachable code regardless of
 //! which branch a given request actually takes, so link-time dead-code
 //! elimination can't remove any of it from a binary that calls it even
@@ -540,17 +540,20 @@ fn serialize_row(row: &RestrictedRow, elements: &mut Vec<Element>) -> Restricted
 // --- flat named-arguments codec (read side only) ----------------------------
 //
 // The arguments `read_restricted_request_minimal` always expects: a flat list
-// of (name, scalar value) pairs -- deliberately with no `parent`-chain
-// concept at all (the wire-constructible parent-chain bypass crush-lang's
+// of (name, scalar value) pairs -- deliberately with no `class`-link
+// concept at all (the wire-constructible class-link bypass crush-lang's
 // own `check_restricted_arguments` guards against post hoc, see that
 // function's own doc comment, simply has nothing to bypass here: this
-// crate's own type system has no struct-with-parent in the first place).
+// crate's own type system has no struct-with-class in the first place).
 fn deserialize_named_arguments(idx: usize, elements: &[Element]) -> RestrictedResult<Vec<(String, RestrictedValue)>> {
     let Some(element::Element::Struct(s)) = elements.get(idx).and_then(|e| e.element.as_ref()) else {
         return data_error("native-wire (minimal): arguments value must be a struct");
     };
-    if !matches!(s.parent, None | Some(model::r#struct::Parent::HasParent(false))) {
-        return data_error("native-wire (minimal): arguments struct must not have a parent");
+    if !matches!(s.class, None | Some(model::r#struct::Class::HasClass(false))) {
+        return data_error("native-wire (minimal): arguments struct must not have a class");
+    }
+    if !matches!(s.kind, None | Some(model::r#struct::Kind::Data(_))) {
+        return data_error("native-wire (minimal): arguments struct must be plain data");
     }
     let mut fields = Vec::with_capacity(s.members.len());
     for &member_idx in &s.members {

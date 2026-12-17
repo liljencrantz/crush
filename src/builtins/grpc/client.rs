@@ -651,7 +651,7 @@ impl GrpcClient {
         descriptor: &MessageDescriptor,
         message: &DynamicMessage,
     ) -> CrushResult<Value> {
-        let res = Struct::empty(None);
+        let res = Struct::empty();
         for column_type in descriptor.fields() {
             let protobuf_value = message.get_field(&column_type);
             let crush_value =

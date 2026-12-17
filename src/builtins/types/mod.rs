@@ -132,8 +132,8 @@ fn definition(mut context: CommandContext) -> CrushResult<()> {
 }
 
 fn new(mut context: CommandContext) -> CrushResult<()> {
-    let parent = context.this.clone().r#struct()?;
-    let res = Struct::empty(Some(parent));
+    let class = context.this.clone().r#struct()?;
+    let res = Struct::new_instance(Vec::new(), class)?;
     let o = context.output;
 
     // Call constructor if one exists. Propagate a failure rather than warning and
@@ -193,9 +193,15 @@ struct Class {
 
 fn class(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Class = Class::parse(context.remove_arguments(), &context.global_state.printer())?;
-    let scope = context.scope;
-    let parent = cfg.parent.unwrap_or_else(|| scope.root_object());
-    let res = Struct::empty(Some(parent));
+    if cfg.parent.is_some() {
+        return command_error("class: classes can no longer inherit from a parent class");
+    }
+    // Until `class` is replaced by the declarative form, a class starts out with a copy
+    // of the root object's members, since classes no longer have a parent to inherit
+    // them through. Members assigned afterwards aren't part of its (stored) pattern.
+    let root = context.scope.root_object();
+    let pattern = Struct::new(root.local_elements(), None).struct_type();
+    let res = Struct::new_class(root.local_elements(), Vec::new(), pattern);
     context.output.send(Value::Struct(res))
 }
 

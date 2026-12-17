@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::lang::serialization::model::element::Element as E;
+use crate::util::identity_arc::Identity;
 use std::io::Cursor;
 
 fn el(e: E) -> Element {
@@ -64,11 +65,26 @@ fn block_scope(parent: Option<u64>, calling: Option<u64>, uses: Vec<u64>) -> Ele
     }))
 }
 
-fn struct_el(parent: Option<u64>, members: Vec<u64>) -> Element {
+fn struct_el(class: Option<u64>, members: Vec<u64>) -> Element {
     el(E::Struct(model::Struct {
-        parent: parent.map(model::r#struct::Parent::ParentValue),
+        class: class.map(model::r#struct::Class::ClassValue),
         members,
+        kind: None,
     }))
+}
+
+/// A class element (no declared fields or pattern), itself linked to `class`.
+fn class_el(class: Option<u64>, members: Vec<u64>) -> Element {
+    el(E::Struct(model::Struct {
+        class: class.map(model::r#struct::Class::ClassValue),
+        members,
+        kind: Some(model::r#struct::Kind::ClassKind(model::ClassKind::default())),
+    }))
+}
+
+/// A class with the given members and no declared fields.
+fn class(members: Vec<(impl Into<AnyStr>, Value)>) -> Struct {
+    Struct::new_class(members, Vec::new(), types::struct_type::StructType::empty())
 }
 
 // --- out-of-range indices and empty elements ---------------------------------
@@ -106,8 +122,8 @@ fn struct_member_name_and_value_indices_past_the_end_are_clean_errors() {
 }
 
 #[test]
-fn struct_parent_index_past_the_end_is_a_clean_error() {
-    assert_clean_error(decode(0, vec![struct_el(Some(42), vec![])]), "parent index");
+fn struct_class_index_past_the_end_is_a_clean_error() {
+    assert_clean_error(decode(0, vec![struct_el(Some(42), vec![])]), "class index");
 }
 
 #[test]
@@ -399,24 +415,6 @@ fn serializing_past_the_cap_is_a_clean_error() {
     }
 }
 
-/// A parent chain right at the link cap is honest and must survive -- and the
-/// runtime's own recursive walk of it (`Struct::get` of a missing field, on this
-/// ordinary 2 MiB test thread, not a pup thread) must not overflow.
-#[test]
-fn struct_parent_chain_at_the_link_cap_round_trips_and_is_walkable() {
-    let mut s = Struct::new(vec![("root", Value::from(1i128))], None);
-    for _ in 0..MAX_LINK_DEPTH {
-        s = Struct::new(Vec::<(&str, Value)>::new(), Some(s));
-    }
-    let mut buf = Vec::new();
-    serialize_writer_sync(Value::Struct(s), &mut buf).unwrap();
-    let Ok(Value::Struct(back)) = deserialize_reader_sync(&mut Cursor::new(buf), &Scope::create_root()) else {
-        panic!("expected a struct");
-    };
-    assert!(back.get("root") == Some(Value::from(1i128)));
-    assert!(back.get("missing").is_none());
-}
-
 /// Same for a scope chain: crafted (scopes can't be built standalone here), each
 /// already cached when the next links to it, then walked by `Scope::get`.
 #[test]
@@ -435,40 +433,66 @@ fn scope_chain_at_the_link_cap_is_accepted_and_walkable() {
     assert!(s.get("missing").unwrap().is_none());
 }
 
-/// A struct whose parent is itself. Deserialization itself terminated (the struct
-/// is cached before its parent is resolved), but produced a struct whose parent
-/// chain is a cycle -- and `Struct::get` of any missing field then recursed
-/// through it forever.
+/// A struct whose class is itself: a cycle, and not a class either.
 #[test]
-fn struct_that_is_its_own_parent_is_a_clean_error() {
-    match decode(0, vec![struct_el(Some(0), vec![])]) {
-        Err(_) => {}
-        Ok(Value::Struct(s)) => {
-            s.get("missing");
-            panic!("a self-parented struct was accepted");
+fn struct_that_is_its_own_class_is_a_clean_error() {
+    for e in [struct_el(Some(0), vec![]), class_el(Some(0), vec![])] {
+        match decode(0, vec![e]) {
+            Err(_) => {}
+            Ok(Value::Struct(s)) => {
+                s.get("missing");
+                panic!("a self-classed struct was accepted");
+            }
+            Ok(v) => panic!("unexpected {}", v.value_type()),
         }
-        Ok(v) => panic!("unexpected {}", v.value_type()),
     }
 }
 
 #[test]
-fn struct_parent_cycle_through_another_struct_is_a_clean_error() {
+fn struct_class_cycle_through_another_struct_is_a_clean_error() {
     match decode(0, vec![struct_el(Some(1), vec![]), struct_el(Some(0), vec![])]) {
         Err(_) => {}
         Ok(Value::Struct(s)) => {
             s.get("missing");
-            panic!("a two-struct parent cycle was accepted");
+            panic!("a two-struct class cycle was accepted");
         }
         Ok(v) => panic!("unexpected {}", v.value_type()),
     }
 }
 
-/// An acyclic parent chain far longer than `Struct::get`'s recursion can walk,
-/// built so that no single deserialization call nests deeply (each struct's parent
-/// is already cached by the time it is reached) -- the recursion-depth guard alone
-/// can't see it, so chain length is tracked separately.
+/// A struct's class must be a class: a data struct (or mixin) on the other end of
+/// the link is rejected, so member lookup can never go further than one step.
 #[test]
-fn absurdly_long_acyclic_struct_parent_chain_is_a_clean_error() {
+fn struct_whose_class_is_not_a_class_is_a_clean_error() {
+    assert_clean_error(decode(0, vec![struct_el(Some(1), vec![]), struct_el(None, vec![])]), "data as class");
+    let mixin = el(E::Struct(model::Struct {
+        class: None,
+        members: vec![],
+        kind: Some(model::r#struct::Kind::MixinKind(model::MixinKind::default())),
+    }));
+    assert_clean_error(decode(0, vec![struct_el(Some(1), vec![]), mixin]), "mixin as class");
+    // An honest instance -> class link is accepted.
+    let Ok(Value::Struct(s)) = decode(0, vec![struct_el(Some(1), vec![]), class_el(None, vec![])]) else {
+        panic!("an instance of a class was rejected");
+    };
+    assert!(s.class().is_some());
+}
+
+/// Only a data struct can have a class: a class linked to a class (an inheritance
+/// chain) is rejected.
+#[test]
+fn class_with_a_class_is_a_clean_error() {
+    assert_clean_error(
+        decode(0, vec![struct_el(Some(1), vec![]), class_el(Some(2), vec![]), class_el(None, vec![])]),
+        "class chain",
+    );
+}
+
+/// An acyclic link chain far longer than any honest one, built so that no single
+/// deserialization call nests deeply (each struct's class is already cached by the
+/// time it is reached). Rejected at its first non-class link.
+#[test]
+fn absurdly_long_acyclic_struct_class_chain_is_a_clean_error() {
     let n = 100_000u64;
     // Element 0: a list of every struct, listed root-of-chain first so each one's
     // parent is already deserialized (and cached) when it is reached.
@@ -486,18 +510,18 @@ fn absurdly_long_acyclic_struct_parent_chain_is_a_clean_error() {
             if let Ok(Value::Struct(s)) = l.get(l.len() - 1) {
                 s.get("missing");
             }
-            panic!("an absurdly long parent chain was accepted");
+            panic!("an absurdly long class chain was accepted");
         }
         Ok(v) => panic!("unexpected {}", v.value_type()),
     }
 }
 
 /// A class instance stored as a field of its own class -- the struct's member
-/// refers back to a struct whose parent is the outer one. Honest, acyclic, and
+/// refers back to a struct whose class is the outer one. Honest, acyclic, and
 /// must keep working.
 #[test]
-fn struct_member_whose_parent_is_the_outer_struct_still_round_trips() {
-    let class = Struct::new(vec![("greeting", Value::from("hi"))], None);
+fn struct_member_whose_class_is_the_outer_struct_still_round_trips() {
+    let class = class(vec![("greeting", Value::from("hi"))]);
     let instance = Struct::new(vec![("name", Value::from("x"))], Some(class.clone()));
     class.set("instance", Value::Struct(instance));
     let mut buf = Vec::new();
@@ -511,16 +535,16 @@ fn struct_member_whose_parent_is_the_outer_struct_still_round_trips() {
     assert!(inst.get("missing").is_none());
 }
 
-/// The trickier honest shape: an instance `c` of a subclass `a` of `p`, stored as a
-/// field of `p` itself. Deserializing `a` resolves its parent `p`, whose field
-/// leads to `c`, whose parent is `a` -- reached again while `a`'s own parent link
-/// is still being resolved. Acyclic (`c -> a -> p`), so it must not be mistaken
-/// for a parent cycle.
+/// The trickier honest shape: an instance `a` of class `p`, while another instance
+/// `c` of `p` is stored as a field of `p` itself. Deserializing `a` resolves its
+/// class `p`, whose field leads to `c`, whose class is `p` again -- reached while
+/// `a`'s own class link is still being resolved. Acyclic (`c -> p`, `a -> p`), so
+/// it must not be mistaken for a class cycle.
 #[test]
-fn struct_reached_again_through_its_parents_field_still_round_trips() {
-    let p = Struct::new(vec![("greeting", Value::from("hi"))], None);
+fn struct_reached_again_through_its_class_field_still_round_trips() {
+    let p = class(vec![("greeting", Value::from("hi"))]);
     let a = Struct::new(vec![("kind", Value::from("a"))], Some(p.clone()));
-    let c = Struct::new(vec![("name", Value::from("c"))], Some(a.clone()));
+    let c = Struct::new(vec![("name", Value::from("c"))], Some(p.clone()));
     p.set("c", Value::Struct(c));
     let mut buf = Vec::new();
     serialize_writer_sync(Value::Struct(a), &mut buf).unwrap();
@@ -530,9 +554,10 @@ fn struct_reached_again_through_its_parents_field_still_round_trips() {
         Err(e) => panic!("honest value rejected: {}", e.message()),
     };
     let Some(Value::Struct(c)) = back.get("c") else { panic!("c lost") };
-    assert!(c.get("kind") == Some(Value::from("a")));
+    assert!(c.get("name") == Some(Value::from("c")));
     assert!(c.get("greeting") == Some(Value::from("hi")));
     assert!(c.get("missing").is_none());
+    assert_eq!(c.class().unwrap().id(), back.class().unwrap().id());
 }
 
 fn assert_scope_rejected(elements: Vec<Element>, what: &str) {
@@ -771,10 +796,10 @@ fn shared_type_elements_within_budget_still_deserialize() {
 
 // --- write/read depth symmetry with shared elements ------------------------------
 
-/// A chain of `len` nested structs (`{next: {next: ...}}`) whose innermost one has
-/// `bottom_parent` as its parent.
-fn chain(len: usize, bottom_parent: Option<Struct>) -> Value {
-    let mut node = Value::Struct(Struct::new(Vec::<(&str, Value)>::new(), bottom_parent));
+/// A chain of `len` nested structs (`{next: {next: ...}}`) whose innermost one is
+/// an instance of `bottom_class`.
+fn chain(len: usize, bottom_class: Option<Struct>) -> Value {
+    let mut node = Value::Struct(Struct::new(Vec::<(&str, Value)>::new(), bottom_class));
     for _ in 1..len {
         node = Value::Struct(Struct::new(vec![("next", node)], None));
     }
@@ -782,30 +807,30 @@ fn chain(len: usize, bottom_parent: Option<Struct>) -> Value {
 }
 
 /// Built from ordinary struct operations only -- instances (`x_i`) of classes
-/// (`q_i`) held as fields, a parent (`p`) holding a linked structure:
+/// (`q_i`) held as fields, a class (`p`) holding a linked structure:
 ///
 /// - `q_1 .. q_k`: each holds a `chain` of length `len` whose innermost struct
 ///   is an instance of the next one (`q_k`'s is of nothing);
-/// - the root holds instances `x_k .. x_1` of them (in that order), and has
-///   parent `p`, which holds one more such chain, its innermost an instance of `q_1`.
+/// - the root holds instances `x_k .. x_1` of them (in that order), and is an
+///   instance of `p`, which holds one more such chain, its innermost an instance of `q_1`.
 ///
-/// The writer used to serialize members before the parent: it reached each `q_i`
+/// The writer used to serialize members before the class: it reached each `q_i`
 /// shallowly through `x_i`, finding the next one down already written -- ~`len`
-/// deep. The reader resolves the parent first and fills its members first, so it
+/// deep. The reader resolves the class first and fills its members first, so it
 /// reached `q_1` only at the bottom of `p`'s chain, `q_2` at the bottom of
 /// `q_1`'s, and so on: ~`(k + 1) * len` deep. pup wrote a value it then refused
 /// to read back.
-fn shared_through_parent_and_instances(k: usize, len: usize) -> Value {
+fn shared_through_class_and_instances(k: usize, len: usize) -> Value {
     let mut classes: Vec<Struct> = Vec::new();
     let mut next: Option<Struct> = None;
     for _ in 0..k {
-        let q = Struct::new(vec![("c", chain(len, next.clone()))], None);
+        let q = class(vec![("c", chain(len, next.clone()))]);
         classes.push(q.clone());
         next = Some(q);
     }
     // classes[0] is q_k, classes[k-1] is q_1.
     let q_1 = classes[k - 1].clone();
-    let p = Struct::new(vec![("n", chain(len, Some(q_1)))], None);
+    let p = class(vec![("n", chain(len, Some(q_1)))]);
     let members: Vec<(String, Value)> = classes
         .iter()
         .enumerate()
@@ -817,8 +842,8 @@ fn shared_through_parent_and_instances(k: usize, len: usize) -> Value {
 /// The invariant itself, on a shape whose read-side depth used to be ~5x its
 /// write-side depth: pup must either refuse to write it, or read it back.
 #[test]
-fn whatever_pup_writes_through_shared_parents_it_can_read_back() {
-    let value = shared_through_parent_and_instances(4, MAX_SERIALIZATION_DEPTH / 2);
+fn whatever_pup_writes_through_shared_classes_it_can_read_back() {
+    let value = shared_through_class_and_instances(4, MAX_SERIALIZATION_DEPTH / 2);
     let mut buf = Vec::new();
     if serialize_writer_sync(value, &mut buf).is_err() {
         return;
@@ -830,54 +855,48 @@ fn whatever_pup_writes_through_shared_parents_it_can_read_back() {
 
 /// The same shape small enough for both sides still round-trips.
 #[test]
-fn shared_parents_within_the_cap_round_trip() {
-    let value = shared_through_parent_and_instances(4, MAX_SERIALIZATION_DEPTH / 10);
+fn shared_classes_within_the_cap_round_trip() {
+    let value = shared_through_class_and_instances(4, MAX_SERIALIZATION_DEPTH / 10);
     let mut buf = Vec::new();
     serialize_writer_sync(value, &mut buf).unwrap();
     let Ok(Value::Struct(root)) = deserialize_reader_sync(&mut Cursor::new(buf), &Scope::create_root()) else {
         panic!("expected a struct");
     };
-    // x1 is an instance of q_1, so sees q_1's chain through its parent.
+    // x1 is an instance of q_1, so sees q_1's chain through its class.
     let Some(Value::Struct(x1)) = root.get("x1") else { panic!("x1 lost") };
     assert!(matches!(x1.get("c"), Some(Value::Struct(_))));
     assert!(matches!(root.get("n"), Some(Value::Struct(_))));
 }
 
-/// An instance of the last of `classes` classes, each inheriting from the one
-/// before, and each holding (as its own field `n<i>`) a chain of `len` nested
-/// structs -- plain multi-level class inheritance, no sharing at all.
+/// An instance of a class holding `classes` fields `n<i>`, each a chain of `len`
+/// nested structs, no sharing at all.
 ///
-/// The reader resolves the instance's whole ancestor chain first, queuing every
-/// ancestor's members, then fills them in order. That fill used to be
-/// re-entrant: the first nested struct inside the first ancestor's chain found
-/// `linking` empty and drained the *rest of the shared queue* -- so the second
-/// ancestor's chain was filled at the bottom of the first's, the third's at the
-/// bottom of the second's, and so on: ~`classes * len` deep on read, while the
-/// writer stays at ~`len`. No fixed read/write cap ratio can cover a ratio that
-/// grows with the number of ancestors.
-fn instance_of_class_chain(classes: usize, len: usize) -> Value {
-    let mut parent: Option<Struct> = None;
-    for i in 1..=classes {
-        parent = Some(Struct::new(vec![(format!("n{}", i), chain(len, None))], parent));
-    }
-    Value::Struct(Struct::new(Vec::<(&str, Value)>::new(), parent))
+/// The reader resolves the instance's class first, queuing the class's members,
+/// then fills them in order. That fill used to be re-entrant (when classes could
+/// form chains, across every ancestor's members): the first nested struct inside
+/// the first chain found `linking` empty and drained the *rest of the shared
+/// queue* -- so the second chain was filled at the bottom of the first, and so on:
+/// ~`classes * len` deep on read, while the writer stays at ~`len`.
+fn instance_of_class_holding_chains(classes: usize, len: usize) -> Value {
+    let c = class((1..=classes).map(|i| (format!("n{}", i), chain(len, None))).collect());
+    Value::Struct(Struct::new(Vec::<(&str, Value)>::new(), Some(c)))
 }
 
 #[test]
-fn instance_of_a_deep_class_chain_written_at_the_cap_reads_back() {
+fn instance_of_a_class_holding_cap_sized_chains_reads_back() {
     let classes = 5;
     let len = MAX_SERIALIZATION_DEPTH - 2 * classes - 8;
     let mut buf = Vec::new();
-    serialize_writer_sync(instance_of_class_chain(classes, len), &mut buf)
+    serialize_writer_sync(instance_of_class_holding_chains(classes, len), &mut buf)
         .expect("each chain is just under the write cap, so writing must succeed");
     let back = match deserialize_reader_sync(&mut Cursor::new(buf), &Scope::create_root()) {
         Ok(Value::Struct(s)) => s,
         Ok(v) => panic!("expected a struct, got {}", v.value_type()),
         Err(e) => panic!("pup wrote a value it can't read back: {}", e.message()),
     };
-    // Every inherited chain is there, at full length.
+    // Every chain is there, through the class, at full length.
     for i in 1..=classes {
-        let mut node = back.get(&format!("n{}", i)).expect("inherited field lost");
+        let mut node = back.get(&format!("n{}", i)).expect("class field lost");
         let mut seen = 1;
         while let Value::Struct(s) = node {
             match s.get("next") {

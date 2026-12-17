@@ -19,6 +19,7 @@ use crate::lang::value::Value;
 use crate::lang::value::ValueType;
 use crate::lang::{data::table::ColumnType, data::table::Row};
 use crate::util::logins;
+use types::struct_type::StructType;
 use crate::util::user_map::{UserData, get_all_users, get_user};
 use crossbeam::channel::{Receiver, RecvTimeoutError, Select, Sender, TryRecvError, bounded, select, unbounded};
 use nix::sys::signal;
@@ -104,7 +105,16 @@ static LIST_OUTPUT_TYPE: [ColumnType; 6] = [
 
 pub fn user_struct() -> &'static Struct {
     static CELL: OnceLock<Struct> = OnceLock::new();
-    CELL.get_or_init(|| Struct::new(vec![("do", Value::Command(Do::create_command()))], None))
+    CELL.get_or_init(|| {
+        Struct::new_class(
+            vec![("do", Value::Command(Do::create_command()))],
+            USER_OUTPUT_TYPE[1..].to_vec(),
+            StructType {
+                fields: Arc::new(USER_OUTPUT_TYPE[..1].to_vec()),
+                instance_fields: Arc::new(USER_OUTPUT_TYPE[1..].to_vec()),
+            },
+        )
+    })
 }
 
 #[signature(
@@ -1048,24 +1058,24 @@ fn __getitem__(mut context: CommandContext) -> CrushResult<()> {
 /// Builds the `Struct` value shared by `get_user_by_name`/`get_user_by_uid`: the two
 /// differ only in which lookup function they call and whether `username` comes from
 /// the caller's own input or the resolved record's own name.
-fn user_value(username: impl Into<AnyStr>, user: UserData) -> Value {
-    Value::Struct(Struct::new(
+fn user_value(username: impl Into<AnyStr>, user: UserData) -> CrushResult<Value> {
+    Ok(Value::Struct(Struct::new_instance(
         vec![
-            ("username", Value::from(username.into())),
-            ("name", Value::from(user.name)),
-            ("home", Value::from(user.home)),
-            ("shell", Value::from(user.shell)),
-            ("information", Value::from(user.information)),
-            ("uid", Value::from(user.uid)),
-            ("gid", Value::from(user.gid)),
+            ("username".into(), Value::from(username.into())),
+            ("name".into(), Value::from(user.name)),
+            ("home".into(), Value::from(user.home)),
+            ("shell".into(), Value::from(user.shell)),
+            ("information".into(), Value::from(user.information)),
+            ("uid".into(), Value::from(user.uid)),
+            ("gid".into(), Value::from(user.gid)),
         ],
-        Some(user_struct().clone()),
-    ))
+        user_struct().clone(),
+    )?))
 }
 
 fn get_user_by_name(input_name: &str) -> CrushResult<Value> {
     let user = get_user(input_name)?;
-    Ok(user_value(input_name.to_string(), user))
+    user_value(input_name.to_string(), user)
 }
 
 /// Same as `get_user_by_name`, but keyed by uid -- for `me`, which already has its own
@@ -1076,7 +1086,7 @@ fn get_user_by_name(input_name: &str) -> CrushResult<Value> {
 fn get_user_by_uid(uid: nix::unistd::Uid) -> CrushResult<Value> {
     let user = crate::util::user_map::get_user_by_uid(uid)?;
     let username = user.name.clone();
-    Ok(user_value(username, user))
+    user_value(username, user)
 }
 
 static USERS_COMMANDS: phf::Map<&'static str, Entry> = phf::phf_map! {

@@ -233,8 +233,9 @@ fn stream_ref_value(ids: &[u64]) -> SerializedValue {
     }
     elements.push(Element {
         element: Some(model::element::Element::Struct(model::Struct {
-            parent: Some(model::r#struct::Parent::HasParent(false)),
+            class: Some(model::r#struct::Class::HasClass(false)),
             members,
+            kind: None,
         })),
     });
     SerializedValue { root: (elements.len() - 1) as u64, elements }

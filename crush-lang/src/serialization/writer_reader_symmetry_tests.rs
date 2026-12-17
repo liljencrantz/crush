@@ -22,6 +22,11 @@ use crate::lang::state::scope::ScopeType;
 use crate::lang::value::ValueDefinition;
 use std::io::Cursor;
 
+/// A class with the given members and no declared fields.
+fn class(members: Vec<(impl Into<AnyStr>, Value)>) -> Struct {
+    Struct::new_class(members, Vec::new(), types::struct_type::StructType::empty())
+}
+
 fn block() -> Scope {
     Scope::create(None, None, None, ScopeType::Block, false, false)
 }
@@ -331,13 +336,13 @@ fn closures_with_deeply_shared_envs_are_symmetric() {
     }
 }
 
-/// Bound commands, bound to structs whose parents and members share structure
+/// Bound commands, bound to structs whose classes and members share structure
 /// with the bound closure's env.
 #[test]
 fn bound_command_chains_are_symmetric() {
     let env = block();
     let shared = chain_onto(3, None);
-    let class = Struct::new(vec![("m", shared.clone())], None);
+    let class = class(vec![("m", shared.clone())]);
     env.redeclare("class", Value::Struct(class.clone())).unwrap();
     let mut cmd = closure(&env, Some(shared.clone()));
     for i in 0..5 {
@@ -350,8 +355,8 @@ fn bound_command_chains_are_symmetric() {
 
 /// The struct-side shapes from the previous rounds, re-checked with traces.
 #[test]
-fn struct_parent_shapes_are_symmetric() {
-    // Instances of classes held as fields, the parent holding a chain into them.
+fn struct_class_shapes_are_symmetric() {
+    // Instances of classes held as fields, the class holding a chain into them.
     let k = 4;
     let len = 5;
     let mut classes: Vec<Struct> = Vec::new();
@@ -361,11 +366,11 @@ fn struct_parent_shapes_are_symmetric() {
         for _ in 1..len {
             node = Value::Struct(Struct::new(vec![("next", node)], None));
         }
-        let q = Struct::new(vec![("c", node)], None);
+        let q = class(vec![("c", node)]);
         classes.push(q.clone());
         next = Some(q);
     }
-    let p = Struct::new(vec![("n", Value::Struct(Struct::new(Vec::<(&str, Value)>::new(), Some(classes[k - 1].clone()))))], None);
+    let p = class(vec![("n", Value::Struct(Struct::new(Vec::<(&str, Value)>::new(), Some(classes[k - 1].clone()))))]);
     let members: Vec<(String, Value)> = classes
         .iter()
         .enumerate()
@@ -373,28 +378,25 @@ fn struct_parent_shapes_are_symmetric() {
         .collect();
     let root = block();
     root.redeclare("s", Value::Struct(Struct::new(members, Some(p)))).unwrap();
-    assert_symmetric("instances and parents", Value::Scope(root));
+    assert_symmetric("instances and classes", Value::Scope(root));
 
-    // A multi-level class hierarchy, each class holding its own chain.
-    let mut parent: Option<Struct> = None;
-    for i in 1..=5 {
-        parent = Some(Struct::new(vec![(format!("n{}", i), chain_onto(3, None))], parent));
-    }
-    assert_symmetric("class chain", Value::Struct(Struct::new(Vec::<(&str, Value)>::new(), parent)));
+    // An instance of a class holding several chains of its own.
+    let c = class((1..=5).map(|i| (format!("n{}", i), chain_onto(3, None))).collect());
+    assert_symmetric("class with chains", Value::Struct(Struct::new(Vec::<(&str, Value)>::new(), Some(c))));
 }
 
-/// A struct reached while an outer drain is still in progress, whose parent is
+/// A struct reached while an outer drain is still in progress, whose class is
 /// a node that same drain has queued but not yet filled -- and scopes reached
 /// the same way.
 #[test]
 fn links_to_nodes_still_queued_are_symmetric() {
-    let grand = Struct::new(vec![("g", chain_onto(3, None))], None);
-    let parent = Struct::new(vec![("p", chain_onto(2, None))], Some(grand.clone()));
-    // A child of the still-unfilled grandparent, reached through the parent's
-    // members while the parent itself is being filled.
+    let grand = class(vec![("g", chain_onto(3, None))]);
+    let holder = class(vec![("p", chain_onto(2, None))]);
+    // An instance of the still-unfilled `grand`, reached through `holder`'s
+    // members while `holder` itself is being filled.
     let late = Struct::new(vec![("l", chain_onto(2, None))], Some(grand.clone()));
-    parent.set("late", Value::Struct(late));
-    let me = Struct::new(vec![("m", Value::Struct(grand.clone()))], Some(parent));
+    holder.set("late", Value::Struct(late));
+    let me = Struct::new(vec![("m", Value::Struct(grand.clone()))], Some(holder));
     assert_symmetric("struct queued", Value::Struct(me));
 
     let gs = block();
@@ -451,7 +453,7 @@ impl Rng {
     }
 }
 
-/// A random value graph of `n` nodes: structs (with or without a parent),
+/// A random value graph of `n` nodes: structs (classes, instances or plain data),
 /// scopes with any combination of parent, calling and several uses, lists,
 /// dicts, closures (with bodies referring to other nodes), bound commands and
 /// plain leaves. Links only ever point at earlier nodes (so the link graph is
@@ -464,7 +466,7 @@ fn random_graph(rng: &mut Rng, n: usize, global: &Scope, state: &GlobalState) ->
     // `global` has a full path, so it is written by reference (`InternalScope`) and
     // looked up again on the reading side, never linked as a skeleton.
     let mut scopes: Vec<Scope> = vec![global.clone()];
-    let mut structs: Vec<Struct> = Vec::new();
+    let mut classes: Vec<Struct> = Vec::new();
     let mut commands: Vec<Command> = Vec::new();
     let pick = |rng: &mut Rng, nodes: &Vec<Value>| -> Option<Value> {
         if nodes.is_empty() { None } else { Some(nodes[rng.below(nodes.len())].clone()) }
@@ -504,13 +506,19 @@ fn random_graph(rng: &mut Rng, n: usize, global: &Scope, state: &GlobalState) ->
                 let members: Vec<(String, Value)> = (0..rng.below(4))
                     .filter_map(|m| pick(rng, &nodes).map(|v| (format!("m{}", m), v)))
                     .collect();
-                let parent = if !structs.is_empty() && rng.chance(60) {
-                    Some(structs[rng.below(structs.len())].clone())
+                // Either a class, or a data struct that may be an instance of one.
+                let s = if rng.chance(30) {
+                    let c = class(members);
+                    classes.push(c.clone());
+                    c
                 } else {
-                    None
+                    let c = if !classes.is_empty() && rng.chance(60) {
+                        Some(classes[rng.below(classes.len())].clone())
+                    } else {
+                        None
+                    };
+                    Struct::new(members, c)
                 };
-                let s = Struct::new(members, parent);
-                structs.push(s.clone());
                 Value::Struct(s)
             }
             3 | 4 => {

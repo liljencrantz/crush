@@ -593,11 +593,29 @@ message Dict {
 }
 
 message Struct {
-  oneof parent {
-    bool has_parent = 1;
-    uint64 parent_value = 2;
+  // The class this struct is an instance of. Only a data struct may have one, and it
+  // must be a class (which itself has none).
+  oneof class {
+    bool has_class = 1;
+    uint64 class_value = 2;
   }
   repeated uint64 members = 3;
+  // What the struct is. Absent means data.
+  oneof kind {
+    bool data = 4;
+    ClassKind class_kind = 5;
+    MixinKind mixin_kind = 6;
+  }
+}
+
+message ClassKind {
+  repeated uint64 instance_fields = 1; // ColumnType elements
+  StructType pattern = 2; // the class's complete type, as stored
+}
+
+message MixinKind {
+  repeated uint64 instance_fields = 1; // ColumnType elements
+  repeated uint64 requires = 2; // ColumnType elements
 }
 
 message Member {

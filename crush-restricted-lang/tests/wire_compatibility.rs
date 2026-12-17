@@ -85,14 +85,29 @@ fn a_list_argument_is_rejected() {
     assert!(read_restricted_request_minimal(Cursor::new(buf)).is_err());
 }
 
-/// Same wire-constructible parent-chain bypass crush-lang's own
+fn class(members: Vec<(&'static str, Value)>) -> Struct {
+    // An empty pattern, without naming `StructType` (crush-lang doesn't re-export it).
+    Struct::new_class(members, Vec::new(), Struct::empty().struct_type())
+}
+
+/// Same wire-constructible class-link bypass crush-lang's own
 /// `check_restricted_arguments` guards against -- confirms this crate's
 /// own reader rejects it too, structurally (no match arm succeeds a
-/// struct with a parent at all).
+/// struct with a class at all).
 #[test]
-fn a_struct_with_a_parent_is_rejected() {
-    let parent = Struct::new(vec![("hidden", Value::from(1i128))], None);
-    let args = Value::Struct(Struct::new(vec![("n", Value::from(5i128))], Some(parent)));
+fn a_struct_with_a_class_is_rejected() {
+    let class = class(vec![("hidden", Value::from(1i128))]);
+    let args = Value::Struct(Struct::new(vec![("n", Value::from(5i128))], Some(class)));
+    let mut buf = Vec::new();
+    crush_lang::serialization::write_native_request(args, false, &mut buf).unwrap();
+    assert!(read_restricted_request_minimal(Cursor::new(buf)).is_err());
+}
+
+/// The arguments struct must be plain data: a class whose members are all
+/// allowed scalars is still rejected.
+#[test]
+fn an_arguments_struct_that_is_a_class_is_rejected() {
+    let args = Value::Struct(class(vec![("n", Value::from(5i128))]));
     let mut buf = Vec::new();
     crush_lang::serialization::write_native_request(args, false, &mut buf).unwrap();
     assert!(read_restricted_request_minimal(Cursor::new(buf)).is_err());

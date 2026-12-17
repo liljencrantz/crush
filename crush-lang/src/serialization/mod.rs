@@ -3,7 +3,7 @@ use crate::lang::any_str::AnyStr;
 use crate::lang::data::binary::{BinaryReader, binary_channel};
 use crate::lang::data::dict::Dict;
 use crate::lang::data::list::List;
-use crate::lang::data::r#struct::Struct;
+use crate::lang::data::r#struct::{Struct, StructKind};
 use crate::lang::data::table::{ColumnType, Row};
 use crate::lang::ast::source::Source;
 use crate::lang::errors::{
@@ -1964,19 +1964,18 @@ fn check_restricted_scalar(value: &Value) -> CrushResult<()> {
 /// nothing allowed can nest -- are checked individually.
 ///
 /// Before checking fields, this also rejects outright if the struct has a
-/// `parent` link at all. `Value::Struct` supports an inheritance-style
-/// `parent: Option<Struct>` (see `crush-lang/src/data/struct.rs`), and pup
-/// deserialization faithfully reconstructs an attacker-supplied parent
-/// struct from the wire (`Struct::deserialize` in `struct_serializer.rs`;
-/// see its own test `struct_parent_survives_pup_round_trip` confirming the
-/// round trip). A parent's fields stay reachable through the struct's
-/// ordinary accessors -- `Struct::get()` and `Struct::map()`/`fill_map()`
-/// both walk the parent chain -- so without this check, a crafted request
-/// could carry an innocuous local field (passing the loop below trivially)
-/// while hiding a `Command`/`List`/stream value in its parent, invisible to
+/// `class` link at all, or isn't a plain data struct. An instance's `class`
+/// (see `crush-lang/src/data/struct.rs`) is faithfully reconstructed from
+/// the wire by pup deserialization (`Struct::deserialize` in
+/// `struct_serializer.rs`; see its test `class_instance_round_trips_through_pup`).
+/// A class's members stay reachable through the instance's ordinary
+/// accessors -- `Struct::get()` and `Struct::map()` both look through the
+/// class link -- so without this check, a crafted request could carry an
+/// innocuous local field (passing the loop below trivially) while hiding a
+/// `Command`/`List`/stream value in its class, invisible to
 /// `local_elements()` but handed back unchecked to any caller that reads it
 /// by name afterward. The trusted binding path (`bind_native_arguments`)
-/// never sets a parent on the arguments struct it builds, so this costs
+/// never links a class to the arguments struct it builds, so this costs
 /// nothing for an honest caller.
 fn check_restricted_arguments(arguments: &Value) -> CrushResult<()> {
     let Value::Struct(s) = arguments else {
@@ -1984,9 +1983,14 @@ fn check_restricted_arguments(arguments: &Value) -> CrushResult<()> {
             "Native command restricted deserialization: arguments value must be a struct",
         );
     };
-    if s.parent().is_some() {
+    if s.class().is_some() {
         return data_error(
-            "Native command restricted deserialization: arguments struct must not have a parent",
+            "Native command restricted deserialization: arguments struct must not have a class",
+        );
+    }
+    if s.kind() != StructKind::Data {
+        return data_error(
+            "Native command restricted deserialization: arguments struct must be plain data",
         );
     }
     for (name, field_value) in s.local_elements() {
@@ -3809,53 +3813,64 @@ mod restricted_native_request_tests {
     }
 
     /// Regression test for a Fix round 2 finding: the arguments struct's own
-    /// `parent` chain is a wire-constructible bypass of
-    /// `check_restricted_arguments`'s field loop. `Value::Struct` supports an
-    /// inheritance-style `parent: Option<Struct>` link, and pup
-    /// deserialization faithfully reconstructs an attacker-supplied parent
-    /// from the wire (see `struct_serializer::struct_parent_survives_pup_round_trip`).
-    /// Once deserialized, the parent's fields stay reachable through the
+    /// `class` link is a wire-constructible bypass of
+    /// `check_restricted_arguments`'s field loop. An instance's
+    /// `class: Option<Struct>` link is faithfully reconstructed by pup
+    /// deserialization from the wire (see
+    /// `struct_serializer::class_instance_round_trips_through_pup`).
+    /// Once deserialized, the class's fields stay reachable through the
     /// struct's ordinary `get()`/`map()` accessors even though
     /// `local_elements()` (what `check_restricted_arguments` used to check
     /// exclusively) never sees them. This builds a struct with an innocuous
-    /// local `Integer` field and a parent carrying a `Command` (closure) --
+    /// local `Integer` field and a class carrying a `Command` (closure) --
     /// exactly the shape that passed the old field-only check cleanly -- and
     /// confirms `read_native_request_restricted` rejects it outright.
     #[test]
-    fn a_struct_with_a_disallowed_parent_is_rejected() {
+    fn a_struct_with_a_disallowed_class_is_rejected() {
         let env = Scope::create_root();
         let closure = <dyn CrushCommand>::closure_block(
             Arc::from(Vec::<Job>::new()),
             &env,
             Source::new(SourceType::Input, ""),
         );
-        let parent = Struct::new(vec![("c", Value::Command(closure))], None);
+        let class = Struct::new_class(vec![("c", Value::Command(closure))], Vec::<crate::lang::data::table::ColumnType>::new(), types::struct_type::StructType::empty());
         let args = Value::Struct(Struct::new(
             vec![("n", Value::from(5i128))],
-            Some(parent),
+            Some(class),
         ));
         let mut buf = Vec::new();
         write_native_request(args, false, &mut buf).unwrap();
         assert!(read_native_request_restricted(Cursor::new(buf), &env).is_err());
     }
 
-    /// Same bypass shape as above, but with a `List` in the parent instead
+    /// Same bypass shape as above, but with a `List` in the class instead
     /// of a `Command`, to confirm the fix isn't accidentally narrow to one
     /// disallowed type.
     #[test]
-    fn a_struct_with_a_list_in_its_parent_is_rejected() {
+    fn a_struct_with_a_list_in_its_class_is_rejected() {
         let env = Scope::create_root();
-        let parent = Struct::new(
+        let class = Struct::new_class(
             vec![(
                 "l",
                 List::new(ValueType::Integer, vec![Value::from(1i128)]).into(),
             )],
-            None,
+            Vec::<crate::lang::data::table::ColumnType>::new(), types::struct_type::StructType::empty(),
         );
         let args = Value::Struct(Struct::new(
             vec![("n", Value::from(5i128))],
-            Some(parent),
+            Some(class),
         ));
+        let mut buf = Vec::new();
+        write_native_request(args, false, &mut buf).unwrap();
+        assert!(read_native_request_restricted(Cursor::new(buf), &env).is_err());
+    }
+
+    /// The arguments struct must be plain data: a class (whose members are all
+    /// allowed scalars) is still rejected.
+    #[test]
+    fn an_arguments_struct_that_is_a_class_is_rejected() {
+        let env = Scope::create_root();
+        let args = Value::Struct(Struct::new_class(vec![("n", Value::from(5i128))], Vec::<crate::lang::data::table::ColumnType>::new(), types::struct_type::StructType::empty()));
         let mut buf = Vec::new();
         write_native_request(args, false, &mut buf).unwrap();
         assert!(read_native_request_restricted(Cursor::new(buf), &env).is_err());

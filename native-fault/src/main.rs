@@ -338,7 +338,7 @@ mod run_with_request_tests {
         }
         let struct_idx = elements.len() as u64;
         elements.push(model::Element {
-            element: Some(model::element::Element::Struct(model::Struct { parent: None, members: member_indices })),
+            element: Some(model::element::Element::Struct(model::Struct { class: None, members: member_indices, kind: None })),
         });
 
         buf.extend(model::SerializedValue { root: struct_idx, elements }.encode_length_delimited_to_vec());

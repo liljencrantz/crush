@@ -135,15 +135,38 @@ message Duration {
 }
 
 // The arguments wrapper read_restricted_request_minimal always expects -- deliberately
-// flat (no code here ever sets `has_parent`/`parent_value`, and
+// flat (no code here ever sets `has_class`/`class_value` or a non-data `kind`, and
 // deserialize_named_arguments rejects a wire-constructed one that does, same as
-// crush-lang's own check_restricted_arguments).
+// crush-lang's own check_restricted_arguments). Field numbers mirror crush-lang's own
+// Struct message; ClassKind/MixinKind are mirrored only so a non-data kind decodes
+// (and is then rejected) rather than being silently skipped as an unknown field.
 message Struct {
-  oneof parent {
-    bool has_parent = 1;
-    uint64 parent_value = 2;
+  oneof class {
+    bool has_class = 1;
+    uint64 class_value = 2;
   }
   repeated uint64 members = 3;
+  oneof kind {
+    bool data = 4;
+    ClassKind class_kind = 5;
+    MixinKind mixin_kind = 6;
+  }
+}
+
+message ClassKind {
+  repeated uint64 instance_fields = 1;
+  StructType pattern = 2;
+}
+
+message MixinKind {
+  repeated uint64 instance_fields = 1;
+  repeated uint64 requires = 2;
+}
+
+// Mirrors crush-lang's StructType message; only referenced by ClassKind above.
+message StructType {
+  repeated uint64 fields = 1;
+  repeated uint64 instance_fields = 2;
 }
 
 message Member {

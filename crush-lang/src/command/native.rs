@@ -82,12 +82,12 @@ use std::sync::Arc;
 /// eval_inner` does (for stack traces) -- there's no need for `ScopeType::Command`
 /// bookkeeping here.
 ///
-/// The returned struct deliberately has **no parent** (`Struct::new(..., None)`): a
-/// security fix elsewhere in this codebase (restricted deserialization, see the
-/// `struct`/`r#struct` module) closed a real bug where a struct's own parent chain could
-/// smuggle data past a restricted-deserialization allowlist, and that fix's safety
-/// assumption -- that a value built by this trusted argument-binding path never has a
-/// parent -- depends on this staying `None` forever. Never add one later, however
+/// The returned struct deliberately has **no class** (`Struct::new(..., None)`): a
+/// security fix elsewhere in this codebase (restricted deserialization, see
+/// `check_restricted_arguments`) closed a real bug where a struct's own parent (now
+/// class) link could smuggle data past a restricted-deserialization allowlist, and that
+/// fix's safety assumption -- that a value built by this trusted argument-binding path
+/// never has a class -- depends on this staying `None` forever. Never add one later, however
 /// natural that might seem; it would silently reopen that hole.
 pub fn bind_native_arguments(
     signature_data: &[Parameter],

@@ -4,7 +4,9 @@ use super::model;
 use super::model::{Element, element};
 use super::{DeferredFill, DeferredWrite, DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::any_str::AnyStr;
-use crate::lang::data::r#struct::Struct;
+use crate::lang::data::r#struct::{Struct, StructKind};
+use crate::lang::data::table::ColumnType;
+use types::struct_type::StructType;
 use crate::util::identity_arc::Identity;
 
 /// Fills in `res`'s own members from struct element `id` -- the half of
@@ -32,6 +34,77 @@ pub(super) fn fill_struct_members(
     Ok(())
 }
 
+fn deserialize_columns(
+    ids: &[u64],
+    elements: &[Element],
+    state: &mut DeserializationState,
+) -> CrushResult<Vec<ColumnType>> {
+    ids.iter()
+        .map(|id| ColumnType::deserialize(*id as usize, elements, state))
+        .collect()
+}
+
+fn serialize_columns(
+    columns: &[ColumnType],
+    elements: &mut Vec<Element>,
+    state: &mut SerializationState,
+) -> CrushResult<Vec<u64>> {
+    columns
+        .iter()
+        .map(|c| c.serialize(elements, state).map(|idx| idx as u64))
+        .collect()
+}
+
+fn deserialize_kind(
+    kind: &Option<model::r#struct::Kind>,
+    elements: &[Element],
+    state: &mut DeserializationState,
+) -> CrushResult<StructKind> {
+    Ok(match kind {
+        None | Some(model::r#struct::Kind::Data(_)) => StructKind::Data,
+        Some(model::r#struct::Kind::ClassKind(c)) => {
+            let pattern = c.pattern.clone().unwrap_or_default();
+            StructKind::Class {
+                instance_fields: deserialize_columns(&c.instance_fields, elements, state)?,
+                pattern: StructType {
+                    fields: deserialize_columns(&pattern.fields, elements, state)?.into(),
+                    instance_fields: deserialize_columns(&pattern.instance_fields, elements, state)?
+                        .into(),
+                },
+            }
+        }
+        Some(model::r#struct::Kind::MixinKind(m)) => StructKind::Mixin {
+            instance_fields: deserialize_columns(&m.instance_fields, elements, state)?,
+            requires: deserialize_columns(&m.requires, elements, state)?,
+        },
+    })
+}
+
+fn serialize_kind(
+    kind: &StructKind,
+    elements: &mut Vec<Element>,
+    state: &mut SerializationState,
+) -> CrushResult<Option<model::r#struct::Kind>> {
+    Ok(match kind {
+        StructKind::Data => None,
+        StructKind::Class { instance_fields, pattern } => {
+            Some(model::r#struct::Kind::ClassKind(model::ClassKind {
+                instance_fields: serialize_columns(instance_fields, elements, state)?,
+                pattern: Some(model::StructType {
+                    fields: serialize_columns(&pattern.fields, elements, state)?,
+                    instance_fields: serialize_columns(&pattern.instance_fields, elements, state)?,
+                }),
+            }))
+        }
+        StructKind::Mixin { instance_fields, requires } => {
+            Some(model::r#struct::Kind::MixinKind(model::MixinKind {
+                instance_fields: serialize_columns(instance_fields, elements, state)?,
+                requires: serialize_columns(requires, elements, state)?,
+            }))
+        }
+    })
+}
+
 impl Serializable<Struct> for Struct {
     fn deserialize(
         id: usize,
@@ -45,28 +118,37 @@ impl Serializable<Struct> for Struct {
         let mark = state.deferred_mark();
         // Not itself depth-guarded: reached through `Value::deserialize` (which is),
         // a struct's members are one level deeper than it, not two. Only its own
-        // parent link, which recurses without going through a `Value`, is guarded.
+        // class link, which recurses without going through a `Value`, is guarded.
         match element_at(id, elements)? {
             element::Element::Struct(s) => {
                 state.trace_first_visit(id);
-                let res = Struct::empty(None);
+                // The kind holds only types, never values, so it can be decoded before
+                // the struct exists without any risk of reaching the struct itself.
+                let kind = deserialize_kind(&s.kind, elements, state)?;
+                let is_data = kind == StructKind::Data;
+                let res = Struct::empty_of_kind(kind);
                 state.structs.insert(id, res.clone());
-                let parent = match s.parent {
-                    None | Some(model::r#struct::Parent::HasParent(_)) => None,
-                    Some(model::r#struct::Parent::ParentValue(parent_id)) => {
-                        let parent_id = parent_id as usize;
+                match s.class {
+                    None | Some(model::r#struct::Class::HasClass(_)) => {}
+                    Some(model::r#struct::Class::ClassValue(class_id)) => {
+                        if !is_data {
+                            return error("Only a data struct can be an instance of a class");
+                        }
+                        let class_id = class_id as usize;
                         state.linking.insert(id);
-                        let parent =
-                            state.nested(|state| Struct::deserialize(parent_id, elements, state))?;
-                        // See `DeserializationState::check_link`: `Struct::get`
-                        // and friends recurse up the parent chain unguarded.
-                        state.check_link(id, parent_id)?;
+                        let class =
+                            state.nested(|state| Struct::deserialize(class_id, elements, state))?;
+                        // See `DeserializationState::check_link`.
+                        state.check_link(id, class_id)?;
                         state.linking.remove(&id);
-                        Some(parent)
+                        // A class never has a class itself, so member lookup through
+                        // the link is always exactly one step.
+                        if !class.is_class() || class.class().is_some() {
+                            return error("A struct's class must be a class");
+                        }
+                        res.link_class(class);
                     }
-                };
-
-                res.set_parent(parent);
+                }
                 state.fill_or_defer(mark, DeferredFill::Struct(id, res.clone()), elements)?;
                 Ok(res)
             }
@@ -85,7 +167,7 @@ impl Serializable<Struct> for Struct {
         }
         // Step for step what `Struct::deserialize` does when reading this element
         // back (see `MAX_SERIALIZATION_DEPTH`): take the mark, cache the node, write
-        // the parent link -- just the link, any of the parent's own members are
+        // the class link -- just the link, any of the class's own members are
         // queued, not written, while this node is linking -- and only then write
         // the members, through the same mark-bounded queue.
         let mark = state.deferred_mark();
@@ -95,20 +177,22 @@ impl Serializable<Struct> for Struct {
         state.trace_first_visit(idx);
         let members = self.local_elements();
 
-        let parent = match self.parent() {
-            Some(p) => {
+        let kind = serialize_kind(&self.kind(), elements, state)?;
+        let class = match self.class() {
+            Some(c) => {
                 state.begin_linking(idx);
-                let parent_idx = state.nested(|state| p.serialize(elements, state))?;
-                state.check_link(idx, parent_idx)?;
+                let class_idx = state.nested(|state| c.serialize(elements, state))?;
+                state.check_link(idx, class_idx)?;
                 state.end_linking(idx);
-                Some(model::r#struct::Parent::ParentValue(parent_idx as u64))
+                Some(model::r#struct::Class::ClassValue(class_idx as u64))
             }
             None => None,
         };
         elements[idx] = model::Element {
             element: Some(element::Element::Struct(model::Struct {
-                parent,
+                class,
                 members: Vec::new(),
+                kind,
             })),
         };
         state.write_or_defer(mark, DeferredWrite::Struct { idx, members }, elements)?;
@@ -150,39 +234,71 @@ mod tests {
     use crate::lang::state::scope::Scope;
     use std::io::Cursor;
 
-    /// A struct's parent carries its inherited members (e.g. methods declared via
-    /// `class()`). serialize() must preserve it so a struct sent through pup (used by
-    /// `$pup.to`/`$pup.from`, `sudo`, and `$remote.exec`) still has access to everything it
-    /// inherited once deserialized on the other side.
-    #[test]
-    fn struct_parent_survives_pup_round_trip() {
-        let parent = Struct::new(
-            vec![("greeting", crate::value_literal!("hello from parent"))],
-            None,
-        );
-        let child = Struct::new(vec![("name", crate::value_literal!("child"))], Some(parent));
+    use crate::lang::data::r#struct::StructKind;
+    use crate::lang::data::table::ColumnType;
+    use crate::lang::value::ValueType;
+    use types::struct_type::StructType;
 
+    fn round_trip(value: Value) -> Value {
         let mut buf = Vec::new();
-        serialize_writer_sync(Value::Struct(child), &mut buf).unwrap();
+        serialize_writer_sync(value, &mut buf).unwrap();
+        deserialize_reader_sync(&mut Cursor::new(buf), &Scope::create_root()).unwrap()
+    }
 
-        let env = Scope::create_root();
-        let restored = deserialize_reader_sync(&mut Cursor::new(buf), &env).unwrap();
+    /// An instance's class carries its shared members (e.g. methods). Serializing must
+    /// preserve the class link, the class's kind (with its instance fields and pattern)
+    /// and sharing: two instances of one class still share one class afterwards.
+    #[test]
+    fn class_instance_round_trips_through_pup() {
+        let instance_fields = vec![ColumnType::new("name", ValueType::String, "the name.")];
+        let pattern = StructType::new(vec![
+            ColumnType::new("greeting", ValueType::String, "a greeting."),
+            ColumnType::new("name", ValueType::String, "the name."),
+        ]);
+        let class = Struct::new_class(
+            vec![("greeting", crate::value_literal!("hello from class"))],
+            instance_fields.clone(),
+            pattern.clone(),
+        );
+        let a = Struct::new_instance(vec![("name".into(), crate::value_literal!("a"))], class.clone()).unwrap();
+        let b = Struct::new_instance(vec![("name".into(), crate::value_literal!("b"))], class.clone()).unwrap();
+        let pair = Struct::new(vec![("a", Value::Struct(a)), ("b", Value::Struct(b))], None);
 
-        let restored_struct = match restored {
-            Value::Struct(s) => s,
-            other => panic!("expected a struct, got {}", other.value_type().to_string()),
+        let Value::Struct(back) = round_trip(Value::Struct(pair)) else { panic!("expected a struct") };
+        let (Some(Value::Struct(a)), Some(Value::Struct(b))) = (back.get("a"), back.get("b")) else {
+            panic!("instances lost");
         };
+        assert!(a.get("name") == Some(crate::value_literal!("a")));
+        assert!(a.get("greeting") == Some(crate::value_literal!("hello from class")));
+        assert!(matches!(a.kind(), StructKind::Data));
+        let class_a = a.class().expect("class link lost");
+        let class_b = b.class().expect("class link lost");
+        assert_eq!(class_a.id(), class_b.id(), "the two instances no longer share one class");
+        match class_a.kind() {
+            StructKind::Class { instance_fields: f, pattern: p } => {
+                assert_eq!(f, instance_fields);
+                assert!(p == pattern);
+            }
+            _ => panic!("class kind lost"),
+        }
+        assert!(class_a.class().is_none());
+    }
 
-        // The child's own field must survive the round trip.
-        assert!(
-            restored_struct.get("name") == Some(crate::value_literal!("child")),
-            "child's own field `name` did not survive the round trip",
+    #[test]
+    fn mixin_round_trips_through_pup() {
+        let mixin = Struct::new_mixin(
+            vec![("len", Value::Integer(3))],
+            vec![ColumnType::new("z", ValueType::Float, "z.")],
+            vec![ColumnType::new("cmp", ValueType::Command, "cmp.")],
         );
-        // The field inherited from the parent must also survive.
-        assert!(
-            restored_struct.get("greeting") == Some(crate::value_literal!("hello from parent")),
-            "field `greeting` inherited from the parent did not survive the round trip \
-             (the parent link was likely dropped during serialization)",
-        );
+        let Value::Struct(back) = round_trip(Value::Struct(mixin)) else { panic!("expected a struct") };
+        match back.kind() {
+            StructKind::Mixin { instance_fields, requires } => {
+                assert_eq!(instance_fields[0].name(), "z");
+                assert_eq!(requires[0].name(), "cmp");
+            }
+            _ => panic!("mixin kind lost"),
+        }
+        assert!(back.get("len") == Some(Value::Integer(3)));
     }
 }

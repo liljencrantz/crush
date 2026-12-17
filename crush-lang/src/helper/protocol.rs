@@ -262,20 +262,13 @@ fn plain(v: &Value, depth: usize) -> bool {
             .iter()
             .all(|(k, e)| plain(k, depth + 1) && plain(e, depth + 1)),
         Value::Struct(s) => {
-            // A struct's parent (prototype) is part of what gets serialized, so every
-            // level of the chain, including shadowed fields, must be plain.
-            let mut cur = Some(s.clone());
-            let mut levels = 0;
-            while let Some(st) = cur {
-                if levels > MAX_DEPTH
-                    || !st.local_elements().iter().all(|(_, e)| plain(e, depth + 1))
-                {
-                    return false;
-                }
-                levels += 1;
-                cur = st.parent();
-            }
-            true
+            // A struct's class is part of what gets serialized, so its members,
+            // including ones the instance shadows, must be plain too. A class has no
+            // class of its own, so this is at most two levels.
+            s.local_elements().iter().all(|(_, e)| plain(e, depth + 1))
+                && s.class().map_or(true, |c| {
+                    c.local_elements().iter().all(|(_, e)| plain(e, depth + 1))
+                })
         }
         Value::Table(t) => t
             .iter()
@@ -556,10 +549,12 @@ mod tests {
         assert!(is_plain_data(&Value::Struct(plain_s.clone())));
         let bad_s = Struct::new(vec![("a", scope.clone())], None);
         assert!(!is_plain_data(&Value::Struct(bad_s.clone())));
-        // A parent counts, even when its field is shadowed by the child.
-        let child = Struct::new(vec![("a", Value::Integer(2))], Some(bad_s));
+        // A class counts, even when its field is shadowed by the instance.
+        let bad_class = Struct::new_class(vec![("a", scope.clone())], Vec::<crate::lang::data::table::ColumnType>::new(), types::struct_type::StructType::empty());
+        let child = Struct::new(vec![("a", Value::Integer(2))], Some(bad_class));
         assert!(!is_plain_data(&Value::Struct(child)));
-        let ok_child = Struct::new(vec![("b", Value::Integer(2))], Some(plain_s));
+        let plain_class = Struct::new_class(vec![("a", Value::Integer(1))], Vec::<crate::lang::data::table::ColumnType>::new(), types::struct_type::StructType::empty());
+        let ok_child = Struct::new(vec![("b", Value::Integer(2))], Some(plain_class));
         assert!(is_plain_data(&Value::Struct(ok_child)));
 
         let dict = |k: Value, v: Value| {

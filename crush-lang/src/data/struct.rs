@@ -2,7 +2,7 @@ use arcstr::ArcStr;
 use crate::lang::any_str::AnyStr;
 use crate::lang::data::table::{ColumnFormat, ColumnType};
 use crate::lang::data::table::Row;
-use crate::lang::errors::{CrushError, CrushResult, eof_error};
+use crate::lang::errors::{CrushError, CrushResult, data_error, eof_error};
 use crate::lang::help::Help;
 use crate::lang::pipe::TableStreamReader;
 use crate::lang::value::Value;
@@ -24,9 +24,36 @@ static STRUCT_STREAM_TYPE: [ColumnType; 2] = [
     ColumnType::new("value", ValueType::Any, "the field's value."),
 ];
 
+/// What a struct is: plain data, a class or a mixin.
+///
+/// Only a `Data` struct may have a `class` (it is then an instance of that class), and
+/// that class must be a `Class`. Classes and mixins are frozen once created (`is_frozen`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum StructKind {
+    /// `$struct.of`, row structs, and instances of a class.
+    Data,
+    /// A class: its members are shared by every instance. `instance_fields` are the
+    /// fields every instance has as its own members; `pattern` is the class's complete
+    /// type, computed once when the class is created.
+    Class {
+        instance_fields: Vec<ColumnType>,
+        pattern: StructType,
+    },
+    /// A mixin: members and instance fields a class can include. `requires` names what
+    /// the host class must have.
+    Mixin {
+        instance_fields: Vec<ColumnType>,
+        requires: Vec<ColumnType>,
+    },
+}
+
 #[derive(Clone)]
 struct StructData {
-    parent: Option<Struct>,
+    /// Only ever set on an instance (a `Data` struct), and only to a `Class` -- which
+    /// itself never has one. Member lookup therefore goes at most one step: the struct's
+    /// own members, then its class's.
+    class: Option<Struct>,
+    kind: StructKind,
     // AnyStr, not String: Struct::eq clones the whole StructData (including every
     // field name) on every comparison, and field names are very often `&'static str`
     // literals (declared via #[signature(...)]-generated struct.of calls) or get
@@ -81,12 +108,17 @@ impl PartialEq for Struct {
 const MAX_TYPE_DEPTH: usize = 100;
 
 impl Struct {
-    pub fn empty(parent: Option<Struct>) -> Struct {
+    /// An empty data struct.
+    pub fn empty() -> Struct {
         let v: Vec<(AnyStr, Value)> = Vec::new();
-        Struct::new(v, parent)
+        Struct::new(v, None)
     }
 
-    pub fn new(mut vec: Vec<(impl Into<AnyStr>, Value)>, parent: Option<Struct>) -> Struct {
+    fn build(
+        mut vec: Vec<(impl Into<AnyStr>, Value)>,
+        class: Option<Struct>,
+        kind: StructKind,
+    ) -> Struct {
         let mut lookup = OrderedMap::new();
         let mut cells = Vec::new();
         vec.drain(..).for_each(|(key, value)| {
@@ -95,11 +127,84 @@ impl Struct {
         });
         Struct {
             data: Arc::new(Mutex::new(StructData {
-                parent,
+                class,
+                kind,
                 cells,
                 lookup,
             })),
         }
+    }
+
+    /// A data struct with the given members. `class` must be `None` or a `Class` (see
+    /// `new_instance`, which reports a non-class as an error instead of panicking).
+    pub fn new(vec: Vec<(impl Into<AnyStr>, Value)>, class: Option<Struct>) -> Struct {
+        if let Some(c) = &class {
+            assert!(
+                matches!(c.kind(), StructKind::Class { .. }),
+                "Struct::new: a struct's class must be a class"
+            );
+        }
+        Struct::build(vec, class, StructKind::Data)
+    }
+
+    /// An instance of `class`: a data struct with `fields` as its own members, and the
+    /// class's members reachable through its one-step `class` link.
+    pub fn new_instance(fields: Vec<(AnyStr, Value)>, class: Struct) -> CrushResult<Struct> {
+        match class.kind() {
+            StructKind::Class { .. } => Ok(Struct::build(fields, Some(class), StructKind::Data)),
+            _ => data_error("Only a class can be instantiated"),
+        }
+    }
+
+    /// A (frozen) class with the given shared members. `pattern` is the class's complete
+    /// type, computed by the caller once, up front.
+    pub fn new_class(
+        members: Vec<(impl Into<AnyStr>, Value)>,
+        instance_fields: Vec<ColumnType>,
+        pattern: StructType,
+    ) -> Struct {
+        Struct::build(members, None, StructKind::Class { instance_fields, pattern })
+    }
+
+    /// A (frozen) mixin with the given members, contributed instance fields and
+    /// requirements on its host.
+    pub fn new_mixin(
+        members: Vec<(impl Into<AnyStr>, Value)>,
+        instance_fields: Vec<ColumnType>,
+        requires: Vec<ColumnType>,
+    ) -> Struct {
+        Struct::build(members, None, StructKind::Mixin { instance_fields, requires })
+    }
+
+    /// An empty struct of the given kind, for the deserializer, which fills in its
+    /// members (and links its class) only after the struct is cached, since a member
+    /// can refer back to it.
+    pub(crate) fn empty_of_kind(kind: StructKind) -> Struct {
+        Struct::build(Vec::<(AnyStr, Value)>::new(), None, kind)
+    }
+
+    /// Links an instance created by `empty_of_kind` to its class. The deserializer
+    /// checks the class is a `Class` and this struct is `Data` before calling this.
+    pub(crate) fn link_class(&self, class: Struct) {
+        self.data.lock().class = Some(class);
+    }
+
+    pub fn kind(&self) -> StructKind {
+        self.data.lock().kind.clone()
+    }
+
+    pub fn is_class(&self) -> bool {
+        matches!(self.data.lock().kind, StructKind::Class { .. })
+    }
+
+    /// The class this struct is an instance of, if any.
+    pub fn class(&self) -> Option<Struct> {
+        self.data.lock().class.clone()
+    }
+
+    /// Classes and mixins are frozen once created.
+    pub fn is_frozen(&self) -> bool {
+        !matches!(self.data.lock().kind, StructKind::Data)
     }
 
     pub fn from_vec(mut values: Vec<Value>, types: Vec<ColumnType>) -> Struct {
@@ -112,15 +217,18 @@ impl Struct {
         });
         Struct {
             data: Arc::new(Mutex::new(StructData {
-                parent: None,
+                class: None,
+                kind: StructKind::Data,
                 lookup,
                 cells,
             })),
         }
     }
 
-    /// The type of this struct, derived from its members: one field per member in `keys()`
-    /// order, typed by the member's current value.
+    /// The type of this struct. For a class, its pattern, as computed when the class was
+    /// created. Otherwise derived from its members: one field per member in `keys()`
+    /// order (class members first, for an instance), typed by the member's current value;
+    /// a mixin's type also lists the instance fields it contributes.
     pub fn struct_type(&self) -> StructType {
         self.struct_type_guarded(&mut HashSet::new(), &mut HashMap::new(), 0)
     }
@@ -142,6 +250,11 @@ impl Struct {
         if let Some(t) = memo.get(&self.id()) {
             return t.clone();
         }
+        let instance_fields = match &self.data.lock().kind {
+            StructKind::Class { pattern, .. } => return pattern.clone(),
+            StructKind::Mixin { instance_fields, .. } => instance_fields.clone(),
+            StructKind::Data => Vec::new(),
+        };
         path.insert(self.id());
         let columns = self
             .keys()
@@ -167,7 +280,10 @@ impl Struct {
             })
             .collect();
         path.remove(&self.id());
-        let t = StructType::new(columns);
+        let t = StructType {
+            fields: Arc::new(columns),
+            instance_fields: Arc::new(instance_fields),
+        };
         memo.insert(self.id(), t.clone());
         t
     }
@@ -216,55 +332,52 @@ impl Struct {
         let data = self.data.lock();
         match data.lookup.get(name) {
             None => {
-                let p = data.parent.clone();
+                let class = data.class.clone();
                 drop(data);
-                match p {
-                    None => None,
-                    Some(parent) => parent.get(name),
-                }
+                // One step: a class never has a class of its own.
+                class.and_then(|c| c.get_own(name))
             }
             Some(idx) => Some(data.cells[*idx].clone()),
         }
     }
 
-    /// The struct's field names: the parent's first, then its own, each in insertion order.
+    /// This struct's own member `name`, ignoring its class.
+    fn get_own(&self, name: &str) -> Option<Value> {
+        let data = self.data.lock();
+        data.lookup.get(name).map(|idx| data.cells[*idx].clone())
+    }
+
+    /// The struct's field names: its class's members first, then its own, each in
+    /// insertion order.
     pub fn keys(&self) -> Vec<AnyStr> {
         let mut fields = OrderedSet::new();
-        self.fill_keys(&mut fields);
+        if let Some(c) = self.class() {
+            c.data.lock().lookup.keys().for_each(|name| {
+                fields.insert(name.clone());
+            });
+        }
+        self.data.lock().lookup.keys().for_each(|name| {
+            fields.insert(name.clone());
+        });
         fields.into_iter().collect()
     }
 
-    fn fill_keys(&self, dest: &mut OrderedSet<AnyStr>) {
-        let data = self.data.lock();
-        let parent = data.parent.clone();
-        let own: Vec<AnyStr> = data.lookup.keys().cloned().collect();
-        drop(data);
-        if let Some(p) = parent {
-            p.fill_keys(dest);
-        }
-        own.into_iter().for_each(|name| {
-            dest.insert(name);
-        });
-    }
-
+    /// The struct's members by name: its own, then those of its class's it doesn't shadow.
     pub fn map(&self) -> OrderedMap<AnyStr, Value> {
         let mut map = OrderedMap::new();
-        self.fill_map(&mut map);
+        Self::fill_own(&self.data.lock(), &mut map);
+        if let Some(c) = self.class() {
+            Self::fill_own(&c.data.lock(), &mut map);
+        }
         map
     }
 
-    fn fill_map(&self, dest: &mut OrderedMap<AnyStr, Value>) {
-        let data = self.data.lock();
+    fn fill_own(data: &StructData, dest: &mut OrderedMap<AnyStr, Value>) {
         data.lookup.iter().for_each(|(name, idx)| {
             if !dest.contains_key(name) {
                 dest.insert(name.clone(), data.cells[*idx].clone());
             }
         });
-        let parent = data.parent.clone();
-        drop(data);
-        if let Some(p) = parent {
-            p.fill_map(dest);
-        }
     }
 
     pub fn set(&self, name: &str, value: Value) -> Option<Value> {
@@ -284,7 +397,8 @@ impl Struct {
         let data = self.data.lock();
         Ok(Struct {
             data: Arc::new(Mutex::new(StructData {
-                parent: data.parent.clone(),
+                class: data.class.clone(),
+                kind: data.kind.clone(),
                 lookup: data.lookup.clone(),
                 cells: data
                     .cells
@@ -293,14 +407,6 @@ impl Struct {
                     .collect::<CrushResult<Vec<_>>>()?,
             })),
         })
-    }
-
-    pub fn set_parent(&self, parent: Option<Struct>) {
-        self.data.lock().parent = parent;
-    }
-
-    pub fn parent(&self) -> Option<Struct> {
-        self.data.lock().parent.clone()
     }
 }
 
@@ -319,10 +425,11 @@ impl DisplayNonRecursive for Struct {
         let data = self.data.lock();
 
         f.write_str("$struct.of")?;
-        if let Some(parent) = data.parent.clone() {
-            drop(data);
-            f.write_str(" parent=(")?;
-            parent.fmt_non_recursive(f, seen)?;
+        let class = data.class.clone();
+        drop(data);
+        if let Some(class) = class {
+            f.write_str(" class=(")?;
+            class.fmt_non_recursive(f, seen)?;
             f.write_str(")")?;
         }
 
@@ -457,18 +564,68 @@ impl TableStreamReader for StructReader {
 mod tests {
     use super::*;
 
+    fn class_with_len() -> Struct {
+        Struct::new_class(
+            vec![("len", Value::Integer(3))],
+            vec![ColumnType::new("x", ValueType::Integer, "the x coordinate.")],
+            StructType::new(vec![
+                ColumnType::new("len", ValueType::Integer, "the length."),
+                ColumnType::new("x", ValueType::Integer, "the x coordinate."),
+            ]),
+        )
+    }
+
     #[test]
-    fn keys_list_parent_members_before_own() {
-        let parent = Struct::new(
-            vec![("p1", Value::Empty), ("p2", Value::Empty)],
-            None,
+    fn instance_looks_up_class_members() {
+        let class = class_with_len();
+        let instance =
+            Struct::new_instance(vec![("x".into(), Value::Integer(1))], class.clone()).unwrap();
+        assert!(instance.get("len") == Some(Value::Integer(3)));
+        assert!(instance.get("x") == Some(Value::Integer(1)));
+        assert!(instance.get("missing").is_none());
+        let keys: Vec<String> = instance.keys().iter().map(|k| k.to_string()).collect();
+        assert_eq!(keys, vec!["len", "x"]);
+        assert!(instance.class().map(|c| c.id()) == Some(class.id()));
+        assert!(matches!(instance.kind(), StructKind::Data));
+        assert!(!instance.is_frozen());
+        assert!(class.is_frozen());
+        assert!(class.class().is_none());
+    }
+
+    #[test]
+    fn new_instance_requires_a_class() {
+        let data = Struct::new(vec![("len", Value::Integer(3))], None);
+        assert!(Struct::new_instance(vec![], data).is_err());
+        let mixin = Struct::new_mixin(vec![("len", Value::Integer(3))], vec![], vec![]);
+        assert!(mixin.is_frozen());
+        assert!(Struct::new_instance(vec![], mixin).is_err());
+    }
+
+    #[test]
+    fn class_struct_type_is_its_pattern() {
+        let class = class_with_len();
+        // The stored pattern, not one derived from the members (which would lack `x`).
+        let t = class.struct_type();
+        let names: Vec<String> = t.fields.iter().map(|c| c.name().to_string()).collect();
+        assert_eq!(names, vec!["len", "x"]);
+        // A later member doesn't change a class's type: it was computed at creation.
+        class.set("late", Value::Integer(1));
+        assert_eq!(class.struct_type().fields.len(), 2);
+    }
+
+    #[test]
+    fn mixin_struct_type_is_members_plus_instance_fields() {
+        let mixin = Struct::new_mixin(
+            vec![("len", Value::Integer(3))],
+            vec![ColumnType::new("z", ValueType::Float, "the z coordinate.")],
+            vec![ColumnType::new("cmp", ValueType::Command, "comparison.")],
         );
-        let child = Struct::new(
-            vec![("c1", Value::Empty), ("p1", Value::Empty)],
-            Some(parent),
-        );
-        let keys: Vec<String> = child.keys().iter().map(|k| k.to_string()).collect();
-        assert_eq!(keys, vec!["p1", "p2", "c1"]);
+        let t = mixin.struct_type();
+        assert_eq!(t.fields.len(), 1);
+        assert_eq!(t.fields[0].name(), "len");
+        assert_eq!(t.fields[0].cell_type, ValueType::Integer);
+        assert_eq!(t.instance_fields.len(), 1);
+        assert_eq!(t.instance_fields[0].name(), "z");
     }
 
     fn names(t: &ValueType) -> Vec<(String, ValueType)> {

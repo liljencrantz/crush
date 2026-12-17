@@ -285,8 +285,8 @@ impl Discovery {
                     for (_, v) in s.local_elements() {
                         self.push(v);
                     }
-                    if let Some(p) = s.parent() {
-                        self.push(Value::Struct(p));
+                    if let Some(c) = s.class() {
+                        self.push(Value::Struct(c));
                     }
                 }
             }
