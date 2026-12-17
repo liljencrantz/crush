@@ -21,6 +21,7 @@ use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::value::{Value, ValueDefinition, ValueType};
 use ordered_map::OrderedMap;
 use signature::signature;
+use std::collections::HashMap;
 use std::sync::Arc;
 use types::struct_type::StructType;
 
@@ -102,7 +103,9 @@ fn check_member_names<'a>(
     instance_fields: &[ColumnType],
     what: &str,
 ) -> CrushResult<()> {
-    match members.find(|m| instance_fields.iter().any(|f| f.name_any() == *m)) {
+    let fields: std::collections::HashSet<&AnyStr> =
+        instance_fields.iter().map(|f| f.name_any()).collect();
+    match members.find(|m| fields.contains(m)) {
         Some(member) => command_error(format!(
             "`{}`: member `{}` has the same name as an instance field.",
             what, member
@@ -200,6 +203,8 @@ fn pattern(members: Vec<ColumnType>, instance_fields: Vec<ColumnType>) -> Struct
 struct Fields {
     fields: Vec<ColumnType>,
     defaults: Vec<(AnyStr, Value)>,
+    /// The position of each field in `fields`, by name, so that adding a field is O(1).
+    index: HashMap<AnyStr, usize>,
 }
 
 impl Fields {
@@ -208,8 +213,11 @@ impl Fields {
     /// must accept, and its default (or lack of one).
     fn add(&mut self, field: ColumnType, default: Option<Value>, what: &str) -> CrushResult<()> {
         let name = field.name_any().clone();
-        match self.fields.iter_mut().find(|f| f.name_any() == &name) {
-            None => self.fields.push(field),
+        match self.index.get(&name).map(|idx| &mut self.fields[*idx]) {
+            None => {
+                self.index.insert(name.clone(), self.fields.len());
+                self.fields.push(field);
+            }
             Some(earlier) => {
                 if !earlier.cell_type.is_compatible_with(&field.cell_type) {
                     return command_error(format!(
@@ -234,11 +242,9 @@ impl Fields {
         defaults: &[(AnyStr, Value)],
         what: &str,
     ) -> CrushResult<()> {
+        let defaults: HashMap<&AnyStr, &Value> = defaults.iter().map(|(n, v)| (n, v)).collect();
         for field in fields {
-            let default = defaults
-                .iter()
-                .find(|(n, _)| n == field.name_any())
-                .map(|(_, v)| v.clone());
+            let default = defaults.get(field.name_any()).map(|v| (*v).clone());
             self.add(field, default, what)?;
         }
         Ok(())
@@ -656,16 +662,13 @@ fn new(mut context: CommandContext) -> CrushResult<()> {
     let StructKind::Class { instance_fields, .. } = class.kind() else {
         return command_error("`new`: only a class can be instantiated.");
     };
-    let defaults = class.field_defaults();
+    let defaults: HashMap<AnyStr, Value> = class.field_defaults().into_iter().collect();
     let parameters = instance_fields
         .iter()
         .map(|field| Parameter {
             name: field.name_any().clone(),
             value_type: field.cell_type.clone(),
-            default: defaults
-                .iter()
-                .find(|(name, _)| name == field.name_any())
-                .map(|(_, value)| value.clone()),
+            default: defaults.get(field.name_any()).cloned(),
             allowed: None,
             description: None,
             complete: None,
@@ -722,27 +725,29 @@ fn set_field(target: &Struct, name: &str, value: Value) -> CrushResult<()> {
             name
         ));
     }
-    let instance_fields = match target.class().map(|c| c.kind()) {
-        Some(StructKind::Class { instance_fields, .. }) => instance_fields,
-        _ => {
-            return command_error(format!(
-                "Can't set `{}`: only a declared field of an instance of a class can be assigned.",
-                name
-            ));
-        }
+    let Some(class) = target.class() else {
+        return command_error(format!(
+            "Can't set `{}`: only a declared field of an instance of a class can be assigned.",
+            name
+        ));
     };
-    let Some(field) = instance_fields.iter().find(|f| f.name() == name) else {
+    let Some(cell_type) = target.declared_field_types().and_then(|d| d.get(name).cloned()) else {
+        // Only on this error path are all the class's fields listed.
+        let fields = match class.kind() {
+            StructKind::Class { instance_fields, .. } => instance_fields,
+            _ => Vec::new(),
+        };
         return command_error(format!(
             "Can't set `{}`: it isn't a field of this instance's class, whose fields are {}.",
             name,
-            instance_fields
+            fields
                 .iter()
                 .map(|f| format!("`{}`", f.name()))
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
     };
-    if let Some(reason) = field.cell_type.mismatch(&value) {
+    if let Some(reason) = cell_type.mismatch(&value) {
         return command_error(format!("Can't set field `{}`: {}.", name, reason));
     }
     target.set(name, value);

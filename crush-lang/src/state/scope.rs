@@ -2147,15 +2147,16 @@ fn replacement_is_compatible(old: &Value, new: &Value) -> bool {
                 if o.id() == n.id() || !seen.insert((o.id(), n.id())) {
                     continue;
                 }
-                let declared = o.declared_fields();
+                // Fetched once per struct; each member then costs one lookup in it.
+                let declared = o.declared_field_types();
                 for key in o.keys() {
                     match (o.get(&key), n.get(&key)) {
                         (Some(ov), Some(nv)) => {
-                            match declared.iter().find(|f| *f.name_any() == key) {
+                            match declared.as_ref().and_then(|d| d.get(&key)) {
                                 // A field old's class declares keeps its declared type,
                                 // whatever old currently holds there.
-                                Some(field) => {
-                                    if !field.cell_type.is(&nv) {
+                                Some(cell_type) => {
+                                    if !cell_type.is(&nv) {
                                         return false;
                                     }
                                 }

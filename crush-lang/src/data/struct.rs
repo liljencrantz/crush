@@ -34,10 +34,14 @@ pub enum StructKind {
     Data,
     /// A class: its members are shared by every instance. `instance_fields` are the
     /// fields every instance has as its own members; `pattern` is the class's complete
-    /// type, computed once when the class is created.
+    /// type, computed once when the class is created. `declared` maps each instance
+    /// field's name to its declared type, so typing or checking one field of an instance is a single hash
+    /// lookup. It is derived from `instance_fields` by `StructKind::class` -- always
+    /// construct a `Class` with that -- and, like the class, never changes.
     Class {
         instance_fields: Vec<ColumnType>,
         pattern: StructType,
+        declared: Arc<HashMap<AnyStr, ValueType>>,
     },
     /// A mixin: members and instance fields a class can include. `requires` names what
     /// the host class must have. `methods` names the members that are methods (declared
@@ -48,6 +52,21 @@ pub enum StructKind {
         requires: Vec<ColumnType>,
         methods: Vec<AnyStr>,
     },
+}
+
+impl StructKind {
+    /// A `Class` kind, with its `declared` map built from `instance_fields`.
+    pub fn class(instance_fields: Vec<ColumnType>, pattern: StructType) -> StructKind {
+        let mut declared = HashMap::with_capacity(instance_fields.len());
+        for field in &instance_fields {
+            declared.insert(field.name_any().clone(), field.cell_type.clone());
+        }
+        StructKind::Class {
+            instance_fields,
+            pattern,
+            declared: Arc::new(declared),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -182,7 +201,7 @@ impl Struct {
         defaults: Vec<(AnyStr, Value)>,
         pattern: StructType,
     ) -> Struct {
-        let res = Struct::build(members, None, StructKind::Class { instance_fields, pattern });
+        let res = Struct::build(members, None, StructKind::class(instance_fields, pattern));
         res.data.lock().defaults = defaults;
         res
     }
@@ -303,22 +322,25 @@ impl Struct {
         if let Some(t) = memo.get(&self.id()) {
             return t.clone();
         }
-        let instance_fields = match &self.data.lock().kind {
-            StructKind::Class { pattern, .. } => return pattern.clone(),
-            StructKind::Mixin { instance_fields, .. } => instance_fields.clone(),
-            StructKind::Data => Vec::new(),
+        let (instance_fields, class) = {
+            let data = self.data.lock();
+            match &data.kind {
+                StructKind::Class { pattern, .. } => return pattern.clone(),
+                StructKind::Mixin { instance_fields, .. } => (instance_fields.clone(), None),
+                StructKind::Data => (Vec::new(), data.class.clone()),
+            }
         };
-        let declared = self.declared_fields();
+        let declared = class.and_then(|c| c.declared_types());
         path.insert(self.id());
         let columns = self
             .keys()
             .into_iter()
             .map(|name| {
-                if let Some(field) = declared.iter().find(|f| *f.name_any() == name) {
+                if let Some(cell_type) = declared.as_ref().and_then(|d| d.get(&name)) {
                     return ColumnType::with_any(
                         name,
                         ColumnFormat::None,
-                        field.cell_type.clone(),
+                        cell_type.clone(),
                         AnyStr::Borrowed("a field of this struct."),
                     );
                 }
@@ -350,14 +372,26 @@ impl Struct {
         t
     }
 
-    /// The fields an instance's class declares, with their declared types: its class's
-    /// `instance_fields` (which include those its mixins contribute). Empty for a struct
-    /// that isn't an instance of a class.
-    pub fn declared_fields(&self) -> Vec<ColumnType> {
-        match self.class().map(|c| c.kind()) {
-            Some(StructKind::Class { instance_fields, .. }) => instance_fields,
-            _ => Vec::new(),
+    /// The types an instance's class declares for its fields, by name: its class's
+    /// `instance_fields` (which include those its mixins contribute), as a map built once
+    /// when the class was created. `None` for a struct that isn't an instance of a class.
+    /// Shared, not copied: fetch it once per struct, then look up each field in it.
+    pub fn declared_field_types(&self) -> Option<Arc<HashMap<AnyStr, ValueType>>> {
+        let class = self.data.lock().class.clone()?;
+        class.declared_types()
+    }
+
+    /// For a class, its `declared` map (see `StructKind::Class`).
+    fn declared_types(&self) -> Option<Arc<HashMap<AnyStr, ValueType>>> {
+        match &self.data.lock().kind {
+            StructKind::Class { declared, .. } => Some(declared.clone()),
+            _ => None,
         }
+    }
+
+    /// The type an instance's class declares for its field `name`, if it declares one.
+    pub fn declared_field_type(&self, name: &str) -> Option<ValueType> {
+        self.declared_field_types()?.get(name).cloned()
     }
 
     pub fn local_signature(&self) -> Vec<ColumnType> {

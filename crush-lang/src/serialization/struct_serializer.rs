@@ -80,14 +80,14 @@ fn deserialize_kind(
         None | Some(model::r#struct::Kind::Data(_)) => StructKind::Data,
         Some(model::r#struct::Kind::ClassKind(c)) => {
             let pattern = c.pattern.clone().unwrap_or_default();
-            StructKind::Class {
-                instance_fields: deserialize_columns(&c.instance_fields, elements, state)?,
-                pattern: StructType {
+            StructKind::class(
+                deserialize_columns(&c.instance_fields, elements, state)?,
+                StructType {
                     fields: deserialize_columns(&pattern.fields, elements, state)?.into(),
                     instance_fields: deserialize_columns(&pattern.instance_fields, elements, state)?
                         .into(),
                 },
-            }
+            )
         }
         Some(model::r#struct::Kind::MixinKind(m)) => StructKind::Mixin {
             instance_fields: deserialize_columns(&m.instance_fields, elements, state)?,
@@ -104,7 +104,7 @@ fn serialize_kind(
 ) -> CrushResult<Option<model::r#struct::Kind>> {
     Ok(match kind {
         StructKind::Data => None,
-        StructKind::Class { instance_fields, pattern } => {
+        StructKind::Class { instance_fields, pattern, .. } => {
             Some(model::r#struct::Kind::ClassKind(model::ClassKind {
                 instance_fields: serialize_columns(instance_fields, elements, state)?,
                 pattern: Some(model::StructType {
@@ -317,13 +317,16 @@ mod tests {
         let class_b = b.class().expect("class link lost");
         assert_eq!(class_a.id(), class_b.id(), "the two instances no longer share one class");
         match class_a.kind() {
-            StructKind::Class { instance_fields: f, pattern: p } => {
+            StructKind::Class { instance_fields: f, pattern: p, .. } => {
                 assert_eq!(f, instance_fields);
                 assert!(p == pattern);
             }
             _ => panic!("class kind lost"),
         }
         assert!(class_a.class().is_none());
+        // The class's map of declared field types isn't written; it is rebuilt on read.
+        assert!(a.declared_field_type("name") == Some(ValueType::String));
+        assert!(a.declared_field_type("greeting").is_none());
     }
 
     #[test]

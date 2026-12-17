@@ -369,19 +369,37 @@ impl ValueType {
 type CompatMemo = std::collections::HashMap<(usize, usize, usize), bool>;
 
 /// Whether every `expected` column is present in `actual` by name, with a type the expected
-/// column's type accepts.
+/// column's type accepts. Linear in the number of columns: a column is first looked for at
+/// its own position in `actual` (where it is when both lists come from the same
+/// declaration), and only otherwise in a by-name index of `actual`, built once, on the
+/// first miss.
 fn columns_compatible<'a>(
-    mut expected: impl Iterator<Item = &'a ColumnType>,
+    expected: impl Iterator<Item = &'a ColumnType>,
     actual: &[ColumnType],
     unknown_fits: bool,
     memo: &mut CompatMemo,
 ) -> bool {
-    expected.all(|e| {
-        actual
-            .iter()
-            .find(|a| a.name() == e.name())
-            .is_some_and(|a| e.cell_type.compatible(&a.cell_type, unknown_fits, memo))
-    })
+    let mut index: Option<std::collections::HashMap<&str, &ColumnType>> = None;
+    for (position, e) in expected.enumerate() {
+        let found = match actual.get(position) {
+            Some(a) if a.name() == e.name() => Some(a),
+            _ => index
+                .get_or_insert_with(|| {
+                    let mut index = std::collections::HashMap::with_capacity(actual.len());
+                    for a in actual {
+                        // The first column of a name wins, as a scan would find it.
+                        index.entry(a.name()).or_insert(a);
+                    }
+                    index
+                })
+                .get(e.name())
+                .copied(),
+        };
+        if !found.is_some_and(|a| e.cell_type.compatible(&a.cell_type, unknown_fits, memo)) {
+            return false;
+        }
+    }
+    true
 }
 
 impl Display for ValueType {
@@ -502,6 +520,18 @@ mod tests {
         assert!(res.len() <= BRIEF_LIMIT + 4, "{}", res.len());
         assert!(res.starts_with("struct field0=$string field1=$string"));
         assert!(res.ends_with(" ..."));
+    }
+
+    /// Columns are matched by name whether or not they line up by position: in order,
+    /// out of order, and with the expected columns at other positions than in `actual`.
+    #[test]
+    fn struct_matches_fields_by_name_in_any_order() {
+        let actual = st(&[("x", Float), ("y", Integer), ("z", String)]);
+        assert!(st(&[("x", Float), ("y", Integer)]).is_compatible_with(&actual));
+        assert!(st(&[("z", String), ("x", Float)]).is_compatible_with(&actual));
+        assert!(st(&[("y", Integer)]).is_compatible_with(&actual));
+        assert!(!st(&[("y", Float)]).is_compatible_with(&actual));
+        assert!(!st(&[("x", Float), ("w", Float)]).is_compatible_with(&actual));
     }
 
     #[test]

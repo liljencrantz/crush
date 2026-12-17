@@ -1,0 +1,21 @@
+# Typing or checking one field of an instance is a hash lookup in the instance and one
+# in its class's map of declared field types, built once when the class is created --
+# never a scan of the class's declared fields. So with 2000 declared fields, typing an
+# instance, reassigning a variable holding one, and setting a field all stay linear in
+# the number of fields (they used to be quadratic: a scan per field).
+$src := "class {|"
+for i=$(seq 2000) { $src = $("{} \$f{}: \$any = 0".format $src $i) }
+$src = $("{}{}".format $src "| }")
+$wide := $(eval $src)
+
+$t0 := $($time.now)
+$w := $($wide.new)
+for i=$(seq 20) {
+    $w = $($wide.new f1=$i f2="text")
+    $ty := $(typeof $w)
+    $w.f3 = $i
+}
+assert ($w.f1 == 19)
+assert ($w.f2 == "text")
+assert ($w.f3 == 19)
+assert (($($time.now) - $t0) < 5s) "an instance with many declared fields should be cheap to type and reassign"
