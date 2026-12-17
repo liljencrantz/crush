@@ -237,11 +237,12 @@ fn create_worker_thread(
 pub fn group(mut context: CommandContext) -> CrushResult<()> {
     let cfg = Group::parse(context.remove_arguments(), &context.global_state.printer())?;
     let mut input = context.input_stream()?;
-    let input_type = input.types().to_vec();
+    // Shared by every group's stream, rather than copied for each.
+    let input_type: Arc<[ColumnType]> = input.types().into();
     let indices: Vec<usize> = cfg
         .group_by
         .iter()
-        .map(|f| input_type.as_slice().find(f))
+        .map(|f| (&input_type[..]).find(f))
         .collect::<CrushResult<Vec<_>>>()?;
 
     if indices.is_empty() {
@@ -311,7 +312,7 @@ pub fn group(mut context: CommandContext) -> CrushResult<()> {
         let val = groups.get(&key);
         match val {
             None => {
-                let (output_stream, input_stream) = unlimited_streams(input_type.to_vec());
+                let (output_stream, input_stream) = unlimited_streams(input_type.clone());
                 let _ = task_output.send((key.clone(), input_stream));
                 let _ = output_stream.send(row);
                 groups.insert(key, output_stream);

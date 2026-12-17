@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Table {
-    types: Vec<ColumnType>,
+    types: Arc<[ColumnType]>,
     rows: Box<[Row]>,
     materialized: bool,
 }
@@ -58,6 +58,12 @@ impl Iterator for Iter {
 
 impl From<(Vec<ColumnType>, Vec<Row>)> for Table {
     fn from((types, rows): (Vec<ColumnType>, Vec<Row>)) -> Self {
+        Table::from((Arc::<[ColumnType]>::from(types), rows))
+    }
+}
+
+impl From<(Arc<[ColumnType]>, Vec<Row>)> for Table {
+    fn from((types, rows): (Arc<[ColumnType]>, Vec<Row>)) -> Self {
         Table {
             types,
             rows: Box::from(rows),
@@ -78,7 +84,7 @@ impl Table {
                 .map(|r| r.materialize())
                 .collect::<CrushResult<Vec<_>>>()?;
             Ok(Table {
-                types: ColumnType::materialize(&self.types)?,
+                types: ColumnType::materialize(&self.types)?.into(),
                 materialized: true,
                 rows: Box::from(rows),
             })
@@ -93,6 +99,11 @@ impl Table {
     }
 
     pub fn types(&self) -> &[ColumnType] {
+        &self.types
+    }
+
+    /// The table's columns, shared: cloning them never copies the column list.
+    pub fn column_types(&self) -> &Arc<[ColumnType]> {
         &self.types
     }
 

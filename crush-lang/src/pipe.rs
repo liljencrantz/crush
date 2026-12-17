@@ -72,7 +72,7 @@ impl ValueSender {
     }
 
     pub fn initialize(&self, signature: &[ColumnType]) -> CrushResult<TableOutputStream> {
-        let (output, input) = streams(signature.to_vec())?;
+        let (output, input) = streams(signature)?;
         self.send(input.into())?;
         Ok(output)
     }
@@ -340,7 +340,7 @@ pub fn immediate_pipeline_value(value: Value) -> ValueReceiver {
 pub struct TableOutputStream {
     sender: Sender<Row>,
     control: Option<Receiver<StreamControlMessage>>,
-    types: Vec<ColumnType>,
+    types: Arc<[ColumnType]>,
 }
 
 impl TableOutputStream {
@@ -389,6 +389,11 @@ impl TableOutputStream {
     }
 
     pub fn types(&self) -> &[ColumnType] {
+        &self.types
+    }
+
+    /// The stream's columns, shared: cloning them never copies the column list.
+    pub fn column_types(&self) -> &Arc<[ColumnType]> {
         &self.types
     }
 
@@ -463,7 +468,7 @@ impl StreamId {
 #[derive(Clone)]
 pub struct TableInputStream {
     receiver: Receiver<Row>,
-    types: Vec<ColumnType>,
+    types: Arc<[ColumnType]>,
     id: StreamId,
     /// The job (if any) still responsible for producing this stream's rows, tagged by
     /// `GlobalState::recv_job_result` when it hands back a `Value::TableInputStream`
@@ -632,6 +637,11 @@ impl TableInputStream {
     }
 
     pub fn types(&self) -> &[ColumnType] {
+        &self.types
+    }
+
+    /// The stream's columns, shared: cloning them never copies the column list.
+    pub fn column_types(&self) -> &Arc<[ColumnType]> {
         &self.types
     }
 
@@ -820,7 +830,7 @@ pub fn printer_pipe() -> (ValueSender, ValueReceiver, Arc<PrintProgress>) {
     (sender, receiver, progress)
 }
 
-pub fn streams(signature: Vec<ColumnType>) -> CrushResult<(TableOutputStream, TableInputStream)> {
+pub fn streams(signature: impl Into<Arc<[ColumnType]>>) -> CrushResult<(TableOutputStream, TableInputStream)> {
     streams_with_capacity(signature, 128)
 }
 
@@ -828,14 +838,15 @@ pub fn streams(signature: Vec<ColumnType>) -> CrushResult<(TableOutputStream, Ta
 /// handed over to a reader already waiting for it. Used by pup's stream
 /// demultiplexer (`serialization::stream_mux`), which buffers rows itself and uses
 /// "a send would succeed right now" as its signal that someone is reading.
-pub(crate) fn rendezvous_streams(signature: Vec<ColumnType>) -> CrushResult<(TableOutputStream, TableInputStream)> {
+pub(crate) fn rendezvous_streams(signature: impl Into<Arc<[ColumnType]>>) -> CrushResult<(TableOutputStream, TableInputStream)> {
     streams_with_capacity(signature, 0)
 }
 
 fn streams_with_capacity(
-    signature: Vec<ColumnType>,
+    signature: impl Into<Arc<[ColumnType]>>,
     capacity: usize,
 ) -> CrushResult<(TableOutputStream, TableInputStream)> {
+    let signature: Arc<[ColumnType]> = signature.into();
     let (output, input) = bounded(capacity);
     let mut seen = HashMap::new();
 
@@ -866,7 +877,8 @@ fn streams_with_capacity(
     ))
 }
 
-pub fn unlimited_streams(signature: Vec<ColumnType>) -> (TableOutputStream, TableInputStream) {
+pub fn unlimited_streams(signature: impl Into<Arc<[ColumnType]>>) -> (TableOutputStream, TableInputStream) {
+    let signature: Arc<[ColumnType]> = signature.into();
     let (output, input) = unbounded();
     (
         TableOutputStream {

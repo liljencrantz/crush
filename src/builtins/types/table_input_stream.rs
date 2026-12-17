@@ -197,7 +197,7 @@ struct Pipe {}
 fn pipe(mut context: CommandContext) -> CrushResult<()> {
     match context.this.r#type()? {
         ValueType::TableInputStream(subtype) => {
-            let (output, input) = streams(subtype.to_vec())?;
+            let (output, input) = streams(subtype)?;
             context.output.send(Value::Struct(Struct::new(
                 vec![
                     ("read", input.into()),
