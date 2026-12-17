@@ -11,7 +11,7 @@ use crate::util::display_non_recursive::DisplayNonRecursive;
 use crate::util::identity_arc::Identity;
 use crate::util::replace::Replace;
 use chrono::Duration;
-use ordered_map::OrderedMap;
+use ordered_map::{OrderedMap, OrderedSet};
 use std::collections::HashSet;
 use std::fmt::{Display, Formatter};
 use std::ops::Deref;
@@ -169,22 +169,24 @@ impl Struct {
         }
     }
 
+    /// The struct's field names: the parent's first, then its own, each in insertion order.
     pub fn keys(&self) -> Vec<AnyStr> {
-        let mut fields = HashSet::new();
+        let mut fields = OrderedSet::new();
         self.fill_keys(&mut fields);
-        fields.drain().collect()
+        fields.into_iter().collect()
     }
 
-    fn fill_keys(&self, dest: &mut HashSet<AnyStr>) {
+    fn fill_keys(&self, dest: &mut OrderedSet<AnyStr>) {
         let data = self.data.lock();
-        data.lookup.keys().for_each(|name| {
-            dest.insert(name.clone());
-        });
         let parent = data.parent.clone();
+        let own: Vec<AnyStr> = data.lookup.keys().cloned().collect();
         drop(data);
         if let Some(p) = parent {
             p.fill_keys(dest);
         }
+        own.into_iter().for_each(|name| {
+            dest.insert(name);
+        });
     }
 
     pub fn map(&self) -> OrderedMap<AnyStr, Value> {
@@ -390,5 +392,24 @@ impl TableStreamReader for StructReader {
 
     fn types(&self) -> &[ColumnType] {
         &STRUCT_STREAM_TYPE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_list_parent_members_before_own() {
+        let parent = Struct::new(
+            vec![("p1", Value::Empty), ("p2", Value::Empty)],
+            None,
+        );
+        let child = Struct::new(
+            vec![("c1", Value::Empty), ("p1", Value::Empty)],
+            Some(parent),
+        );
+        let keys: Vec<String> = child.keys().iter().map(|k| k.to_string()).collect();
+        assert_eq!(keys, vec!["p1", "p2", "c1"]);
     }
 }

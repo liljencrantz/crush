@@ -5,6 +5,9 @@ use std::hash::{Hash, Hasher};
 use std::ops::Index;
 use SourceIndex::{LookupIndex, ValueIndex};
 
+mod ordered_set;
+pub use ordered_set::OrderedSet;
+
 /**
     A simple hash map that preserves insertion order on iteration.
     It uses open hashing, because that is the simplest implementation.
