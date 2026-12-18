@@ -29,7 +29,7 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
     types.table.__call__,
     can_block = false,
     output = Known(ValueType::Type),
-    short = "Return the table_input_stream type with the specified column signature.",
+    short = "Return the table type with the specified column signature.",
 )]
 struct Call {
     #[description("return the table type with the specified column signature.")]
@@ -45,7 +45,7 @@ fn __call__(mut context: CommandContext) -> CrushResult<()> {
             if c.is_empty() {
                 context
                     .output
-                    .send(ValueType::TableInputStream(column_types(&cfg.columns).into()).into())
+                    .send(ValueType::Table(column_types(&cfg.columns).into()).into())
             } else if cfg.columns.is_empty() {
                 context.output.send(ValueType::Table(c).into())
             } else {

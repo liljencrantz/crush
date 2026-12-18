@@ -2258,7 +2258,7 @@ footer {
   {
     "path": "$types.table.__call__",
     "anchor": "types-table-__call__",
-    "short": "Return the table_input_stream type with the specified column signature.",
+    "short": "Return the table type with the specified column signature.",
     "kind": "command"
   },
   {
@@ -8218,7 +8218,7 @@ methods for adding, removing, or replacing rows. The most similar type is
 <article class="cmd" id="types-table-__call__">
 <h4 class="cmd-title"><code>$types.table.__call__</code></h4>
 <div class="cmd-doc"><pre><code><span class="tok-command">$types.table_input_stream.__call__</span> <span class="tok-operator">[</span><span class="tok-error">&lt;any&gt;=type...]</span></code></pre>
-<p>Return the table_input_stream type with the specified column signature.</p>
+<p>Return the table type with the specified column signature.</p>
 <p>You usually do this in order to create a pipe specialized to a specific column signature.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-identifier">$pipe</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><span class="tok-operator">$(</span><a href="#types-table_input_stream"><span class="tok-command">table_input_stream</span></a> <span class="tok-string_literal">value</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">)</span><span class="tok-operator">.</span><span class="tok-string_literal">pipe</span><span class="tok-operator">)</span></code></pre>

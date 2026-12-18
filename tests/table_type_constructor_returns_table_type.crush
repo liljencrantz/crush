@@ -1,0 +1,5 @@
+# `table a=$integer` is a table type, not a table_input_stream type.
+$t := $(table a=$integer)
+assert ($t == $(typeof $($csv.from "1\n" a=$integer | materialize)))
+assert ($t != $(table_input_stream a=$integer))
+assert ($(convert $string $t) == "table a=$integer")
