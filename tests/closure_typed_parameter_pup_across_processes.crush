@@ -8,7 +8,9 @@
 $make := {|$v: $(one_of $integer $string) = 1| $c := {|$n| $v = $n; $v}; val $c}
 $inner := $($make)
 assert ($($inner "a") == "a")
-val $inner | $pup.to ./.test_closure_typed_parameter_pup
+# Outside the repo, and removed below whether or not the second process succeeds.
+$pup_file := $(convert $file $("/tmp/.closure_typed_parameter_pup_{}".format $($random.integer 1000000000)))
+val $inner | $pup.to $pup_file
 
 $bad := {|$v: $(one_of $integer $string) = 1.5| $c := {|$n| $v = $n; $v}; val $c}
 $bad_msg := ""
@@ -17,5 +19,10 @@ assert ($bad_msg == "`bad`: Wrong type `float` for default of parameter `v`, exp
     $("got: {}".format $bad_msg)
 
 $crush_bin := $($crush.env["CRUSH_BIN"])
-cmd $crush_bin "tests/fixtures/closure_typed_parameter_pup_across_processes_inner.crush"
-rm ./.test_closure_typed_parameter_pup
+$crush.env["CLOSURE_TYPED_PARAMETER_PUP_FILE"] = $(convert $string $pup_file)
+$failure := ""
+try {
+    cmd $crush_bin "tests/fixtures/closure_typed_parameter_pup_across_processes_inner.crush"
+} catch {|$e| $failure = $e.message}
+rm $pup_file
+assert ($failure == "") $("the second process failed: {}".format $failure)

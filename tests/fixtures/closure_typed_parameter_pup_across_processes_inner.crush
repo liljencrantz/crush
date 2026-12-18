@@ -1,5 +1,5 @@
 # Run by closure_typed_parameter_pup_across_processes.crush, in a process of its own.
-$back := $($pup.from ./.test_closure_typed_parameter_pup)
+$back := $($pup.from $(convert $file $($crush.env["CLOSURE_TYPED_PARAMETER_PUP_FILE"])))
 assert ($($back "str") == "str")
 assert ($($back 2) == 2)
 $msg := ""
