@@ -98,7 +98,11 @@ impl ValueType {
             // A value of a `one_of` type may be of any of its types, so each of them has
             // to be accepted (checked before an expected `one_of`, so that one `one_of`
             // accepts another whose every type is one of its own).
-            (_, ValueType::OneOf(actuals)) => actuals.iter().all(|a| self.compatible(a, unknown_fits, memo)),
+            // An empty `one_of` names no type at all, so only `any` accepts it (rather than
+            // `all` over zero members accepting it everywhere).
+            (_, ValueType::OneOf(actuals)) => {
+                !actuals.is_empty() && actuals.iter().all(|a| self.compatible(a, unknown_fits, memo))
+            }
             (ValueType::OneOf(types), _) => types.iter().any(|t| t.compatible(actual, unknown_fits, memo)),
             (ValueType::List(expected), ValueType::List(actual)) => expected.compatible(actual, unknown_fits, memo),
             (ValueType::Dict(expected_key, expected_value), ValueType::Dict(actual_key, actual_value)) => {
@@ -493,6 +497,18 @@ mod tests {
 
     fn st(f: &[(&'static str, ValueType)]) -> ValueType {
         ValueType::Struct(Arc::new(StructType::new(columns(f))))
+    }
+
+    #[test]
+    fn empty_one_of_is_accepted_only_by_any() {
+        let empty = ValueType::OneOf(std::borrow::Cow::Owned(vec![]));
+        assert!(Any.is_compatible_with(&empty));
+        assert!(!Integer.is_compatible_with(&empty));
+        assert!(!empty.is_compatible_with(&empty));
+        assert!(!ValueType::one_of(vec![Integer, String]).is_compatible_with(&empty));
+        assert!(!List(Box::new(Integer)).is_compatible_with(&List(Box::new(empty.clone()))));
+        assert!(List(Box::new(Any)).is_compatible_with(&List(Box::new(empty.clone()))));
+        assert!(!Integer.may_accept(&empty));
     }
 
     #[test]

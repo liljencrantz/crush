@@ -1,0 +1,12 @@
+# An empty `one_of` names no type, so a value typed by it fits only `any`: a
+# `list $(one_of)` is no `list $integer`.
+$empty := $(one_of)
+$x := $($($list $integer).new)
+$f := {|$v| $x = $v}
+$msg := ""
+try { $f $($($list $empty).new) } catch {|$e| $msg = $e.message}
+assert ($msg != "")
+assert ($(typeof $x) == $($list $integer))
+$a := $($($list $any).new)
+$g := {|$v| $a = $v}
+$g $($($list $empty).new)
