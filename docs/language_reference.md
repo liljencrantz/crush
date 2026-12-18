@@ -1118,8 +1118,27 @@ crush# [1, [2, 3], 4]
 Unlike command mode's space-separated arguments, the commas are required -- `[1 2 3]`
 doesn't parse. A trailing comma is allowed (`[1, 2, 3,]`), but there's no syntax for an
 empty list literal: `[]` parses, but fails at run time with "Expected at least one
-argument", the same error `$list.of` itself gives with no arguments. Use `$list.new`
-instead to build an empty list -- see `help $list`.
+argument", the same error `$list.of` itself gives with no arguments. Build an empty
+list from a list type with its element type instead, `$list($integer).new()` (or
+`$list($any).new()` for one that can hold anything) -- see `help $list`.
+
+A literal infers its element type from its elements: the type they all share, or `any`
+if they differ (`[1, 2]` is a `list $integer`, `[1, 2.0]` a `list $any`). To give the
+type yourself, call `.of` on a parametrized list type instead: the list then has exactly
+that type, and every element must fit it, or it's an error naming the element:
+
+```shell script
+crush# typeof ($list($any).of(1, 2))
+list $any
+crush# $list($integer).of(1, "a")
+Error: Element 1 doesn't fit the list: expected `integer`, got `string`.
+```
+
+`$list` itself names no element type: it displays as `list`, and is not the same type as
+`list $any` (`$list($any)`), though as a type to check against (a parameter's, a
+variable's, `is`) both accept every list. Only a type can lack an element type -- every
+list value has one -- so `$list.new()` is an error; `$list.of` (and a literal) is where
+the bare type is useful.
 
 A list displays as such a literal, and so does a dict (`{a: 1, "b c": 2.5}`, in a
 struct field or with `convert $string`). Each element, and each dict key, is written
@@ -1148,7 +1167,13 @@ same brackets.
 ### Dict literals
 
 `{key: value, ...}` builds a dict, equivalent to calling `$dict.of` with alternating
-key/value arguments. A key can be a bareword, a quoted string, or any other single
+key/value arguments. As for a list literal, the key and value types are inferred (the
+keys must all have one type); to give them, call `.of` on a parametrized dict type, as
+in `$dict($string, $any).of(a, 1, b, 2)` or `$dict($string, $any).of(a=1, b=2)`. Like
+`$list`, `$dict` names neither key nor value type and displays as `dict`, and
+`$dict.new()` is an error; `$dict($string, $integer).new()` makes an empty dict.
+
+A key can be a bareword, a quoted string, or any other single
 value -- a `$variable`, a parenthesized sub-expression, a number, and so on -- that's
 evaluated to produce the key's actual value; each value is a full expression:
 
@@ -1331,7 +1356,7 @@ ordered either, and vice versa:
 ```shell script
 crush# $d := $($(dict $string $integer).new)
 crush# $(dict $list $integer)
-Error: Tried to create a dict subtype with the key type list $any, which is not hashable.
+Error: Tried to create a `dict` subtype with the key type `list`, which is not hashable.
 crush# ($d > 0)
 Error: The two provided values of types dict $string $integer and integer could not be compared
 ```
@@ -1387,14 +1412,35 @@ flag (`"-x"`), a file (`"a.txt"`, `"/tmp"`, `"~"`), a glob (`"a*"`), or anything
 `$`, a quote, a backslash, whitespace, a bracket or an operator in it. (`true` is a plain
 word; the bool is `$true`.)
 
-Strings, numbers, files, durations, bools, globs, regexes and types have a
-representation. A value that has none -- the empty value, a time, a list, dict, struct,
-table, stream, scope or command -- makes `repr` fail, rather than return text that would
-read back as something else:
+Strings, numbers, files, durations, bools, globs, regexes, types, and lists and dicts
+of those have a representation. A list or dict is written as an expression in
+parentheses, in the first of three forms that gives back the same type: a literal, when
+the type a literal would infer from its elements is its own; for an empty one, its
+type's `.new()`; and otherwise its type's `.of`, which gives exactly that type. Inside,
+elements are written as in expression mode (`-5`, a nested list bare):
 
 ```shell script
-crush# repr $($list.of 1 2)
-Error: A value of type `list $integer` has no literal representation
+crush# repr ([1, 2, 3])
+([1, 2, 3])
+crush# repr ({a: [1, -5], b: [2]})
+({a: [1, -5], b: [2]})
+crush# repr ($list($integer).new())
+($list($integer).new())
+crush# repr ($list($one_of($integer, $float)).of(2, 3))
+($list($one_of($integer, $float)).of(2, 3))
+crush# repr ($dict($string, $any).of(a, 1, b, 2))
+($dict($string, $any).of(a, 1, b, 2))
+```
+
+A list or dict pastes back as a new one: if the same list is held in two places, the
+code has two equal lists. A value that has no representation -- the empty value, a
+time, a struct, table, stream, scope or command, or a list or dict holding one of
+those, or holding itself -- makes `repr` fail, rather than return text that would read
+back as something else:
+
+```shell script
+crush# repr $($struct.of a=1)
+Error: A value of type `struct a=$integer` has no literal representation
 ```
 
 ### Parameterized types
