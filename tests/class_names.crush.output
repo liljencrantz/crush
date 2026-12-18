@@ -1,6 +1,6 @@
 $point.new x=1.0 y=2.0
 $point
-$line.new from=$($point.new x=1.0 y=2.0) to=$($point.new x=3.0 y=(-4.5))
+$line.new from=$($point.new x=1.0 y=2.0) to=$($point.new x=3.0 y=-4.5)
 $point.new x=0.5 y=0.0
 <anonymous class>.new z=1
 <anonymous class>.new x=1.0

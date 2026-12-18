@@ -1,4 +1,5 @@
-$struct.of a=1 b="x y" f=1.0 n=(-5) t=$true d=5s ty=$integer
+$struct.of a=1 b="x y" f=1.0 n=-5 t=$true d=5s ty=$integer
+$struct.of n=-5 f=-1.5 d=-5s
 $struct.of inner=$($struct.of c=2) l=([1, 2]) d=({a: 1, b: 2})
 $struct.of e=<empty> t=$empty
 $struct.of l=([...])

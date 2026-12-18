@@ -1455,7 +1455,8 @@ In expression mode, the same thing reads `$struct(x=$float, y=$float)` and
 A struct displays (in a table cell, with `convert $string`, in a `.format`) as the
 command that builds it. Each field value is written the way it would be written as an
 argument: a value with a literal as that literal, bare (`1`, `1.0`, `"x y"`, `5s`,
-`$integer`, `(-5)`); a nested struct, which is itself a command, in `$()`; a list or a
+`$integer`), and a negative number or duration as `-5`, `-1.5` or `-5s`, without the
+parentheses its `repr` has (`(-5)`); a nested struct, which is itself a command, in `$()`; a list or a
 dict, whose display is an expression-mode literal, in `()`; a command or closure bare.
 A value with no literal (a time, binary data, a table, the empty value, `<empty>`) is
 written as it displays anywhere else (`$empty` is the empty *type*, which has a

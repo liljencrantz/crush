@@ -423,8 +423,10 @@ fields.)
 > declaration order; `<anonymous class>.new x=1.0` if its class has no name), a class
 > or mixin as a reference to it, `$point`, or `<anonymous class>`/`<anonymous mixin>`.
 > A field value is written bare if it has a literal (`Repr`: `1`, `1.0`, `"x y"`,
-> `5s`, `$integer`, `'/tmp'`, `*.txt`; a negative number keeps the parentheses repr
-> needs, `(-5)`); in `$()` if it is a data struct or instance (a command invocation);
+> `5s`, `$integer`, `'/tmp'`, `*.txt`; a negative number or duration is shown as
+> `n=-5`, `f=-1.5`, `d=-5s`, without the parentheses its repr has -- user decision;
+> `repr` itself keeps `(-5)`, which must paste back in command mode, and
+> `(-$float.infinity)` is an expression and keeps them); in `$()` if it is a data struct or instance (a command invocation);
 > in `()` if it is a list or dict (an expression-mode literal; a dict now displays as
 > one, `{a: 1, b: 2}`, not `dict{a: 1 b: 2}`); bare if it is a class, mixin or command.
 > Anything else (the empty value, a time, binary, tables, streams, scopes) has no

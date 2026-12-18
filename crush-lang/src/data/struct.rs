@@ -1037,7 +1037,8 @@ fn fmt_frozen_name(f: &mut Formatter<'_>, name: Option<&AnyStr>, what: &str) -> 
 
 /// A field value in a struct's display, written so that it reads as the argument it
 /// would be in command mode: a value with a literal as that literal (`1`, `1.0`, `"x"`,
-/// `5s`, `$integer`, see `Repr`), bare; a data struct or an instance, a command
+/// `5s`, `$integer`, see `Repr`), bare, a negative number or duration without the
+/// parentheses its repr has (`-5`); a data struct or an instance, a command
 /// invocation, in a `$()`; a list or a dict, whose display is an expression-mode
 /// literal, in `()`; a class or mixin (`$point`) and a command or closure, bare. Anything
 /// else (the empty value, a time, binary data, a table or stream, a scope) has no
@@ -1060,10 +1061,25 @@ fn fmt_field_value(value: &Value, f: &mut Formatter<'_>, seen: &mut HashSet<u64>
         Value::List(l) => wrap(f, seen, "(", l.id()),
         Value::Dict(d) => wrap(f, seen, "(", d.id()),
         Value::Command(_) => value.fmt_non_recursive(f, seen),
+        Value::Integer(_) | Value::Float(_) | Value::Duration(_) => match value.repr() {
+            Ok(text) => f.write_str(without_negative_parens(&text)),
+            Err(_) => value.fmt_non_recursive(f, seen),
+        },
         _ => match value.repr() {
             Ok(text) => f.write_str(&text),
             Err(_) => value.fmt_non_recursive(f, seen),
         },
+    }
+}
+
+/// A negative number's or duration's repr without the parentheses repr puts around it
+/// (`(-5)` is `-5`): a struct's display shows `n=-5` (user decision), though a bare `-5`
+/// isn't a number in command mode. `(-$float.infinity)` is an expression, not a negative
+/// literal, and keeps them.
+fn without_negative_parens(text: &str) -> &str {
+    match text.strip_prefix("(-").and_then(|t| t.strip_suffix(')')) {
+        Some(inner) if !inner.contains('$') => &text[1..text.len() - 1],
+        _ => text,
     }
 }
 
@@ -1255,8 +1271,24 @@ mod tests {
         );
         assert_eq!(
             data.to_string(),
-            "$struct.of a=(-2) b=\"x y\" f=1.0 i=$($point.new x=1) c=$point e=<empty>"
+            "$struct.of a=-2 b=\"x y\" f=1.0 i=$($point.new x=1) c=$point e=<empty>"
         );
+    }
+
+    #[test]
+    fn a_negative_number_field_displays_without_parentheses() {
+        let data = Struct::new(
+            vec![
+                ("n", Value::Integer(-5)),
+                ("f", Value::Float(-1.5)),
+                ("d", Value::Duration(chrono::Duration::seconds(-5))),
+                ("i", Value::Float(f64::NEG_INFINITY)),
+            ],
+            None,
+        );
+        assert_eq!(data.to_string(), "$struct.of n=-5 f=-1.5 d=-5s i=(-$float.infinity)");
+        // `repr` itself keeps them: it must paste back in command mode.
+        assert_eq!(Value::Integer(-5).repr().unwrap(), "(-5)");
     }
 
     /// A field's position comes from the class's one name -> index map, shared by every
