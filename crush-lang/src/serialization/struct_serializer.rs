@@ -96,7 +96,10 @@ fn serialize_columns(
 }
 
 /// A class or mixin is immutable, so it is read whole -- its kind, then its members and
-/// field defaults -- and only then created and cached. While it is being read (`building`),
+/// field defaults -- and only then created and cached. The types of its members and
+/// defaults are only checked once the whole value is read (see
+/// `DeserializationState::validate`): the mutable values they hold may not be filled in
+/// yet. While it is being read (`building`),
 /// nothing may refer to it: no value can, since it doesn't exist yet. A runtime class can
 /// still refer to itself, but only through something mutable (a method's `$self` lives in
 /// a scope), and every mutable value's contents -- a data struct's, an instance's, a
@@ -124,7 +127,7 @@ fn deserialize_frozen(
             let members = deserialize_members(&s.members, elements, state)?;
             let defaults = deserialize_members(&c.defaults, elements, state)?;
             state.building.remove(&id);
-            Struct::new_class_with_defaults(
+            Struct::new_class_unchecked(
                 any_str_pairs(members),
                 instance_fields,
                 any_str_pairs(defaults),
@@ -138,7 +141,7 @@ fn deserialize_frozen(
             let members = deserialize_members(&s.members, elements, state)?;
             let defaults = deserialize_members(&m.defaults, elements, state)?;
             state.building.remove(&id);
-            Struct::new_mixin_with_defaults(
+            Struct::new_mixin_unchecked(
                 any_str_pairs(members),
                 instance_fields,
                 any_str_pairs(defaults),
@@ -148,6 +151,8 @@ fn deserialize_frozen(
         }
         _ => return error("Expected a class or a mixin"),
     };
+    // Its members' and defaults' types are checked once the whole value is read.
+    state.typed_structs.push(res.clone());
     state.structs.insert(id, res.clone());
     state.fill_deferred(mark, elements)?;
     Ok(res)
@@ -195,7 +200,11 @@ impl Serializable<Struct> for Struct {
                 state.linking.remove(&id);
                 state.building.remove(&id);
                 match Struct::unfilled_instance(&class) {
-                    Some(instance) => instance,
+                    // Its fields' types are checked once the whole value is read.
+                    Some(instance) => {
+                        state.typed_structs.push(instance.clone());
+                        instance
+                    }
                     None => return error("A struct's class must be a class"),
                 }
             }

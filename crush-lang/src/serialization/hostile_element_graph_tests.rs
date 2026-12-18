@@ -956,3 +956,144 @@ fn instance_of_a_class_holding_cap_sized_chains_reads_back() {
         assert_eq!(seen, len, "chain n{} has the wrong length", i);
     }
 }
+
+// --- values that break the types their classes declare ---------------------------
+
+/// A sentinel an honest value holds exactly once, which a test then swaps for a value
+/// of the wrong type.
+const SENTINEL: i128 = 424_242;
+
+/// `value`, serialized, with the one element holding `SENTINEL` replaced by `with`.
+fn tampered(value: Value, with: Element) -> Vec<u8> {
+    let mut sv = build_serialized_value(value).unwrap();
+    let sentinels: Vec<usize> = sv
+        .elements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| matches!(&e.element, Some(E::SmallInteger(n)) if *n as i128 == SENTINEL))
+        .map(|(idx, _)| idx)
+        .collect();
+    assert_eq!(sentinels.len(), 1, "the value must hold the sentinel exactly once");
+    sv.elements[sentinels[0]] = with;
+    frames(sv.root, sv.elements)
+}
+
+fn decode_bytes(buf: Vec<u8>) -> CrushResult<Value> {
+    deserialize_reader_sync(&mut Cursor::new(buf), &Scope::create_root())
+}
+
+/// A clean `data_error` whose message names `name`.
+fn assert_type_error(res: CrushResult<Value>, name: &str) {
+    match res {
+        Err(e) => {
+            assert!(
+                matches!(e.error_type(), crate::lang::errors::CrushErrorType::InvalidData(_)),
+                "not a data error: {}",
+                e.message()
+            );
+            assert!(e.message().contains(&format!("`{}`", name)), "doesn't name `{}`: {}", name, e.message());
+        }
+        Ok(v) => panic!("a value breaking its declared types was accepted: {}", v.value_type()),
+    }
+}
+
+fn integer_field(name: &'static str) -> crate::lang::data::table::ColumnType {
+    crate::lang::data::table::ColumnType::new(name, ValueType::Integer, "")
+}
+
+/// A class member of the wrong type: the class's pattern -- every instance's type --
+/// says `integer`, while the member holds a string.
+#[test]
+fn class_member_of_the_wrong_type_is_a_clean_error() {
+    let class = Struct::new_class(vec![("n", Value::Integer(SENTINEL))], vec![]).unwrap();
+    // Honest, it reads back.
+    assert!(decode_bytes(tampered(Value::Struct(class.clone()), el(E::SmallInteger(1)))).is_ok());
+    assert_type_error(decode_bytes(tampered(Value::Struct(class), string("not a number"))), "n");
+}
+
+/// An instance field holding a value of a type other than its class declares.
+#[test]
+fn instance_field_of_the_wrong_type_is_a_clean_error() {
+    let class = Struct::new_class(Vec::<(&str, Value)>::new(), vec![integer_field("x")]).unwrap();
+    let instance = Struct::new(vec![("x", Value::Integer(SENTINEL))], Some(class));
+    assert!(decode_bytes(tampered(Value::Struct(instance.clone()), el(E::SmallInteger(1)))).is_ok());
+    assert_type_error(decode_bytes(tampered(Value::Struct(instance), string("x"))), "x");
+}
+
+/// A field default of a type other than its field's, in a class and in a mixin.
+#[test]
+fn field_default_of_the_wrong_type_is_a_clean_error() {
+    let fields = vec![integer_field("d")];
+    let pattern = Arc::new(types::struct_type::StructType::new(fields.clone()));
+    let class = Struct::new_class_with_defaults(
+        Vec::<(&str, Value)>::new(),
+        fields.clone(),
+        vec![("d".into(), Value::Integer(SENTINEL))],
+        pattern,
+    )
+    .unwrap();
+    assert!(decode_bytes(tampered(Value::Struct(class.clone()), el(E::SmallInteger(1)))).is_ok());
+    assert_type_error(decode_bytes(tampered(Value::Struct(class), string("d"))), "d");
+
+    let mixin = Struct::new_mixin_with_defaults(
+        Vec::<(&str, Value)>::new(),
+        fields,
+        vec![("d".into(), Value::Integer(SENTINEL))],
+        vec![],
+        vec![],
+    )
+    .unwrap();
+    assert!(decode_bytes(tampered(Value::Struct(mixin.clone()), el(E::SmallInteger(1)))).is_ok());
+    assert_type_error(decode_bytes(tampered(Value::Struct(mixin), string("d"))), "d");
+}
+
+/// A class member typed by a struct whose contents are only filled in after the class
+/// is created (a data struct's are deferred while a class is read): checked once the
+/// whole value is read, so an honest one passes and a broken one is caught.
+#[test]
+fn class_member_checked_after_its_deferred_contents_are_filled() {
+    let inner = Struct::new(vec![("a", Value::Integer(SENTINEL))], None);
+    let class = Struct::new_class(vec![("s", Value::Struct(inner))], vec![]).unwrap();
+    let back = decode_bytes(tampered(Value::Struct(class.clone()), el(E::SmallInteger(1)))).unwrap();
+    let Value::Struct(back) = back else { panic!("expected a struct") };
+    let Some(Value::Struct(s)) = back.get("s") else { panic!("member lost") };
+    assert!(s.get("a") == Some(Value::Integer(1)));
+    assert_type_error(decode_bytes(tampered(Value::Struct(class), string("a"))), "s");
+}
+
+/// An instance field typed `list of list of ... integer`, `DEPTH` deep, holding lists of
+/// `any` that each hold the one below twice: `2^DEPTH` paths, but only `DEPTH` lists.
+/// Checked once per list, not once per path, both when the instance is created and when
+/// it is read back -- and a wrong element at the bottom is still found.
+#[test]
+fn shared_list_dag_in_an_instance_field_is_checked_in_linear_time() {
+    const DEPTH: usize = 64;
+    let leaf = || Arc::new(List::new(ValueType::Any, [Value::Integer(SENTINEL)]));
+    let mut list = leaf();
+    let mut list_type = ValueType::List(Box::new(ValueType::Integer));
+    for _ in 0..DEPTH {
+        list = Arc::new(List::new(ValueType::Any, [Value::List(list.clone()), Value::List(list.clone())]));
+        list_type = ValueType::List(Box::new(list_type));
+    }
+    let class = Struct::new_class(
+        Vec::<(&str, Value)>::new(),
+        vec![crate::lang::data::table::ColumnType::new("l", list_type, "")],
+    )
+    .unwrap();
+    let instance = Struct::new(vec![("l", Value::List(list))], Some(class));
+    assert!(decode_bytes(tampered(Value::Struct(instance.clone()), el(E::SmallInteger(1)))).is_ok());
+    assert_type_error(decode_bytes(tampered(Value::Struct(instance), string("x"))), "l");
+}
+
+/// One broken instance among many of the same class, deep inside a list.
+#[test]
+fn instance_field_of_the_wrong_type_in_a_list_of_many_is_a_clean_error() {
+    let class = Struct::new_class(Vec::<(&str, Value)>::new(), vec![integer_field("x")]).unwrap();
+    let mut items: Vec<Value> = (0..1000)
+        .map(|i| Value::Struct(Struct::new(vec![("x", Value::Integer(i))], Some(class.clone()))))
+        .collect();
+    items.push(Value::Struct(Struct::new(vec![("x", Value::Integer(SENTINEL))], Some(class))));
+    let list = Value::List(Arc::new(List::new(ValueType::Any, items)));
+    assert!(decode_bytes(tampered(list.clone(), el(E::SmallInteger(1)))).is_ok());
+    assert_type_error(decode_bytes(tampered(list, string("x"))), "x");
+}

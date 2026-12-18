@@ -444,7 +444,7 @@ fn create_methods(
 
 /// A method's parameter defaults can't use `$self`: they are evaluated while the
 /// methods are created, before the class or mixin exists, so `$self` would be the
-/// placeholder standing in for it, whose methods are all `$empty`. Parameter types can,
+/// placeholder standing in for it, whose methods are all stand-ins. Parameter types can,
 /// since they only need its pattern, which the placeholder has. Checked on the code,
 /// before anything is evaluated. A method inherited from a class or mixin was checked
 /// when that one was created.
@@ -477,7 +477,9 @@ fn class(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Class = Class::parse(context.remove_arguments(), &context.global_state.printer())?;
     let declaration = read_declaration(&cfg.body, &cfg.mixins, "class")?;
 
-    let mut values = evaluate_members(&declaration, &Value::Empty, &context)?;
+    // A method's placeholder is a command, the type the class's pattern gives it: a
+    // class's members must be of their types in its pattern, the placeholder's too.
+    let mut values = evaluate_members(&declaration, &Value::Command(cfg.body.clone()), &context)?;
     // Then the root mixin's members, unless the class or a mixin declares its own.
     // They're listed last, so the class's type (and `dir`, and the first missing member
     // an error names) leads with what's particular to this class.

@@ -7,6 +7,7 @@ use crate::lang::help::Help;
 use crate::lang::pipe::TableStreamReader;
 use crate::lang::value::Value;
 use crate::lang::value::ValueType;
+use crate::lang::value::value_type::{ValueTypeExt, with_is_memo};
 use crate::util::display_non_recursive::DisplayNonRecursive;
 use crate::util::identity_arc::Identity;
 use crate::util::replace::Replace;
@@ -120,6 +121,31 @@ fn field_index(fields: &[ColumnType], members: &Members, what: &str) -> CrushRes
         }
     }
     Ok(index)
+}
+
+/// Why `values` aren't of the types of `fields`, in order, if they aren't.
+fn fields_mismatch(fields: &[ColumnType], values: &[Value]) -> Option<String> {
+    fields.iter().zip(values).find_map(|(field, value)| {
+        field
+            .cell_type
+            .mismatch(value)
+            .map(|reason| format!("field `{}`: {}", field.name(), reason))
+    })
+}
+
+/// Why `defaults` aren't of the types of the fields `field` finds by name, if they
+/// aren't, or are for a field it doesn't find.
+fn defaults_mismatch<'a>(
+    defaults: &[(AnyStr, Value)],
+    field: impl Fn(&str) -> Option<&'a ColumnType>,
+) -> Option<String> {
+    defaults.iter().find_map(|(name, value)| match field(name) {
+        None => Some(format!("default for `{}`, which isn't one of its instance fields", name)),
+        Some(f) => f
+            .cell_type
+            .mismatch(value)
+            .map(|reason| format!("default for field `{}`: {}", name, reason)),
+    })
 }
 
 /// A class. Immutable, and so never locked: everything is built before the `Arc` holding
@@ -344,6 +370,9 @@ impl Struct {
                 None => data_error(format!("The field `{}` is missing", field.name())),
             })
             .collect::<CrushResult<Vec<_>>>()?;
+        if let Some(reason) = with_is_memo(|| fields_mismatch(&class.instance_fields, &values)) {
+            return data_error(format!("Not a valid instance of the class: {}", reason));
+        }
         Ok(Struct::instance_with_values(class, values))
     }
 
@@ -390,10 +419,28 @@ impl Struct {
     /// A class with default values for some of the instance fields, by name, and
     /// `pattern`, the type of its instances, computed by the caller: one field per
     /// member, in order, then exactly `instance_fields`. Every instance's type is that
-    /// one shared `Arc`, so a pattern that doesn't have that shape is rejected (the
-    /// members' types aren't checked: `class` gives its methods theirs before they
-    /// exist). Also fails if a field is declared twice, or shares its name with a member.
+    /// one shared `Arc`, so a pattern that doesn't have that shape is rejected, as is a
+    /// member that isn't of the type the pattern gives it, or a default that isn't of
+    /// its field's type, or for a field the class doesn't declare. Also fails if a field
+    /// is declared twice, or shares its name with a member.
     pub fn new_class_with_defaults(
+        members: Vec<(impl Into<AnyStr>, Value)>,
+        instance_fields: Vec<ColumnType>,
+        defaults: Vec<(AnyStr, Value)>,
+        pattern: Arc<StructType>,
+    ) -> CrushResult<Struct> {
+        let class = Struct::new_class_unchecked(members, instance_fields, defaults, pattern)?;
+        match class.type_mismatch() {
+            Some(reason) => data_error(format!("Not a valid class: {}", reason)),
+            None => Ok(class),
+        }
+    }
+
+    /// `new_class_with_defaults`, without checking the types of the members and
+    /// defaults, for the deserializer: it creates a class before the contents of the
+    /// mutable values its members hold are read, so it checks every class it read with
+    /// `type_mismatch` once the whole value is (see `DeserializationState::validate`).
+    pub(crate) fn new_class_unchecked(
         members: Vec<(impl Into<AnyStr>, Value)>,
         instance_fields: Vec<ColumnType>,
         defaults: Vec<(AnyStr, Value)>,
@@ -434,8 +481,25 @@ impl Struct {
 
     /// `new_mixin`, with default values for some of the instance fields, by name, and
     /// the names of the members that are methods. Fails if a field is declared twice, or
-    /// shares its name with a member.
+    /// shares its name with a member, or if a default isn't of its field's type, or is
+    /// for a field the mixin doesn't contribute.
     pub fn new_mixin_with_defaults(
+        members: Vec<(impl Into<AnyStr>, Value)>,
+        instance_fields: Vec<ColumnType>,
+        defaults: Vec<(AnyStr, Value)>,
+        requires: Vec<ColumnType>,
+        methods: Vec<AnyStr>,
+    ) -> CrushResult<Struct> {
+        let mixin = Struct::new_mixin_unchecked(members, instance_fields, defaults, requires, methods)?;
+        match mixin.type_mismatch() {
+            Some(reason) => data_error(format!("Not a valid mixin: {}", reason)),
+            None => Ok(mixin),
+        }
+    }
+
+    /// `new_mixin_with_defaults`, without checking the defaults' types, for the
+    /// deserializer (see `new_class_unchecked`).
+    pub(crate) fn new_mixin_unchecked(
         members: Vec<(impl Into<AnyStr>, Value)>,
         instance_fields: Vec<ColumnType>,
         defaults: Vec<(AnyStr, Value)>,
@@ -460,6 +524,48 @@ impl Struct {
                 methods,
                 pattern,
             })),
+        })
+    }
+
+    /// Why this struct doesn't hold values of the types it declares, or `None` if it
+    /// does: a class's members must be of the types its pattern gives them, an
+    /// instance's fields of the types its class declares, and a class's or mixin's
+    /// defaults of the types of their fields (which it must declare). A data struct
+    /// declares no types. A mixin's pattern is computed from its members, so they
+    /// always match it.
+    ///
+    /// Looks at this struct only, not at the structs its values hold (except as far as
+    /// checking a value against a struct type does), and takes at most one lock at a
+    /// time: an instance's values are cloned out of its lock before they are checked.
+    /// Every check runs in one `with_is_memo`, so does a caller's enclosing one.
+    pub fn type_mismatch(&self) -> Option<String> {
+        with_is_memo(|| match &self.shape {
+            Shape::Data(_) => None,
+            Shape::Instance(i) => {
+                let values = i.values.lock().clone();
+                fields_mismatch(&i.class.instance_fields, &values)
+                    .map(|reason| format!("an instance's {}", reason))
+            }
+            Shape::Class(c) => c
+                .members
+                .iter()
+                .zip(c.pattern.fields.iter())
+                .find_map(|((name, value), column)| {
+                    column
+                        .cell_type
+                        .mismatch(value)
+                        .map(|reason| format!("the class's member `{}`: {}", name, reason))
+                })
+                .or_else(|| {
+                    defaults_mismatch(&c.defaults, |name| c.field(name).map(|(_, f)| f))
+                        .map(|reason| format!("the class's {}", reason))
+                }),
+            Shape::Mixin(m) => {
+                let fields: HashMap<&str, &ColumnType> =
+                    m.instance_fields.iter().map(|f| (f.name(), f)).collect();
+                defaults_mismatch(&m.defaults, |name| fields.get(name).copied())
+                    .map(|reason| format!("the mixin's {}", reason))
+            }
         })
     }
 
@@ -710,7 +816,9 @@ impl Struct {
 
     /// Sets the member `name`, returning its previous value, if any. A data struct gains
     /// the member if it doesn't have it; an instance can only have a declared field set
-    /// (its type isn't checked here); a class or mixin can't be changed at all.
+    /// (its type isn't checked here: a caller that sets a field checks it first, as
+    /// `__setitem__` does, or checks the whole instance later, as the deserializer
+    /// does, see `type_mismatch`); a class or mixin can't be changed at all.
     pub fn set(&self, name: &str, value: Value) -> CrushResult<Option<Value>> {
         match &self.shape {
             Shape::Data(d) => {
@@ -1013,6 +1121,43 @@ mod tests {
         assert!(class.get("m") == Some(Value::Integer(-1)));
     }
 
+    /// Every constructor holds a struct to the types it declares: an instance's fields
+    /// to its class's, a class's members to its pattern, and defaults to their fields.
+    #[test]
+    fn constructors_check_declared_types() {
+        let field = || vec![ColumnType::new("x", ValueType::Integer, "x.")];
+        let class = Struct::new_class(Vec::<(&str, Value)>::new(), field()).unwrap();
+        assert!(Struct::new_instance(vec![("x".into(), Value::Integer(1))], class.clone()).is_ok());
+        let Err(err) = Struct::new_instance(vec![("x".into(), Value::from("one"))], class) else {
+            panic!("a field of the wrong type was accepted");
+        };
+        assert!(err.message().contains("`x`"), "{}", err.message());
+
+        let members = || vec![("m", Value::Integer(1))];
+        let pattern = |member_type: ValueType| {
+            Arc::new(StructType::new(vec![ColumnType::new("m", member_type, "m."), field()[0].clone()]))
+        };
+        assert!(Struct::new_class_with_defaults(members(), field(), vec![], pattern(ValueType::Integer)).is_ok());
+        let Err(err) = Struct::new_class_with_defaults(members(), field(), vec![], pattern(ValueType::String)) else {
+            panic!("a member of the wrong type was accepted");
+        };
+        assert!(err.message().contains("`m`"), "{}", err.message());
+
+        let default = |v: Value| vec![(AnyStr::from("x"), v)];
+        assert!(
+            Struct::new_class_with_defaults(members(), field(), default(Value::Integer(2)), pattern(ValueType::Integer))
+                .is_ok()
+        );
+        for defaults in [default(Value::from("two")), vec![(AnyStr::from("y"), Value::Integer(2))]] {
+            assert!(
+                Struct::new_class_with_defaults(members(), field(), defaults.clone(), pattern(ValueType::Integer))
+                    .is_err()
+            );
+            assert!(Struct::new_mixin_with_defaults(members(), field(), defaults, vec![], vec![]).is_err());
+        }
+        assert!(Struct::new_mixin_with_defaults(members(), field(), default(Value::Integer(2)), vec![], vec![]).is_ok());
+    }
+
     #[test]
     fn new_instance_requires_a_class_and_exactly_its_fields() {
         let data = Struct::new(vec![("len", Value::Integer(3))], None);
@@ -1124,8 +1269,8 @@ mod tests {
             )
         };
         assert!(make(vec![member("len"), fields[0].clone()]).is_ok());
-        // A member's type isn't checked: `class` types its methods before they exist.
-        assert!(make(vec![ColumnType::new("len", ValueType::Command, "m"), fields[0].clone()]).is_ok());
+        // A member must be of the type the pattern gives it.
+        assert!(make(vec![ColumnType::new("len", ValueType::Command, "m"), fields[0].clone()]).is_err());
         assert!(make(vec![]).is_err());
         assert!(make(vec![member("other"), fields[0].clone()]).is_err());
         assert!(make(vec![member("len"), ColumnType::new("x", ValueType::Float, "x")]).is_err());

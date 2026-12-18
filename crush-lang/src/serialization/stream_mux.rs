@@ -113,7 +113,7 @@ use crate::lang::pipe::{StreamId, TableInputStream, rendezvous_streams};
 use crate::lang::serialization::model::{self, Element, SerializedValue};
 use crate::lang::serialization::{
     DeserializationState, PUP_STACK_SIZE, ResponseContext, Serializable, SerializationState,
-    error_from_wire, new_deserialization_state, read_length_delimited, wire_error,
+    deserialize_root, error_from_wire, new_deserialization_state, read_length_delimited, wire_error,
     write_length_delimited,
 };
 use crate::lang::state::scope::Scope;
@@ -1345,7 +1345,7 @@ impl Dispatcher {
             .map_err(|e| data_error::<()>(format!("Corrupt pup frame: {}", e)).unwrap_err())?;
         let mut state = new_deserialization_state(&self.env, sv.elements.len());
         state.streams = Some(SinkCollector::default());
-        let row = Row::deserialize(sv.root as usize, &sv.elements, &mut state);
+        let row = deserialize_root::<Row>(sv.root as usize, &sv.elements, &mut state);
         let collector = state.streams.take().unwrap_or_default();
         let row = row?;
         for (id, _, tx, slot) in collector.new {
@@ -1843,7 +1843,7 @@ impl SourceReader {
                 new: Vec::new(),
             });
         }
-        let res = Row::deserialize(sv.root as usize, &sv.elements, &mut state);
+        let res = deserialize_root::<Row>(sv.root as usize, &sv.elements, &mut state);
         let collector = state.streams.take().unwrap_or_default();
         match res {
             Ok(row) => Ok((row, collector)),

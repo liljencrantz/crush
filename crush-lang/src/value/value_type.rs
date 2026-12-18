@@ -24,10 +24,12 @@ type IsKey = (usize, u64);
 
 struct IsMemo {
     depth: usize,
-    // Results of checking a struct (by identity) against a struct type (by the address of
-    // its shared `Arc`) during the outermost `is`/`mismatch` in progress. Both the
-    // value and the types are borrowed for that whole call, so the keys stay valid.
-    results: std::collections::HashMap<IsKey, bool>,
+    // Results of checking a struct (by identity), list or dict (by the address of its
+    // shared `Arc`) against a type (a struct type by the address of its shared `Arc`,
+    // a list or dict type by its own address) during the outermost `with_is_memo` in
+    // progress. The types are borrowed for that whole call; each entry keeps its value
+    // alive, so no key can be reused by another value while the memo lasts.
+    results: std::collections::HashMap<IsKey, (bool, Value)>,
 }
 
 thread_local! {
@@ -38,7 +40,10 @@ thread_local! {
 }
 
 /// Runs `f` with the `is` memo active, clearing it once the outermost call is done.
-fn with_is_memo<T>(f: impl FnOnce() -> T) -> T {
+/// Every `is`/`mismatch` call inside `f` shares the one memo, so a caller checking many
+/// values that share parts (pup's validation pass, say) checks each shared struct, list
+/// or dict against a given type once. Every type checked inside `f` must outlive it.
+pub(crate) fn with_is_memo<T>(f: impl FnOnce() -> T) -> T {
     IS_MEMO.with(|m| m.borrow_mut().depth += 1);
     let res = f();
     IS_MEMO.with(|m| {
@@ -51,21 +56,29 @@ fn with_is_memo<T>(f: impl FnOnce() -> T) -> T {
     res
 }
 
-/// Whether struct `s` has every field `expected` requires, with an accepted type.
-/// Memoized: the members of structs that share members form a DAG with exponentially
-/// many paths, which a plain recursive check would walk one by one.
-fn struct_is(expected: &Arc<::types::StructType>, s: &crate::lang::data::r#struct::Struct) -> bool {
-    use crate::util::identity_arc::Identity;
-    let key = (Arc::as_ptr(expected) as usize, s.id());
-    if let Some(res) = IS_MEMO.with(|m| m.borrow().results.get(&key).copied()) {
+/// `check()`, memoized under `key`: the members of structs (and the elements of lists
+/// and dicts) that share members form a DAG with exponentially many paths, which a plain
+/// recursive check would walk one by one. Never recursive itself: the recursion in
+/// `check` goes one level deeper into the type each time, so it is bounded by the type's
+/// depth, whatever the value's shape.
+fn memoized(key: IsKey, value: &Value, check: impl FnOnce() -> bool) -> bool {
+    if let Some(res) = IS_MEMO.with(|m| m.borrow().results.get(&key).map(|(res, _)| *res)) {
         return res;
     }
-    let res = expected.fields.iter().all(|field| {
-        s.get(field.name())
-            .is_some_and(|member| is_memoized(&field.cell_type, &member))
-    });
-    IS_MEMO.with(|m| m.borrow_mut().results.insert(key, res));
+    let res = check();
+    IS_MEMO.with(|m| m.borrow_mut().results.insert(key, (res, value.clone())));
     res
+}
+
+/// Whether struct `s` has every field `expected` requires, with an accepted type.
+fn struct_is(expected: &Arc<::types::StructType>, s: &crate::lang::data::r#struct::Struct, value: &Value) -> bool {
+    use crate::util::identity_arc::Identity;
+    memoized((Arc::as_ptr(expected) as usize, s.id()), value, || {
+        expected.fields.iter().all(|field| {
+            s.get(field.name())
+                .is_some_and(|member| is_memoized(&field.cell_type, &member))
+        })
+    })
 }
 
 /// `ValueTypeExt::is`, inside an active memo (see `with_is_memo`).
@@ -74,22 +87,36 @@ fn is_memoized(this: &ValueType, value: &Value) -> bool {
         // First, so that an `Any` check never pays to derive the value's type.
         (ValueType::Any, _) => true,
         (ValueType::OneOf(types), _) => types.iter().any(|t| is_memoized(t, value)),
-        (ValueType::Struct(expected), Value::Struct(s)) => struct_is(expected, s),
+        (ValueType::Struct(expected), Value::Struct(s)) => struct_is(expected, s, value),
         // Only a struct type accepts a struct (`Any`/`OneOf` were handled above); decide
         // without deriving the struct's type.
         (_, Value::Struct(_)) => false,
         (ValueType::List(expected), Value::List(l)) => match l.element_type() {
-            ValueType::Any => l.iter().all(|e| is_memoized(expected, &e)),
+            ValueType::Any => memoized(
+                (this as *const ValueType as usize, Arc::as_ptr(l) as usize as u64),
+                value,
+                || l.iter().all(|e| is_memoized(expected, &e)),
+            ),
             declared => expected.is_compatible_with(&declared),
         },
         (ValueType::Dict(ek, ev), Value::Dict(d)) => {
-            let keys = match d.key_type() {
-                ValueType::Any => d.elements().iter().all(|(k, _)| is_memoized(ek, k)),
-                declared => ek.is_compatible_with(&declared),
+            let check = || {
+                let keys = match d.key_type() {
+                    ValueType::Any => d.elements().iter().all(|(k, _)| is_memoized(ek, k)),
+                    declared => ek.is_compatible_with(&declared),
+                };
+                keys && match d.value_type() {
+                    ValueType::Any => d.elements().iter().all(|(_, v)| is_memoized(ev, v)),
+                    declared => ev.is_compatible_with(&declared),
+                }
             };
-            keys && match d.value_type() {
-                ValueType::Any => d.elements().iter().all(|(_, v)| is_memoized(ev, v)),
-                declared => ev.is_compatible_with(&declared),
+            match (d.key_type(), d.value_type()) {
+                (ValueType::Any, _) | (_, ValueType::Any) => memoized(
+                    (this as *const ValueType as usize, Arc::as_ptr(d) as usize as u64),
+                    value,
+                    check,
+                ),
+                _ => check(),
             }
         }
         _ => this.is_compatible_with(&value.value_type()),

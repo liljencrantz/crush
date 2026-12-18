@@ -314,6 +314,9 @@ pub struct DeserializationState {
     /// that don't exist yet, since they are immutable (an instance's class is), so
     /// nothing may refer to them -- see `struct_serializer::deserialize_frozen`.
     pub(crate) building: HashSet<usize>,
+    /// Every class, mixin and instance read, each once, in the order created: what
+    /// `validate` checks the types of once the whole value is read.
+    pub(crate) typed_structs: Vec<Struct>,
     /// Test-only instrumentation, see `Trace`.
     trace: Option<Trace>,
     /// Streams declared by the value, whose data follows it out of band -- `None`
@@ -593,6 +596,31 @@ impl DeserializationState {
     /// `mark`, in queue order, then truncates the queue back to `mark` -- the drain half
     /// of `fill_or_defer`, also run by a class or mixin once it is created, which queues
     /// nothing of its own.
+    /// The validation pass, run once a whole value has been read (every deferred fill
+    /// done): checks that every class's members are of the types its pattern gives
+    /// them, every instance's fields of the types its class declares, and every class's
+    /// and mixin's defaults of their fields' types (`Struct::type_mismatch`). Everything
+    /// downstream trusts these -- an instance's type is its class's pattern, and two
+    /// instances of one class are taken to have the same type without looking at their
+    /// values -- so a file that breaks them is corrupt.
+    ///
+    /// A loop over `typed_structs`, which holds each struct once, so each is checked
+    /// once; all of it in one `with_is_memo`, so a struct, list or dict that several
+    /// values share is checked against a given type once, however many paths reach it.
+    /// Checking a value against a type recurses one level into the type at a time, so
+    /// never deeper than the deepest type read. One struct lock at a time, never held
+    /// while checking.
+    pub(crate) fn validate(&self) -> CrushResult<()> {
+        crate::lang::value::value_type::with_is_memo(|| {
+            for s in &self.typed_structs {
+                if let Some(reason) = s.type_mismatch() {
+                    return data_error(format!("Corrupt pup value: {}", reason));
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn fill_deferred(&mut self, mark: usize, elements: &[Element]) -> CrushResult<()> {
         if self.deferring() {
             return Ok(());
@@ -611,6 +639,22 @@ impl DeserializationState {
         self.deferred.truncate(mark);
         Ok(())
     }
+}
+
+/// Reads the whole value (or row) whose root is element `root`, then runs the
+/// validation pass over it (`DeserializationState::validate`). Every reader of a
+/// top-level value goes through this, never `T::deserialize` directly.
+pub(crate) fn deserialize_root<T: Serializable<T>>(
+    root: usize,
+    elements: &[Element],
+    state: &mut DeserializationState,
+) -> CrushResult<T> {
+    let res = T::deserialize(root, elements, state)?;
+    if !state.deferred.is_empty() {
+        return error("Pup value read with contents still to be filled in");
+    }
+    state.validate()?;
+    Ok(res)
 }
 
 /// Looks up element `id`, failing cleanly -- never panicking -- if it's past the
@@ -664,6 +708,7 @@ fn new_deserialization_state(env: &Scope, element_count: usize) -> Deserializati
         link_depth: HashMap::new(),
         deferred: Vec::new(),
         building: HashSet::new(),
+        typed_structs: Vec::new(),
         trace: None,
         streams: None,
     }
@@ -712,7 +757,7 @@ pub(crate) fn trace_round_trip(value: Value, env: &Scope) -> CrushResult<(Trace,
         sv.root = value.serialize(&mut sv.elements, &mut w)? as u64;
         let mut r = new_deserialization_state(&env, sv.elements.len());
         r.trace = Some(Trace::default());
-        let read = Value::deserialize(sv.root as usize, &sv.elements, &mut r).map(|_| r.trace.take().unwrap());
+        let read = deserialize_root::<Value>(sv.root as usize, &sv.elements, &mut r).map(|_| r.trace.take().unwrap());
         Ok((w.trace.take().unwrap(), read))
     })
 }
@@ -1760,7 +1805,7 @@ fn deserialize_value_frame_owned(
         if allow_streams {
             state.streams = Some(stream_mux::new_sink_collector());
         }
-        let value = Value::deserialize(sv.root as usize, &sv.elements, &mut state)?;
+        let value = deserialize_root::<Value>(sv.root as usize, &sv.elements, &mut state)?;
         Ok((value, state.streams.take()))
     })?;
     if let Some(collector) = collector {
@@ -1808,7 +1853,7 @@ fn deserialize_value_frame(
 fn deserialize_serialized_value(sv: &SerializedValue, env: &Scope) -> CrushResult<Value> {
     on_pup_stack(|| {
         let mut state = new_deserialization_state(env, sv.elements.len());
-        Value::deserialize(sv.root as usize, &sv.elements, &mut state)
+        deserialize_root::<Value>(sv.root as usize, &sv.elements, &mut state)
     })
 }
 

@@ -1,0 +1,18 @@
+# A field's default must be of the field's declared type, in a class and in a mixin:
+# checked when the class or mixin is created, not when an instance uses the default.
+$class_msg := ""
+try {
+    eval "class {|$x: $integer = \"a\"|}"
+} catch {|$e| $class_msg = $e.message}
+assert ($(like $class_msg $($glob.new "*default*`x`*expected `integer`, got `string`*")))
+
+$mixin_msg := ""
+try {
+    eval "mixin {|$x: $integer = \"a\"|}"
+} catch {|$e| $mixin_msg = $e.message}
+assert ($(like $mixin_msg $($glob.new "*default*`x`*expected `integer`, got `string`*")))
+
+# A default of the right type still works, and so do methods, whose stand-ins while the
+# class is created are commands, as its pattern says.
+$point := $(class {|$x: $integer = 3| get {|| $this.x}})
+assert ($($($point.new).get) == 3)
