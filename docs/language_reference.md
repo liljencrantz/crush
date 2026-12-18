@@ -1062,7 +1062,13 @@ magnitude doesn't fit: parenthesise it there,
 A member can't be accessed directly on a number literal, negative or not:
 `-5.__neg__` could just as well mean `-(5.__neg__)` as `(-5).__neg__`, so it is an
 error, as are `5.__add__ 3`, `1.5.is_nan` and `3s.seconds`. Parenthesise the literal
-instead: `(-5).__neg__`, `(5).__add__ 3`, `(1h).seconds`.
+instead: `(-5).__neg__`, `(5).__add__ 3`, `(1h).seconds`. A word such as `5.txt` or
+`10.0.0.1` is the same error, since it starts with a number literal; the error names the
+whole word and says how to write each reading of it:
+
+```
+`5.txt` isn't valid: to access a member of a number, write `(5).txt`; to use it as a file, quote it as '5.txt'; as a string, "5.txt"
+```
 
 ### Evaluation order
 

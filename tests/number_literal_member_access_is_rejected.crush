@@ -1,9 +1,11 @@
 # A member can't be accessed directly on a number literal -- `-5.abs` could mean
-# `-(5.abs)` or `(-5).abs` -- in either mode: the literal must be parenthesised.
-$rejected := {|$src $literal $member|
+# `-(5.abs)` or `(-5).abs` -- in either mode: the literal must be parenthesised. The
+# error names the whole word, which may as well have been meant as a file or a string.
+$rejected := {|$src $literal $rest|
     $msg := ""
     try { eval $src } catch { |$e| $msg = $e.message }
-    $expected := $("Can't access a member of a number literal directly: write `({}).{}`".format $literal $member)
+    $word := $("{}.{}".format $literal $rest)
+    $expected := $("`{}` isn't valid: to access a member of a number, write `({}).{}`; to use it as a file, quote it as '{}'; as a string, \"{}\"".format $word $literal $rest $word $word)
     assert ($msg == $expected) $("`{}` should be rejected, got: {}".format $src $msg)
 }
 $rejected "5.__add__ 3" "5" "__add__"
@@ -14,6 +16,9 @@ $rejected "(5.__add__(3))" "5" "__add__"
 $rejected "(1.5.floor())" "1.5" "floor"
 $rejected "(5s.x)" "5s" "x"
 $rejected "(1_000ms.nanos)" "1_000ms" "nanos"
+$rejected "echo 10.0.0.1" "10.0" "0.1"
+$rejected "cat 5.txt" "5" "txt"
+$rejected "(10.0.0.1)" "10.0" "0.1"
 
 # Parenthesised, it works, and the sign belongs to the literal.
 assert ($((5).__add__ 3) == 8)

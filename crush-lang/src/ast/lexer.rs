@@ -387,7 +387,7 @@ impl<'input> Lexer<'input> {
                 for _ in 0..n_chars {
                     self.chars.next();
                 }
-                if let Some(err) = self.member_of_number_literal(i, suffix_end + 1) {
+                if let Some(err) = self.member_of_number_literal(i, suffix_end + 1, duration_word_char) {
                     return Err(err);
                 }
                 let loc = Location::new(i, suffix_end + 1);
@@ -395,7 +395,7 @@ impl<'input> Lexer<'input> {
             }
         }
 
-        if let Some(err) = self.member_of_number_literal(i, end_idx + 1) {
+        if let Some(err) = self.member_of_number_literal(i, end_idx + 1, duration_word_char) {
             return Err(err);
         }
 
@@ -439,7 +439,14 @@ impl<'input> Lexer<'input> {
     /// A `.` that starts a fractional part (`1.5`) has already been consumed into the
     /// literal by now, and one followed by anything but a member name (`1.`, `1..2`)
     /// is left alone. Nor is a number that is itself a member name (`$x.5.y`) checked.
-    fn member_of_number_literal(&mut self, start: usize, end: usize) -> Option<LexicalError> {
+    /// The error names the whole word (every following `word_char` or `.`, so all of
+    /// `10.0.0.1` or `5.txt`), since it may as well have been meant as a file or a string.
+    fn member_of_number_literal(
+        &mut self,
+        start: usize,
+        end: usize,
+        word_char: fn(char) -> bool,
+    ) -> Option<LexicalError> {
         if self.prev_was_member_operator {
             return None;
         }
@@ -454,7 +461,7 @@ impl<'input> Lexer<'input> {
         };
         let mut member_end = member_start;
         while let Some((j, ch)) = lookahead.peek().copied() {
-            if !identifier_char(ch) {
+            if !(identifier_char(ch) || word_char(ch) || ch == '.') {
                 break;
             }
             member_end = j + ch.len_utf8();
@@ -463,7 +470,7 @@ impl<'input> Lexer<'input> {
         self.chars = lookahead;
         Some(LexicalError::MemberOfNumberLiteral {
             literal: self.full_str[start..end].to_string(),
-            member: self.full_str[member_start..member_end].to_string(),
+            rest: self.full_str[member_start..member_end].to_string(),
         })
     }
 
@@ -946,8 +953,9 @@ pub enum LexicalError {
     /// with nothing between them.
     InvalidNumericLiteral(String),
     /// A member accessed directly on a number literal, e.g. `5.__add__` -- see
-    /// `Lexer::member_of_number_literal`.
-    MemberOfNumberLiteral { literal: String, member: String },
+    /// `Lexer::member_of_number_literal`. The word is `literal.rest`: `rest` is
+    /// everything after the literal's `.`, to the end of the word.
+    MemberOfNumberLiteral { literal: String, rest: String },
 }
 
 impl Display for LexicalError {
@@ -977,10 +985,10 @@ impl Display for LexicalError {
                 f.write_str(s)?;
                 f.write_str("`")
             }
-            LexicalError::MemberOfNumberLiteral { literal, member } => write!(
+            LexicalError::MemberOfNumberLiteral { literal, rest } => write!(
                 f,
-                "Can't access a member of a number literal directly: write `({}).{}`",
-                literal, member
+                "`{literal}.{rest}` isn't valid: to access a member of a number, write `({literal}).{rest}`; \
+                 to use it as a file, quote it as '{literal}.{rest}'; as a string, \"{literal}.{rest}\"",
             ),
         }
     }
@@ -1089,19 +1097,21 @@ mod tests {
     #[test]
     fn a_member_of_a_number_literal_is_rejected_in_both_modes() {
         for mode in [LanguageMode::Command, LanguageMode::Expression] {
-            for (source, literal, member) in [
+            for (source, literal, rest) in [
                 ("5.__add__ 3", "5", "__add__"),
                 ("1.5.floor", "1.5", "floor"),
                 ("5s.x", "5s", "x"),
                 ("1_000ms.nanos", "1_000ms", "nanos"),
                 ("1.2.3", "1.2", "3"),
+                ("10.0.0.1", "10.0", "0.1"),
+                ("5.txt", "5", "txt"),
                 ("(-5.__sub__(1))", "-5", "__sub__"),
             ] {
                 assert_eq!(
                     lex_error(source, mode),
                     Some(LexicalError::MemberOfNumberLiteral {
                         literal: literal.to_string(),
-                        member: member.to_string()
+                        rest: rest.to_string()
                     }),
                     "`{}` in {:?}",
                     source,
@@ -1109,15 +1119,21 @@ mod tests {
                 );
             }
         }
+        // The whole word is named, by each mode's own idea of a word.
         assert_eq!(
-            LexicalError::MemberOfNumberLiteral { literal: "-5".to_string(), member: "abs".to_string() }
+            lex_error("5.txt/a-b 3", LanguageMode::Command),
+            Some(LexicalError::MemberOfNumberLiteral { literal: "5".to_string(), rest: "txt/a-b".to_string() })
+        );
+        assert_eq!(
+            LexicalError::MemberOfNumberLiteral { literal: "5".to_string(), rest: "txt".to_string() }
                 .to_string(),
-            "Can't access a member of a number literal directly: write `(-5).abs`"
+            "`5.txt` isn't valid: to access a member of a number, write `(5).txt`; \
+             to use it as a file, quote it as '5.txt'; as a string, \"5.txt\""
         );
         // In expression mode the sign belongs to the literal, so it's named too.
         assert_eq!(
             lex_error("-5.abs", LanguageMode::Expression),
-            Some(LexicalError::MemberOfNumberLiteral { literal: "-5".to_string(), member: "abs".to_string() })
+            Some(LexicalError::MemberOfNumberLiteral { literal: "-5".to_string(), rest: "abs".to_string() })
         );
     }
 

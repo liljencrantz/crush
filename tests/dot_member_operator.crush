@@ -59,7 +59,7 @@ assert ((("hello").len()) == ($x.len())) ". should work right after a quoted str
 # digit follows it.
 $msg := ""
 try { eval "2.__add__ 3" } catch { |$e| $msg = $e.message }
-assert ($msg == "Can't access a member of a number literal directly: write `(2).__add__`") \
+assert ($msg == "`2.__add__` isn't valid: to access a member of a number, write `(2).__add__`; to use it as a file, quote it as '2.__add__'; as a string, \"2.__add__\"") \
     ". right after an integer literal should be rejected"
 assert (($((2).__add__ 3)) == 5) ". should work right after a parenthesised integer literal"
 assert ((3.14) == (3.14)) "an ordinary float literal should still parse correctly"
