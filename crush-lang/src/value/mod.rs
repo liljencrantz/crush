@@ -148,7 +148,8 @@ impl DisplayNonRecursive for Value {
 }
 
 /// `Repr`'s contract holds here as everywhere: the text pastes back as an equal value,
-/// or `repr` fails. Representable: strings (quoted and escaped), files (single-quoted),
+/// or `repr` fails. Representable: strings (bare if they are a plain word, else quoted
+/// and escaped; see `repr_string`), files (single-quoted),
 /// integers and floats (NaN and the infinities as `$($float.nan)`, `$($float.infinity)` and
 /// `(-$float.infinity)`; any other float always with a fractional part, so `1.0` doesn't
 /// paste back as an integer; a negative number in parentheses, since a bare `-5` isn't a
@@ -162,7 +163,7 @@ impl DisplayNonRecursive for Value {
 impl Repr for Value {
     fn repr(&self) -> CrushResult<String> {
         match self {
-            Value::String(val) => Ok(escape(val)),
+            Value::String(val) => Ok(repr_string(val)),
             Value::Integer(val) => Ok(negative_in_parens(val.to_string())),
             Value::Float(val) => repr_float(*val),
             Value::File(val) => match val.to_str() {
@@ -191,6 +192,45 @@ impl Repr for Value {
             )),
         }
     }
+}
+
+/// A string that pastes back as itself when written bare, bare (`abc`); any other
+/// string quoted and escaped (`"a b"`). User decision: "Repr of trivial strings should not
+/// use quotes."
+fn repr_string(s: &str) -> String {
+    if is_bare_word(s) {
+        s.to_string()
+    } else {
+        escape(s)
+    }
+}
+
+/// Whether `s`, written bare as a command's argument, is the string `s`: decided by the
+/// real lexer rather than a list of characters, so it can't disagree with it. `echo <s>`
+/// must lex as exactly two plain words (`Token::String`), the second of them `s` itself.
+/// That rules out the empty string, numbers and durations, flags (`-x`), files (`a.b`,
+/// `/x`, `~`), globs (`*`, `?`), variables, quotes, whitespace, brackets and operators.
+/// Two more are ruled out first: a backslash, since the lexer keeps a word's escapes in
+/// its text, but they are unescaped when the word becomes a string; and a keyword
+/// (`is_keyword`), which is a string as an argument, but not at the start of a statement
+/// or in expression mode. (`true` and `false` are plain words; the bools are `$true` and
+/// `$false`.)
+fn is_bare_word(s: &str) -> bool {
+    use crate::lang::ast::lexer::{LanguageMode, Lexer, TokenizerMode, is_keyword};
+    use crate::lang::ast::token::Token;
+    if s.contains('\\') || is_keyword(s) {
+        return false;
+    }
+    let code = format!("echo {}", s);
+    let mut tokens = Lexer::new(&code, LanguageMode::Command, TokenizerMode::SkipComments);
+    matches!(
+        (tokens.next(), tokens.next(), tokens.next()),
+        (
+            Some(Ok((_, Token::String(_, _), _))),
+            Some(Ok((_, Token::String(word, _), _))),
+            None,
+        ) if word.as_ref() as &str == s
+    )
 }
 
 /// A bare `-5` (or `-5s`) is a word in command mode, not a number; `(-5)` is a number in

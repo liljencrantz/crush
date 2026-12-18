@@ -8,6 +8,12 @@ $check := {|$value|
     assert ($back == $value)
 }
 $check "plain"
+$check "a b"
+$check "for"
+$check "5"
+$check "-x"
+$check "a.txt"
+$check "a*"
 $check "a\"b\\c\nd"
 $check 42
 $check (-7)
@@ -29,6 +35,12 @@ $check $(one_of $integer $string)
 # A float with no fractional part still pastes back as a float.
 assert ($(repr 1.0) == "1.0")
 assert ($(repr "a\"b") == "\"a\\\"b\"")
+# A string that is a plain word pastes back as itself bare, so it has no quotes; any
+# other string is quoted.
+assert ($(repr "plain") == "plain")
+assert ($(repr "a b") == "\"a b\"")
+assert ($(repr "5") == "\"5\"")
+assert ($(repr "a.txt") == "\"a.txt\"")
 assert ($(repr $(list $integer)) == "$(list $integer)")
 assert ($(repr '/tmp/some file') == "'/tmp/some file'")
 

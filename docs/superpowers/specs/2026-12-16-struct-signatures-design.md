@@ -433,6 +433,17 @@ fields.)
 > literal and is written as its usual display. Cycles still print `...`. Display is not
 > `repr`: a struct still has no `repr`.
 
+> **Implementation note: repr of trivial strings (user decision).** "Repr of trivial
+> strings should not use quotes." A string whose text lexes, by the real lexer in
+> command mode, as exactly one plain word (`Token::String`) with the same text in a
+> command's argument position (`echo <text>`) is written bare (`abc`); anything else
+> stays quoted and escaped. Ruled out besides by the lexer itself: a backslash (the
+> lexer keeps a word's escapes in its text) and keywords (strings as arguments, but not
+> at the start of a statement or in expression mode). `true`/`false` are plain words.
+> `ValueDefinition::repr_quoting_strings` keeps a string literal quoted where a bare word
+> isn't a string: as a statement's command and as the parent of a member access
+> (`"a".upper`).
+
 > **Implementation note: `materialize` (user decision).** "Make the type of the field
 > of the struct be the new type of the value. Also, refuse to materialize classes and
 > class instances. Just throw an error." A data struct's type is derived from its

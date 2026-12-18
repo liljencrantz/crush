@@ -363,6 +363,20 @@ impl Display for ValueDefinition {
     }
 }
 
+impl ValueDefinition {
+    /// `repr`, for a definition where a bare word isn't a string: a statement's command
+    /// (`a` runs the command `a`, `"a"` is the string) or the parent of a member access
+    /// (`a.upper` is a file, `"a".upper` the string's method). A string literal is quoted
+    /// there even if it is a plain word, which `Value`'s `repr` writes bare.
+    pub fn repr_quoting_strings(&self) -> CrushResult<String> {
+        match self {
+            ValueDefinition::Value(Value::String(s), _) => Ok(crate::util::escape::escape(s)),
+            ValueDefinition::Bound { reference, .. } => reference.repr_quoting_strings(),
+            other => other.repr(),
+        }
+    }
+}
+
 /// Code that evaluates to the same thing this definition does: `Repr`'s contract, for
 /// code. Fails if any value written into it has no literal (see `Value`'s `Repr`).
 impl Repr for ValueDefinition {
@@ -392,7 +406,7 @@ impl Repr for ValueDefinition {
                 res
             }
             ValueDefinition::JobDefinition(j) => format!("$({})", j.repr()?),
-            ValueDefinition::GetAttr(v, l) => format!("{}.{}", v.repr()?, l.text()),
+            ValueDefinition::GetAttr(v, l) => format!("{}.{}", v.repr_quoting_strings()?, l.text()),
             ValueDefinition::JobListDefinition(jl, _) => format!(
                 "$({})",
                 jl.iter().map(|j| j.repr()).collect::<CrushResult<Vec<_>>>()?.join("; ")
@@ -432,9 +446,28 @@ mod tests {
         let jobs: Arc<[Job]> = Arc::from(vec![job("a"), job("b"), job("c")]);
         let source = Source::new(SourceType::Input, "$(a; b; c)");
         let def = ValueDefinition::JobListDefinition(jobs, source);
-        // Each job here is a bare string command, so `Value::repr` quotes it --
-        // what matters for this test is that every job after the first is preceded
-        // by a "; " separator, regardless of how each job itself renders.
+        // Each job here is a string literal as a command, so it is quoted (a bare `a`
+        // would run the command `a`) -- what matters for this test is that every job
+        // after the first is preceded by a "; " separator, regardless of how each job
+        // itself renders.
         assert_eq!(def.repr().unwrap(), "$(\"a\"; \"b\"; \"c\")");
+    }
+
+    /// A plain-word string is bare as an argument, but quoted as a command or as the
+    /// parent of a member access, where a bare word isn't a string.
+    #[test]
+    fn a_string_is_quoted_only_where_a_bare_word_isnt_a_string() {
+        let source = Source::new(SourceType::Input, "a");
+        let string = |s: &str| ValueDefinition::Value(Value::from(s), source.clone());
+        let invocation = CommandInvocation::new(
+            string("a"),
+            source.clone(),
+            vec![ArgumentDefinition::unnamed(string("b"))],
+            &Scope::create_root(),
+        );
+        assert_eq!(invocation.repr().unwrap(), "\"a\" b");
+        assert_eq!(invocation.to_string(), "\"a\" b");
+        let member = ValueDefinition::GetAttr(Arc::new(string("a")), Source::new(SourceType::Input, "upper"));
+        assert_eq!(member.repr().unwrap(), "\"a\".upper");
     }
 }

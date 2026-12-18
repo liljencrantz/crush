@@ -65,7 +65,37 @@ fn every_representable_value_pastes_back_as_itself() {
     let (root, state) = root_with_real_builtins();
     let values = vec![
         Value::from("plain"),
+        Value::from("snake_case_2"),
+        Value::from("true"),
         Value::from(""),
+        Value::from("a b"),
+        Value::from("for"),
+        Value::from("if"),
+        Value::from("5"),
+        Value::from("1.5"),
+        Value::from("5s"),
+        Value::from("-x"),
+        Value::from("--flag"),
+        Value::from("a.txt"),
+        Value::from(".hidden"),
+        Value::from("~"),
+        Value::from("/tmp"),
+        Value::from("a*"),
+        Value::from("a?"),
+        Value::from("$x"),
+        Value::from("a=b"),
+        Value::from("a:b"),
+        Value::from("(x)"),
+        Value::from("[x]"),
+        Value::from("{x}"),
+        Value::from("a|b"),
+        Value::from("a;b"),
+        Value::from("a&"),
+        Value::from("a#b"),
+        Value::from("@x"),
+        Value::from("a\\b"),
+        Value::from("'q'"),
+        Value::from("ünïcode"),
         Value::from("with \"quotes\", a \\ backslash,\na newline, a tab\t and ünïcode"),
         Value::Integer(0),
         Value::Integer(42),
@@ -143,6 +173,21 @@ fn every_representable_value_pastes_back_as_itself() {
             back,
             value
         );
+    }
+}
+
+/// A string that is a plain word is written bare; anything else the lexer would read as
+/// something other than that one word is quoted.
+#[test]
+fn only_a_plain_word_string_is_bare() {
+    for bare in ["plain", "snake_case_2", "true", "false", "A1", "_x"] {
+        assert_eq!(Value::from(bare).repr().unwrap(), bare);
+    }
+    for quoted in [
+        "", "a b", "for", "if", "and", "mod", "5", "1.5", "5s", "-x", "a.txt", ".hidden", "~", "/tmp", "a*",
+        "a?", "$x", "a=b", "(x)", "[x]", "a|b", "a;b", "a#b", "a\\b", "'q'", "\"q\"", "ünïcode",
+    ] {
+        assert_eq!(Value::from(quoted).repr().unwrap(), crate::util::escape::escape(quoted));
     }
 }
 

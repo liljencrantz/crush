@@ -1332,10 +1332,15 @@ almost certainly what was meant.
 
 `repr` returns a value as code: text that, pasted back in, gives the identical value.
 Where `echo` shows a value for reading, `repr` writes it for pasting, so it quotes and
-escapes strings, always gives a float a fractional part (`1.0`, never `1`, which would
-read back as an integer), and writes a type as the expression that builds it:
+escapes strings (except a plain word, which pastes back as itself bare), always gives a
+float a fractional part (`1.0`, never `1`, which would read back as an integer), and
+writes a type as the expression that builds it:
 
 ```shell script
+crush# repr abc
+abc
+crush# repr "a b"
+"a b"
 crush# repr "a\"b"
 "a\"b"
 crush# repr 1.0
@@ -1343,6 +1348,12 @@ crush# repr 1.0
 crush# repr $(list $integer)
 $(list $integer)
 ```
+
+A string is written bare when the lexer reads it, as a command's argument, as that one
+plain word: not the empty string, a keyword, a number or duration (`"5"`, `"5s"`), a
+flag (`"-x"`), a file (`"a.txt"`, `"/tmp"`, `"~"`), a glob (`"a*"`), or anything with a
+`$`, a quote, a backslash, whitespace, a bracket or an operator in it. (`true` is a plain
+word; the bool is `$true`.)
 
 Strings, numbers, files, durations, bools, globs, regexes and types have a
 representation. A value that has none -- the empty value, a time, a list, dict, struct,
