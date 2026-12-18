@@ -1,0 +1,12 @@
+# A list or dict displays as its expression-mode literal, each element (and dict key)
+# written as its repr when it has one, else as it displays: a float with its fractional
+# part, a plain-word string bare and any other string quoted, a negative number bare. A
+# nested list or dict is bare (it is already in an expression), a struct in `$()`.
+echo $(convert $string $($list.of 1.0 2.5))
+echo $(convert $string $($list.of "a b" c "5"))
+echo $(convert $string $($list.of $($list.of 1 2) $($list.of 3)))
+echo $(convert $string $($list.of (-5) (-1.5) 3s $integer $true))
+echo $(convert $string $($list.of $($struct.of a=1) $($dict.of a 1)))
+echo $(convert $string $($dict.of a 1.0 "b c" "x y"))
+# The empty value has no literal and is written as it displays.
+echo $(convert $string $($list.of $(cd .)))

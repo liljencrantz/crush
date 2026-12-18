@@ -1109,6 +1109,23 @@ empty list literal: `[]` parses, but fails at run time with "Expected at least o
 argument", the same error `$list.of` itself gives with no arguments. Use `$list.new`
 instead to build an empty list -- see `help $list`.
 
+A list displays as such a literal, and so does a dict (`{a: 1, "b c": 2.5}`, in a
+struct field or with `convert $string`). Each element, and each dict key, is written
+the way a struct field's value is (see the struct display rules under [Struct types and
+`$struct.of`](#struct-types-and-structof)): as its `repr` when it has one -- a float
+with its fractional part, a plain-word string bare and any other string quoted, a
+negative number as `-5` -- and as it displays otherwise. A nested list or dict is
+written bare, since it is already inside an expression (`[[1, 2], {a: 1}]` is itself a
+valid literal), and a struct in `$()`:
+
+```shell script
+crush# convert $string $($list.of 1.0 "a b" c $($list.of 1 2))
+[1.0, "a b", c, [1, 2]]
+```
+
+Like a struct's display, this is for reading: a plain-word string written bare is a
+variable reference in expression mode, so the text doesn't promise to paste back.
+
 A bracketed name list on the left of `:=`/`=` is unrelated syntax -- that's
 [destructuring](#destructuring-assignment), not a list literal, even though it uses the
 same brackets.

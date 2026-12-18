@@ -992,7 +992,7 @@ impl Struct {
 /// fields, in declaration order). A class or mixin displays as a reference to it, `$point`,
 /// by the name of the first variable it was declared to (see `propose_name`), or as
 /// `<anonymous class>`/`<anonymous mixin>` if it has none. Each field value is written as
-/// `fmt_field_value` does.
+/// `fmt_element` does, as an argument.
 impl DisplayNonRecursive for Struct {
     fn fmt_non_recursive(
         &self,
@@ -1021,7 +1021,7 @@ impl DisplayNonRecursive for Struct {
             f.write_str(" ")?;
             name.fmt(f)?;
             f.write_str("=")?;
-            fmt_field_value(value, f, seen)?;
+            fmt_element(value, f, seen, ElementContext::Argument)?;
         }
         Ok(())
     }
@@ -1035,16 +1035,34 @@ fn fmt_frozen_name(f: &mut Formatter<'_>, name: Option<&AnyStr>, what: &str) -> 
     }
 }
 
-/// A field value in a struct's display, written so that it reads as the argument it
-/// would be in command mode: a value with a literal as that literal (`1`, `1.0`, `"x"`,
-/// `5s`, `$integer`, see `Repr`), bare, a negative number or duration without the
-/// parentheses its repr has (`-5`); a data struct or an instance, a command
-/// invocation, in a `$()`; a list or a dict, whose display is an expression-mode
-/// literal, in `()`; a class or mixin (`$point`) and a command or closure, bare. Anything
-/// else (the empty value, a time, binary data, a table or stream, a scope) has no
-/// literal, and is written bare, as it displays anywhere else. A struct, list or dict
-/// already being displayed is `...`, as everywhere.
-fn fmt_field_value(value: &Value, f: &mut Formatter<'_>, seen: &mut HashSet<u64>) -> std::fmt::Result {
+/// Where `fmt_element` writes a value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ElementContext {
+    /// A struct field's value, written as a command-mode argument.
+    Argument,
+    /// A list's element, or a dict's key or value, inside an expression-mode literal
+    /// (`[1, 2]`, `{a: 1}`).
+    Literal,
+}
+
+/// A value inside a struct's, list's or dict's display, written so that it reads as the
+/// code it would be there: a value with a literal as that literal (`1`, `1.0`, `abc`,
+/// `"x y"`, `5s`, `$integer`, see `Repr`), bare, a negative number or duration without
+/// the parentheses its repr has (`-5`; in expression mode that is a number, and a
+/// struct's display shows it so too, a user decision); a data struct or an instance, a
+/// command invocation, in a `$()`; a class or mixin (`$point`) and a command or closure,
+/// bare. A list or a dict displays as an expression-mode literal, so as a struct field
+/// (a command-mode argument) it is in `()`, and inside a list or dict, already an
+/// expression, bare: `[[1, 2], {a: 1}]` is itself a valid literal. Anything else (the
+/// empty value, a time, binary data, a table or stream, a scope) has no literal, and is
+/// written as it displays anywhere else. A struct, list or dict already being displayed
+/// is `...`, as everywhere.
+pub fn fmt_element(
+    value: &Value,
+    f: &mut Formatter<'_>,
+    seen: &mut HashSet<u64>,
+    context: ElementContext,
+) -> std::fmt::Result {
     let wrap = |f: &mut Formatter<'_>, seen: &mut HashSet<u64>, open: &str, id: u64| {
         if seen.contains(&id) {
             return f.write_str("...");
@@ -1058,6 +1076,9 @@ fn fmt_field_value(value: &Value, f: &mut Formatter<'_>, seen: &mut HashSet<u64>
             StructKind::Data | StructKind::Instance => wrap(f, seen, "$(", s.id()),
             StructKind::Class | StructKind::Mixin => s.fmt_non_recursive(f, seen),
         },
+        Value::List(_) | Value::Dict(_) if context == ElementContext::Literal => {
+            value.fmt_non_recursive(f, seen)
+        }
         Value::List(l) => wrap(f, seen, "(", l.id()),
         Value::Dict(d) => wrap(f, seen, "(", d.id()),
         Value::Command(_) => value.fmt_non_recursive(f, seen),

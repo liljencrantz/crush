@@ -1,3 +1,4 @@
+use crate::lang::data::r#struct::{ElementContext, fmt_element};
 use crate::lang::errors::{CrushResult, command_error, error, eof_error};
 use crate::lang::pipe::TableStreamReader;
 use crate::lang::value::value_type::ValueTypeExt;
@@ -223,9 +224,9 @@ impl DisplayNonRecursive for Dict {
             } else {
                 f.write_str(", ")?;
             }
-            k.fmt_non_recursive(f, seen)?;
+            fmt_element(k, f, seen, ElementContext::Literal)?;
             f.write_str(": ")?;
-            v.fmt_non_recursive(f, seen)?;
+            fmt_element(v, f, seen, ElementContext::Literal)?;
         }
         f.write_str("}")?;
         Ok(())

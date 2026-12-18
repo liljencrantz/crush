@@ -444,6 +444,17 @@ fields.)
 > isn't a string: as a statement's command and as the parent of a member access
 > (`"a".upper`).
 
+> **Implementation note: list and dict element display (user decision).** "List and
+> dict elements should use repr." A list's elements and a dict's keys and values display
+> by the same repr-or-display rule a struct's fields use (`r#struct::fmt_element`), in its
+> `ElementContext::Literal` form: a nested list or dict is bare (it is already in an
+> expression-mode literal, where `[[1, 2], {a: 1}]` is valid as it is), while as a struct
+> field, a command-mode argument, it stays in `()`. A data struct or instance is in `$()`,
+> a negative number is `-5` (a number in expression mode). So `[1.0, 2.5]`, `["a b", c]`;
+> the dict literal form `{a: 1, b: 2}` is kept. A plain-word string bare is a variable in
+> expression mode, so this is display, not a repr: lists and dicts still have none.
+> No existing golden output changed; `tests/list_dict_display.crush` pins the format.
+
 > **Implementation note: `materialize` (user decision).** "Make the type of the field
 > of the struct be the new type of the value. Also, refuse to materialize classes and
 > class instances. Just throw an error." A data struct's type is derived from its

@@ -1,3 +1,4 @@
+use crate::lang::data::r#struct::{ElementContext, fmt_element};
 use crate::data::dict::Dict;
 /// The crush type used for storing lists of data
 use crate::lang::command::Command;
@@ -354,7 +355,7 @@ impl DisplayNonRecursive for List {
             } else {
                 f.write_str(", ")?;
             }
-            cell.fmt_non_recursive(f, seen)?;
+            fmt_element(cell, f, seen, ElementContext::Literal)?;
         }
         f.write_str("]")?;
         Ok(())
