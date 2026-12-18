@@ -92,7 +92,6 @@ fn class_with_fields(members: Vec<(impl Into<AnyStr>, Value)>, fields: &[&'stati
     Struct::new_class(
         members,
         fields.iter().map(|f| crate::lang::data::table::ColumnType::new(f, ValueType::Any, "")).collect(),
-        std::sync::Arc::new(types::struct_type::StructType::empty()),
     )
     .unwrap()
 }

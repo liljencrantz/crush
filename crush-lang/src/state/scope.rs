@@ -2136,7 +2136,8 @@ mod tests {
 /// deriving either one's full `StructType`, so a very deep struct neither costs a type
 /// derivation nor can overflow the stack here. A struct is trivially compatible with itself.
 /// A field `old`'s class declares is checked against its declared type, not against the
-/// value `old` currently holds there (as `Struct::struct_type` types it).
+/// value `old` currently holds there (as `Struct::struct_type` types it), and an instance
+/// of `old`'s own class is compatible as it is: it has the very same type.
 fn replacement_is_compatible(old: &Value, new: &Value) -> bool {
     use crate::lang::util::identity_arc::Identity;
     let mut work = vec![(old.clone(), new.clone())];
@@ -2145,6 +2146,11 @@ fn replacement_is_compatible(old: &Value, new: &Value) -> bool {
         match (&old, &new) {
             (Value::Struct(o), Value::Struct(n)) => {
                 if o.id() == n.id() || !seen.insert((o.id(), n.id())) {
+                    continue;
+                }
+                // Two instances of one class have one type, the class's pattern: no
+                // member or field needs looking at, and neither instance's lock taking.
+                if o.is_instance_of_same_class(n) {
                     continue;
                 }
                 for key in o.keys() {

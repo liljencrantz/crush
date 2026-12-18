@@ -364,16 +364,12 @@ mod tests {
     #[test]
     fn class_instance_round_trips_through_pup() {
         let instance_fields = vec![ColumnType::new("name", ValueType::String, "the name.")];
-        let pattern = std::sync::Arc::new(StructType::new(vec![
-            ColumnType::new("greeting", ValueType::String, "a greeting."),
-            ColumnType::new("name", ValueType::String, "the name."),
-        ]));
         let class = Struct::new_class(
             vec![("greeting", crate::value_literal!("hello from class"))],
             instance_fields.clone(),
-            pattern.clone(),
         )
         .unwrap();
+        let pattern = class.pattern_type();
         let a = Struct::new_instance(vec![("name".into(), crate::value_literal!("a"))], class.clone()).unwrap();
         let b = Struct::new_instance(vec![("name".into(), crate::value_literal!("b"))], class.clone()).unwrap();
         let pair = Struct::new(vec![("a", Value::Struct(a)), ("b", Value::Struct(b))], None);
@@ -391,6 +387,8 @@ mod tests {
         let data = class_a.as_class().expect("class kind lost");
         assert_eq!(data.instance_fields(), &instance_fields[..]);
         assert!(*data.pattern() == pattern);
+        // An instance's type is its class's pattern, shared.
+        assert!(std::sync::Arc::ptr_eq(&a.struct_type(), data.pattern()));
         assert!(class_a.class().is_none());
         // The class's map of field positions isn't written; it is rebuilt on read.
         assert!(a.declared_field_type("name") == Some(ValueType::String));
@@ -420,7 +418,7 @@ mod tests {
     }
 
     fn class_with(members: Vec<(&'static str, Value)>, fields: Vec<ColumnType>) -> Struct {
-        Struct::new_class(members, fields, std::sync::Arc::new(StructType::empty())).unwrap()
+        Struct::new_class(members, fields).unwrap()
     }
 
     /// A class refers back to itself the way every class with methods does: a member's

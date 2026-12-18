@@ -370,18 +370,29 @@ impl Struct {
         }
     }
 
-    /// A class with the given shared members and instance fields. `pattern` is the
-    /// class's instance type, computed by the caller once, up front.
+    /// A class with the given shared members and instance fields. Its pattern, the type
+    /// of its instances, is its members typed by their values, then its fields.
     pub fn new_class(
         members: Vec<(impl Into<AnyStr>, Value)>,
         instance_fields: Vec<ColumnType>,
-        pattern: Arc<StructType>,
     ) -> CrushResult<Struct> {
+        let members: Vec<(AnyStr, Value)> = members.into_iter().map(|(k, v)| (k.into(), v)).collect();
+        let pattern = Arc::new(StructType::new(
+            Members::new(members.clone())
+                .iter()
+                .map(|(name, value)| field_column(name.clone(), value.value_type()))
+                .chain(instance_fields.iter().cloned())
+                .collect(),
+        ));
         Struct::new_class_with_defaults(members, instance_fields, Vec::new(), pattern)
     }
 
-    /// `new_class`, with default values for some of the instance fields, by name. Fails
-    /// if a field is declared twice, or shares its name with a member.
+    /// A class with default values for some of the instance fields, by name, and
+    /// `pattern`, the type of its instances, computed by the caller: one field per
+    /// member, in order, then exactly `instance_fields`. Every instance's type is that
+    /// one shared `Arc`, so a pattern that doesn't have that shape is rejected (the
+    /// members' types aren't checked: `class` gives its methods theirs before they
+    /// exist). Also fails if a field is declared twice, or shares its name with a member.
     pub fn new_class_with_defaults(
         members: Vec<(impl Into<AnyStr>, Value)>,
         instance_fields: Vec<ColumnType>,
@@ -390,6 +401,16 @@ impl Struct {
     ) -> CrushResult<Struct> {
         let members = Members::new(members.into_iter().map(|(k, v)| (k.into(), v)).collect());
         let field_index = field_index(&instance_fields, &members, "class")?;
+        let member_count = members.entries.len();
+        if pattern.fields.len() != member_count + instance_fields.len()
+            || !pattern.fields[..member_count]
+                .iter()
+                .zip(members.names())
+                .all(|(column, name)| column.name() == name.as_ref())
+            || pattern.fields[member_count..] != instance_fields[..]
+        {
+            return data_error("A class's pattern must be its members, then its instance fields");
+        }
         Ok(Struct {
             shape: Shape::Class(Arc::new(ClassData {
                 members,
@@ -481,6 +502,15 @@ impl Struct {
         }
     }
 
+    /// Whether this struct and `other` are both instances of the one class, and so have
+    /// the one type, its pattern.
+    pub fn is_instance_of_same_class(&self, other: &Struct) -> bool {
+        match (&self.shape, &other.shape) {
+            (Shape::Instance(a), Shape::Instance(b)) => Arc::ptr_eq(&a.class, &b.class),
+            _ => false,
+        }
+    }
+
     /// Classes and mixins can't be changed.
     pub fn is_frozen(&self) -> bool {
         matches!(self.shape, Shape::Class(_) | Shape::Mixin(_))
@@ -505,13 +535,17 @@ impl Struct {
         )
     }
 
-    /// The type of this struct: one field per member in `keys()` order (class members
-    /// first, for an instance), typed by the member's current value -- except that an
-    /// instance's fields have their declared types, whatever they currently hold. A
+    /// The type of this struct: one field per member in `keys()` order, typed by the
+    /// member's current value. An instance's type is its class's pattern, shared (O(1),
+    /// no lock): its class's members, typed when the class was created, then its
+    /// declared fields with their declared types, whatever they currently hold. A
     /// class's or mixin's type is its members only; see `pattern_type` for the type it
     /// stands for when used as a type.
     pub fn struct_type(&self) -> Arc<StructType> {
-        self.struct_type_guarded(&mut HashSet::new(), &mut HashMap::new(), 0)
+        match &self.shape {
+            Shape::Instance(i) => i.class.pattern.clone(),
+            _ => self.struct_type_guarded(&mut HashSet::new(), &mut HashMap::new(), 0),
+        }
     }
 
     /// The type a value has to have to be compatible with this struct, as a type pattern
@@ -544,12 +578,19 @@ impl Struct {
         memo: &mut HashMap<u64, Arc<StructType>>,
         depth: usize,
     ) -> Arc<StructType> {
+        if let Shape::Instance(i) = &self.shape {
+            return i.class.pattern.clone();
+        }
         if let Some(t) = memo.get(&self.id()) {
             return t.clone();
         }
         path.insert(self.id());
-        let mut typed = |(name, value): (AnyStr, Value)| {
+        let typed = |(name, value): (AnyStr, Value)| {
             let cell_type = match &value {
+                // An instance's type is its class's pattern: O(1), whatever the depth.
+                Value::Struct(inner) if inner.kind() == StructKind::Instance => {
+                    ValueType::Struct(inner.struct_type())
+                }
                 Value::Struct(inner) if path.contains(&inner.id()) => ValueType::empty_struct(),
                 // Past this depth the type is approximated, like a cycle, so that
                 // deriving the type of an arbitrarily deep struct can't overflow the stack.
@@ -561,24 +602,7 @@ impl Struct {
             };
             field_column(name, cell_type)
         };
-        let columns: Vec<ColumnType> = match &self.shape {
-            Shape::Instance(i) => {
-                let mut columns: Vec<ColumnType> = i
-                    .class
-                    .members
-                    .iter()
-                    .map(|(n, v)| typed((n.clone(), v.clone())))
-                    .collect();
-                columns.extend(
-                    i.class
-                        .instance_fields
-                        .iter()
-                        .map(|f| field_column(f.name_any().clone(), f.cell_type.clone())),
-                );
-                columns
-            }
-            _ => self.local_elements().into_iter().map(typed).collect(),
-        };
+        let columns: Vec<ColumnType> = self.local_elements().into_iter().map(typed).collect();
         path.remove(&self.id());
         let t = Arc::new(StructType::new(columns));
         memo.insert(self.id(), t.clone());
@@ -915,10 +939,6 @@ mod tests {
         Struct::new_class(
             vec![("len", Value::Integer(3))],
             vec![ColumnType::new("x", ValueType::Integer, "the x coordinate.")],
-            Arc::new(StructType::new(vec![
-                ColumnType::new("len", ValueType::Integer, "the length."),
-                ColumnType::new("x", ValueType::Integer, "the x coordinate."),
-            ])),
         )
         .unwrap()
     }
@@ -953,7 +973,6 @@ mod tests {
         let class = Struct::new_class(
             vec![("m", Value::Integer(-1))],
             fields.clone(),
-            Arc::new(StructType::empty()),
         )
         .unwrap();
         let data = class.as_class().unwrap();
@@ -1024,10 +1043,9 @@ mod tests {
         let both = |what| {
             vec![ColumnType::new(what, ValueType::Integer, "x"), ColumnType::new("y", ValueType::Integer, "y")]
         };
-        let pattern = Arc::new(StructType::empty());
-        assert!(Struct::new_class(vec![("x", Value::Integer(1))], both("x"), pattern.clone()).is_err());
-        assert!(Struct::new_class(vec![("x", Value::Integer(1))], both("y"), pattern.clone()).is_err());
-        assert!(Struct::new_class(vec![("x", Value::Integer(1))], both("z"), pattern).is_ok());
+        assert!(Struct::new_class(vec![("x", Value::Integer(1))], both("x")).is_err());
+        assert!(Struct::new_class(vec![("x", Value::Integer(1))], both("y")).is_err());
+        assert!(Struct::new_class(vec![("x", Value::Integer(1))], both("z")).is_ok());
         assert!(Struct::new_mixin(vec![("x", Value::Integer(1))], both("x"), vec![]).is_err());
     }
 
@@ -1050,7 +1068,6 @@ mod tests {
         let class = Struct::new_class(
             vec![("len", Value::Integer(3))],
             vec![ColumnType::new("next", ValueType::Any, "the next node.")],
-            Arc::new(StructType::empty()),
         )
         .unwrap();
         let inner = Struct::new(vec![("a", Value::Integer(1))], None);
@@ -1071,6 +1088,48 @@ mod tests {
                 ("next".to_string(), ValueType::Any),
             ]
         );
+    }
+
+    /// An instance's type is its class's stored pattern, the same `Arc`: deriving it
+    /// rebuilds nothing, and neither does the type of a data struct holding an instance.
+    #[test]
+    fn instance_type_is_its_class_pattern() {
+        let class = class_with_len();
+        let instance =
+            Struct::new_instance(vec![("x".into(), Value::Integer(1))], class.clone()).unwrap();
+        let pattern = class.as_class().unwrap().pattern().clone();
+        assert!(Arc::ptr_eq(&instance.struct_type(), &pattern));
+        assert!(Arc::ptr_eq(&instance.pattern_type(), &pattern));
+        let ValueType::Struct(t) = Value::Struct(instance.clone()).value_type() else {
+            panic!("not a struct type")
+        };
+        assert!(Arc::ptr_eq(&t, &pattern));
+        let holder = Struct::new(vec![("i", Value::Struct(instance))], None);
+        let ValueType::Struct(nested) = &holder.struct_type().fields[0].cell_type else {
+            panic!("not a struct type")
+        };
+        assert!(Arc::ptr_eq(nested, &pattern));
+    }
+
+    #[test]
+    fn a_class_pattern_must_be_its_members_then_its_fields() {
+        let fields = vec![ColumnType::new("x", ValueType::Integer, "x")];
+        let member = |name| ColumnType::new(name, ValueType::Integer, "m");
+        let make = |pattern: Vec<ColumnType>| {
+            Struct::new_class_with_defaults(
+                vec![("len", Value::Integer(3))],
+                fields.clone(),
+                Vec::new(),
+                Arc::new(StructType::new(pattern)),
+            )
+        };
+        assert!(make(vec![member("len"), fields[0].clone()]).is_ok());
+        // A member's type isn't checked: `class` types its methods before they exist.
+        assert!(make(vec![ColumnType::new("len", ValueType::Command, "m"), fields[0].clone()]).is_ok());
+        assert!(make(vec![]).is_err());
+        assert!(make(vec![member("other"), fields[0].clone()]).is_err());
+        assert!(make(vec![member("len"), ColumnType::new("x", ValueType::Float, "x")]).is_err());
+        assert!(make(vec![fields[0].clone(), member("len")]).is_err());
     }
 
     #[test]

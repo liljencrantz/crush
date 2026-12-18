@@ -106,9 +106,10 @@ static LIST_OUTPUT_TYPE: [ColumnType; 6] = [
 pub fn user_struct() -> &'static Struct {
     static CELL: OnceLock<Struct> = OnceLock::new();
     CELL.get_or_init(|| {
-        Struct::new_class(
+        Struct::new_class_with_defaults(
             vec![("do", Value::Command(Do::create_command()))],
             USER_OUTPUT_TYPE[1..].to_vec(),
+            Vec::new(),
             Arc::new(StructType::new(USER_OUTPUT_TYPE.to_vec())),
         )
         .expect("the user class is a valid class")
