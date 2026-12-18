@@ -6,7 +6,7 @@ use crate::lang::serialization::model::scope::ReturnValue::ReturnValueValue;
 use crate::lang::serialization::model::{Element, element, scope};
 use crate::lang::serialization::{DeferredFill, DeferredWrite, DeserializationState, Serializable, SerializationState, element_at};
 use crate::lang::state::scope::{Scope, ScopeType};
-use crate::lang::value::Value;
+use crate::lang::value::{Value, ValueType};
 use crate::util::identity_arc::Identity;
 use element::Element::Member;
 use model::scope::Calling::CallingValue;
@@ -43,10 +43,25 @@ pub(super) fn fill_scope_members(
     for mid in s.members.iter() {
         match element_at(*mid as usize, elements)? {
             Member(m) => {
-                res.redeclare(
-                    String::deserialize(m.name as usize, elements, state)?,
-                    Value::deserialize(m.value as usize, elements, state)?,
-                )?;
+                let name = String::deserialize(m.name as usize, elements, state)?;
+                let value = Value::deserialize(m.value as usize, elements, state)?;
+                match m.declared_type {
+                    // Written before declared types existed, or the same as the
+                    // value's type: the value's type.
+                    None => res.redeclare(name, value)?,
+                    Some(tid) => {
+                        let declared = ValueType::deserialize(tid as usize, elements, state)?;
+                        if !declared.is_compatible_with(&value.value_type()) {
+                            return serialization_error(format!(
+                                "The value of the variable `{}`, of type `{}`, is not of its declared type `{}`",
+                                name,
+                                value.value_type().brief(),
+                                declared.brief()
+                            ));
+                        }
+                        res.redeclare_typed(name, value, declared)?;
+                    }
+                }
             }
             _ => {
                 return error("Invalid scope member");
@@ -172,7 +187,15 @@ impl Serializable<Scope> for Scope {
         state.trace_first_visit(idx);
         let scope_data = self.export()?;
         // Only the members discovery planned to send, see `capture`.
-        let members = state.capture.members_to_write(id, &scope_data.mapping)?;
+        let members = state
+            .capture
+            .members_to_write(id, &scope_data.mapping)?
+            .into_iter()
+            .map(|(name, value)| {
+                let declared = scope_data.declared_types.get(&name).cloned();
+                (name, value, declared)
+            })
+            .collect();
         let mut sscope: model::Scope = model::Scope::default();
         sscope.name = match scope_data.name {
             None => Some(HasName(false)),
@@ -230,7 +253,7 @@ impl Serializable<Scope> for Scope {
 pub(super) fn write_scope_members(
     idx: usize,
     return_value: Option<Value>,
-    members: Vec<(AnyStr, Value)>,
+    members: Vec<(AnyStr, Value, Option<ValueType>)>,
     elements: &mut Vec<Element>,
     state: &mut SerializationState,
 ) -> CrushResult<()> {
@@ -239,14 +262,19 @@ pub(super) fn write_scope_members(
         Some(v) => Some(ReturnValueValue(v.serialize(elements, state)? as u64)),
     };
     let mut member_idxs = Vec::with_capacity(members.len());
-    for (k, v) in members {
+    for (k, v, declared) in members {
         let name_idx = k.to_string().serialize(elements, state)?;
         let value_idx = v.serialize(elements, state)?;
+        let declared_type = match declared {
+            Some(t) => Some(t.serialize(elements, state)? as u64),
+            None => None,
+        };
         member_idxs.push(elements.len() as u64);
         elements.push(Element {
             element: Some(Member(model::Member {
                 name: name_idx as u64,
                 value: value_idx as u64,
+                declared_type,
             })),
         });
     }

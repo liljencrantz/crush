@@ -1959,9 +1959,12 @@ crush# $y = 5
 Error: Unknown variable y
 ```
 
-**Reassignment can never change a variable's type.** `=` checks the *type* of the new
-value against the type of the variable's current value, and refuses the assignment if
-it isn't compatible. It never looks at the new value itself, only at its type:
+**Reassignment can never change a variable's type.** A variable has the type it was
+declared with: the type of the value given to `:=` (or to a `for` loop variable, or a
+closure parameter without a type annotation), or a closure parameter's annotation.
+`=` checks the *type* of the new value against that declared type, and refuses the
+assignment if it isn't compatible. It never looks at the new value itself, only at its
+type, and never at the type of the value the variable holds now:
 
 ```shell script
 crush# $x := 5
@@ -1971,8 +1974,8 @@ Error: Type mismatch when reassigning variable x. Use `$var.unset "x"` to remove
 
 Compatible is not the same as identical; the rules are those of
 [Compatibility](#compatibility). A data struct's type is given by its members, so a
-struct can be replaced by any struct that has all the fields of the current value's
-type, with compatible types; extra fields are fine. A list's or dict's type is the
+struct can be replaced by any struct that has all the fields of the declared type, with
+compatible types; extra fields are fine. A list's or dict's type is the
 element types it declares, not what it holds, so a `list $integer` can't be replaced by
 a `list $any`, even an empty one or one holding only integers. An instance's type is its
 class's, so a variable holding an instance can be given another instance of the same
@@ -1982,11 +1985,16 @@ class, whatever its fields hold.
 $s := $($struct.of a=1 b=2)
 $s = $($struct.of a=1 b=2 c=3)
 # Fine, the new value has an extra field.
+$s = $($struct.of a=1 b=2)
+# Fine too: `$s` is still a `struct a=$integer b=$integer`.
 $s = $($struct.of a="x" b=2)
 # Error: Type mismatch when reassigning variable s.
 $l := $($($list $integer).new)
 $l = $($($list $any).new)
 # Error: Type mismatch when reassigning variable l.
+$f := {|$v: $(one_of $integer $string)| $v = "text"}
+$f 1
+# Fine: `$v` is declared a `one_of $integer $string`.
 ```
 
 The check is made before the code runs, by the static checker (see [Checking code
@@ -1999,19 +2007,16 @@ so it only rejects a reassignment that can't succeed. Whatever it can't decide (
 passed in as an untyped closure parameter, the output of a command whose type isn't
 known) is checked when the assignment runs, by the same rule.
 
-The check at runtime is made against the *current* value, so a struct variable only gets
-narrower or stays the same shape over time: after the first reassignment above, `$s`
-holds a struct with the fields `a`, `b` and `c`, so every later value needs all three.
-This also means that walking a nested structure with `$w = $w.a` is rejected as soon as
-the nested structs' shapes differ. Hold the moving value in a `list $any` instead. The
-static checker tracks the type of the variable's *first* value, so it can accept an
-assignment that the runtime check later refuses.
+Both checks use the declared type, so they give the same answer. Walking a nested
+structure with `$w = $w.a` is still rejected as soon as a nested struct doesn't fit the
+type `$w` was declared with; hold the moving value in a `list $any` instead.
+`$var.list` shows each variable's declared type.
 
 ### Dropping a variable
 
-`$var.unset` removes a variable from its scope entirely. Among other things, this is
-how you work around the type lock above, since `:=` is free to declare a dropped name
-again with any type:
+`$var.unset` removes a variable from its scope entirely, declared type and all. Among
+other things, this is how you work around the type lock above, since `:=` is free to
+declare a dropped name again with any type:
 
 ```shell script
 crush# $x := 5
@@ -2065,8 +2070,8 @@ full qualifier, or explicitly `use`d first.
 ### Introspecting scopes
 
 `$var.list` returns every variable name currently in scope -- local, inherited from an
-ancestor scope, or pulled in via `use` -- along with each one's type, as a
-`name`/`type` stream:
+ancestor scope, or pulled in via `use` -- along with each one's declared type (see
+[Reassigning a variable](#reassigning-a-variable-)), as a `name`/`type` stream:
 
 ```shell script
 crush# $x := 5

@@ -365,6 +365,7 @@ fn serialize_members(
             element: Some(element::Element::Member(model::Member {
                 name: name.to_string().serialize(elements, state)? as u64,
                 value: value.serialize(elements, state)? as u64,
+                declared_type: None,
             })),
         };
         idxs.push(elements.len() as u64);

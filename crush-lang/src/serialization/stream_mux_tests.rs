@@ -227,7 +227,7 @@ fn stream_ref_value(ids: &[u64]) -> SerializedValue {
         let name = elements.len();
         elements.push(Element { element: Some(model::element::Element::String(format!("f{}", i))) });
         elements.push(Element {
-            element: Some(model::element::Element::Member(model::Member { name: name as u64, value: (name - 1) as u64 })),
+            element: Some(model::element::Element::Member(model::Member { name: name as u64, value: (name - 1) as u64, declared_type: None })),
         });
         members.push((elements.len() - 1) as u64);
     }

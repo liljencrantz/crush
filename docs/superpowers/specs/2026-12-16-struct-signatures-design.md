@@ -189,11 +189,32 @@ trouble in practice, revisit it.
 > static type lists only its members). `Scope::set` keeps a type-only runtime backstop,
 > `old.value_type().is_compatible_with(&new.value_type())`, for what validation couldn't
 > type (an untyped closure parameter, a command of unknown output type, code that isn't
-> validated). The runtime check uses the variable's *current* value's type, so a struct
-> variable only keeps or grows its shape; the static checker tracks the type of the
-> variable's *first* value, so it can accept what the runtime later refuses (never the
-> reverse). An actual `one_of` type is now compatible when each of its types is (an
+> validated). An actual `one_of` type is now compatible when each of its types is (an
 > instance with a `one_of` field, reassigned from a pup copy, compares two `one_of`s).
+
+> **Implementation note: a variable has a declared type (user decision, "option A").**
+> The runtime check used to compare against the variable's *current* value's type, so a
+> struct variable ratcheted narrower with each reassignment while the static checker
+> tracked its first type. Now every declaration records the variable's declared type in
+> its scope, and every reassignment (`=`, `$var.set`, destructuring `=`) is checked
+> against it, never against the current value's type: `$x := $($struct.of a=1); $x =
+> $($struct.of a=1 b=2); $x = $($struct.of a=1)` works, and validation and the runtime
+> give the same answer. The declared type is the type of the value declared with
+> (`:=`, `$var.let`, destructuring `:=`, a `for` loop variable, a block's arguments, an
+> unannotated closure parameter -- an instance's is its class's pattern, a list's or
+> dict's its parametrization), or a closure parameter's annotation (`|$v: $(one_of
+> $integer $string)|` can be reassigned a string after being bound to an integer). A
+> value's type never changes (a data struct is immutable, a list or dict keeps its
+> declared element types, an instance its class's pattern), so `ScopeData` stores a
+> declared type, in a map beside `mapping` (lookups cost what they did), only once it
+> can differ from the value's: given explicitly (a parameter's annotation, pup) or by
+> the first reassignment, which records the old value's type. `$var.unset` drops it; a
+> new declaration starts afresh. `$var.list` shows declared types. Pup carries a
+> variable's declared type in its scope `Member` element (`declared_type`, written only
+> where the scope has one); the reader checks that the value fits it, and a member
+> without one (also every file written before it existed) has its value's type. A
+> parameter annotated `$any` can't be told from an unannotated one at run time, so it
+> too is declared with its value's type.
 
 > **Implementation note: storing vs. checking (user decision).** "`$i.l = $l` should
 > absolutely validate against the actual type of the list parametrization, never what

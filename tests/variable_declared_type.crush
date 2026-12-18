@@ -1,0 +1,58 @@
+# A variable's type is the one it was declared with, and every reassignment is checked
+# against it, not against the current value's type: a reassignment that narrows the
+# value doesn't narrow the variable.
+$x := $($struct.of a=1)
+$x = $($struct.of a=1 b=2)
+$x = $($struct.of a=1)
+assert ($x.a == 1)
+
+$l := $($($list $any).new)
+$l = $($($list $integer).new)
+$l = $($($list $any).new)
+assert ($(typeof $l) == $($list $any))
+# `$var.list` shows the declared type.
+assert ($($var.list | where {($name == "l")} | materialize)[0].type == "list $any")
+
+# The declared type still refuses what doesn't fit it.
+$n := 1
+$f := {|$v| $n = $v}
+$msg := ""
+try { $f "x" } catch {|$e| $msg = $e.message}
+assert ($msg == "Type mismatch when reassigning variable n. Use `$var.unset \"n\"` to remove the old variable if you want to reassign it.")
+
+# Unsetting drops it: declaring the name again gives it the new value's type.
+$var.unset "l"
+$l := $($($list $integer).new)
+$msg = ""
+$g := {|$v| $l = $v}
+try { $g $($($list $any).new) } catch {|$e| $msg = $e.message}
+assert ($msg != "")
+
+# Every declaration records its own type: a closure's local declared again on each call.
+$h := {|$v| $local := $v; $local = $v; $(typeof $local)}
+assert ($($h 1) == $integer)
+assert ($($h "s") == $string)
+
+# A closure parameter's declared type is its annotation, so it can be reassigned to
+# anything the annotation accepts; unannotated, the type of the value it was bound to.
+$p := {|$v: $(one_of $integer $string)| $v = "s"; $v = 2; $v}
+assert ($($p "t") == 2)
+$q := {|$v| $v = 3; $v}
+assert ($($q 1) == 3)
+$msg = ""
+try { $q "x" } catch {|$e| $msg = $e.message}
+assert ($msg != "")
+
+# A `for` loop variable is declared with each element's type.
+for v=$(seq 2) {
+    $v = 7
+    assert ($v == 7)
+}
+
+# A closure sent through pup keeps the declared type of a variable it captures, though
+# the value it holds now is narrower.
+$w := $($($list $any).new)
+$w = $($($list $integer).new)
+$c := {$w = $($($list $any).new); typeof $w}
+$back := $(val $c | $pup.to | $pup.from)
+assert ($($back) == $($list $any))

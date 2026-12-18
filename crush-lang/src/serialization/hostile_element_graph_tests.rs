@@ -125,7 +125,7 @@ fn struct_member_pointing_at_an_empty_element_is_a_clean_error() {
 
 #[test]
 fn struct_member_name_and_value_indices_past_the_end_are_clean_errors() {
-    let member = |name, value| el(E::Member(model::Member { name, value }));
+    let member = |name, value| el(E::Member(model::Member { name, value, declared_type: None }));
     assert_clean_error(decode(0, vec![struct_el(None, vec![1]), member(50, 2), string("v")]), "name");
     assert_clean_error(decode(0, vec![struct_el(None, vec![1]), member(2, 50), string("n")]), "value");
 }
@@ -584,10 +584,10 @@ fn struct_reached_again_through_its_class_field_still_round_trips() {
 /// runtime class can be one, and reading it would need the class before it exists.
 #[test]
 fn class_that_is_its_own_member_is_a_clean_error() {
-    let member = el(E::Member(model::Member { name: 1, value: 0 }));
+    let member = el(E::Member(model::Member { name: 1, value: 0, declared_type: None }));
     assert_clean_error(decode(0, vec![class_el(None, vec![2]), string("me"), member]), "class in itself");
     // Or holds an instance of itself, directly.
-    let member = el(E::Member(model::Member { name: 1, value: 3 }));
+    let member = el(E::Member(model::Member { name: 1, value: 3, declared_type: None }));
     assert_clean_error(
         decode(0, vec![class_el(None, vec![2]), string("me"), member, struct_el(Some(0), vec![])]),
         "instance in its class",
@@ -597,7 +597,7 @@ fn class_that_is_its_own_member_is_a_clean_error() {
 /// An instance must have exactly its class's declared fields.
 #[test]
 fn instance_with_an_undeclared_field_is_a_clean_error() {
-    let member = el(E::Member(model::Member { name: 2, value: 2 }));
+    let member = el(E::Member(model::Member { name: 2, value: 2, declared_type: None }));
     assert_clean_error(
         decode(0, vec![struct_el(Some(1), vec![3]), class_el(None, vec![]), string("x"), member]),
         "undeclared field",
@@ -1222,4 +1222,73 @@ fn instance_field_of_the_wrong_type_in_a_list_of_many_is_a_clean_error() {
     let list = Value::List(Arc::new(List::new(ValueType::Any, items)));
     assert!(decode_bytes(tampered(list.clone(), el(E::SmallInteger(1)))).is_ok());
     assert_type_error(decode_bytes(tampered(list, string("x"))), "x");
+}
+
+/// A scope holding the variable `v` = 7, its member element carrying `declared_type`
+/// (a `Type` element appended after it), or none, as a file written before declared
+/// types existed.
+fn scope_with_declared_variable(declared_type: Option<model::r#type::SimpleTypeKind>) -> Vec<Element> {
+    let E::UserScope(mut scope) = block_scope(None, None, vec![]).element.unwrap() else {
+        unreachable!()
+    };
+    scope.members = vec![3];
+    let mut elements = vec![
+        el(E::UserScope(scope)),
+        string("v"),
+        el(E::SmallInteger(7)),
+        el(E::Member(model::Member { name: 1, value: 2, declared_type: declared_type.map(|_| 4) })),
+    ];
+    if let Some(kind) = declared_type {
+        elements.push(simple_type(kind));
+    }
+    elements
+}
+
+fn decoded_scope(elements: Vec<Element>) -> Scope {
+    match decode(0, elements) {
+        Ok(Value::Scope(s)) => s,
+        Ok(v) => panic!("expected a scope, got a {}", v.value_type()),
+        Err(e) => panic!("expected a scope, got {}", e.message()),
+    }
+}
+
+#[test]
+fn a_variables_declared_type_is_read_back() {
+    let s = decoded_scope(scope_with_declared_variable(Some(model::r#type::SimpleTypeKind::Any)));
+    assert_eq!(s.declared_type_here("v").unwrap(), Some(ValueType::Any));
+    // The declared type, not the value's, decides what a reassignment may be.
+    s.set("v", Value::from("x")).unwrap();
+}
+
+#[test]
+fn a_variable_without_a_declared_type_has_its_values() {
+    let s = decoded_scope(scope_with_declared_variable(None));
+    assert_eq!(s.declared_type_here("v").unwrap(), None);
+    assert!(s.set("v", Value::from("x")).is_err());
+    s.set("v", Value::from(8)).unwrap();
+}
+
+#[test]
+fn a_variable_whose_value_is_not_of_its_declared_type_is_a_clean_error() {
+    assert_clean_error(
+        decode(0, scope_with_declared_variable(Some(model::r#type::SimpleTypeKind::String))),
+        "value not of its declared type",
+    );
+}
+
+#[test]
+fn a_variables_declared_type_survives_a_round_trip() {
+    let scope = { let root = Scope::create_root(); root.create_child(&root, crate::lang::state::scope::ScopeType::Block) };
+    scope.redeclare("v", Value::from(1)).unwrap();
+    scope.set("v", Value::from(2)).unwrap();
+    scope
+        .redeclare_typed("w", Value::from(1), ValueType::one_of(vec![ValueType::Integer, ValueType::String]))
+        .unwrap();
+    let mut buf = Vec::new();
+    serialize_writer_sync(Value::Scope(scope), &mut buf).unwrap();
+    let Value::Scope(back) = deserialize_reader_sync(&mut Cursor::new(buf), &Scope::create_root()).unwrap() else {
+        panic!("expected a scope")
+    };
+    assert_eq!(back.declared_type_here("v").unwrap(), Some(ValueType::Integer));
+    back.set("w", Value::from("x")).unwrap();
 }

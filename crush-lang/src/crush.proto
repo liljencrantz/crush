@@ -641,6 +641,10 @@ message MixinKind {
 message Member {
   uint64 name = 1;
   uint64 value = 2;
+  // A scope member's (a variable's) declared type, a Type element, when it may differ
+  // from its value's type: a reassignment must fit it. Absent (also in files written
+  // before it existed): the value's type. Never set on a struct member.
+  optional uint64 declared_type = 3;
 }
 
 message OneOf {

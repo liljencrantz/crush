@@ -192,6 +192,17 @@ fn wrong_type(
     }
 }
 
+/// Declares the parameter `name` bound to `value`. Its declared type, which a later
+/// reassignment must fit, is its annotation, or, unannotated (`any`), the value's type
+/// (see `ScopeData::declared_types`).
+fn bind_parameter(context: &mut EvalContext, name: AnyStr, value: Value, annotation: &ValueType) -> CrushResult<()> {
+    if *annotation == ValueType::Any {
+        context.env.redeclare(name, value)
+    } else {
+        context.env.redeclare_typed(name, value, annotation.clone())
+    }
+}
+
 pub(crate) fn bind_arguments(
     signature_data: &[Parameter],
     closure_name: &AnyStr,
@@ -364,15 +375,15 @@ pub(crate) fn bind_arguments(
         };
         match (data.1.value, default) {
             (Some(v), _) => {
-                context.env.redeclare(data.0, v)?;
+                bind_parameter(context, data.0, v, &data.1.value_type)?;
             }
             (None, Some(default)) => {
-                context.env.redeclare(data.0, default.clone())?;
+                bind_parameter(context, data.0, default.clone(), &data.1.value_type)?;
             }
             (None, None) => {
                 if let Some(arg) = unnamed.pop_front() {
                     if data.1.value_type.stores(&arg.value) {
-                        context.env.redeclare(data.0, arg.value)?;
+                        bind_parameter(context, data.0, arg.value, &data.1.value_type)?;
                     } else {
                         return argument_error(
                             wrong_type(closure_name, "argument", &data.0, &data.1.value_type, &arg.value),

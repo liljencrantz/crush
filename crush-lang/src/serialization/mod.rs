@@ -132,7 +132,9 @@ pub(crate) enum DeferredWrite {
     Scope {
         idx: usize,
         return_value: Option<Value>,
-        members: Vec<(AnyStr, Value)>,
+        /// Each variable, with its declared type where it has one that may differ from
+        /// its value's (`ScopeData::declared_types`).
+        members: Vec<(AnyStr, Value, Option<ValueType>)>,
     },
 }
 

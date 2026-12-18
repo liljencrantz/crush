@@ -12,6 +12,7 @@ use crate::util::identity_arc::Identity;
 use crate::util::replace::Replace;
 use chrono::Duration;
 use ordered_map::OrderedMap;
+use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::sync::Arc;
 use std::thread::ThreadId;
@@ -298,6 +299,15 @@ pub struct ScopeData {
     /// The actual data of this scope.
     pub mapping: OrderedMap<AnyStr, Value>,
 
+    /// The declared type of a variable in `mapping`, where it may differ from the type
+    /// of the value it holds: a reassignment (`set`) must fit it. A variable's declared
+    /// type is the type of the value it was declared with (a value's type never changes),
+    /// so it is recorded only once it can differ: given explicitly (a closure parameter's
+    /// annotation, pup), or by the first reassignment, which records the old value's
+    /// type. A variable with no entry here has the type of its value. Kept apart from
+    /// `mapping` so that a lookup costs what it did.
+    pub declared_types: HashMap<AnyStr, ValueType>,
+
     /// The type of scope this is. We need to track loop scopes differently in order to be able to
     /// implement break, continue, etc.
     pub scope_type: ScopeType,
@@ -370,6 +380,7 @@ impl ScopeData {
             scope_type,
             uses: Vec::new(),
             mapping: OrderedMap::new(),
+            declared_types: HashMap::new(),
             is_stopped: false,
             is_readonly: false,
             return_value: None,
@@ -396,6 +407,7 @@ impl ScopeData {
             scope_type: ScopeType::Namespace,
             uses: Vec::new(),
             mapping: OrderedMap::new(),
+            declared_types: HashMap::new(),
             is_stopped: false,
             is_readonly: false,
             return_value: None,
@@ -417,6 +429,7 @@ impl Clone for ScopeData {
             scope_type: self.scope_type.clone(),
             uses: self.uses.clone(),
             mapping: self.mapping.clone(),
+            declared_types: self.declared_types.clone(),
             is_stopped: self.is_stopped,
             is_readonly: self.is_readonly,
             return_value: self.return_value.clone(),
@@ -469,6 +482,7 @@ impl Scope {
                 calling_scope: None,
                 uses: vec![],
                 mapping: OrderedMap::new(),
+                declared_types: HashMap::new(),
                 scope_type,
                 is_stopped,
                 is_readonly,
@@ -909,6 +923,7 @@ impl Scope {
             return error("Only lazily loaded namespaces can be reloaded");
         }
         data.mapping.clear();
+        data.declared_types.clear();
         data.is_loaded = false;
         Ok(())
     }
@@ -917,6 +932,7 @@ impl Scope {
     pub fn clear(&self) -> CrushResult<()> {
         let mut data = self.lock()?;
         data.mapping.clear();
+        data.declared_types.clear();
         data.uses.clear();
         Ok(())
     }
@@ -1090,8 +1106,46 @@ impl Scope {
         if data.is_readonly {
             return error("Scope is read only");
         }
-        data.mapping.insert(name.into(), value);
+        let name = name.into();
+        if !data.declared_types.is_empty() {
+            data.declared_types.remove(name.as_ref());
+        }
+        data.mapping.insert(name, value);
         Ok(())
+    }
+
+    /// Redeclare a variable with the declared type `declared_type` (a closure parameter
+    /// bound to an argument of its annotated type). The caller checks that `value` fits:
+    /// a parameter's argument is checked, but its default isn't.
+    pub fn redeclare_typed(
+        &self,
+        name: impl Into<AnyStr>,
+        value: Value,
+        declared_type: ValueType,
+    ) -> CrushResult<()> {
+        let name = name.into();
+        if name.starts_with("$") {
+            return command_error(format!("Illegal name, starts with sigil. ({})", name));
+        }
+        if name.starts_with("__") {
+            return command_error(format!(
+                "Illegal operation: Can't redeclare variables beginning with double underscores. ({})",
+                name
+            ));
+        }
+        let mut data = self.lock()?;
+        if data.is_readonly {
+            return error("Scope is read only");
+        }
+        data.mapping.insert(name.clone(), value);
+        data.declared_types.insert(name, declared_type);
+        Ok(())
+    }
+
+    /// The declared type of the variable `name` in this scope itself (not a parent's),
+    /// if it has one that may differ from its value's type: see `ScopeData::declared_types`.
+    pub fn declared_type_here(&self, name: &str) -> CrushResult<Option<ValueType>> {
+        Ok(self.lock()?.declared_types.get(name).cloned())
     }
 
     /// Set a new value for an existing variable
@@ -1117,12 +1171,27 @@ impl Scope {
                 "Tried to modify {}, a member of a read-only scope",
                 name
             ))
-        } else if !replacement_is_compatible(&data.mapping[name.as_ref()], &value) {
-            error(format!(
-                "Type mismatch when reassigning variable {}. Use `$var.unset \"{}\"` to remove the old variable if you want to reassign it.",
-                name,
-                name).as_str())
         } else {
+            let fits = match data.declared_types.get(name.as_ref()) {
+                Some(declared) => replacement_is_compatible(declared, &value),
+                None => {
+                    // Declared with the type of the value it still holds. Once the
+                    // value changes, its type may no longer be the declared one, so
+                    // that is recorded now.
+                    let declared = data.mapping[name.as_ref()].value_type();
+                    let fits = replacement_is_compatible(&declared, &value);
+                    if fits {
+                        data.declared_types.insert(name.clone(), declared);
+                    }
+                    fits
+                }
+            };
+            if !fits {
+                return error(format!(
+                    "Type mismatch when reassigning variable {}. Use `$var.unset \"{}\"` to remove the old variable if you want to reassign it.",
+                    name,
+                    name).as_str());
+            }
             data.mapping.insert(name, value);
             Ok(())
         }
@@ -1172,6 +1241,7 @@ impl Scope {
             if data.is_readonly {
                 return Ok(None);
             }
+            data.declared_types.remove(key);
             Ok(data.mapping.remove(key))
         }
     }
@@ -1384,10 +1454,23 @@ impl Scope {
         self.parent().map(|parent| parent.unuse(other));
     }
 
+    /// Every variable in scope, with its declared type (see `ScopeData::declared_types`).
     pub fn dump(&self) -> CrushResult<OrderedMap<AnyStr, ValueType>> {
+        self.collect_types(true)
+    }
+
+    /// `collect_internal`, each value replaced by its variable's declared type.
+    fn collect_types(&self, recurse_parent: bool) -> CrushResult<OrderedMap<AnyStr, ValueType>> {
         let mut res = OrderedMap::new();
-        self.collect_internal(&mut res, true)?;
-        Ok(res.drain().map(|(k, v)| (k, v.value_type())).collect())
+        let mut declared = HashMap::new();
+        self.collect_internal(&mut res, recurse_parent, Some(&mut declared))?;
+        Ok(res
+            .drain()
+            .map(|(k, v)| {
+                let t = declared.remove(&k).unwrap_or_else(|| v.value_type());
+                (k, t)
+            })
+            .collect())
     }
 
     /// Every member reachable from this scope without walking `parent_scope` --
@@ -1403,9 +1486,7 @@ impl Scope {
     /// `help $scope` alone, inconsistently with everything else that lists a
     /// namespace's members.
     pub fn dump_local(&self) -> CrushResult<OrderedMap<AnyStr, ValueType>> {
-        let mut res = OrderedMap::new();
-        self.collect_internal(&mut res, false)?;
-        Ok(res.drain().map(|(k, v)| (k, v.value_type())).collect())
+        self.collect_types(false)
     }
 
     /// Like `dump_local`, but keeps each member's actual `Value` rather than
@@ -1414,7 +1495,7 @@ impl Scope {
     /// nothing else, so it stays private.
     fn local_value_pairs(&self) -> CrushResult<Vec<(AnyStr, Value)>> {
         let mut map = OrderedMap::new();
-        self.collect_internal(&mut map, false)?;
+        self.collect_internal(&mut map, false, None)?;
         Ok(map.drain().collect())
     }
 
@@ -1423,22 +1504,35 @@ impl Scope {
     /// get`'s own precedence order (own `mapping` wins over `uses`, which wins
     /// over `parent_scope`) -- `recurse_parent` gates only the `parent_scope`
     /// step, never the `uses` step; see `dump_local`'s own doc comment for why.
-    fn collect_internal(&self, map: &mut OrderedMap<AnyStr, Value>, recurse_parent: bool) -> CrushResult<()> {
+    /// `declared`, if given, gets the declared type of each collected variable that has
+    /// one (see `ScopeData::declared_types`), from the same scope its value came from.
+    fn collect_internal(
+        &self,
+        map: &mut OrderedMap<AnyStr, Value>,
+        recurse_parent: bool,
+        mut declared: Option<&mut HashMap<AnyStr, ValueType>>,
+    ) -> CrushResult<()> {
         if recurse_parent {
             let p = self.lock()?.parent_scope.clone();
             if let Some(p) = p {
-                p.collect_internal(map, true)?;
+                p.collect_internal(map, true, declared.as_deref_mut())?;
             }
         }
 
         let u = self.lock()?.uses.clone();
         for u in u.iter().rev() {
-            u.collect_internal(map, true)?;
+            u.collect_internal(map, true, declared.as_deref_mut())?;
         }
 
         let data = self.lock()?;
         for (k, v) in data.mapping.iter() {
             map.insert(k.clone(), v.clone());
+            if let Some(declared) = declared.as_deref_mut() {
+                match data.declared_types.get(k) {
+                    Some(t) => declared.insert(k.clone(), t.clone()),
+                    None => declared.remove(k),
+                };
+            }
         }
         Ok(())
     }
@@ -1511,7 +1605,7 @@ impl Display for Scope {
         // A lazily-loaded namespace whose loader fails (e.g. a module file that doesn't
         // load) can't list its members. `fmt::Error` would make every `to_string()` of
         // it panic, so say what happened instead.
-        if let Err(e) = self.collect_internal(&mut map, false) {
+        if let Err(e) = self.collect_internal(&mut map, false, None) {
             return write!(f, "<failed to load: {}>", e.message());
         }
 
@@ -2130,19 +2224,22 @@ mod tests {
     }
 }
 
-/// Whether `new` may replace `old` as a variable's value: the new value's *type* must be
-/// compatible with the old value's type (`ValueType::is_compatible_with`). Only the two
-/// types are compared, never the new value itself: a list or dict has the element types
-/// it declares, a data struct the type its members give it, an instance its class's
+/// Whether `new` may replace the value of a variable whose declared type is `declared`
+/// (see `ScopeData::declared_types`): the new value's *type* must be compatible with the
+/// declared type (`ValueType::is_compatible_with`), never with the current value's, so a
+/// reassignment that narrows a variable doesn't keep it narrowed. Only the types are
+/// compared, never the new value itself: a list or dict has the element types it
+/// declares, a data struct the type its members give it, an instance its class's
 /// pattern. Both are cheap to get (struct and table types are shared, an instance's type
 /// is its class's pattern, a struct's type derivation is depth-limited and memoized), and
 /// the comparison is memoized per pair of struct types.
 ///
 /// This is the rule the static validator checks reassignment by, too
-/// (`DeclarationKind::Set` in `validate::walk_jobs`); this runtime check is the
-/// backstop for a reassignment whose types validation couldn't know. Validation compares
-/// with `may_accept`, which differs only in taking an `any` in the new type as "unknown,
-/// might fit"; for types without `any` both give the same answer.
-fn replacement_is_compatible(old: &Value, new: &Value) -> bool {
-    old.value_type().is_compatible_with(&new.value_type())
+/// (`DeclarationKind::Set` in `validate::walk_jobs`, against the type a variable was
+/// declared with); this runtime check is the backstop for a reassignment whose types
+/// validation couldn't know. Validation compares with `may_accept`, which differs only in
+/// taking an `any` in the new type as "unknown, might fit"; for types without `any` both
+/// give the same answer.
+fn replacement_is_compatible(declared: &ValueType, new: &Value) -> bool {
+    declared.is_compatible_with(&new.value_type())
 }
