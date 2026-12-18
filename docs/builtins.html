@@ -2264,7 +2264,13 @@ footer {
   {
     "path": "$types.table.__getitem__",
     "anchor": "types-table-__getitem__",
-    "short": "Returns the specified row of the table stream as a struct.",
+    "short": "Returns the specified row of the table as a struct.",
+    "kind": "command"
+  },
+  {
+    "path": "$types.table.len",
+    "anchor": "types-table-len",
+    "short": "The number of rows in the table.",
     "kind": "command"
   },
   {
@@ -2585,7 +2591,7 @@ document.addEventListener('DOMContentLoaded', function () {
 <input id="search-input" type="text" placeholder="Search commands and namespaces... (press /)" autocomplete="off">
 <ul id="search-results"></ul>
 </div>
-<div class="count">302 commands &middot; 45 namespaces</div>
+<div class="count">303 commands &middot; 45 namespaces</div>
 </header>
 <div class="layout">
 <nav class="sidebar"><ul><li><a href="#comp"><code>$comp</code></a></li><li><a href="#cond"><code>$cond</code></a></li><li><a href="#constants"><code>$constants</code></a></li><li><a href="#control"><code>$control</code></a></li><li><a href="#crush"><code>$crush</code></a></li><li><a href="#dns"><code>$dns</code></a></li><li><a href="#fs"><code>$fs</code></a></li><li><a href="#groups"><code>$groups</code></a></li><li><a href="#grpc"><code>$grpc</code></a></li><li><a href="#host"><code>$host</code></a></li><li><a href="#io"><code>$io</code></a></li><li><a href="#math"><code>$math</code></a></li><li><a href="#pty"><code>$pty</code></a></li><li><a href="#random"><code>$random</code></a></li><li><a href="#remote"><code>$remote</code></a></li><li><a href="#sockets"><code>$sockets</code></a></li><li><a href="#stream"><code>$stream</code></a></li><li><a href="#term"><code>$term</code></a></li><li><a href="#types"><code>$types</code></a></li><li><a href="#users"><code>$users</code></a></li><li><a href="#var"><code>$var</code></a></li></ul></nav>
@@ -3020,7 +3026,7 @@ value instead. With neither, <a href="#control-help"><code>help</code></a> shows
 <ul>
 <li><p><code>topic</code> (any) the topic you want help on.</p>
 </li>
-<li><p><code>format</code> (default: <code>&quot;terminal&quot;</code>, allowed: <code>&quot;html&quot;</code>, <code>&quot;markdown&quot;</code>, <code>&quot;terminal&quot;</code>) output format. The default, <code>terminal</code>, will render the help directly into the terminal. The other formats return a string containing either an html fragment or markdown.</p>
+<li><p><code>format</code> (default: <code>terminal</code>, allowed: <code>html</code>, <code>markdown</code>, <code>terminal</code>) output format. The default, <code>terminal</code>, will render the help directly into the terminal. The other formats return a string containing either an html fragment or markdown.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -4556,7 +4562,7 @@ SIGCONT and SIGWINCH.</p>
 <ul>
 <li><p><code>pid</code> (integer) the id of the process to send to.</p>
 </li>
-<li><p><code>signal</code> (default: <code>&quot;SIGTERM&quot;</code>) the name of the signal to send.</p>
+<li><p><code>signal</code> (default: <code>SIGTERM</code>) the name of the signal to send.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -4705,7 +4711,7 @@ https://www.iana.org/assignments/http-status-codes/http-status-codes.xhtml.</p>
 <ul>
 <li><p><code>uri</code> (string) URI to request.</p>
 </li>
-<li><p><code>method</code> (default: <code>&quot;GET&quot;</code>, allowed: <code>&quot;GET&quot;</code>, <code>&quot;POST&quot;</code>, <code>&quot;PUT&quot;</code>, <code>&quot;DELETE&quot;</code>, <code>&quot;HEAD&quot;</code>, <code>&quot;OPTIONS&quot;</code>, <code>&quot;CONNECT&quot;</code>, <code>&quot;PATCH&quot;</code>, <code>&quot;TRACE&quot;</code>) the HTTP method to use in this request.</p>
+<li><p><code>method</code> (default: <code>GET</code>, allowed: <code>GET</code>, <code>POST</code>, <code>PUT</code>, <code>DELETE</code>, <code>HEAD</code>, <code>OPTIONS</code>, <code>CONNECT</code>, <code>PATCH</code>, <code>TRACE</code>) the HTTP method to use in this request.</p>
 </li>
 <li><p><code>form</code> (one_of $file $glob $re $string $binary $binary_stream) form content, if any.</p>
 </li>
@@ -4744,8 +4750,7 @@ value is rejected rather than silently clamped.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-command">$io.ping</span> <span class="tok-file_literal">example.com</span> <span class="tok-string_literal">count</span><span class="tok-operator">=</span><span class="tok-numeric_literal">10</span> <span class="tok-string_literal">interval</span><span class="tok-operator">=</span><span class="tok-numeric_literal">500ms</span>
 <span class="tok-command">$io.ping</span> <span class="tok-file_literal">example.com</span> <span class="tok-operator">|</span> <a href="#stream-head"><span class="tok-command">head</span></a> <span class="tok-numeric_literal">5</span>
-<span class="tok-comment"># Count the lost packets</span>
-<span class="tok-command">$io.ping</span> <span class="tok-file_literal">example.com</span> <span class="tok-string_literal">count</span><span class="tok-operator">=</span><span class="tok-numeric_literal">20</span> <span class="tok-operator">|</span> <a href="#stream-where"><span class="tok-command">where</span></a> <span class="tok-operator">{</span><span class="tok-operator">(</span><a href="#types-time"><span class="tok-identifier">$time</span></a> <span class="tok-operator">==</span> <a href="#types-empty"><span class="tok-identifier">$empty</span></a><span class="tok-operator">)</span><span class="tok-operator">}</span> <span class="tok-operator">|</span> <a href="#stream-count"><span class="tok-command">count</span></a></code></pre>
+<span class="tok-command">$io.ping</span> <span class="tok-file_literal">example.com</span> <span class="tok-string_literal">count</span><span class="tok-operator">=</span><span class="tok-numeric_literal">20</span> <span class="tok-operator">|</span> <span class="tok-command">aggregate</span> <span class="tok-string_literal">avg</span><span class="tok-operator">=</span><span class="tok-string_literal">avg</span><span class="tok-operator">(</span><a href="#types-time"><span class="tok-identifier">$time</span></a><span class="tok-operator">)</span></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -4831,7 +4836,7 @@ value is rejected rather than silently clamped.</p>
 <ul>
 <li><p><code>files</code> (one_of $file $glob $re $string $binary $binary_stream) the files to read from. Read from input if no file is specified.</p>
 </li>
-<li><p><code>alphabet</code> (default: <code>&quot;standard&quot;</code>) base64 encoding style to use.</p>
+<li><p><code>alphabet</code> (default: <code>standard</code>) base64 encoding style to use.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -4852,7 +4857,7 @@ value is rejected rather than silently clamped.</p>
 <ul>
 <li><p><code>file</code> (one_of $string $file $glob $re) the file to write to. Write to output if no file is specified.</p>
 </li>
-<li><p><code>alphabet</code> (default: <code>&quot;standard&quot;</code>) base64 encoding style to use.</p>
+<li><p><code>alphabet</code> (default: <code>standard</code>) base64 encoding style to use.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -5363,7 +5368,7 @@ itself) shouldn&#39;t rely on <code>$pup.to</code> delivering bytes promptly.</p
 <div class="cmd-doc"><pre><code><span class="tok-command">$math.abs</span> <span class="tok-string_literal">number</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-float"><span class="tok-identifier">$float</span></a> <a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">)</span></code></pre>
 <p>The absolute value of number.</p>
 <h1>Examples</h1>
-<pre><code><span class="tok-command">$math.abs</span> <span class="tok-operator">(</span><span class="tok-operator">-</span><span class="tok-numeric_literal">5</span><span class="tok-operator">)</span></code></pre>
+<pre><code><span class="tok-command">$math.abs</span> <span class="tok-operator">(</span><span class="tok-numeric_literal">-5</span><span class="tok-operator">)</span></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -5562,7 +5567,7 @@ more numerically precise than going through a general-purpose <code>pow</code>.<
 <div class="cmd-doc"><pre><code><span class="tok-command">$math.sign</span> <span class="tok-string_literal">number</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-float"><span class="tok-identifier">$float</span></a> <a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">)</span></code></pre>
 <p>-1, 0 or 1 depending on the sign of number.</p>
 <h1>Examples</h1>
-<pre><code><span class="tok-command">$math.sign</span> <span class="tok-operator">(</span><span class="tok-operator">-</span><span class="tok-numeric_literal">5</span><span class="tok-operator">)</span></code></pre>
+<pre><code><span class="tok-command">$math.sign</span> <span class="tok-operator">(</span><span class="tok-numeric_literal">-5</span><span class="tok-operator">)</span></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -5669,7 +5674,7 @@ underlying process. For control characters (e.g. Ctrl-Z), use the module-level
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>to</code> (default: <code>1</code>) upper bound (exclusive).</p>
+<li><p><code>to</code> (default: <code>1.0</code>) upper bound (exclusive).</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -5686,7 +5691,7 @@ underlying process. For control characters (e.g. Ctrl-Z), use the module-level
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>to</code> (default: <code>1</code>) upper bound (exclusive).</p>
+<li><p><code>to</code> (default: <code>1.0</code>) upper bound (exclusive).</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -6640,8 +6645,10 @@ operator (or <code>!~</code> for the negation).</p>
 <h3 class="cmd-title"><code>$types.materialize</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$types.materialize</span></code></pre>
 <p>Recursively convert all streams in io to materialized form.</p>
-<p>Lists, dicts, tables and data structs are copied, with every stream in them read: a stream becomes a table, or a binary, and a data struct&#39;s field holding one becomes a field of that type.</p>
-<p>A class, a mixin or an instance of a class is never materialized, since its declared types are fixed and a materialized value may not fit them: materializing one is an error. One held in a value being materialized is kept as it is, the same value, unless it holds a stream, which is an error too.</p>
+<p>Lists, dicts, tables, data structs and instances are copied, with every stream in them read: a stream becomes a table, or a binary, and a data struct&#39;s field holding one becomes a field of that type.</p>
+<p>An instance of a class is copied as an instance of the same class holding its materialized field values, as long as each field&#39;s declared type still accepts its value: an instance&#39;s fields can&#39;t change type. A field declared <code>$any</code> holding a stream holds a table afterwards; one declared <code>$table_input_stream</code> can&#39;t hold a table, so materializing an instance with a stream there is an error that lists every such field.</p>
+<p>A class or a mixin is never materialized: materializing a value that holds one anywhere is an error, naming where it is.</p>
+<p>A list, dict, struct or instance met more than once is copied once, so the copy keeps the sharing. Materializing a value that contains itself is an error.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Put a table of files in the current directory into the variable $f</span>
 <span class="tok-identifier">$f</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-operator">|</span> <a href="#types-materialize"><span class="tok-command">materialize</span></a><span class="tok-operator">)</span>
@@ -6733,13 +6740,15 @@ $($version.new 1 2).max $($version.new 1 4)</span></code></pre>
 <h3 class="cmd-title"><code>$types.repr</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$types.repr</span> <span class="tok-operator">[</span><span class="tok-string_literal">value</span><span class="tok-operator">=</span><span class="tok-string_literal">any</span><span class="tok-operator">]</span></code></pre>
 <p>Return code that, pasted back in, gives the identical value.</p>
-<p>The representation of a value: a string, quoted and escaped; a number, with a float always written with a fractional part (<code>1.0</code>, never <code>1</code>, which would paste back as an integer) and a negative one in parentheses; a file, a duration, a bool, a glob, a regex or a type (<code>$integer</code>, <code>$(list $integer)</code>).</p>
+<p>The representation of a value: a string, bare if it is a plain word that pastes back as itself (<code>abc</code>), otherwise quoted and escaped; a number, with a float always written with a fractional part (<code>1.0</code>, never <code>1</code>, which would paste back as an integer) and a negative one in parentheses; a file, a duration, a bool, a glob, a regex or a type (<code>$integer</code>, <code>$(list $integer)</code>).</p>
 <p>Values with no such representation -- the empty value, times, lists, dicts, structs, binaries, tables, streams, scopes, struct and table types, and commands -- make <a href="#types-repr"><code>repr</code></a> fail rather than return text that would paste back as something else. Use <a href="#io-echo"><code>echo</code></a> or string formatting to show a value for reading instead.</p>
 <p>If <a href="#types-repr"><code>repr</code></a>&#39;s input is a pipeline, <a href="#types-repr"><code>repr</code></a> returns the representation of the value in
 the pipeline. Otherwise, <a href="#types-repr"><code>repr</code></a> requires a value to be provided as an
 argument, and returns the representation of that value instead.</p>
 <h1>Examples</h1>
-<pre><code><span class="tok-comment"># Returns &quot;a\&quot;b&quot;, with the quote escaped</span>
+<pre><code><span class="tok-comment"># Returns abc, a plain word, bare</span>
+<a href="#types-repr"><span class="tok-command">repr</span></a> <span class="tok-string_literal">&quot;abc&quot;</span>
+<span class="tok-comment"># Returns &quot;a\&quot;b&quot;, with the quote escaped</span>
 <a href="#types-repr"><span class="tok-command">repr</span></a> <span class="tok-string_literal">&quot;a\&quot;b&quot;</span>
 <span class="tok-comment"># Returns 1.0, not 1</span>
 <a href="#types-repr"><span class="tok-command">repr</span></a> <span class="tok-numeric_literal">1.0</span>
@@ -8216,18 +8225,15 @@ indexed by row number (<code>$t[0]</code>), and asked for its length (<code>$t.l
 methods for adding, removing, or replacing rows. The most similar type is
 <a href="#types-table_input_stream"><code>table_input_stream</code></a>, the one-shot, streaming form it&#39;s materialized from.</p>
 </div>
-<nav class="ns-index"><ul><li class="idx-cmd"><a href="#types-table-__call__"><code>$types.table.__call__</code></a></li><li class="idx-cmd"><a href="#types-table-__getitem__"><code>$types.table.__getitem__</code></a></li></ul></nav>
+<nav class="ns-index"><ul><li class="idx-cmd"><a href="#types-table-__call__"><code>$types.table.__call__</code></a></li><li class="idx-cmd"><a href="#types-table-__getitem__"><code>$types.table.__getitem__</code></a></li><li class="idx-cmd"><a href="#types-table-len"><code>$types.table.len</code></a></li></ul></nav>
 <article class="cmd" id="types-table-__call__">
 <h4 class="cmd-title"><code>$types.table.__call__</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.table_input_stream.__call__</span> <span class="tok-operator">[</span><span class="tok-error">&lt;any&gt;=type...]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.table.__call__</span> <span class="tok-operator">[</span><span class="tok-error">&lt;any&gt;=type...]</span></code></pre>
 <p>Return the table type with the specified column signature.</p>
-<p>You usually do this in order to create a pipe specialized to a specific column signature.</p>
-<h1>Examples</h1>
-<pre><code><span class="tok-identifier">$pipe</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><span class="tok-operator">$(</span><a href="#types-table_input_stream"><span class="tok-command">table_input_stream</span></a> <span class="tok-string_literal">value</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">)</span><span class="tok-operator">.</span><span class="tok-string_literal">pipe</span><span class="tok-operator">)</span></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>&lt;any&gt;=$type</code> (type) the columns of the stream.</p>
+<li><p><code>&lt;any&gt;=$type</code> (type) return the table type with the specified column signature.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -8236,10 +8242,10 @@ methods for adding, removing, or replacing rows. The most similar type is
 </article>
 <article class="cmd" id="types-table-__getitem__">
 <h4 class="cmd-title"><code>$types.table.__getitem__</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.table_input_stream.__getitem__</span><span class="tok-operator">[</span><span class="tok-string_literal">index</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span></code></pre>
-<p>Returns the specified row of the table stream as a struct.</p>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.table.__getitem__</span><span class="tok-operator">[</span><span class="tok-string_literal">index</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span></code></pre>
+<p>Returns the specified row of the table as a struct.</p>
 <h1>Examples</h1>
-<pre><code><span class="tok-operator">$(</span><a href="#fs-files"><span class="tok-command">files</span></a><span class="tok-operator">)</span><span class="tok-operator">[</span><span class="tok-numeric_literal">0</span><span class="tok-operator">]</span></code></pre>
+<pre><code><span class="tok-operator">$(</span><span class="tok-command">$bin.from</span> <span class="tok-file_literal">Cargo.toml</span><span class="tok-operator">|</span><a href="#types-materialize"><span class="tok-command">materialize</span></a><span class="tok-operator">)</span><span class="tok-operator">[</span><span class="tok-numeric_literal">4</span><span class="tok-operator">]</span></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -8248,6 +8254,14 @@ methods for adding, removing, or replacing rows. The most similar type is
 </ul>
 <h2>Output signature</h2>
 <pre><code><a href="#types-struct"><span class="tok-command">struct</span></a></code></pre>
+</div>
+</article>
+<article class="cmd" id="types-table-len">
+<h4 class="cmd-title"><code>$types.table.len</code></h4>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.table.len</span></code></pre>
+<p>The number of rows in the table.</p>
+<h2>Output signature</h2>
+<pre><code><a href="#types-integer"><span class="tok-command">integer</span></a></code></pre>
 </div>
 </article>
 </section>
