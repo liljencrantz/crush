@@ -9,9 +9,9 @@ assert ($msg == "Can't materialize a list that (directly or indirectly) contains
     $("got: {}".format $msg)
 
 # Through a data struct, too.
-$s := $($struct.of)
-$l := $($list.of $s)
-$s.l = $l
+$l := $($($list $any).new)
+$s := $($struct.of l=$l)
+$l.push $s
 $msg = ""
 try { val $s | materialize } catch {|$e| $msg = $e.message}
 assert ($msg == "Can't materialize a struct that (directly or indirectly) contains itself") \

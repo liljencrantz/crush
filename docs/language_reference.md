@@ -611,12 +611,24 @@ crush# $m
 ... (same rows printed again) ...
 ```
 
-Lists, dicts, tables and data structs are copied along the way. A data struct's type is
-its values' types, so a materialized one's stream field is a table field. A class, a mixin
-or an instance of a class is never materialized: its declared types are fixed, and a
-materialized value may not fit them, so `materialize` on one is an error. One held in a
-value being materialized (a table of instances, say) is kept as it is, the same value,
-unless it holds a stream, which is an error too.
+Lists, dicts, tables, data structs and instances of classes are copied along the way. A
+data struct's type is its values' types, so a materialized one's stream field is a table
+field. An instance keeps its class, and an instance's fields can't change type: it is
+copied only if each field's declared type still accepts its materialized value. A field
+declared `$any` holding a stream holds a table afterwards, which `$any` accepts; a field
+declared `$table_input_stream` can't hold a table, so materializing an instance with a
+stream there is an error, listing every such field:
+
+```
+crush# $k := $(class {|$s: $table_input_stream|})
+crush# $($k.new s=$(seq 3)) | materialize
+Error: Can't materialize an instance of `$k`: an instance's fields can't change type, and these would: `s` (declared `table_input_stream`, would become `table value=$integer`)
+```
+
+A class or a mixin is never materialized: materializing a value that holds one anywhere
+is an error that names where ("at `[1]`", say, for a list's second element). A list,
+dict, struct or instance met more than once is copied once, so the copy keeps the sharing;
+a value that contains itself can't be materialized.
 
 ## Command substitutions
 

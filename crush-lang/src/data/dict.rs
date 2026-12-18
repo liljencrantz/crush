@@ -1,8 +1,9 @@
 use crate::lang::data::r#struct::{ElementContext, fmt_element};
 use crate::lang::errors::{CrushResult, command_error, error, eof_error};
 use crate::lang::pipe::TableStreamReader;
+use crate::lang::value::materialize::{MaterializeResult, Materializer};
 use crate::lang::value::value_type::ValueTypeExt;
-use crate::lang::{data::table::ColumnType, data::table::Row, value::ClassMaterialization, value::Value, value::ValueType};
+use crate::lang::{data::table::ColumnType, data::table::Row, value::Value, value::ValueType};
 use crate::util::display_non_recursive::DisplayNonRecursive;
 use crate::util::identity_arc::Identity;
 use crate::util::replace::Replace;
@@ -13,13 +14,6 @@ use std::collections::HashSet;
 use std::fmt::{Display, Formatter};
 use std::sync::Arc;
 use parking_lot::Mutex;
-
-thread_local! {
-    // The ids of dicts currently being materialized on this thread, so a dict that
-    // (directly or indirectly, possibly through an intervening list/struct) contains
-    // itself is reported as an error instead of recursing forever.
-    static MATERIALIZING: std::cell::RefCell<HashSet<u64>> = std::cell::RefCell::new(HashSet::new());
-}
 
 pub struct Dict {
     key_type: ValueType,
@@ -142,32 +136,16 @@ impl Dict {
             .collect()
     }
 
-    pub fn materialize(&self) -> CrushResult<Dict> {
-        self.materialize_with(ClassMaterialization::KeepWithoutStreams)
-    }
-
-    pub fn materialize_with(&self, classes: ClassMaterialization) -> CrushResult<Dict> {
-        let id = self.id();
-        if !MATERIALIZING.with(|m| m.borrow_mut().insert(id)) {
-            return error("Can't materialize a dict that (directly or indirectly) contains itself");
-        }
-        let res = self.materialize_impl(classes);
-        MATERIALIZING.with(|m| {
-            m.borrow_mut().remove(&id);
-        });
-        res
-    }
-
-    fn materialize_impl(&self, classes: ClassMaterialization) -> CrushResult<Dict> {
-        // Snapshot and release the lock *before* materializing each entry -- a value
-        // being materialized can itself be (or contain) this same dict, and
-        // materializing it recurses back into this method, which would try to lock
-        // the same Mutex again on the same thread and deadlock if the lock were
-        // still held here.
+    /// A copy of this dict with its keys and values materialized, as part of the
+    /// materialization `m`. The entries are copied out first, so the dict's lock isn't
+    /// held while they are materialized (one of them may lead back to this dict).
+    pub(crate) fn materialize_in(&self, m: &mut Materializer) -> MaterializeResult<Dict> {
         let entries = self.entries.lock().clone();
         let mut map = OrderedMap::with_capacity(entries.len());
         for (k, v) in entries.iter() {
-            map.insert(k.clone().materialize_with(classes)?, v.clone().materialize_with(classes)?);
+            let key = k.clone().materialize_in(m).map_err(|e| e.at(|| format!("[{}]", k)))?;
+            let value = v.clone().materialize_in(m).map_err(|e| e.at(|| format!("[{}]", k)))?;
+            map.insert(key, value);
         }
         Ok(Dict {
             key_type: self.key_type.materialize()?,

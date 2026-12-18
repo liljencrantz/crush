@@ -1,4 +1,3 @@
-use crate::lang::value::ClassMaterialization;
 use crate::lang::signature::binary_input::ToReader;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::{value::Value, value::ValueType};
@@ -49,8 +48,10 @@ fn from_yaml(yaml_value: &serde_yaml_ng::Value) -> CrushResult<Value> {
     }
 }
 
+/// `value`, already materialized (see where it is called), as yaml: every stream in it
+/// has been read, and it contains no cycle, so this recursion ends.
 fn to_yaml(value: Value) -> CrushResult<serde_yaml_ng::Value> {
-    match value.materialize_with(ClassMaterialization::Keep)? {
+    match value {
         Value::File(s) => Ok(serde_yaml_ng::Value::from(
             s.to_str().ok_or("Invalid filename")?,
         )),
@@ -148,7 +149,11 @@ fn to(mut context: CommandContext) -> CrushResult<()> {
     let command_handle = context.command_handle().clone();
     let mut writer = files::writer(cfg.file, context.output, &command_handle)?;
     let value = context.input.recv()?;
-    let yaml_value = to_yaml(value)?;
+    // Materialized once, up front: reading every stream in it (a table stream becomes a
+    // table, a binary stream a binary) and refusing a value that contains itself, which
+    // the recursive conversion below couldn't finish. An instance converts as its fields
+    // do; a class or a mixin can't be materialized, so it is an error.
+    let yaml_value = to_yaml(value.materialize()?)?;
     writer.write(serde_yaml_ng::to_string(&yaml_value).to_crush("SerdeYamlError")?.as_bytes())?;
     Ok(())
 }

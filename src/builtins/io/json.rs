@@ -1,7 +1,7 @@
 use crate::lang::errors::CrushError;
 use crate::lang::signature::binary_input::ToReader;
 use crate::lang::state::contexts::CommandContext;
-use crate::lang::value::{ClassMaterialization, Value};
+use crate::lang::value::Value;
 use std::io::{BufReader, Write};
 
 use crate::lang::command::OutputType::Unknown;
@@ -52,9 +52,10 @@ fn from_json(json_value: &serde_json::Value) -> CrushResult<Value> {
     }
 }
 
+/// `value`, already materialized (see where it is called), as json: every stream in it
+/// has been read, and it contains no cycle, so this recursion ends.
 fn to_json(value: Value) -> CrushResult<serde_json::Value> {
-    let v = value.materialize_with(ClassMaterialization::Keep)?;
-    match v {
+    match value {
         Value::File(s) => Ok(serde_json::Value::from(
             s.to_str()
                 .ok_or(format!("Invalid filename `{}`.", s.display()))?,
@@ -153,7 +154,11 @@ fn to(mut context: CommandContext) -> CrushResult<()> {
     let command_handle = context.command_handle().clone();
     let mut writer = files::writer(cfg.file, context.output, &command_handle)?;
     let value = context.input.recv()?;
-    let json_value = to_json(value)?;
+    // Materialized once, up front: reading every stream in it (a table stream becomes a
+    // table, a binary stream a binary) and refusing a value that contains itself, which
+    // the recursive conversion below couldn't finish. An instance converts as its fields
+    // do; a class or a mixin can't be materialized, so it is an error.
+    let json_value = to_json(value.materialize()?)?;
     writer.write(
         if cfg.compact {
             json_value.to_string()

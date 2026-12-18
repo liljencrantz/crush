@@ -1,0 +1,62 @@
+# A class or a mixin is never materialized, wherever it is (user decision). An instance
+# is copied as an instance of the same class holding its materialized fields, unless a
+# field's declared type wouldn't accept its materialized value: an instance's fields
+# can't change type.
+$point := $(class {|$x: $integer|})
+$ordered := $(mixin {|| n 1})
+$refused := {|$value $message|
+    $msg := ""
+    try { val $value | materialize } catch {|$e| $msg = $e.message}
+    assert ($msg == $message) $("got: {}".format $msg)
+}
+$refused $point "Can't materialize the class `$point`: classes and mixins are never materialized"
+$refused $ordered "Can't materialize the mixin `$ordered`: classes and mixins are never materialized"
+$refused $(class {|| }) "Can't materialize the class `<anonymous class>`: classes and mixins are never materialized"
+
+# Nested, at any depth, the error names where.
+$refused $($list.of 1 $point) "Can't materialize the class `$point` at `[1]`: classes and mixins are never materialized"
+$refused $($struct.of a=$($dict.of k $ordered)) "Can't materialize the mixin `$ordered` at `.a[k]`: classes and mixins are never materialized"
+$refused $(seq 2 | select value c={$point}) "Can't materialize the class `$point` at `[0].c`: classes and mixins are never materialized"
+
+# An instance is copied: a new instance of the same class.
+$i := $($point.new x=1)
+$m := $(val $i | materialize)
+assert ($m == $i)
+assert ($(typeof $m) == $(typeof $i))
+$m.x = 2
+assert ($i.x == 1)
+
+# A field declared `$any` holding a stream holds a table afterwards, which `$any`
+# accepts.
+$a := $(class {|$s: $any $n: $integer|})
+$am := $(val $($a.new s=$(seq 3) n=4) | materialize)
+assert ($(typeof $am.s) == $(table value=$integer))
+assert ($($am.s.len) == 3)
+assert ($am.n == 4)
+
+# A field declared `$table_input_stream` can't hold a table, so an instance with a
+# stream there can't be materialized; every such field is listed.
+$k := $(class {|$s: $table_input_stream|})
+$refused $($k.new s=$(seq 3)) "Can't materialize an instance of `$k`: an instance's fields can't change type, and these would: `s` (declared `table_input_stream`, would become `table value=$integer`)"
+$two := $(class {|$s: $table_input_stream $b: $binary_stream $c: $integer|})
+$refused $($two.new s=$(seq 3) b=$($bin.from Cargo.toml) c=1) "Can't materialize an instance of `$two`: an instance's fields can't change type, and these would: `s` (declared `table_input_stream`, would become `table value=$integer`), `b` (declared `binary_stream`, would become `binary`)"
+$refused $($list.of $($struct.of a=$($k.new s=$(seq 2))))  "Can't materialize an instance of `$k` at `[0].a`: an instance's fields can't change type, and these would: `s` (declared `table_input_stream`, would become `table value=$integer`)"
+
+# Instances nested in a list, a data struct and a table are copied too.
+$s := $(val $($struct.of a=$($struct.of b=$i) l=$($list.of 1 $i)) | materialize)
+assert ($s.a.b == $i)
+assert ($s.l[1] == $i)
+$s.l[1].x = 5
+assert ($i.x == 1)
+$t := $(seq 2 | select value p={$point.new $value} | materialize)
+assert ($t[1].p.x == 1)
+
+# An instance met twice is copied once: the copy keeps the sharing.
+$shared := $(val $($list.of $i $($struct.of j=$i)) | materialize)
+$shared[0].x = 7
+assert ($shared[1].j.x == 7)
+assert ($i.x == 1)
+
+# An instance holding a class (or an instance that does) can't be materialized either.
+$holder := $(class {|$c: $any|})
+$refused $($holder.new c=$point) "Can't materialize the class `$point` at `.c`: classes and mixins are never materialized"

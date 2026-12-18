@@ -10,7 +10,8 @@ use crate::lang::signature::files::Files;
 use crate::lang::state::scope::Scope;
 use crate::lang::vec_reader::VecReader;
 use crate::lang::value::value_type::ValueTypeExt;
-use crate::lang::{value::ClassMaterialization, value::Value, value::ValueType};
+use crate::lang::value::materialize::{MaterializeResult, Materializer};
+use crate::lang::{value::Value, value::ValueType};
 use crate::util::display_non_recursive::DisplayNonRecursive;
 use crate::util::identity_arc::Identity;
 use crate::util::replace::Replace;
@@ -224,16 +225,16 @@ impl List {
         ValueType::List(Box::from(self.cell_type.clone()))
     }
 
-    pub fn materialize(&self) -> CrushResult<List> {
-        self.materialize_with(ClassMaterialization::KeepWithoutStreams)
-    }
-
-    pub fn materialize_with(&self, classes: ClassMaterialization) -> CrushResult<List> {
-        let cells = self.cells.lock();
-        let vec: Vec<Value> = cells
-            .iter()
-            .map(|c| c.clone().materialize_with(classes))
-            .collect::<CrushResult<Vec<_>>>()?;
+    /// A copy of this list with its elements materialized, as part of the
+    /// materialization `m`. The elements are copied out first, so the list's lock isn't
+    /// held while they are materialized (one of them may lead back to this list).
+    pub(crate) fn materialize_in(&self, m: &mut Materializer) -> MaterializeResult<List> {
+        let cells = self.cells.lock().clone();
+        let vec = cells
+            .into_iter()
+            .enumerate()
+            .map(|(idx, c)| c.materialize_in(m).map_err(|e| e.at(|| format!("[{}]", idx))))
+            .collect::<MaterializeResult<Vec<_>>>()?;
         Ok(List {
             cell_type: self.cell_type.materialize()?,
             cells: Mutex::from(vec),

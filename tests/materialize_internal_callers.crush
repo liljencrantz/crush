@@ -1,0 +1,24 @@
+# The builtins that read a value's streams don't refuse a class or an instance that
+# has nothing to read.
+$point := $(class {|$x: $integer|})
+$i := $($point.new x=2)
+
+# `try` reads only a stream result; any other result is passed on as it is, the same
+# value.
+$tried := $(try { $i } catch {|$e| echo $e})
+assert ($tried.x == 2)
+$tried.x = 3
+assert ($i.x == 3)
+assert ($(try { $point } catch {|$e| echo $e}) == $point)
+assert ($($(try { seq 3 } catch {|$e| echo $e}).len) == 3)
+
+# `cmd` displays a class argument as its name; a stream argument is read first.
+assert ($(cmd echo $point | materialize | convert $string) == "$point\n")
+
+# `$json.to` (and the yaml and toml `to`) converts an instance as its fields, and
+# refuses a class clearly.
+assert ($(convert $string $(val $($point.new x=1) | $json.to)) == "{\n  \"x\": 1\n}")
+$msg := ""
+try { val $($list.of $point) | $json.to } catch {|$e| $msg = $e.message}
+assert ($msg == "Can't materialize the class `$point` at `[0]`: classes and mixins are never materialized") \
+    $("got: {}".format $msg)

@@ -1,4 +1,3 @@
-use crate::lang::value::ClassMaterialization;
 use crate::builtins::external_error::ToCrushError;
 use crate::lang::signature::binary_input::ToReader;
 use crate::lang::state::contexts::CommandContext;
@@ -80,8 +79,10 @@ fn from(mut context: CommandContext) -> CrushResult<()> {
     Ok(())
 }
 
+/// `value`, already materialized (see where it is called), as toml: every stream in it
+/// has been read, and it contains no cycle, so this recursion ends.
 fn to_toml(value: Value) -> CrushResult<toml::Value> {
-    match value.materialize_with(ClassMaterialization::Keep)? {
+    match value {
         Value::File(s) => Ok(toml::Value::from(
             s.to_str()
                 .ok_or(format!("Invalid filename `{}`.", s.display()))?,
@@ -174,7 +175,11 @@ fn to(mut context: CommandContext) -> CrushResult<()> {
     let command_handle = context.command_handle().clone();
     let mut writer = files::writer(cfg.file, context.output, &command_handle)?;
     let serde_value = context.input.recv()?;
-    let toml_value = to_toml(serde_value)?;
+    // Materialized once, up front: reading every stream in it (a table stream becomes a
+    // table, a binary stream a binary) and refusing a value that contains itself, which
+    // the recursive conversion below couldn't finish. An instance converts as its fields
+    // do; a class or a mixin can't be materialized, so it is an error.
+    let toml_value = to_toml(serde_value.materialize()?)?;
     // toml::Value's own Display renders as a value literal (an inline table for
     // Value::Table, e.g. `{ a = 1, b = 2 }`), which isn't valid as a *document* --
     // toml::to_string is the document-level serializer, emitting `key = value` lines

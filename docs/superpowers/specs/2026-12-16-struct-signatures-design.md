@@ -460,21 +460,40 @@ fields.)
 > names name a class; `$ns.x = ...`, struct members and class members never do
 > (`tests/class_names.crush` pins a struct member and an assigned instance field).
 
-> **Implementation note: `materialize` (user decision).** "Make the type of the field
-> of the struct be the new type of the value. Also, refuse to materialize classes and
-> class instances. Just throw an error." A data struct's type is derived from its
+> **Implementation note: `materialize` (user decisions).** "Make the type of the field
+> of the struct be the new type of the value." A data struct's type is derived from its
 > values, so a materialized one's stream field is a table field as is (and
 > `ValueType::materialize` materializes a struct type's fields likewise, so the static
-> type agrees). `materialize` on a class, a mixin (treated as a class; the user didn't
-> name mixins) or an instance fails: "Can't materialize an instance of a class (an
-> instance of `$point`): classes, mixins and instances of classes are never
-> materialized". This replaces the earlier materialize-then-check of the declared types.
-> One *held* in a value being materialized is kept as it is, shared, if it holds no
-> stream (it has nothing to materialize, and a table of instances stays materializable),
-> and is refused like a top-level one if it does (the result would hold an unread
-> stream); the error doesn't name the path. Builtins that materialize a value only to
-> read its streams (`try`, the json/yaml/toml `to`, `cmd`'s arguments) keep every class,
-> mixin and instance as it is (`ClassMaterialization::Keep`).
+> type agrees). "Materializing classes should always fail, even when nested": a class
+> or a mixin (treated as a class) anywhere in the value fails, naming the path: "Can't
+> materialize the class `$point` at `[1]`: classes and mixins are never materialized".
+> Instances: "When it encounters an instance, if none of the fields of the instance
+> changes type when materialized, materialize the fields and continue. Otherwise, fail
+> and explain that instances can not change the type of fields, and explain what fields
+> can therefore not be materialized." "Changes type" is read as: the field's declared
+> type would no longer accept (`stores`) the materialized value. A field declared `$any`
+> holding a stream becomes a table, which `$any` accepts; a field declared
+> `$table_input_stream` can't hold a table, so it fails: "Can't materialize an instance
+> of `$k`: an instance's fields can't change type, and these would: `s` (declared
+> `table_input_stream`, would become `table value=$integer`)", every such field listed.
+> An instance that can be materialized becomes a new instance of the same class (a
+> copy). One `Materializer` (`crush-lang/src/value/materialize.rs`) per materialization
+> keeps each list, dict, struct and instance's copy by id, so one met twice is copied
+> once (sharing kept), and one met again while it is being copied contains itself,
+> which fails ("Can't materialize a list that (directly or indirectly) contains
+> itself"), as a dict already did; a list used to hang there. The path is only built
+> as an error passes back out, so a success pays nothing for it. An already
+> materialized table is still returned as is (the pre-existing shortcut).
+>
+> Internal callers: `try` and `cmd` (its argument formatting) materialize only a value
+> that is itself a stream (`try` to surface a late error a stream only reports when
+> drained; `cmd` to display rows rather than a stream handle); any other value is
+> passed on (or displayed) as is, so `try { $point }` and `cmd echo $point` work and
+> `try { $i }` returns `$i` itself, not a copy. The json, yaml and toml `to` materialize
+> once, up front (they used to at every level), to read streams and to refuse a cycle
+> their recursive conversion couldn't finish: an instance converts as its fields, as
+> before; a class or mixin anywhere is now a clear materialize error instead of
+> whatever its members converted to.
 
 ### Migration
 

@@ -5,7 +5,8 @@ use crate::lang::data::table::Row;
 use crate::lang::errors::{CrushError, CrushResult, data_error, eof_error};
 use crate::lang::help::Help;
 use crate::lang::pipe::TableStreamReader;
-use crate::lang::value::{ClassMaterialization, Value};
+use crate::lang::value::Value;
+use crate::lang::value::materialize::{MaterializeError, MaterializeResult, Materializer};
 use crate::lang::value::ValueType;
 use crate::lang::value::value_type::{ValueTypeExt, with_is_memo};
 use crate::util::display_non_recursive::DisplayNonRecursive;
@@ -923,66 +924,85 @@ impl Struct {
         }
     }
 
-    /// A copy of this data struct whose values are materialized: a field's type is that
-    /// of its materialized value (a stream field becomes a table field), since a data
-    /// struct's type is derived from its values. A class, a mixin or an instance of a
-    /// class isn't materialized (user decision): its declared types are fixed, and a
-    /// materialized value may not fit them. This refuses one; one met inside a value
-    /// being materialized is handled as `classes` says.
-    pub fn materialize(&self) -> CrushResult<Struct> {
-        match &self.shape {
-            Shape::Data(_) => self.materialize_with(ClassMaterialization::KeepWithoutStreams),
-            _ => data_error(format!(
-                "Can't materialize {}: classes, mixins and instances of classes are never materialized",
-                self.materialize_description()
-            )),
-        }
-    }
-
-    /// `materialize`, for a struct held in a value being materialized: a class, mixin or
-    /// instance is kept as it is, unless `classes` is `KeepWithoutStreams` and it holds
-    /// a stream.
-    pub fn materialize_with(&self, classes: ClassMaterialization) -> CrushResult<Struct> {
-        match &self.shape {
-            Shape::Data(d) => {
+    /// A copy of this struct whose values are materialized, as part of the
+    /// materialization `m` (see `materialize.rs`). A data struct's type is its values'
+    /// types, so a materialized one's stream field is a table field. A class or a mixin
+    /// is never materialized (user decision). An instance is copied as an instance of
+    /// the same class, holding its materialized field values, only if each field's
+    /// declared type still accepts its value (`ValueTypeExt::stores`): an instance's
+    /// fields can't change type.
+    pub(crate) fn materialize_in(&self, m: &mut Materializer) -> MaterializeResult<Struct> {
+        let original = Value::Struct(self.clone());
+        let copy = match &self.shape {
+            Shape::Class(_) => {
+                return Err(MaterializeError::refused(
+                    format!("the class `{}`", self),
+                    "classes and mixins are never materialized".to_string(),
+                ));
+            }
+            Shape::Mixin(_) => {
+                return Err(MaterializeError::refused(
+                    format!("the mixin `{}`", self),
+                    "classes and mixins are never materialized".to_string(),
+                ));
+            }
+            Shape::Data(d) => m.shared(self.id(), &original, "a struct", |m| {
                 let (lookup, cells) = {
                     let data = d.lock();
                     (data.lookup.clone(), data.cells.clone())
                 };
-                Ok(Struct {
-                    shape: Shape::Data(Arc::new(Mutex::new(DataStruct {
-                        lookup,
-                        cells: cells
-                            .into_iter()
-                            .map(|v| v.materialize_with(classes))
-                            .collect::<CrushResult<Vec<_>>>()?,
-                    }))),
-                })
-            }
-            _ => match classes {
-                ClassMaterialization::KeepWithoutStreams
-                    if Value::Struct(self.clone()).holds_stream(&mut HashSet::new()) =>
-                {
-                    data_error(format!(
-                        "Can't materialize {} that holds a stream: classes, mixins and instances of classes are never materialized",
-                        self.materialize_description()
-                    ))
+                let mut names = vec![None; cells.len()];
+                for (name, idx) in lookup.iter() {
+                    names[*idx] = Some(name.clone());
                 }
-                _ => Ok(self.clone()),
-            },
-        }
-    }
-
-    /// What `materialize`'s error calls a class, mixin or instance.
-    fn materialize_description(&self) -> String {
-        match &self.shape {
-            Shape::Instance(i) => format!(
-                "an instance of a class (an instance of `{}`)",
-                Struct { shape: Shape::Class(i.class.clone()) }
-            ),
-            Shape::Class(_) => format!("a class (`{}`)", self),
-            Shape::Mixin(_) => format!("a mixin (`{}`)", self),
-            Shape::Data(_) => "a data struct".to_string(),
+                let cells = cells
+                    .into_iter()
+                    .zip(names)
+                    .map(|(v, name)| {
+                        v.materialize_in(m).map_err(|e| {
+                            e.at(|| format!(".{}", name.map(|n| n.to_string()).unwrap_or_default()))
+                        })
+                    })
+                    .collect::<MaterializeResult<Vec<_>>>()?;
+                Ok(Value::Struct(Struct {
+                    shape: Shape::Data(Arc::new(Mutex::new(DataStruct { lookup, cells }))),
+                }))
+            })?,
+            Shape::Instance(i) => m.shared(self.id(), &original, "an instance", |m| {
+                let fields = &i.class.instance_fields;
+                let values = i.values.lock().clone();
+                let values = values
+                    .into_iter()
+                    .zip(fields.iter())
+                    .map(|(v, field)| v.materialize_in(m).map_err(|e| e.at(|| format!(".{}", field.name()))))
+                    .collect::<MaterializeResult<Vec<_>>>()?;
+                let changed = with_is_memo(|| {
+                    fields
+                        .iter()
+                        .zip(values.iter())
+                        .filter(|(field, value)| !field.cell_type.stores(value))
+                        .map(|(field, value)| {
+                            format!(
+                                "`{}` (declared `{}`, would become `{}`)",
+                                field.name(),
+                                field.cell_type.brief(),
+                                value.value_type().brief()
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                });
+                if !changed.is_empty() {
+                    return Err(MaterializeError::refused(
+                        format!("an instance of `{}`", Struct { shape: Shape::Class(i.class.clone()) }),
+                        format!("an instance's fields can't change type, and these would: {}", changed.join(", ")),
+                    ));
+                }
+                Ok(Value::Struct(Struct::instance_with_values(i.class.clone(), values)))
+            })?,
+        };
+        match copy {
+            Value::Struct(s) => Ok(s),
+            _ => unreachable!("a struct's copy is a struct"),
         }
     }
 }
@@ -1252,8 +1272,8 @@ mod tests {
         assert!(class.class().is_none());
     }
 
-    /// A class keeps the first name it is given. A class is never copied by
-    /// `materialize`: it is refused, or, nested in a value being materialized, kept as the same class.
+    /// A class keeps the first name it is given. A class is never materialized, at the
+    /// top or nested in a value being materialized.
     #[test]
     fn a_class_keeps_its_first_name() {
         let class = class_with_len();
@@ -1261,9 +1281,12 @@ mod tests {
         class.propose_name("point");
         class.propose_name("alias");
         assert_eq!(class.name().map(|n| n.to_string()), Some("point".to_string()));
-        assert!(class.materialize().is_err());
-        assert_eq!(class.materialize_with(ClassMaterialization::Keep).unwrap().id(), class.id());
-        assert_eq!(class.materialize_with(ClassMaterialization::KeepWithoutStreams).unwrap().id(), class.id());
+        assert!(Value::Struct(class.clone()).materialize().is_err());
+        let nested = Value::List(Arc::new(crate::lang::data::list::List::new(
+            ValueType::Any,
+            vec![Value::Struct(class.clone())],
+        )));
+        assert!(nested.materialize().is_err());
         // Naming a data struct does nothing.
         let data = Struct::empty();
         data.propose_name("s");

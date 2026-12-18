@@ -5,7 +5,8 @@ use crate::lang::errors::{CrushError, CrushResult, command_error, data_error, eo
 use crate::lang::pipe::TableStreamReader;
 use crate::lang::serialization::model::{Element, element};
 use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at, model};
-use crate::lang::value::{ClassMaterialization, ValueType};
+use crate::lang::value::ValueType;
+use crate::lang::value::materialize::{MaterializeResult, Materializer};
 use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::{data::r#struct::Struct, value::Value};
 use chrono::Duration;
@@ -73,27 +74,28 @@ impl From<(Arc<[ColumnType]>, Vec<Row>)> for Table {
 }
 
 impl Table {
-    pub fn materialize(&self) -> CrushResult<Table> {
-        self.materialize_with(ClassMaterialization::KeepWithoutStreams)
+    /// A table of `rows`, already materialized: a later `materialize` returns it as it is.
+    pub(crate) fn materialized(types: Vec<ColumnType>, rows: Vec<Row>) -> Table {
+        Table {
+            types: types.into(),
+            rows: Box::from(rows),
+            materialized: true,
+        }
     }
 
-    pub fn materialize_with(&self, classes: ClassMaterialization) -> CrushResult<Table> {
+    /// A copy of this table with its cells materialized, as part of the materialization
+    /// `m`; this table itself if it was materialized already.
+    pub(crate) fn materialize_in(&self, m: &mut Materializer) -> MaterializeResult<Table> {
         if self.materialized {
             Ok(self.clone())
         } else {
-            let rows: Vec<Row> = self
+            let rows = self
                 .rows
-                .to_vec()
-                .drain(..)
-                .map(|r| r.materialize_with(classes))
-                .collect::<CrushResult<Vec<_>>>()?;
-            Ok(Table {
-                types: ColumnType::materialize(&self.types)?.into(),
-                // With `Keep`, a kept instance may still hold a stream, so the table isn't
-                // done: a later `materialize` must look at it again.
-                materialized: classes == ClassMaterialization::KeepWithoutStreams,
-                rows: Box::from(rows),
-            })
+                .iter()
+                .enumerate()
+                .map(|(idx, r)| r.clone().materialize_in(m, &self.types, idx))
+                .collect::<MaterializeResult<Vec<_>>>()?;
+            Ok(Table::materialized(ColumnType::materialize(&self.types)?, rows))
         }
     }
 
@@ -197,17 +199,29 @@ impl Row {
         self.cells.append(values);
     }
 
-    pub fn materialize(self) -> CrushResult<Row> {
-        self.materialize_with(ClassMaterialization::KeepWithoutStreams)
-    }
-
-    pub fn materialize_with(mut self, classes: ClassMaterialization) -> CrushResult<Row> {
+    /// This row with its cells materialized, as part of the materialization `m`: row
+    /// `idx` of a table whose columns are `types`, which name a failure's place.
+    pub(crate) fn materialize_in(
+        mut self,
+        m: &mut Materializer,
+        types: &[ColumnType],
+        idx: usize,
+    ) -> MaterializeResult<Row> {
         Ok(Row {
             cells: self
                 .cells
                 .drain(..)
-                .map(|c| c.materialize_with(classes))
-                .collect::<CrushResult<Vec<_>>>()?,
+                .enumerate()
+                .map(|(col, c)| {
+                    c.materialize_in(m).map_err(|e| {
+                        e.at(|| match types.get(col) {
+                            Some(t) => format!(".{}", t.name()),
+                            None => format!("[{}]", col),
+                        })
+                        .at(|| format!("[{}]", idx))
+                    })
+                })
+                .collect::<MaterializeResult<Vec<_>>>()?,
         })
     }
 }

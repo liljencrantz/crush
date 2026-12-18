@@ -10,7 +10,7 @@ use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::ordered_string_map::OrderedStringMap;
 use crate::lang::state::global_state::RunMode;
 use crate::lang::state::scope::Scope;
-use crate::lang::value::{ClassMaterialization, Value};
+use crate::lang::value::Value;
 use crate::lang::value::Value::{Binary, BinaryInputStream};
 use crate::lang::value::ValueType;
 use crate::state::contexts::CommandContext;
@@ -52,10 +52,16 @@ pub struct Cmd {
     arguments: Vec<Value>,
 }
 
+/// An argument to an external command, as the lines of its display. A stream is read
+/// first (materialized), so its rows are what is displayed; any other value is displayed
+/// as it is, with nothing to read, so a class argument displays as its name rather than
+/// failing as `materialize` would on it.
 fn format_value(v: &Value) -> CrushResult<Vec<String>> {
-    Ok(v.clone()
-        .materialize_with(ClassMaterialization::Keep)?
-        .to_string()
+    let v = match v {
+        Value::TableInputStream(_) | Value::BinaryInputStream(_) => v.clone().materialize()?,
+        v => v.clone(),
+    };
+    Ok(v.to_string()
         .split("\n")
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
