@@ -1,3 +1,4 @@
+use crate::lang::serialization::PupValueKey;
 use crate::lang::command::CrushCommand;
 use crate::lang::data::dict::Dict;
 use crate::lang::data::list::List;
@@ -25,7 +26,7 @@ fn serialize_simple(
     state: &mut SerializationState,
 ) -> CrushResult<usize> {
     let idx = elements.len();
-    state.values.insert(value.clone(), idx);
+    state.values.insert(PupValueKey(value.clone()), idx);
     let el = Element {
         element: Some(match value {
             Value::String(s) => element::Element::String(s.to_string()),
@@ -161,8 +162,10 @@ impl Serializable<Value> for Value {
 
 impl Value {
     fn serialize_unguarded(&self, elements: &mut Vec<Element>, state: &mut SerializationState) -> CrushResult<usize> {
-        if self.value_type().is_hashable() && state.values.contains_key(self) {
-            return Ok(state.values[self]);
+        if self.value_type().is_hashable() {
+            if let Some(idx) = state.values.get(&PupValueKey(self.clone())) {
+                return Ok(*idx);
+            }
         }
 
         match self {
@@ -185,7 +188,7 @@ impl Value {
                 dd.nanos = d.subsec_nanos();
                 node.element = Some(element::Element::Duration(dd));
                 let idx = elements.len();
-                state.values.insert(self.clone(), idx);
+                state.values.insert(PupValueKey(self.clone()), idx);
                 elements.push(node);
                 Ok(idx)
             }

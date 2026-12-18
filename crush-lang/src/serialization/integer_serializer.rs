@@ -1,3 +1,4 @@
+use crate::lang::serialization::PupValueKey;
 use crate::lang::errors::{CrushResult, error};
 use crate::lang::serialization::model::{Element, element};
 use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at};
@@ -23,7 +24,7 @@ impl Serializable<i128> for i128 {
         state: &mut SerializationState,
     ) -> CrushResult<usize> {
         let idx = elements.len();
-        state.values.insert(Value::Integer(*self), idx);
+        state.values.insert(PupValueKey(Value::Integer(*self)), idx);
         elements.push(Element {
             element: Some(match i64::try_from(*self) {
                 Ok(v) => element::Element::SmallInteger(v),

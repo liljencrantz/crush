@@ -56,9 +56,36 @@ pub mod model {
     include!(concat!(env!("OUT_DIR"), "/model.rs"));
 }
 
+/// A simple value as a key of `SerializationState::values`, the elements already written
+/// for each distinct simple value. Stricter than `Value`'s own equality, which calls an
+/// integer and a float equal when they are numerically (`1 == 1.0`), and a file equal to
+/// a string or another file naming the same file on disk: two values are one key only
+/// if they are the same kind of value and equal, and two files only if their paths are.
+/// Otherwise the second would be written as a reference to the first, and read back as
+/// it.
+pub struct PupValueKey(pub Value);
+
+impl PartialEq for PupValueKey {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Value::File(a), Value::File(b)) => a == b,
+            (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b) && a == b,
+        }
+    }
+}
+
+impl Eq for PupValueKey {}
+
+impl std::hash::Hash for PupValueKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(&self.0).hash(state);
+        self.0.hash(state);
+    }
+}
+
 pub struct SerializationState {
     pub with_id: HashMap<u64, usize>,
-    pub values: HashMap<Value, usize>,
+    pub values: HashMap<PupValueKey, usize>,
     /// How many `nested` calls are currently on the stack -- see `nested`.
     depth: usize,
     /// The writing-side mirrors of `DeserializationState`'s `linking`,

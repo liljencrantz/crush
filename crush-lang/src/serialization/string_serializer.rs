@@ -1,3 +1,4 @@
+use crate::lang::serialization::PupValueKey;
 use crate::lang::errors::{CrushResult, error};
 use crate::lang::serialization::model::{Element, Strings, element};
 use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at};
@@ -58,7 +59,7 @@ impl Serializable<String> for String {
         elements: &mut Vec<Element>,
         state: &mut SerializationState,
     ) -> CrushResult<usize> {
-        match state.values.entry(Value::from(self)) {
+        match state.values.entry(PupValueKey(Value::from(self))) {
             Entry::Occupied(o) => Ok(*o.get()),
             Entry::Vacant(v) => {
                 let idx = elements.len();

@@ -1,0 +1,15 @@
+# pup writes each distinct simple value once. An integer and a float that compare
+# equal (`1 == 1.0`) are still different values, and each must come back as itself.
+val $($(list $any).of 1.0 1 2 2.0) | $pup.to ./.test_pup_keeps_equal_integer_and_float_apart
+$back := $($pup.from ./.test_pup_keeps_equal_integer_and_float_apart)
+rm ./.test_pup_keeps_equal_integer_and_float_apart
+assert ($(typeof $back[0]) == $float)
+assert ($(typeof $back[1]) == $integer)
+assert ($(typeof $back[2]) == $integer)
+assert ($(typeof $back[3]) == $float)
+# An instance whose integer field equals a float written before it still loads.
+$c := $(class {|$v: $integer|})
+val $($(list $any).of 1.0 $($c.new v=1)) | $pup.to ./.test_pup_keeps_equal_integer_and_float_apart
+$back2 := $($pup.from ./.test_pup_keeps_equal_integer_and_float_apart)
+rm ./.test_pup_keeps_equal_integer_and_float_apart
+assert ($back2[1].v == 1)
