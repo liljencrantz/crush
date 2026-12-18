@@ -1,0 +1,9 @@
+# After an `eval`, the validator can't know which class `$point` holds: here the eval
+# makes it `$other`, so `$point.new y=2` is an `$other` and fits `$q`. The validator
+# must not reject this script before it runs.
+$point := $(class {|$x: $integer|})
+$other := $(class {|$y: $integer|})
+$q := $($other.new y=1)
+eval '$point = $other'
+$q = $($point.new y=2)
+assert ($q.y == 2)

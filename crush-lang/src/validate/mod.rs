@@ -73,6 +73,7 @@ use crate::util::identity_arc::Identity;
 use declare::{DeclarationKind, as_declaration};
 use env::TypeEnv;
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 /// The most errors `validate()` ever reports in full -- see `format_errors`.
@@ -506,6 +507,8 @@ struct CarveOutCommands {
     any_match: Option<Command>,
     all_match: Option<Command>,
     inline: Vec<Command>,
+    /// The `inline` commands that run their closures repeatedly: `while`, `loop`.
+    repeating: Vec<Command>,
     class: Option<Command>,
     mixin: Option<Command>,
 }
@@ -530,6 +533,10 @@ fn carve_out_commands(env: &Scope) -> CarveOutCommands {
             .into_iter()
             .filter_map(|name| resolve(["global", "control", name]))
             .chain(["and", "or"].into_iter().filter_map(|name| resolve(["global", "cond", name])))
+            .collect(),
+        repeating: ["while", "loop"]
+            .into_iter()
+            .filter_map(|name| resolve(["global", "control", name]))
             .collect(),
         class: resolve(["global", "types", "class"]),
         mixin: resolve(["global", "types", "mixin"]),
@@ -582,6 +589,44 @@ fn classify_invocation(command: &ValueDefinition, cmds: &CarveOutCommands, env: 
         CarveOutKind::ClassBody
     } else {
         CarveOutKind::Other
+    }
+}
+
+/// Whether `command` is `while` or `loop`, which run their closures repeatedly.
+fn is_repeating(command: &ValueDefinition, cmds: &CarveOutCommands, env: &Scope) -> bool {
+    match resolve_bareword_command(command, env) {
+        Some(Value::Command(resolved)) => cmds.repeating.iter().any(|c| Arc::ptr_eq(&resolved, c)),
+        _ => false,
+    }
+}
+
+/// Adds to `out` every name that code anywhere in `value` (closure bodies and
+/// substitutions included) reassigns (`=`, destructuring `=`) or unsets.
+fn reassigned_names(value: &ValueDefinition, env: &Scope, out: &mut HashSet<AnyStr>) {
+    let in_jobs = |jobs: &[Job], out: &mut HashSet<AnyStr>| {
+        for job in jobs {
+            for invocation in job.commands().iter() {
+                match as_declaration(invocation, env) {
+                    Some(DeclarationKind::Set(pairs)) => out.extend(pairs.into_iter().map(|(name, _)| name)),
+                    Some(DeclarationKind::SetDestructure(names, _)) | Some(DeclarationKind::Unset(names)) => {
+                        out.extend(names)
+                    }
+                    _ => {}
+                }
+                reassigned_names(invocation.command(), env, out);
+                for arg in invocation.arguments() {
+                    reassigned_names(&arg.value, env, out);
+                }
+            }
+        }
+    };
+    match value {
+        ValueDefinition::Value(_, _) | ValueDefinition::Identifier(_, _) => {}
+        ValueDefinition::GetAttr(parent, _) => reassigned_names(parent, env, out),
+        ValueDefinition::Bound { reference, .. } => reassigned_names(reference, env, out),
+        ValueDefinition::JobDefinition(job) => in_jobs(std::slice::from_ref(job.as_ref()), out),
+        ValueDefinition::JobListDefinition(jobs, _) => in_jobs(jobs, out),
+        ValueDefinition::ClosureDefinition { jobs, .. } => in_jobs(jobs, out),
     }
 }
 
@@ -2366,7 +2411,25 @@ fn walk_jobs(
                             })
                             .collect::<Vec<_>>()
                     };
-                    new_arguments = match classify_invocation(invocation.command(), &ctx.carve_out_cmds, env) {
+                    let kind = classify_invocation(invocation.command(), &ctx.carve_out_cmds, env);
+                    // A loop's body runs again after its own later statements, so a class
+                    // variable it reassigns anywhere may already hold another class where
+                    // an earlier statement makes an instance of it: forget those up front.
+                    let repeats = match kind {
+                        CarveOutKind::For | CarveOutKind::RowBinding { .. } => true,
+                        CarveOutKind::Inline => is_repeating(invocation.command(), &ctx.carve_out_cmds, env),
+                        _ => false,
+                    };
+                    if repeats {
+                        let mut names = HashSet::new();
+                        for arg in invocation.arguments() {
+                            reassigned_names(&arg.value, env, &mut names);
+                        }
+                        for name in &names {
+                            type_env.forget_instance_type(name.as_ref());
+                        }
+                    }
+                    new_arguments = match kind {
                         CarveOutKind::Match => handle_match_body(
                             invocation,
                             scope_chain,

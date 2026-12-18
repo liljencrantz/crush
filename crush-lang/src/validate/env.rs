@@ -169,8 +169,13 @@ impl TypeEnv {
     }
 
     /// The type of the instances of the class `name` holds, if `name` is known to hold
-    /// one: looked up in the innermost frame binding `name`, as `lookup` does.
+    /// one: looked up in the innermost frame binding `name`, as `lookup` does. Unknown
+    /// once the code may run after a dynamic scope mutation (`globals_untrusted`): an
+    /// `eval`/`source` may have reassigned `name` to another class.
     pub fn instance_type(&self, name: &str) -> Option<&ValueType> {
+        if self.globals_untrusted {
+            return None;
+        }
         self.frames
             .iter()
             .rev()
@@ -473,6 +478,17 @@ mod tests {
         env.declare("point", None);
         assert_eq!(env.instance_type("point"), None);
         env.exit_child();
+        assert_eq!(env.instance_type("point"), Some(&ValueType::Integer));
+    }
+
+    #[test]
+    fn an_instance_type_is_unknown_past_a_dynamic_scope_mutation() {
+        let mut env = TypeEnv::new();
+        env.declare("point", None);
+        env.set_instance_type("point", ValueType::Integer);
+        env.set_globals_untrusted(true);
+        assert_eq!(env.instance_type("point"), None);
+        env.set_globals_untrusted(false);
         assert_eq!(env.instance_type("point"), Some(&ValueType::Integer));
     }
 

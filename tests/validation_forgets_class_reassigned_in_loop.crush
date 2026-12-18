@@ -1,0 +1,34 @@
+# The validator knows `$($point.new ...)` makes a point while `$point` holds that class.
+# A loop body runs again after its own later statements, so a class variable reassigned
+# anywhere in it may already hold another class where an earlier statement makes an
+# instance: here the second iteration makes an `$other`, which fits `$q`. The validator
+# must not reject this script before it runs.
+$point := $(class {|$x: $integer|})
+$other := $(class {|$y: $integer|})
+$q := $($other.new y=1)
+$i := 0
+while {($i < 2)} {
+    if ($i == 1) { $q = $($point.new y=2) }
+    $point = $other
+    $i = ($i + 1)
+}
+assert ($q.y == 2)
+
+# The same in a `for` loop and a `loop`.
+$point2 := $(class {|$x: $integer|})
+$r := $($other.new y=1)
+for v=$(seq 2) {
+    if ($v == 1) { $r = $($point2.new y=3) }
+    $point2 = $other
+}
+assert ($r.y == 3)
+
+$point3 := $(class {|$x: $integer|})
+$s := $($other.new y=1)
+$j := 0
+loop {
+    if ($j == 1) { $s = $($point3.new y=4); break }
+    $point3 = $other
+    $j = ($j + 1)
+}
+assert ($s.y == 4)
