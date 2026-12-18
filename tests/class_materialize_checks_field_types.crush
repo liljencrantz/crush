@@ -1,0 +1,12 @@
+# Materializing an instance keeps its class, so a field whose materialized value its
+# class doesn't accept -- a `table_input_stream` field becomes a `table` -- makes
+# `materialize` fail, rather than build an instance its own class (and pup) rejects.
+$k := $(class {|$s: $table_input_stream|})
+$i := $($k.new s=$(seq 3))
+$msg := ""
+try { val $i | materialize } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*materialize an instance*field `s`*expected `table_input_stream`, got `table*")))
+
+# A field that materializes to a value its class still accepts is fine.
+$j := $($($(class {|$s: $any|}).new s=$(seq 3)) | materialize)
+assert ($($j.s | typeof | convert $string) == "table value=$integer")

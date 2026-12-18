@@ -857,7 +857,9 @@ impl Struct {
         }
     }
 
-    /// A copy of this struct whose values are materialized. An instance keeps its class.
+    /// A copy of this struct whose values are materialized. An instance keeps its class,
+    /// so it fails if a materialized field's type is one its class doesn't accept (a
+    /// field declared a `table_input_stream` can't hold the `table` it materializes to).
     pub fn materialize(&self) -> CrushResult<Struct> {
         Ok(match &self.shape {
             Shape::Data(d) => {
@@ -876,14 +878,20 @@ impl Struct {
                 }
             }
             Shape::Instance(i) => {
-                let values = i.values.lock().clone();
-                Struct::instance_with_values(
-                    i.class.clone(),
-                    values
-                        .into_iter()
-                        .map(|v| v.materialize())
-                        .collect::<CrushResult<Vec<_>>>()?,
-                )
+                let values = i
+                    .values
+                    .lock()
+                    .clone()
+                    .into_iter()
+                    .map(|v| v.materialize())
+                    .collect::<CrushResult<Vec<_>>>()?;
+                // A materialized value can have a different type than the original (a
+                // stream becomes a table), which the instance's class may not accept: it
+                // keeps its class, so it fails rather than hold what its class rejects.
+                if let Some(reason) = with_is_memo(|| fields_mismatch(&i.class.instance_fields, &values)) {
+                    return data_error(format!("Can't materialize an instance: its {}", reason));
+                }
+                Struct::instance_with_values(i.class.clone(), values)
             }
             Shape::Class(c) => Struct {
                 shape: Shape::Class(Arc::new(ClassData {
