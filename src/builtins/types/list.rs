@@ -90,7 +90,13 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
 #[signature(
     types.list.repeat,
     can_block = false,
+    dynamic_output = repeat_dynamic_output,
     short = "Create a list containing the same value multiple times.",
+    long = "Called on the unparametrized `$list`, the list's element type is the item's type.",
+    long = "Called on a parametrized list type, the list has exactly that type, and the item",
+    long = "must fit it.",
+    example = "$list.repeat(0, 3)",
+    example = "$list($any).repeat(0, 3)",
 )]
 struct Repeat {
     #[description("the value to put into the list.")]
@@ -100,14 +106,47 @@ struct Repeat {
 }
 
 fn repeat(mut context: CommandContext) -> CrushResult<()> {
+    let declared = declared_list_type(&context.this);
     let cfg: Repeat = Repeat::parse(context.remove_arguments(), &context.global_state.printer())?;
+    let element_type = match declared {
+        Some(t) => {
+            if let Some(reason) = t.store_mismatch(&cfg.item) {
+                return command_error(format!("The item doesn't fit the list: {}.", reason));
+            }
+            t
+        }
+        None => cfg.item.value_type(),
+    };
     let mut l = Vec::with_capacity(cfg.times as usize);
     for _i in 0..cfg.times {
         l.push(cfg.item.clone());
     }
-    context
-        .output
-        .send(List::new(cfg.item.value_type(), l).into())
+    context.output.send(List::new(element_type, l).into())
+}
+
+/// `repeat`'s own `dynamic_output`: called on a known parametrized list type, a list of
+/// exactly that type, with the item checked against it when its type is statically
+/// known; otherwise unknown, as before.
+fn repeat_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    let StaticReceiver::Declared(element_type) = static_receiver(&receiver) else {
+        return Ok(Unknown);
+    };
+    if let Some(item) = find_argument(arguments, "item", 0) {
+        if let Some(actual) = argument_value_type(&item.value) {
+            if !element_type.may_accept(&actual) {
+                return item.error(format!(
+                    "The item doesn't fit the list: expected `{}`, got `{}`.",
+                    element_type.brief(),
+                    actual.brief()
+                ));
+            }
+        }
+    }
+    Ok(Known(ValueType::list(element_type)))
 }
 
 #[signature(
@@ -179,6 +218,39 @@ fn declared_list_type(this: &Option<Value>) -> Option<ValueType> {
     }
 }
 
+/// What validation knows of the receiver of a method that builds a list from a list
+/// type (`of`, `repeat`, `collect`).
+enum StaticReceiver {
+    /// Not a parametrized list type (the bare `$list`, or no receiver): the element
+    /// type is inferred, as at run time.
+    Inferring,
+    /// The parametrized list type of this element type.
+    Declared(ValueType),
+    /// Not statically known, so it might be either.
+    Unknown,
+}
+
+fn static_receiver(receiver: &Option<ArgumentValue>) -> StaticReceiver {
+    match receiver {
+        None => StaticReceiver::Inferring,
+        Some(ArgumentValue::Value(this)) => match declared_list_type(&Some(this.clone())) {
+            Some(t) => StaticReceiver::Declared(t),
+            None => StaticReceiver::Inferring,
+        },
+        // A value of a known type other than `type` can't be a list type.
+        Some(ArgumentValue::Type(t)) if *t != ValueType::Type && !matches!(t, ValueType::Any | ValueType::OneOf(_)) => {
+            StaticReceiver::Inferring
+        }
+        Some(_) => StaticReceiver::Unknown,
+    }
+}
+
+/// The error for an element that doesn't fit a list's declared element type: `reason` as
+/// `ValueTypeExt::store_mismatch` gives it.
+fn element_error<T>(idx: usize, reason: &str) -> CrushResult<T> {
+    command_error(format!("Element {} doesn't fit the list: {}.", idx, reason))
+}
+
 fn of(mut context: CommandContext) -> CrushResult<()> {
     let declared = declared_list_type(&context.this);
     let cfg: Of = Of::parse(context.remove_arguments(), &context.global_state.printer())?;
@@ -186,10 +258,7 @@ fn of(mut context: CommandContext) -> CrushResult<()> {
         Some(element_type) => {
             for (idx, value) in cfg.values.iter().enumerate() {
                 if let Some(reason) = element_type.store_mismatch(value) {
-                    return command_error(format!(
-                        "Element {} doesn't fit the list: {}.",
-                        idx, reason
-                    ));
+                    return element_error(idx, &reason);
                 }
             }
             context.output.send(List::new(element_type, cfg.values).into())
@@ -205,17 +274,17 @@ fn of(mut context: CommandContext) -> CrushResult<()> {
 
 /// `of`'s own `dynamic_output`: called on a known parametrized list type, a list of
 /// exactly that type, with every element whose type is statically known checked
-/// against it; otherwise a list of unknown element type, as before.
+/// against it; called on the bare `$list`, a list of some element type; on a receiver
+/// that isn't statically known, unknown.
 fn of_dynamic_output(
     receiver: Option<ArgumentValue>,
     _input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {
-    let Some(ArgumentValue::Value(receiver)) = receiver else {
-        return Ok(Known(ValueType::list(ValueType::Any)));
-    };
-    let Some(element_type) = declared_list_type(&Some(receiver)) else {
-        return Ok(Known(ValueType::list(ValueType::Any)));
+    let element_type = match static_receiver(&receiver) {
+        StaticReceiver::Inferring => return Ok(Known(ValueType::list(ValueType::Any))),
+        StaticReceiver::Unknown => return Ok(Unknown),
+        StaticReceiver::Declared(t) => t,
     };
     for (idx, arg) in arguments.iter().enumerate() {
         if let Some(actual) = argument_value_type(&arg.value) {
@@ -237,11 +306,16 @@ fn of_dynamic_output(
     can_block = true,
     needs_scope = false,
     output = Known(ValueType::list(ValueType::Any)),
+    dynamic_output = collect_dynamic_output,
     short = "Create a new list by reading a column from the input.",
     long = "Input must be a table stream (or table) piped in. `column` picks which column",
     long = "becomes the list's elements, so it works directly on a multi-column table with no",
     long = "need to `select` the column out first. If `column` is omitted, the input must",
     long = "have exactly one column, which is then used.",
+    long = "",
+    long = "Called on the unparametrized `$list`, the list's element type is the column's type.",
+    long = "Called on a parametrized list type, the list has exactly that type, and every value",
+    long = "must fit it.",
     example = "seq 1 4 | select id={$value} name={\"item-{}\".format ($value)} | $list.collect column=name",
     example = "seq 1 4 | select name={\"item-{}\".format ($value)} | $list.collect",
 )]
@@ -250,21 +324,46 @@ struct Collect {
     column: Option<String>,
 }
 
+/// Collects column `idx` of `input` into a list of the element type `declared`, every
+/// value of which must fit it, or, if `None`, of the column's type `column_type`.
 fn collect_internal(
     mut input: Stream,
     idx: usize,
-    value_type: ValueType,
+    column_type: ValueType,
+    declared: Option<ValueType>,
     output: ValueSender,
 ) -> CrushResult<()> {
     let mut lst = Vec::new();
     while let Some(row) = input.next_row()? {
-        lst.push(Vec::from(row).replace(idx, Value::Empty));
+        let value = Vec::from(row).replace(idx, Value::Empty);
+        if let Some(t) = &declared {
+            if let Some(reason) = t.store_mismatch(&value) {
+                return element_error(lst.len(), &reason);
+            }
+        }
+        lst.push(value);
     }
 
-    output.send(List::new(value_type, lst).into())
+    output.send(List::new(declared.unwrap_or(column_type), lst).into())
+}
+
+/// `collect`'s own `dynamic_output`: called on a known parametrized list type, a list of
+/// exactly that type; on the bare `$list`, a list of some element type; on a receiver
+/// that isn't statically known, unknown.
+fn collect_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    _arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    Ok(match static_receiver(&receiver) {
+        StaticReceiver::Inferring => Known(ValueType::list(ValueType::Any)),
+        StaticReceiver::Declared(t) => Known(ValueType::list(t)),
+        StaticReceiver::Unknown => Unknown,
+    })
 }
 
 fn collect(mut context: CommandContext) -> CrushResult<()> {
+    let declared = declared_list_type(&context.this);
     let cfg: Collect = Collect::parse(context.remove_arguments(), &context.global_state.printer())?;
     let input = context.input_stream()?;
     let input_type = input.types().to_vec();
@@ -274,12 +373,13 @@ fn collect(mut context: CommandContext) -> CrushResult<()> {
                 input,
                 idx,
                 input_type[idx].cell_type.clone(),
+                declared,
                 context.output,
             ),
             _ => data_error(format!("No column named `{}` could be found.", name)),
         },
 
-        (1, None) => collect_internal(input, 0, input_type[0].cell_type.clone(), context.output),
+        (1, None) => collect_internal(input, 0, input_type[0].cell_type.clone(), declared, context.output),
 
         _ => data_error(
             "Expected either input with exactly one column or an argument specifying which column to pick.",
@@ -728,6 +828,45 @@ mod tests {
             value: ArgumentValue::Type(t),
             source: Source::new(SourceType::Input, Arc::from("")),
         }
+    }
+
+    fn type_receiver(t: ValueType) -> Option<ArgumentValue> {
+        Some(ArgumentValue::Value(Value::Type(Arc::new(t))))
+    }
+
+    /// A receiver that might or might not be a parametrized list type gives an unknown
+    /// output: it might have any element type.
+    #[test]
+    fn building_on_an_unknown_receiver_is_unknown() {
+        for receiver in [Some(ArgumentValue::Unknown), Some(ArgumentValue::Type(ValueType::Type))] {
+            let args = vec![typed_arg(ValueType::Integer)];
+            assert!(matches!(of_dynamic_output(receiver.clone(), PipeInputType::None, &args).unwrap(), Unknown));
+            assert!(matches!(repeat_dynamic_output(receiver.clone(), PipeInputType::None, &args).unwrap(), Unknown));
+            assert!(matches!(collect_dynamic_output(receiver, PipeInputType::None, &[]).unwrap(), Unknown));
+        }
+    }
+
+    #[test]
+    fn building_on_a_parametrized_or_bare_list_type() {
+        let args = vec![typed_arg(ValueType::Integer), typed_arg(ValueType::Integer)];
+        let strings = type_receiver(ValueType::list(ValueType::String));
+        let anys = type_receiver(ValueType::list(ValueType::Any));
+        let bare = type_receiver(ValueType::List(None));
+        assert!(of_dynamic_output(strings.clone(), PipeInputType::None, &args).is_err());
+        assert!(repeat_dynamic_output(strings.clone(), PipeInputType::None, &args).is_err());
+        match collect_dynamic_output(strings, PipeInputType::None, &[]).unwrap() {
+            Known(t) => assert_eq!(t, ValueType::list(ValueType::String)),
+            other => panic!("expected Known, got {:?}", other),
+        }
+        match repeat_dynamic_output(anys, PipeInputType::None, &args).unwrap() {
+            Known(t) => assert_eq!(t, ValueType::list(ValueType::Any)),
+            other => panic!("expected Known, got {:?}", other),
+        }
+        match of_dynamic_output(bare.clone(), PipeInputType::None, &args).unwrap() {
+            Known(t) => assert_eq!(t, ValueType::list(ValueType::Any)),
+            other => panic!("expected Known, got {:?}", other),
+        }
+        assert!(matches!(repeat_dynamic_output(bare, PipeInputType::None, &args).unwrap(), Unknown));
     }
 
     #[test]

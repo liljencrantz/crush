@@ -187,6 +187,33 @@ fn new_dynamic_output(
     })
 }
 
+/// What validation knows of the receiver of a method that builds a dict from a dict
+/// type (`of`, `collect`).
+enum StaticReceiver {
+    /// Not a parametrized dict type (the bare `$dict`, or no receiver): the key and value
+    /// types are inferred, as at run time.
+    Inferring,
+    /// The parametrized dict type of these key and value types.
+    Declared(ValueType, ValueType),
+    /// Not statically known, so it might be either.
+    Unknown,
+}
+
+fn static_receiver(receiver: &Option<ArgumentValue>) -> StaticReceiver {
+    match receiver {
+        None => StaticReceiver::Inferring,
+        Some(ArgumentValue::Value(this)) => match declared_dict_types(&Some(this.clone())) {
+            Some((k, v)) => StaticReceiver::Declared(k, v),
+            None => StaticReceiver::Inferring,
+        },
+        // A value of a known type other than `type` can't be a dict type.
+        Some(ArgumentValue::Type(t)) if *t != ValueType::Type && !matches!(t, ValueType::Any | ValueType::OneOf(_)) => {
+            StaticReceiver::Inferring
+        }
+        Some(_) => StaticReceiver::Unknown,
+    }
+}
+
 /// `of`'s own `dynamic_output`: mirrors `fn of`'s own runtime parsing and type-
 /// inference exactly -- named arguments (`a=1 b=2`) give a `Dict(String, V)`, with
 /// `V` the single value type everyone agrees on or `Any` otherwise; unnamed
@@ -215,45 +242,41 @@ fn dict_of_dynamic_output(
         return command_error("Cannot specify both elements and values.");
     }
 
-    match &receiver {
-        None => {}
-        Some(ArgumentValue::Value(Value::Type(t))) if matches!(&**t, ValueType::Dict(None)) => {}
-        Some(ArgumentValue::Value(this)) => match declared_dict_types(&Some(this.clone())) {
-            Some((key_type, value_type)) => {
-                if arguments.len() % 2 == 1 && has_unnamed {
-                    return command_error("Expected an even number of arguments");
-                }
-                for (idx, arg) in arguments.iter().enumerate() {
-                    let (expected, what) = match &arg.argument_type {
-                        Some(name) => {
-                            if !key_type.may_accept(&ValueType::String) {
-                                return arg.error(format!(
-                                    "Key `{}` doesn't fit the dict: expected `{}`, got `string`.",
-                                    name,
-                                    key_type.brief(),
-                                ));
-                            }
-                            (&value_type, format!("Value `{}`", name))
-                        }
-                        None if idx % 2 == 0 => (&key_type, format!("Key {}", idx / 2)),
-                        None => (&value_type, format!("Value {}", idx / 2)),
-                    };
-                    if let Some(actual) = argument_value_type(&arg.value) {
-                        if !expected.may_accept(&actual) {
+    match static_receiver(&receiver) {
+        StaticReceiver::Inferring => {}
+        StaticReceiver::Unknown => return Ok(Unknown),
+        StaticReceiver::Declared(key_type, value_type) => {
+            if arguments.len() % 2 == 1 && has_unnamed {
+                return command_error("Expected an even number of arguments");
+            }
+            for (idx, arg) in arguments.iter().enumerate() {
+                let (expected, what) = match &arg.argument_type {
+                    Some(name) => {
+                        if !key_type.may_accept(&ValueType::String) {
                             return arg.error(format!(
-                                "{} doesn't fit the dict: expected `{}`, got `{}`.",
-                                what,
-                                expected.brief(),
-                                actual.brief()
+                                "Key `{}` doesn't fit the dict: expected `{}`, got `string`.",
+                                name,
+                                key_type.brief(),
                             ));
                         }
+                        (&value_type, format!("Value `{}`", name))
+                    }
+                    None if idx % 2 == 0 => (&key_type, format!("Key {}", idx / 2)),
+                    None => (&value_type, format!("Value {}", idx / 2)),
+                };
+                if let Some(actual) = argument_value_type(&arg.value) {
+                    if !expected.may_accept(&actual) {
+                        return arg.error(format!(
+                            "{} doesn't fit the dict: expected `{}`, got `{}`.",
+                            what,
+                            expected.brief(),
+                            actual.brief()
+                        ));
                     }
                 }
-                return Ok(Known(ValueType::dict(key_type, value_type)));
             }
-            None => return Ok(Unknown),
-        },
-        Some(_) => return Ok(Unknown),
+            return Ok(Known(ValueType::dict(key_type, value_type)));
+        }
     }
 
     if arguments.is_empty() {
@@ -717,11 +740,16 @@ fn value_type(mut context: CommandContext) -> CrushResult<()> {
     can_block = true,
     needs_scope = false,
     output = Known(ValueType::dict(ValueType::Any, ValueType::Any)),
+    dynamic_output = collect_dynamic_output,
     short = "Create a new dict by reading the specified columns from the input.",
     long = "Input must be a table stream (or table) piped in, with at least the two named",
     long = "columns. Every row becomes one key/value pair: `key_column`'s value in that row",
     long = "becomes the dict key, `value_column`'s value becomes the value mapped to it. If",
     long = "the same key appears in more than one row, the last row wins.",
+    long = "",
+    long = "Called on the unparametrized `$dict`, the key and value types are the columns' types.",
+    long = "Called on a parametrized dict type, the dict has exactly that type, and every key and",
+    long = "value must fit it.",
     example = "seq 1 4 | select id={$value} name={\"item-{}\".format ($value)} | $dict.collect key_column=id value_column=name",
 )]
 struct Collect {
@@ -731,7 +759,23 @@ struct Collect {
     value_column: String,
 }
 
+/// `collect`'s own `dynamic_output`: called on a known parametrized dict type, a dict of
+/// exactly that type; on the bare `$dict`, a dict of some key and value types; on a
+/// receiver that isn't statically known, unknown.
+fn collect_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    _arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    Ok(match static_receiver(&receiver) {
+        StaticReceiver::Inferring => Known(ValueType::dict(ValueType::Any, ValueType::Any)),
+        StaticReceiver::Declared(k, v) => Known(ValueType::dict(k, v)),
+        StaticReceiver::Unknown => Unknown,
+    })
+}
+
 fn collect(mut context: CommandContext) -> CrushResult<()> {
+    let declared = declared_dict_types(&context.this);
     let cfg: Collect = Collect::parse(context.remove_arguments(), context.global_state.printer())?;
     let mut input = context.input_stream()?;
     let input_type = input.types().to_vec();
@@ -741,21 +785,25 @@ fn collect(mut context: CommandContext) -> CrushResult<()> {
         input_type.as_slice().find(&cfg.value_column),
     ) {
         (Ok(key_idx), Ok(value_idx)) => {
+            let mut pairs = Vec::new();
             while let Some(row) = input.next_row()? {
                 let mut row = Vec::from(row);
-                res.insert(
-                    row.replace(key_idx, Value::Empty),
-                    row.replace(value_idx, Value::Empty),
-                );
+                pairs.push((row.replace(key_idx, Value::Empty), row.replace(value_idx, Value::Empty)));
             }
-            context.output.send(
-                Dict::new_with_data(
-                    input_type[key_idx].cell_type.clone(),
-                    input_type[value_idx].cell_type.clone(),
-                    res,
-                )?
-                .into(),
-            )
+            let dict = match declared {
+                Some((key_type, value_type)) => typed_of(key_type, value_type, pairs.into_iter(), false)?,
+                None => {
+                    for (key, value) in pairs {
+                        res.insert(key, value);
+                    }
+                    Dict::new_with_data(
+                        input_type[key_idx].cell_type.clone(),
+                        input_type[value_idx].cell_type.clone(),
+                        res,
+                    )?
+                }
+            };
+            context.output.send(dict.into())
         }
         _ => argument_error("Columns not found", &context.arguments[0].source),
     }

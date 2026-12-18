@@ -1134,6 +1134,10 @@ crush# $list($integer).of(1, "a")
 Error: Element 1 doesn't fit the list: expected `integer`, got `string`.
 ```
 
+`.repeat` and `.collect` work the same way: on `$list` the element type is the item's
+(the column's) type, on a parametrized list type it's exactly that type, and every
+element must fit it. So do `$dict.collect` and a parametrized dict type's `.collect`.
+
 `$list` itself names no element type: it displays as `list`, and is not the same type as
 `list $any` (`$list($any)`), though as a type to check against (a parameter's, a
 variable's, `is`) both accept every list. Only a type can lack an element type -- every

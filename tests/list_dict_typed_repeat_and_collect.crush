@@ -1,0 +1,32 @@
+# `.repeat` and `.collect` on a parametrized list or dict type give exactly that type,
+# checking every element (key, value) by the storage rule, as `.of` does. On the bare
+# type they infer, as before.
+assert ($(convert $string $(typeof ($list.repeat(1, 3)))) == "list $integer")
+assert ($(convert $string $(typeof ($list($any).repeat(1, 3)))) == "list $any")
+assert (($list($any).repeat(1, 2)) == ([1, 1]))
+assert ($(convert $string $(typeof $(seq 3 | $list.collect value))) == "list $integer")
+assert ($(convert $string $(typeof $(seq 3 | $($list $any).collect value))) == "list $any")
+assert ($(seq 3 | $($list $any).collect value) == ([0, 1, 2]))
+$pairs := {seq 3 | select k={"k{}".format $value} v={$value}}
+assert ($(convert $string $(typeof $($pairs | $dict.collect k v))) == "dict $string $integer")
+assert ($(convert $string $(typeof $($pairs | $($dict $string $any).collect k v))) == "dict $string $any")
+assert ($($pairs | $($dict $string $any).collect k v)["k2"] == 2)
+
+# An element that doesn't fit is an error: statically where its type is known...
+$msg := ""
+try { eval 'val ($list($string).repeat(1, 3))' } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*The item doesn't fit the list: expected `string`, got `integer`*"))
+# ...and otherwise at run time.
+$repeat := {|$t $item| val ($t.repeat($item, 2))}
+$msg = ""
+try { $repeat ($list($string)) 1 } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*The item doesn't fit the list: expected `string`, got `integer`*"))
+$msg = ""
+try { seq 3 | $($list $string).collect value } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*Element 0 doesn't fit the list: expected `string`, got `integer`*"))
+$msg = ""
+try { $pairs | $($dict $string $string).collect k v } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*Value 0 doesn't fit the dict: expected `string`, got `integer`*"))
+$msg = ""
+try { $pairs | $($dict $integer $integer).collect k v } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*Key 0 doesn't fit the dict: expected `integer`, got `string`*"))
