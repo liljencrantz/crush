@@ -350,7 +350,6 @@ mod tests {
     use crate::lang::data::r#struct::StructKind;
     use crate::lang::data::table::ColumnType;
     use crate::lang::value::ValueType;
-    use types::struct_type::StructType;
 
     fn round_trip(value: Value) -> Value {
         let mut buf = Vec::new();
