@@ -1120,7 +1120,7 @@ pub fn fmt_element(
 /// (`(-5)` is `-5`): a struct's display shows `n=-5` (user decision), though a bare `-5`
 /// isn't a number in command mode. `(-$float.infinity)` is an expression, not a negative
 /// literal, and keeps them.
-fn without_negative_parens(text: &str) -> &str {
+pub fn without_negative_parens(text: &str) -> &str {
     match text.strip_prefix("(-").and_then(|t| t.strip_suffix(')')) {
         Some(inner) if !inner.contains('$') => &text[1..text.len() - 1],
         _ => text,

@@ -2,6 +2,7 @@
 //! through the real parser and evaluator, with every real builtin declared (`$integer`,
 //! `$glob.new`, `list`, ...), as an equal value; every other value is an error.
 use crate::lang::ast::lexer::LanguageMode;
+use crate::lang::data::dict::Dict;
 use crate::lang::data::list::List;
 use crate::lang::data::r#struct::Struct;
 use crate::lang::pipe::black_hole;
@@ -12,6 +13,7 @@ use crate::lang::value::{Value, ValueType};
 use crate::util::glob::Glob;
 use crate::util::repr::Repr;
 use chrono::Duration;
+use ordered_map::OrderedMap;
 use regex::Regex;
 use std::path::Path;
 use std::sync::Arc;
@@ -44,6 +46,14 @@ fn regex(pattern: &str) -> Value {
     Value::Regex(Arc::new((pattern.to_string(), Regex::new(pattern).unwrap())))
 }
 
+fn lv(l: List) -> Value {
+    l.into()
+}
+
+fn dv(d: Dict) -> Value {
+    d.into()
+}
+
 fn ty(t: ValueType) -> Value {
     Value::Type(Arc::new(t))
 }
@@ -60,10 +70,128 @@ fn same(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// `same`, and for a list or dict, of the same type with `same` elements.
+fn same_deep(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::List(a), Value::List(b)) => {
+            a.element_type() == b.element_type()
+                && a.len() == b.len()
+                && a.iter().zip(b.iter()).all(|(a, b)| same_deep(&a, &b))
+        }
+        (Value::Dict(a), Value::Dict(b)) => {
+            a.key_type() == b.key_type()
+                && a.value_type() == b.value_type()
+                && a.len() == b.len()
+                && a.elements()
+                    .iter()
+                    .zip(b.elements().iter())
+                    .all(|((ak, av), (bk, bv))| same_deep(ak, bk) && same_deep(av, bv))
+        }
+        _ => same(a, b),
+    }
+}
+
+fn check_pastes_back(value: &Value, root: &Scope, state: &GlobalState) {
+    let code = value
+        .repr()
+        .unwrap_or_else(|e| panic!("`{}` has no repr: {}", value, e.message()));
+    let back = paste(&code, root, state);
+    assert!(
+        same_deep(&back, value),
+        "`{}` pasted back as `{}` of type `{}`, not `{}` of type `{}`",
+        code,
+        back,
+        back.value_type(),
+        value,
+        value.value_type()
+    );
+}
+
 #[test]
 fn every_representable_value_pastes_back_as_itself() {
     let (root, state) = root_with_real_builtins();
-    let values = vec![
+    for value in representable_values() {
+        check_pastes_back(&value, &root, &state);
+    }
+}
+
+/// Each representable value pastes back as itself as a list's element, in each of a
+/// list's forms, and as a dict's value and (if it can be one) key.
+#[test]
+fn every_representable_value_pastes_back_inside_a_list_or_dict() {
+    let (root, state) = root_with_real_builtins();
+    for value in representable_values() {
+        let t = value.value_type();
+        // The literal form, and the `.of` form (of `any`, so not what a literal infers).
+        check_pastes_back(&List::new(t.clone(), vec![value.clone()]).into(), &root, &state);
+        check_pastes_back(
+            &List::new(ValueType::Any, vec![value.clone(), value.clone()]).into(),
+            &root,
+            &state,
+        );
+        let mut entries = OrderedMap::new();
+        entries.insert(Value::from("k"), value.clone());
+        check_pastes_back(
+            &Dict::new_with_data(ValueType::String, t.clone(), entries.clone()).unwrap().into(),
+            &root,
+            &state,
+        );
+        check_pastes_back(
+            &Dict::new_with_data(ValueType::String, ValueType::Any, entries).unwrap().into(),
+            &root,
+            &state,
+        );
+        if t.is_hashable() && !matches!(value, Value::Float(f) if f.is_nan()) {
+            let mut entries = OrderedMap::new();
+            entries.insert(value.clone(), Value::Integer(1));
+            check_pastes_back(
+                &Dict::new_with_data(t.clone(), ValueType::Integer, entries).unwrap().into(),
+                &root,
+                &state,
+            );
+        }
+    }
+}
+
+#[test]
+fn lists_and_dicts_paste_back_as_themselves() {
+    let (root, state) = root_with_real_builtins();
+    let integers = || List::new(ValueType::Integer, vec![Value::Integer(1), Value::Integer(-2)]);
+    let mut entries = OrderedMap::new();
+    entries.insert(Value::from("a b"), lv(integers()));
+    let values: Vec<Value> = vec![
+        integers().into(),
+        List::new(ValueType::Integer, vec![]).into(),
+        List::new(ValueType::Any, vec![]).into(),
+        List::new(ValueType::Any, vec![Value::Integer(1), Value::Float(2.0)]).into(),
+        List::new(ValueType::Any, vec![Value::Integer(1)]).into(),
+        List::new(
+            ValueType::one_of(vec![ValueType::Integer, ValueType::Float]),
+            vec![Value::Integer(1)],
+        )
+        .into(),
+        List::new(
+            ValueType::list(ValueType::Integer),
+            vec![integers().into(), List::new(ValueType::Integer, vec![]).into()],
+        )
+        .into(),
+        List::new(ValueType::list(ValueType::Any), vec![integers().into()]).into(),
+        Dict::new(ValueType::String, ValueType::Integer).unwrap().into(),
+        Dict::new_with_data(ValueType::String, ValueType::list(ValueType::Integer), entries.clone())
+            .unwrap()
+            .into(),
+        Dict::new_with_data(ValueType::Any, ValueType::Any, entries).unwrap().into(),
+        ty(ValueType::List(None)),
+        ty(ValueType::Dict(None)),
+        ty(ValueType::list(ValueType::List(None))),
+    ];
+    for value in values {
+        check_pastes_back(&value, &root, &state);
+    }
+}
+
+fn representable_values() -> Vec<Value> {
+    vec![
         Value::from("plain"),
         Value::from("snake_case_2"),
         Value::from("true"),
@@ -157,20 +285,7 @@ fn every_representable_value_pastes_back_as_itself() {
         ty(ValueType::list(ValueType::Integer)),
         ty(ValueType::dict(ValueType::String, ValueType::list(ValueType::Integer))),
         ty(ValueType::OneOf(vec![ValueType::Integer, ValueType::String].into())),
-    ];
-    for value in values {
-        let code = value
-            .repr()
-            .unwrap_or_else(|e| panic!("`{}` has no repr: {}", value, e.message()));
-        let back = paste(&code, &root, &state);
-        assert!(
-            same(&back, &value),
-            "`{}` pasted back as `{}`, not `{}`",
-            code,
-            back,
-            value
-        );
-    }
+    ]
 }
 
 /// A string that is a plain word is written bare; anything else the lexer would read as
@@ -207,7 +322,11 @@ fn values_without_a_literal_are_errors() {
     let closure = root.get("echo").unwrap().expect("echo");
     let values = vec![
         Value::Time(chrono::Local::now()),
-        List::new(ValueType::Integer, vec![Value::Integer(1)]).into(),
+        List::new(
+            ValueType::Any,
+            vec![Value::Integer(1), Value::Struct(Struct::new(vec![("a", Value::Integer(1))], None))],
+        )
+        .into(),
         Value::Struct(Struct::new(vec![("a", Value::Integer(1))], None)),
         Value::Binary(Arc::from(vec![1u8, 2, 3])),
         Value::Scope(root.clone()),
@@ -220,4 +339,58 @@ fn values_without_a_literal_are_errors() {
     for value in values {
         assert!(value.repr().is_err(), "`{}` has a repr", value);
     }
+}
+
+/// A list or dict that contains itself has no repr, rather than one that never ends.
+#[test]
+fn a_list_or_dict_containing_itself_is_an_error() {
+    let list = Arc::new(List::new(ValueType::Any, vec![Value::Integer(1)]));
+    list.append(&mut vec![Value::List(list.clone())]).unwrap();
+    assert!(Value::List(list.clone()).repr().is_err());
+    let dict = Arc::new(Dict::new(ValueType::String, ValueType::Any).unwrap());
+    dict.insert(Value::from("l"), Value::List(list.clone())).unwrap();
+    assert!(Value::Dict(dict.clone()).repr().is_err());
+    // Shared, but not containing itself: fine.
+    let shared = lv(List::new(ValueType::Integer, vec![Value::Integer(1)]));
+    let outer = lv(List::new(ValueType::list(ValueType::Integer), vec![shared.clone(), shared]));
+    assert_eq!(outer.repr().unwrap(), "([[1], [1]])");
+    // Break the cycle so the list is freed.
+    list.clear();
+}
+
+#[test]
+fn list_and_dict_repr_forms() {
+    let integers = lv(List::new(ValueType::Integer, vec![Value::Integer(1), Value::Integer(-2)]));
+    assert_eq!(integers.repr().unwrap(), "([1, -2])");
+    assert_eq!(lv(List::new(ValueType::Integer, vec![])).repr().unwrap(), "($list($integer).new())");
+    assert_eq!(
+        lv(List::new(
+            ValueType::one_of(vec![ValueType::Integer, ValueType::Float]),
+            vec![Value::Integer(2), Value::Integer(3)]
+        ))
+        .repr()
+        .unwrap(),
+        "($list($one_of($integer, $float)).of(2, 3))"
+    );
+    let mut entries = OrderedMap::new();
+    entries.insert(Value::from("a"), Value::Integer(1));
+    entries.insert(Value::from("b"), Value::Integer(2));
+    assert_eq!(
+        dv(Dict::new_with_data(ValueType::String, ValueType::Integer, entries.clone()).unwrap())
+            .repr()
+            .unwrap(),
+        "({a: 1, b: 2})"
+    );
+    assert_eq!(
+        dv(Dict::new_with_data(ValueType::String, ValueType::Any, entries).unwrap())
+            .repr()
+            .unwrap(),
+        "($dict($string, $any).of(a, 1, b, 2))"
+    );
+    assert_eq!(
+        dv(Dict::new(ValueType::String, ValueType::Integer).unwrap()).repr().unwrap(),
+        "($dict($string, $integer).new())"
+    );
+    assert_eq!(ty(ValueType::List(None)).repr().unwrap(), "$list");
+    assert_eq!(ty(ValueType::Dict(None)).repr().unwrap(), "$dict");
 }

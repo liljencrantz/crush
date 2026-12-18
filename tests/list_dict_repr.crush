@@ -1,0 +1,65 @@
+# `repr` of a list or dict pastes back as an equal value of the same type, in one of
+# three forms: a literal when that infers the list's (dict's) own type, `.new()` for an
+# empty one, and the type's `.of` otherwise.
+$check := {|$value|
+    $code := $(repr $value)
+    $back := $(eval $("val {}".format $code))
+    assert ($(typeof $back) == $(typeof $value))
+    assert ($back == $value)
+}
+$check_code := {|$value $expected|
+    assert ($(repr $value) == $expected)
+    $check $value
+}
+
+# The literal form, also for a `list $any` of mixed types, which a literal infers.
+$check_code ([1, 2, 3]) "([1, 2, 3])"
+$check_code ([1, 2.0]) "([1, 2.0])"
+$check_code ({a: 1, b: 2}) "({a: 1, b: 2})"
+# Empty.
+$check_code ($list($integer).new()) "($list($integer).new())"
+$check_code ($dict($string, $integer).new()) "($dict($string, $integer).new())"
+# A type a literal wouldn't infer.
+$check_code ($list($any).of(1, 2)) "($list($any).of(1, 2))"
+$check_code ($list($one_of($integer, $float)).of(2, 3, 4)) "($list($one_of($integer, $float)).of(2, 3, 4))"
+$check_code ($dict($string, $any).of(a, 1, b, 2)) "($dict($string, $any).of(a, 1, b, 2))"
+$check_code ($dict($string, $any).of(a=1)) "($dict($string, $any).of(a, 1))"
+
+# Elements are written as in expression mode: negative numbers bare, strings quoted
+# when they aren't a plain word there, nested lists and dicts bare.
+$check_code ([-5, -2.5, -3s]) "([-5, -2.5, -3s])"
+$check_code (["a b", "a-b", "5", plain]) "([\"a b\", \"a-b\", \"5\", plain])"
+$check_code ([[1, -5], [2]]) "([[1, -5], [2]])"
+$check_code ({"a b": [1], c: {d: -1}}) "({\"a b\": [1], c: {d: -1}})"
+$check_code ([$list($integer).new(), [1]]) "([$list($integer).new(), [1]])"
+$check_code ($list($list($any)).of([1])) "($list($list($any)).of([1]))"
+$check ([$true, 5s, ^(a+b), $integer, $list, $(list $integer), $glob.new("*.txt"), $float.infinity()])
+$check ({1: ["x"], 2: $list($string).new()})
+
+# Display doesn't change: a list in a struct is still a literal in parentheses.
+assert ($(convert $string $($struct.of l=([1, 2]))) == "$struct.of l=([1, 2])")
+assert ($(convert $string ([1, -5])) == "[1, -5]")
+
+# An element with no repr fails the whole repr.
+$msg := ""
+try { repr ([1, $($struct.of a=1)]) } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*no literal representation*"))
+$msg = ""
+try { repr ({a: $($struct.of a=1)}) } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*no literal representation*"))
+
+# So does a list or dict that contains itself, rather than recursing forever.
+$self := ($list($any).of(1))
+$self.push $self
+$msg = ""
+try { repr $self } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*contains itself*"))
+$self_dict := ($dict($string, $any).new())
+$self_dict["me"] = ([$self_dict])
+$msg = ""
+try { repr $self_dict } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*contains itself*"))
+
+# Sharing is lost, but a list held twice (not inside itself) is fine.
+$shared := ([1])
+$check_code ([$shared, $shared]) "([[1], [1]])"

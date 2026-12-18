@@ -156,12 +156,15 @@ impl DisplayNonRecursive for Value {
 /// `(-$float.infinity)`; any other float always with a fractional part, so `1.0` doesn't
 /// paste back as an integer; a negative number in parentheses, since a bare `-5` isn't a
 /// number in command mode), durations, bools, globs, regexes whose pattern the literal
-/// syntax can hold (its unescaped parentheses balance; see `repr_regex`), and types with a name of their own (`$integer`, `$empty`) or built
-/// from those by `list`, `dict` and `one_of`. Not representable: the empty value (`$empty`
-/// is the empty *type*), times, lists, dicts, structs, binaries,
-/// tables and streams, scopes, struct and table types, and commands -- a closure literal
-/// pasted again is a new closure, not this one, and a builtin is only reachable by a path
-/// that can be shadowed or rebound.
+/// syntax can hold (its unescaped parentheses balance; see `repr_regex`), types with a
+/// name of their own (`$integer`, `$empty`, the unparametrized `$list` and `$dict`) or
+/// built from those by `list`, `dict` and `one_of`, and lists and dicts whose every
+/// element (key, value) is representable (see `repr_container`). Not representable: the
+/// empty value (`$empty` is the empty *type*), times, structs, binaries, tables and
+/// streams, scopes, struct and table types, commands -- a closure literal pasted again
+/// is a new closure, not this one, and a builtin is only reachable by a path that can be
+/// shadowed or rebound -- and a list or dict that contains itself. A list or dict pastes
+/// back as a new one, equal to it: one held in two places pastes back as two.
 impl Repr for Value {
     fn repr(&self) -> CrushResult<String> {
         match self {
@@ -177,10 +180,9 @@ impl Repr for Value {
             Value::Glob(val) => Ok(repr_glob(&val.to_string())),
             Value::Regex(val) => repr_regex(&val.0),
             Value::Type(t) => repr_type(t),
+            Value::List(_) | Value::Dict(_) => Ok(format!("({})", repr_container(self, &mut Vec::new())?)),
             Value::Empty
             | Value::Time(_)
-            | Value::List(_)
-            | Value::Dict(_)
             | Value::Binary(_)
             | Value::Struct(_)
             | Value::Scope(_)
@@ -319,6 +321,126 @@ fn repr_regex(pattern: &str) -> CrushResult<String> {
         Ok(literal)
     } else {
         data_error("A regex whose parentheses the literal syntax would miscount has no literal representation")
+    }
+}
+
+/// A list or dict as an expression (it is inside parentheses, or another list or dict),
+/// in the first of these forms that pastes back as an equal value of the same type:
+///
+/// - a literal, `[1, 2]` or `{a: 1, b: 2}`, when it isn't empty and the types a literal
+///   infers from its elements (as `$list.of` and `$dict.of` do on the unparametrized
+///   type) are its own;
+/// - for an empty one, `$list($integer).new()` or `$dict($string, $integer).new()`;
+/// - otherwise its type's `.of`, which gives exactly that type:
+///   `$list($one_of($integer, $float)).of(2, 3)`, `$dict($string, $any).of(a, 1, b, 2)`.
+///
+/// Elements are written by `repr_element`. `path` holds the lists and dicts being
+/// written, outermost first: one that contains itself fails, rather than recursing
+/// forever.
+fn repr_container(value: &Value, path: &mut Vec<usize>) -> CrushResult<String> {
+    let id = match value {
+        Value::List(l) => Arc::as_ptr(l) as *const () as usize,
+        Value::Dict(d) => Arc::as_ptr(d) as *const () as usize,
+        _ => return value.repr(),
+    };
+    if path.contains(&id) {
+        return data_error("A list or dict that contains itself has no literal representation");
+    }
+    path.push(id);
+    let res = match value {
+        Value::List(l) => {
+            let cells: Vec<Value> = l.iter().collect();
+            let element_type = l.element_type();
+            let elements = cells
+                .iter()
+                .map(|c| repr_element(c, path))
+                .collect::<CrushResult<Vec<_>>>()
+                .map(|e| e.join(", "));
+            elements.and_then(|elements| {
+                if cells.is_empty() {
+                    Ok(format!("$list({}).new()", repr_type_in_expression(&element_type)?))
+                } else if crate::lang::data::list::infer_element_type(cells.iter().map(|c| c.value_type()))
+                    == element_type
+                {
+                    Ok(format!("[{}]", elements))
+                } else {
+                    Ok(format!("$list({}).of({})", repr_type_in_expression(&element_type)?, elements))
+                }
+            })
+        }
+        Value::Dict(d) => {
+            let entries = d.elements();
+            let (key_type, value_type) = (d.key_type(), d.value_type());
+            let written = entries
+                .iter()
+                .map(|(k, v)| Ok((repr_element(k, path)?, repr_element(v, path)?)))
+                .collect::<CrushResult<Vec<_>>>();
+            written.and_then(|written| {
+                let types = || -> CrushResult<String> {
+                    Ok(format!(
+                        "{}, {}",
+                        repr_type_in_expression(&key_type)?,
+                        repr_type_in_expression(&value_type)?
+                    ))
+                };
+                if entries.is_empty() {
+                    Ok(format!("$dict({}).new()", types()?))
+                } else if Dict::infer_types(entries.iter().map(|(k, v)| (k, v)))
+                    == Some((key_type.clone(), value_type.clone()))
+                {
+                    Ok(format!(
+                        "{{{}}}",
+                        written.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ")
+                    ))
+                } else {
+                    Ok(format!(
+                        "$dict({}).of({})",
+                        types()?,
+                        written.iter().map(|(k, v)| format!("{}, {}", k, v)).collect::<Vec<_>>().join(", ")
+                    ))
+                }
+            })
+        }
+        _ => unreachable!(),
+    };
+    path.pop();
+    res
+}
+
+/// A list's element, or a dict's key or value, as code inside an expression-mode
+/// literal or argument list: a nested list or dict bare (it is already inside an
+/// expression), a string as `repr_string_in_expression` writes it, a glob built by
+/// `$glob.new`, a negative number or duration without the parentheses its repr has
+/// (`-5` is a number in expression mode), and anything else as its repr. Fails if the element has no repr.
+fn repr_element(value: &Value, path: &mut Vec<usize>) -> CrushResult<String> {
+    match value {
+        Value::List(_) | Value::Dict(_) => repr_container(value, path),
+        Value::String(s) => Ok(repr_string_in_expression(s)),
+        // A glob literal (`*.txt`) is only one in command mode.
+        Value::Glob(g) => Ok(format!("$($glob.new {})", escape(&g.to_string()))),
+        Value::Integer(_) | Value::Float(_) | Value::Duration(_) => {
+            Ok(crate::lang::data::r#struct::without_negative_parens(&value.repr()?).to_string())
+        }
+        _ => value.repr(),
+    }
+}
+
+/// A type as code inside an expression: like `repr_type`, but a type built by `list`,
+/// `dict` or `one_of` is written as a call, `$list($integer)`,
+/// `$dict($string, $one_of($integer, $float))`.
+fn repr_type_in_expression(t: &ValueType) -> CrushResult<String> {
+    match t {
+        ValueType::List(Some(element)) => Ok(format!("$list({})", repr_type_in_expression(element)?)),
+        ValueType::Dict(Some((key, value))) => Ok(format!(
+            "$dict({}, {})",
+            repr_type_in_expression(key)?,
+            repr_type_in_expression(value)?
+        )),
+        ValueType::OneOf(types) if !types.is_empty() => Ok(format!(
+            "$one_of({})",
+            types.iter().map(repr_type_in_expression).collect::<CrushResult<Vec<_>>>()?.join(", ")
+        )),
+        other => repr_type(other),
     }
 }
 
