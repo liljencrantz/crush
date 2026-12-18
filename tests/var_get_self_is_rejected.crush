@@ -1,0 +1,17 @@
+# `$self` is not a real scoped variable, so looking it up by name is always an error --
+# outside a class and inside one alike.
+$outside := ""
+try {
+    $var.get self
+} catch {|$e| $outside = $e.message}
+assert ($(like $outside $($glob.new "*not a real scoped variable*")))
+
+$point := $(class {|$x: $float|
+    by_name {|| $var.get self}
+})
+$p := $($point.new 1.0)
+$inside := ""
+try {
+    $p.by_name
+} catch {|$e| $inside = $e.message}
+assert ($(like $inside $($glob.new "*not a real scoped variable*")))

@@ -8688,6 +8688,8 @@ a closure argument declaration, rather than being manipulated directly by everyd
 the <code>get</code> builtin, or an error will result.</p>
 <p>The get builtin is not normally called directly, simply prefix the <code>$</code> sigil with the
 name of the variable you want to get.</p>
+<p><code>$self</code> is not a real scoped variable, so it can&#39;t be read this way: <code>$var.get self</code>
+is an error.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-identifier">$x</span> <span class="tok-operator">:=</span> <span class="tok-numeric_literal">2</span>
 <span class="tok-comment"># These two lines are equivalent</span>

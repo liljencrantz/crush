@@ -183,6 +183,9 @@ pub fn set_destructure(mut context: CommandContext) -> CrushResult<()> {
     example = "# These two lines are equivalent",
     example = "$x",
     example = "$var.get x",
+    long = "",
+    long = "`$self` is not a real scoped variable, so it can't be read this way: `$var.get self`
+    is an error.",
 )]
 struct Get {
     #[description("the name of the variable to return the value of.")]
@@ -191,6 +194,14 @@ struct Get {
 
 pub fn get(mut context: CommandContext) -> CrushResult<()> {
     let cfg = Get::parse(context.remove_arguments(), context.global_state.printer())?;
+    if cfg.name == "self" {
+        // `$self` is resolved where it's written, not looked up by name at run time:
+        // while a class is being created it isn't the finished class yet, so a lookup
+        // by name could see the wrong value.
+        return command_error(
+            "`$self` is not a real scoped variable and can't be read with `$var.get`.",
+        );
+    }
     match context.scope.get(&cfg.name)? {
         None => command_error(format!("Unknown variable `{}`.", &cfg.name)),
         Some(value) => context.output.send(value),

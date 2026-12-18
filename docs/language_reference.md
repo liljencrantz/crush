@@ -1463,6 +1463,9 @@ evaluated while the class (or mixin) is being created. Using `$self` in a defaul
 `|$f = $self.same|`, `|$t = $(typeof $self)|` -- is an error when the class is created.
 A method's parameter *types* can use it (`|$o: $self|`), and so can its body.
 
+`$self` is not a real scoped variable: it can only be used by writing `$self` in a
+class's or mixin's members. Looking it up by name, `$var.get self`, is an error.
+
 Every class also contains the members of the *root mixin*, `$types.root`: `new`,
 `__setattr__`, `__getitem__` and `__setitem__`. They are part of the class's type, which
 is why a plain data struct can never be passed as one. To accept anything with the
