@@ -632,6 +632,31 @@ fn reassigned_names(value: &ValueDefinition, env: &Scope, out: &mut HashSet<AnyS
     }
 }
 
+/// Whether code anywhere in `value` (closure bodies and substitutions included) is a
+/// dynamic scope mutation: a `source`/`eval` call, a `var.use` or a spread
+/// declaration, any of which may reassign a variable without a `=` that
+/// `reassigned_names` could see.
+fn has_dynamic_mutation_anywhere(value: &ValueDefinition, env: &Scope, ctx: &ValidationContext) -> bool {
+    let in_jobs = |jobs: &[Job]| {
+        jobs.iter().flat_map(|job| job.commands()).any(|invocation| {
+            let is_mutation = match as_declaration(invocation, env) {
+                Some(DeclarationKind::Use) => true,
+                Some(_) => has_spread_argument(invocation),
+                None => is_dynamic_scope_mutation(invocation.command(), &ctx.dynamic_scope_mutating_cmds, env),
+            };
+            is_mutation || invocation_values(invocation).any(|v| has_dynamic_mutation_anywhere(v, env, ctx))
+        })
+    };
+    match value {
+        ValueDefinition::Value(_, _) | ValueDefinition::Identifier(_, _) => false,
+        ValueDefinition::GetAttr(parent, _) => has_dynamic_mutation_anywhere(parent, env, ctx),
+        ValueDefinition::Bound { reference, .. } => has_dynamic_mutation_anywhere(reference, env, ctx),
+        ValueDefinition::JobDefinition(job) => in_jobs(std::slice::from_ref(job.as_ref())),
+        ValueDefinition::JobListDefinition(jobs, _) => in_jobs(jobs),
+        ValueDefinition::ClosureDefinition { jobs, .. } => in_jobs(jobs),
+    }
+}
+
 /// Whether `scope`, or any namespace reachable from it via `Scope::get_use()`
 /// (transitively, since a merged-in namespace can itself have further merged-in
 /// namespaces of its own), is not yet fully loaded -- i.e. whether a member lookup
@@ -2462,13 +2487,23 @@ fn walk_jobs(
                         CarveOutKind::Inline => is_repeating(invocation.command(), &ctx.carve_out_cmds, env),
                         _ => false,
                     };
+                    // One that may reassign variables invisibly (an `eval`, say) may
+                    // reassign any of them: forget them all.
                     if repeats {
-                        let mut names = HashSet::new();
-                        for arg in invocation.arguments() {
-                            reassigned_names(&arg.value, env, &mut names);
-                        }
-                        for name in &names {
-                            type_env.forget_instance_type(name.as_ref());
+                        if invocation
+                            .arguments()
+                            .iter()
+                            .any(|arg| has_dynamic_mutation_anywhere(&arg.value, env, ctx))
+                        {
+                            type_env.forget_all_instance_types();
+                        } else {
+                            let mut names = HashSet::new();
+                            for arg in invocation.arguments() {
+                                reassigned_names(&arg.value, env, &mut names);
+                            }
+                            for name in &names {
+                                type_env.forget_instance_type(name.as_ref());
+                            }
                         }
                     }
                     new_arguments = match kind {

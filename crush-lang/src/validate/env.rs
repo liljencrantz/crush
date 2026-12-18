@@ -192,6 +192,14 @@ impl TypeEnv {
         }
     }
 
+    /// Forgets every instance type in every frame: code may reassign any class
+    /// variable in ways not visible here (an `eval`, say).
+    pub fn forget_all_instance_types(&mut self) {
+        for frame in self.frames.iter_mut() {
+            frame.instance_types.clear();
+        }
+    }
+
     /// Searches frames top-down (innermost first) for `name`.
     ///
     /// - `None`: not locally bound at all -- falls through to real-`Scope`/namespace

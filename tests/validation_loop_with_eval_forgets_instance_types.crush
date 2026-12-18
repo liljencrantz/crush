@@ -1,0 +1,24 @@
+# A loop's body runs again after its own later statements, so validation forgets the
+# instance type of a class variable the body reassigns. An `eval` (or `source`, a
+# `var.use`, a spread declaration) in the body may reassign any variable, unseen, so
+# validation forgets every one: `$point.new y=2` below is fine on the second time
+# round, once the `eval` has made `$point` the class `$other`.
+$point := $(class {|$x: $integer|})
+$other := $(class {|$y: $integer|})
+$q := $($other.new y=1)
+$i := 0
+while {($i < 2)} {
+    if ($i == 1) { $q = $($point.new y=2) }
+    eval '$point = $other'
+    $i = ($i + 1)
+}
+assert ($q.y == 2)
+
+# The same with the `eval` nested in a block of the body.
+$point2 := $(class {|$x: $integer|})
+$r := $($other.new y=1)
+for v=$(seq 2) {
+    if ($v == 1) { $r = $($point2.new y=3) }
+    if $true { eval '$point2 = $other' }
+}
+assert ($r.y == 3)
