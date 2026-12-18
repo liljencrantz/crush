@@ -146,47 +146,131 @@ impl DisplayNonRecursive for Value {
     }
 }
 
+/// `Repr`'s contract holds here as everywhere: the text pastes back as an equal value,
+/// or `repr` fails. Representable: strings (quoted and escaped), files (single-quoted),
+/// integers and finite floats (a float always with a fractional part, so `1.0` doesn't
+/// paste back as an integer; a negative number in parentheses, since a bare `-5` isn't a
+/// number in command mode), durations, bools, globs, regexes whose pattern the literal
+/// syntax can hold, and types with a name of their own (`$integer`, `$empty`) or built
+/// from those by `list`, `dict` and `one_of`. Not representable: the empty value (`$empty`
+/// is the empty *type*), NaN and infinite floats, times, lists, dicts, structs, binaries,
+/// tables and streams, scopes, struct and table types, and commands -- a closure literal
+/// pasted again is a new closure, not this one, and a builtin is only reachable by a path
+/// that can be shadowed or rebound.
 impl Repr for Value {
-    fn repr(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn repr(&self) -> CrushResult<String> {
         match self {
-            Value::String(val) => f.write_str(escape(val).as_str()),
-            Value::Integer(val) => std::fmt::Display::fmt(val, f),
-            Value::Glob(val) => std::fmt::Display::fmt(val, f),
-            Value::Regex(val) => write_regex_literal(f, &val.0),
-            Value::File(val) => {
-                f.write_str("'")?;
-                f.write_str(
-                    escape_without_quotes(val.to_str().unwrap_or("<invalid filename>")).as_str(),
-                )?;
-                f.write_str("'")
-            }
-            Value::Duration(d) => repr_duration(f, d),
-            Value::Scope(env) => env.fmt(f),
-            Value::Bool(v) => std::fmt::Display::fmt(if *v { "$true" } else { "$false" }, f),
-            Value::Float(val) => std::fmt::Display::fmt(val, f),
-            Value::Type(t) => std::fmt::Display::fmt(t, f),
-            Value::Command(cmd) => Display::fmt(cmd, f),
-            Value::Empty => f.write_str("$empty"),
-            // No literal syntax: shown as `Display` shows them, which is the best a
-            // signature (a parameter's default, say) can do for one.
-            Value::Time(_)
+            Value::String(val) => Ok(escape(val)),
+            Value::Integer(val) => Ok(negative_in_parens(val.to_string())),
+            Value::Float(val) => repr_float(*val),
+            Value::File(val) => match val.to_str() {
+                Some(path) => Ok(format!("'{}'", escape_without_quotes(path))),
+                None => data_error("A file name that isn't valid unicode has no literal"),
+            },
+            Value::Duration(d) => Ok(negative_in_parens(repr_duration(d)?)),
+            Value::Bool(v) => Ok(if *v { "$true" } else { "$false" }.to_string()),
+            Value::Glob(val) => Ok(repr_glob(&val.to_string())),
+            Value::Regex(val) => repr_regex(&val.0),
+            Value::Type(t) => repr_type(t),
+            Value::Empty
+            | Value::Time(_)
             | Value::List(_)
             | Value::Dict(_)
             | Value::Binary(_)
             | Value::Struct(_)
+            | Value::Scope(_)
+            | Value::Command(_)
             | Value::TableInputStream(_)
             | Value::TableOutputStream(_)
             | Value::Table(_)
-            | Value::BinaryInputStream(_) => Display::fmt(self, f),
+            | Value::BinaryInputStream(_) => data_error(format!(
+                "A value of type `{}` has no literal representation",
+                self.value_type().brief()
+            )),
         }
     }
 }
 
-/// Writes a regex literal (`^(<pattern>)`) -- shared by `Value::Regex`'s `Display`
-/// and `Repr` impls, which previously wrote this exact same thing independently.
-/// The two agree for `Regex` specifically because its `Display` already *is* its
-/// real literal syntax, unlike e.g. `Duration` (see `repr_duration` below), whose
-/// human-readable `Display` and literal `Repr` genuinely differ.
+/// A bare `-5` (or `-5s`) is a word in command mode, not a number; `(-5)` is a number in
+/// both modes.
+fn negative_in_parens(text: String) -> String {
+    if text.starts_with('-') {
+        format!("({})", text)
+    } else {
+        text
+    }
+}
+
+/// A float literal needs a fractional part (`1.0`, not `1`, which is an integer), and no
+/// exponent, which the lexer doesn't read: `f64`'s `Display` never writes one, and writes
+/// the shortest text that parses back to the same `f64`.
+fn repr_float(val: f64) -> CrushResult<String> {
+    if !val.is_finite() {
+        return data_error(format!("The float `{}` has no literal representation", val));
+    }
+    let mut text = val.to_string();
+    if !text.contains('.') {
+        text.push_str(".0");
+    }
+    Ok(negative_in_parens(text))
+}
+
+/// A glob literal, when the pattern is one the lexer reads as a glob: only bareword
+/// characters (so nothing needs escaping), not starting with a digit, and with a
+/// wildcard (else it would be a string or a file). Otherwise it's built from a string.
+fn repr_glob(pattern: &str) -> String {
+    let word_char = |ch: char| ch.is_ascii_alphanumeric() || "*?_-.~/".contains(ch);
+    let is_literal = pattern.contains(['*', '?'])
+        && pattern.chars().all(word_char)
+        && !pattern.starts_with(|ch: char| ch.is_ascii_digit());
+    if is_literal {
+        pattern.to_string()
+    } else {
+        format!("$($glob.new {})", escape(pattern))
+    }
+}
+
+/// A regex literal `^(<pattern>)` holds its pattern verbatim, except that the lexer
+/// treats `/` as an escape and ends the literal at the `)` matching its `(`. So a pattern
+/// with a `/`, or with parentheses that don't balance, has no literal.
+fn repr_regex(pattern: &str) -> CrushResult<String> {
+    let mut depth = 0usize;
+    for ch in pattern.chars() {
+        match ch {
+            '/' => return data_error("A regex with a `/` has no literal representation"),
+            '(' => depth += 1,
+            ')' if depth == 0 => {
+                return data_error("A regex with unbalanced parentheses has no literal representation");
+            }
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return data_error("A regex with unbalanced parentheses has no literal representation");
+    }
+    Ok(format!("^({})", pattern))
+}
+
+/// A type as code: `$integer` for one with a name of its own, `$(list $integer)` for one
+/// built by `list`, `dict` or `one_of`.
+fn repr_type(t: &ValueType) -> CrushResult<String> {
+    match t {
+        ValueType::List(element) => Ok(format!("$(list {})", repr_type(element)?)),
+        ValueType::Dict(key, value) => Ok(format!("$(dict {} {})", repr_type(key)?, repr_type(value)?)),
+        ValueType::OneOf(types) => Ok(format!(
+            "$(one_of {})",
+            types.iter().map(repr_type).collect::<CrushResult<Vec<_>>>()?.join(" ")
+        )),
+        other => match other.simple_name() {
+            Some(name) => Ok(format!("${}", name)),
+            None => data_error(format!("The type `{}` has no literal representation", other.brief())),
+        },
+    }
+}
+
+/// Writes a regex as `Display` shows it, in its literal syntax (`^(<pattern>)`). Unlike
+/// `repr_regex`, this doesn't check that the literal would lex back.
 fn write_regex_literal(f: &mut Formatter<'_>, pattern: &str) -> std::fmt::Result {
     f.write_str("^(")?;
     f.write_str(pattern)?;
@@ -197,21 +281,23 @@ fn write_regex_literal(f: &mut Formatter<'_>, pattern: &str) -> std::fmt::Result
 /// `match_duration_suffix` and `Node::parse_duration_literal`), choosing the largest
 /// unit that reproduces the duration exactly -- e.g. `5s` rather than `5000ms`, both of
 /// which round-trip, but only one of which a human would have actually written. Falls
-/// back to nanoseconds, chrono's own finest granularity, which always divides evenly
-/// and so always terminates this search.
-fn repr_duration(f: &mut Formatter<'_>, d: &Duration) -> std::fmt::Result {
+/// back to nanoseconds, chrono's own finest granularity, which always divides evenly --
+/// unless the duration is too long to count in nanoseconds, which has no literal.
+fn repr_duration(d: &Duration) -> CrushResult<String> {
     let whole = |ctor: fn(i64) -> Duration, count: i64| (ctor(count) == *d).then_some(count);
-    if let Some(h) = whole(Duration::hours, d.num_hours()) {
-        write!(f, "{}h", h)
+    Ok(if let Some(h) = whole(Duration::hours, d.num_hours()) {
+        format!("{}h", h)
     } else if let Some(m) = whole(Duration::minutes, d.num_minutes()) {
-        write!(f, "{}m", m)
+        format!("{}m", m)
     } else if let Some(s) = whole(Duration::seconds, d.num_seconds()) {
-        write!(f, "{}s", s)
+        format!("{}s", s)
     } else if let Some(ms) = whole(Duration::milliseconds, d.num_milliseconds()) {
-        write!(f, "{}ms", ms)
+        format!("{}ms", ms)
+    } else if let Some(ns) = d.num_nanoseconds() {
+        format!("{}ns", ns)
     } else {
-        write!(f, "{}ns", d.num_nanoseconds().unwrap_or(d.num_milliseconds()))
-    }
+        return data_error("A duration this long that isn't whole milliseconds has no literal representation");
+    })
 }
 
 impl Display for Value {

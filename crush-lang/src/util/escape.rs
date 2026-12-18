@@ -10,6 +10,7 @@ pub fn escape_without_quotes(s: &str) -> String {
     let mut res = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
+            '\\' => res += "\\\\",
             '\"' => res += "\\\"",
             '\'' => res += "\\\'",
             '\n' => res += "\\n",
@@ -233,6 +234,7 @@ mod tests {
         assert_eq!(escape_without_quotes("a"), "a");
         assert_eq!(escape_without_quotes(r#"""#), r#"\""#);
         assert_eq!(escape_without_quotes("'"), r#"\'"#);
+        assert_eq!(escape_without_quotes("\\"), r#"\\"#);
         assert_eq!(escape_without_quotes("\r"), r#"\r"#);
         assert_eq!(escape_without_quotes("\x07"), r#"\x07"#);
         assert_eq!(escape_without_quotes("\x19"), r#"\x19"#);

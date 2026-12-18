@@ -20,7 +20,7 @@ use crate::lang::ast::source::Source;
 use crate::lang::ast::tracked_string::TrackedString;
 use crate::lang::completion::Completion;
 use crate::lang::completion::parse::PartialCommandResult;
-use crate::lang::errors::{CrushResult, CrushResultExtra, error};
+use crate::lang::errors::{CrushResult, CrushResultExtra, data_error, error};
 use crate::lang::help::Help;
 use crate::lang::helper::pool::HelperAccess;
 use crate::lang::helper::protocol::Candidate;
@@ -739,15 +739,15 @@ impl Display for Parameter {
                 self.name.fmt(f)?;
                 fmt_value_type_annotation(&self.value_type, f)?;
                 if let Some(default) = &self.default {
-                    // `.repr()`, not `Display`: the two disagree exactly for
-                    // the types whose real literal syntax isn't just the bare
-                    // number/word `Display` shows -- a `duration`'s own
-                    // `Display` (`duration_format`, a human-readable,
-                    // clock-style rendering, "1" for one second) isn't
-                    // something a caller could actually type back as this
+                    // `repr` first, `Display` only for a value with no literal:
+                    // the two disagree exactly for the types whose real literal
+                    // syntax isn't just the bare number/word `Display` shows -- a
+                    // `duration`'s own `Display` (`duration_format`, a
+                    // human-readable, clock-style rendering, "1" for one second)
+                    // isn't something a caller could actually type back as this
                     // parameter's default; its `Repr` ("1s") is.
                     f.write_str(" = ")?;
-                    default.repr(f)?;
+                    f.write_str(&default.repr_or_display())?;
                 }
                 Ok(())
             }
@@ -787,18 +787,17 @@ fn parameter_bullet(p: &Parameter) -> String {
         .simple_name()
         .map(|s| s.to_string())
         .unwrap_or_else(|| p.value_type.to_string());
-    // `.repr_to_string()`, not `Display`/`to_string()`: a default/allowed
+    // `.repr_or_display()`, not `Display`/`to_string()`: a default/allowed
     // value shown here is meant to look like something the caller could
     // actually type back (e.g. a `duration`'s own literal syntax, "1s", not
-    // its human-readable `Display`, "1") -- see `ReprExt`'s own doc comment
-    // for the exact bug this avoids. Backtick-quoted so it renders as a
+    // its human-readable `Display`, "1"), when it has a literal at all. Backtick-quoted so it renders as a
     // value in markdown, matching how `bullet_name`/every other value shown
     // in this same bullet already does.
     let allowed_markdown =
-        |allowed: &[Value]| allowed.iter().map(|v| format!("`{}`", v.repr_to_string())).collect::<Vec<_>>().join(", ");
+        |allowed: &[Value]| allowed.iter().map(|v| format!("`{}`", v.repr_or_display())).collect::<Vec<_>>().join(", ");
     let type_and_default = match (&p.default, &p.allowed) {
-        (Some(d), Some(a)) => format!(" (default: `{}`, allowed: {})", d.repr_to_string(), allowed_markdown(a)),
-        (Some(d), None) => format!(" (default: `{}`)", d.repr_to_string()),
+        (Some(d), Some(a)) => format!(" (default: `{}`, allowed: {})", d.repr_or_display(), allowed_markdown(a)),
+        (Some(d), None) => format!(" (default: `{}`)", d.repr_or_display()),
         (None, Some(a)) => format!(" ({}, allowed: {})", type_name, allowed_markdown(a)),
         (None, None) => format!(" ({})", type_name),
     };
@@ -840,6 +839,35 @@ pub enum ParameterDefinition {
         description: Option<TrackedString>,
     },
     Meta(TrackedString, TrackedString),
+}
+
+/// The parameter as code. A parameter with documentation (or a meta entry, like a short
+/// help) has none: this doesn't write documentation back out.
+impl Repr for ParameterDefinition {
+    fn repr(&self) -> CrushResult<String> {
+        let undocumented = || data_error("A documented parameter has no literal representation");
+        match self {
+            ParameterDefinition::Normal(_, _, _, Some(_))
+            | ParameterDefinition::Named { description: Some(_), .. }
+            | ParameterDefinition::Unnamed { description: Some(_), .. }
+            | ParameterDefinition::Meta(_, _) => undocumented(),
+            ParameterDefinition::Normal(name, value_type, default, None) => Ok(format!(
+                "${}: {}{}",
+                name.string,
+                value_type.repr()?,
+                match default {
+                    Some(default) => format!(" = {}", default.repr()?),
+                    None => String::new(),
+                }
+            )),
+            ParameterDefinition::Named { name, value_type, .. } => {
+                Ok(format!("@@ ${}: {}", name.string, value_type.repr()?))
+            }
+            ParameterDefinition::Unnamed { name, value_type, .. } => {
+                Ok(format!("@ ${}: {}", name.string, value_type.repr()?))
+            }
+        }
+    }
 }
 
 impl Display for ParameterDefinition {

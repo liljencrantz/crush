@@ -329,57 +329,41 @@ impl Display for ValueDefinition {
     }
 }
 
+/// Code that evaluates to the same thing this definition does: `Repr`'s contract, for
+/// code. Fails if any value written into it has no literal (see `Value`'s `Repr`).
 impl Repr for ValueDefinition {
-    fn repr(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        match &self {
-            ValueDefinition::Value(v, _location) => v.repr(f),
-            ValueDefinition::Bound { reference, .. } => reference.repr(f),
-            ValueDefinition::Identifier(v, _) => {
-                f.write_str("$")?;
-                f.write_str(&v.text())
-            }
-            ValueDefinition::ClosureDefinition {
-                signature, jobs, ..
-            } => {
-                f.write_str("{ ")?;
+    fn repr(&self) -> CrushResult<String> {
+        Ok(match &self {
+            ValueDefinition::Value(v, _location) => v.repr()?,
+            ValueDefinition::Bound { reference, .. } => reference.repr()?,
+            ValueDefinition::Identifier(v, _) => format!("${}", v.text()),
+            ValueDefinition::ClosureDefinition { signature, jobs, .. } => {
+                let mut res = String::from("{ ");
                 if let Some(params) = signature {
-                    f.write_str("| ")?;
+                    res.push_str("| ");
                     for p in params.iter() {
-                        p.fmt(f)?;
-                        f.write_str(" ")?
+                        let p = p.repr()?;
+                        if !p.is_empty() {
+                            res.push_str(&p);
+                            res.push(' ');
+                        }
                     }
-                    f.write_str("| ")?;
+                    res.push_str("| ");
                 }
-
                 for j in jobs.iter() {
-                    j.fmt(f)?;
-                    f.write_str("; ")?;
+                    res.push_str(&j.repr()?);
+                    res.push_str("; ");
                 }
-                f.write_str(" }")
+                res.push('}');
+                res
             }
-            ValueDefinition::JobDefinition(j) => {
-                f.write_str("$(")?;
-                Display::fmt(j.as_ref(), f)?;
-                f.write_str(")")
-            }
-            ValueDefinition::GetAttr(v, l) => {
-                v.repr(f)?;
-                f.write_str(".")?;
-                l.text().fmt(f)
-            }
-            ValueDefinition::JobListDefinition(jl, _) => {
-                f.write_str("$(")?;
-                let mut first = true;
-                for j in jl.iter() {
-                    if !first {
-                        f.write_str("; ")?;
-                    }
-                    first = false;
-                    j.fmt(f)?;
-                }
-                f.write_str(")")
-            }
-        }
+            ValueDefinition::JobDefinition(j) => format!("$({})", j.repr()?),
+            ValueDefinition::GetAttr(v, l) => format!("{}.{}", v.repr()?, l.text()),
+            ValueDefinition::JobListDefinition(jl, _) => format!(
+                "$({})",
+                jl.iter().map(|j| j.repr()).collect::<CrushResult<Vec<_>>>()?.join("; ")
+            ),
+        })
     }
 }
 
@@ -390,7 +374,6 @@ mod tests {
     use crate::lang::ast::source::SourceType;
     use crate::lang::command_invocation::CommandInvocation;
     use crate::lang::state::scope::Scope;
-    use crate::util::repr::ReprExt;
 
     fn job(text: &str) -> Job {
         let source = Source::new(SourceType::Input, text);
@@ -418,6 +401,6 @@ mod tests {
         // Each job here is a bare string command, so `Value::repr` quotes it --
         // what matters for this test is that every job after the first is preceded
         // by a "; " separator, regardless of how each job itself renders.
-        assert_eq!(def.repr_to_string(), "$(\"a\"; \"b\"; \"c\")");
+        assert_eq!(def.repr().unwrap(), "$(\"a\"; \"b\"; \"c\")");
     }
 }

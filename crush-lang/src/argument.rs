@@ -8,7 +8,7 @@ use crate::lang::state::contexts::EvalContext;
 use crate::lang::value::Value;
 use crate::lang::value::ValueDefinition;
 use crate::lang::value::ValueType;
-use crate::util::repr::Repr;
+use crate::util::repr::{Repr, ReprExt};
 use std::collections::HashSet;
 use std::fmt::{Display, Formatter};
 
@@ -331,8 +331,9 @@ impl ArgumentEvaluator for [ArgumentDefinition] {
     }
 }
 
-impl Display for ArgumentDefinition {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+impl ArgumentDefinition {
+    /// This argument as written, with its value rendered by `value`.
+    fn render(&self, value: impl Fn(&ValueDefinition) -> CrushResult<String>) -> CrushResult<String> {
         // An early-bound reference (see `ValueDefinition::Bound`) is shown as the
         // reference it was written as -- so a baked `--flag`'s `true` still renders as
         // `--flag`.
@@ -340,28 +341,32 @@ impl Display for ArgumentDefinition {
             ValueDefinition::Bound { reference, .. } => reference.as_ref(),
             v => v,
         };
-        match (&self.argument_type, written) {
+        Ok(match (&self.argument_type, written) {
             (ArgumentType::Named(name), ValueDefinition::Identifier(ts, _))
                 if ts.text().eq("true") =>
             {
-                f.write_str("--")?;
-                f.write_str(&name.text())
+                format!("--{}", name.text())
             }
-            (ArgumentType::Named(name), _) => {
-                f.write_str(&name.text())?;
-                f.write_str("=")?;
-                self.value.repr(f)
-            }
-            (ArgumentType::Unnamed, _) => self.value.repr(f),
-            (ArgumentType::ArgumentList, _) => {
-                f.write_str("@ ")?;
-                self.value.repr(f)
-            }
-            (ArgumentType::ArgumentDict, _) => {
-                f.write_str("@@ ")?;
-                self.value.repr(f)
-            }
-        }
+            (ArgumentType::Named(name), _) => format!("{}={}", name.text(), value(&self.value)?),
+            (ArgumentType::Unnamed, _) => value(&self.value)?,
+            (ArgumentType::ArgumentList, _) => format!("@ {}", value(&self.value)?),
+            (ArgumentType::ArgumentDict, _) => format!("@@ {}", value(&self.value)?),
+        })
+    }
+}
+
+impl Repr for ArgumentDefinition {
+    fn repr(&self) -> CrushResult<String> {
+        self.render(|v| v.repr())
+    }
+}
+
+impl Display for ArgumentDefinition {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let text = self
+            .render(|v| Ok(v.repr_or_display()))
+            .map_err(|_| std::fmt::Error)?;
+        f.write_str(&text)
     }
 }
 

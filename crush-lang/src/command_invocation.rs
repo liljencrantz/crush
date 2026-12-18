@@ -24,7 +24,7 @@ use crate::lang::value::{ValueDefinition, ValueType};
 use crate::lang::{argument::ArgumentDefinition, argument::ArgumentEvaluator, value::Value};
 use crate::util::directory_lister::{DirectoryLister, directory_lister};
 use crate::util::env;
-use crate::util::repr::Repr;
+use crate::util::repr::{Repr, ReprExt};
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::path::PathBuf;
@@ -887,9 +887,20 @@ fn change_directory(
     call.eval(context)
 }
 
+impl Repr for CommandInvocation {
+    fn repr(&self) -> CrushResult<String> {
+        let mut res = self.command.repr()?;
+        for a in &self.arguments {
+            res.push(' ');
+            res.push_str(&a.repr()?);
+        }
+        Ok(res)
+    }
+}
+
 impl Display for CommandInvocation {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        self.command.repr(f)?;
+        f.write_str(&self.command.repr_or_display())?;
         for a in &self.arguments {
             f.write_str(" ")?;
             a.fmt(f)?;

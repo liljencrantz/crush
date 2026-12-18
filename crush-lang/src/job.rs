@@ -13,6 +13,7 @@ use crate::lang::threads::JobThreads;
 use crate::lang::value::Value;
 use crossbeam::channel::{Receiver, select};
 use std::fmt::{Display, Formatter};
+use crate::util::repr::Repr;
 use std::sync::Arc;
 
 /// Registers a fresh job-control channel against `handle`'s own next command
@@ -411,6 +412,18 @@ fn wait_for_stream(done: &Receiver<()>, control: &Receiver<StreamControlMessage>
             }
             Err(err) => Err(err.into()),
         },
+    }
+}
+
+impl Repr for Job {
+    fn repr(&self) -> CrushResult<String> {
+        let pipeline = self
+            .commands
+            .iter()
+            .map(|c| c.repr())
+            .collect::<CrushResult<Vec<_>>>()?
+            .join(" | ");
+        Ok(if self.is_background { format!("{} &", pipeline) } else { pipeline })
     }
 }
 

@@ -8,4 +8,5 @@
 mod completion_tests;
 mod declare_tests;
 mod highlight_tests;
+mod repr_tests;
 mod validate_tests;

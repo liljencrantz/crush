@@ -703,8 +703,9 @@ mod tests {
         ]}"#;
         let sig = parse_signature(json).unwrap();
         assert!(sig.parameters[0].default == Some(Value::Empty));
-        // The command's help shows the default as a literal a caller could type.
-        assert!(sig.parameters[0].to_string().ends_with("= $empty"), "{}", sig.parameters[0]);
+        // The empty value has no literal (`$empty` is the empty *type*), so the
+        // command's help shows it as `Display` does.
+        assert!(sig.parameters[0].to_string().ends_with("= <empty>"), "{}", sig.parameters[0]);
     }
 
     #[test]
