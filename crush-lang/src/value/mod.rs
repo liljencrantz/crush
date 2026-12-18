@@ -1437,10 +1437,13 @@ impl Hash for Value {
     }
 }
 
+/// Whether two paths name the same file: where they lead, if both exist; otherwise
+/// (a path that doesn't exist leads nowhere) whether they are the same path, so that a
+/// file value that doesn't exist still equals itself.
 fn file_result_compare(f1: &Path, f2: &Path) -> bool {
     match (f1.canonicalize(), f2.canonicalize()) {
         (Ok(p1), Ok(p2)) => p1 == p2,
-        _ => false,
+        _ => f1 == f2,
     }
 }
 

@@ -1,0 +1,12 @@
+# A file value for a path that doesn't exist equals itself, and the same path; it used
+# to equal nothing, since files compare by where they lead.
+assert ('no such dir/no such file' == 'no such dir/no such file')
+$f := 'no such dir/no such file'
+assert ($f == $f)
+assert (!($f == 'no such dir/other file'))
+# Through a list, and a repr round trip.
+assert (([$f]) == ([$f]))
+assert ($(eval $("val {}".format $(repr $f))) == $f)
+# Files that exist still compare by where they lead.
+assert ('/' == '/.')
+assert (!('/' == 'no such dir/no such file'))

@@ -59,8 +59,8 @@ fn ty(t: ValueType) -> Value {
 }
 
 /// Equal, and of the same type (an integer equals the float with its value). Files
-/// compare by path: `Value`'s own equality compares where they lead, which a file that
-/// doesn't exist doesn't.
+/// compare by path: `Value`'s own equality compares where an existing file leads, so it
+/// would accept another path to the same file.
 fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::File(a), Value::File(b)) => a == b,
