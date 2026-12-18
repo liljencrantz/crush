@@ -143,11 +143,27 @@ impl Node {
     /// that, not an already-compiled call. `compile()`'s own `Node::Destructure` arm is
     /// what turns this into the `$list.of` invocation when it's used as an ordinary
     /// value instead.
+    ///
+    /// A bare value in the list is the two-expression `val` command (see `unwrap_val`), so
+    /// a job of a single expression naming a command is a call with no arguments
+    /// (`[$float.nan()]`, `[$list($integer).new()]`): it stays a substitution, which runs
+    /// the call, rather than being unwrapped to the command itself.
     pub fn list_literal(node: JobListNode) -> Box<Node> {
         let items = node
             .jobs
             .into_iter()
-            .map(|j| Self::unwrap_val(*Box::<Node>::from(j)))
+            .map(|j| {
+                let is_call = j.commands.len() == 1
+                    && matches!(
+                        j.commands[0].expressions.as_slice(),
+                        [Node::GetAttr(_, _) | Node::Identifier(_)]
+                    );
+                if is_call {
+                    Node::Substitution(j.into())
+                } else {
+                    Self::unwrap_val(*Box::<Node>::from(j))
+                }
+            })
             .collect();
         Box::from(Node::Destructure(items, node.location))
     }

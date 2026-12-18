@@ -1,0 +1,12 @@
+# A list literal's element that calls a command with no arguments (`$f()`) is the
+# call's result, not the command: it used to be unwrapped to the bare command.
+$nan := ([$float.nan()])
+assert ($(convert $string $(typeof $nan)) == "list $float")
+assert ($(convert $string $(typeof ([$float.infinity(), 1.0]))) == "list $float")
+assert ($(convert $string $(typeof ([$list($integer).new()]))) == "list $(list $integer)")
+$f := {|| val 7}
+assert (([$f()]) == ([7]))
+# A bare reference is still the value itself.
+assert ($(convert $string $(typeof ([$f]))) == "list $command")
+$a := 1
+assert (([$a, 2]) == ([1, 2]))
