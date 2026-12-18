@@ -246,10 +246,29 @@ fn member_parent_type(
 /// known list or dict type with known types, is known too (`known_parametrized_type`):
 /// it is pure, so it can be worked out without running it.
 fn resolve_known_value(value_def: &ValueDefinition, type_env: &TypeEnv, env: &Scope) -> Option<Value> {
+    resolve_known_value_in(value_def, type_env, env, false)
+}
+
+/// `resolve_known_value`, but a bareword is known only if it resolves in a read-only
+/// frame (a builtin namespace, a locked module: `Scope::get_with_read_only_origin`),
+/// whose value nothing can reassign. An ordinary variable in `env` may have been
+/// reassigned by code this same unit runs before the value is evaluated (`$a = 3` in
+/// an `eval`'d string, say), which `env` doesn't show yet. For a check that rejects
+/// code, where a stale value would be a false error.
+fn resolve_stable_value(value_def: &ValueDefinition, type_env: &TypeEnv, env: &Scope) -> Option<Value> {
+    resolve_known_value_in(value_def, type_env, env, true)
+}
+
+fn resolve_known_value_in(
+    value_def: &ValueDefinition,
+    type_env: &TypeEnv,
+    env: &Scope,
+    read_only_only: bool,
+) -> Option<Value> {
     match value_def {
-        ValueDefinition::JobDefinition(job) => known_parametrized_type(job, type_env, env),
+        ValueDefinition::JobDefinition(job) => known_parametrized_type(job, type_env, env, read_only_only),
         ValueDefinition::JobListDefinition(jobs, _) => match &jobs[..] {
-            [job] => known_parametrized_type(job, type_env, env),
+            [job] => known_parametrized_type(job, type_env, env, read_only_only),
             _ => None,
         },
         ValueDefinition::Value(v, _) | ValueDefinition::Bound { value: v, .. } => Some(v.clone()),
@@ -258,7 +277,14 @@ fn resolve_known_value(value_def: &ValueDefinition, type_env: &TypeEnv, env: &Sc
             if type_env.globals_untrusted() || type_env.lookup(name.as_ref()).is_some() {
                 return None;
             }
-            env.get(name.as_ref()).ok().flatten()
+            if read_only_only {
+                match env.get_with_read_only_origin(name.as_ref()).ok().flatten() {
+                    Some((value, true)) => Some(value),
+                    _ => None,
+                }
+            } else {
+                env.get(name.as_ref()).ok().flatten()
+            }
         }
         _ => None,
     }
@@ -268,14 +294,14 @@ fn resolve_known_value(value_def: &ValueDefinition, type_env: &TypeEnv, env: &Sc
 /// known types as its only (unnamed) arguments: `list $integer` or `dict $string $any`.
 /// Mirrors what `list`'s and `dict`'s `__call__` return, for exactly the calls that
 /// succeed; anything else is not known.
-fn known_parametrized_type(job: &Job, type_env: &TypeEnv, env: &Scope) -> Option<Value> {
+fn known_parametrized_type(job: &Job, type_env: &TypeEnv, env: &Scope, read_only_only: bool) -> Option<Value> {
     if job.is_background() {
         return None;
     }
     let [invocation] = job.commands() else {
         return None;
     };
-    let Value::Type(base) = resolve_known_value(invocation.command(), type_env, env)? else {
+    let Value::Type(base) = resolve_known_value_in(invocation.command(), type_env, env, read_only_only)? else {
         return None;
     };
     let mut arguments = Vec::new();
@@ -283,7 +309,7 @@ fn known_parametrized_type(job: &Job, type_env: &TypeEnv, env: &Scope) -> Option
         if !matches!(argument.argument_type, ArgumentType::Unnamed) {
             return None;
         }
-        match resolve_known_value(&argument.value, type_env, env)? {
+        match resolve_known_value_in(&argument.value, type_env, env, read_only_only)? {
             Value::Type(t) => arguments.push(t),
             _ => return None,
         }
@@ -1600,10 +1626,11 @@ fn handle_match_body(
 }
 
 /// A parameter's default must be a value its annotation stores (`ValueTypeExt::stores`),
-/// as an argument for it must. Checked here when both are known before the closure
-/// runs: the annotation a known type other than `any` (`resolve_known_value`, as for
-/// `closure_param_seeds`) and the default a known value (a literal, say). Any other
-/// default is checked when it is bound (`bind_arguments`). Called with the enclosing
+/// as an argument for it must. Checked here only when both are known for certain
+/// before the closure runs (`resolve_stable_value`): the annotation a type other than
+/// `any`, and the default a value -- a literal, or a bareword or `$(list $integer)`
+/// whose every name resolves in a read-only frame, which nothing can have reassigned.
+/// Any other default is checked when it is bound (`bind_arguments`). Called with the enclosing
 /// frame current, where the annotations and defaults are evaluated. A class's or
 /// mixin's body is not a closure: `class` and `mixin` check its fields' defaults when
 /// they create it.
@@ -1617,13 +1644,13 @@ fn check_parameter_defaults(
         let ParameterDefinition::Normal(name, value_type_def, Some(default), _) = parameter else {
             continue;
         };
-        let Some(Ok(annotation)) = resolve_known_value(value_type_def, type_env, env).map(|v| v.as_type()) else {
+        let Some(Ok(annotation)) = resolve_stable_value(value_type_def, type_env, env).map(|v| v.as_type()) else {
             continue;
         };
         if *annotation == ValueType::Any {
             continue;
         }
-        let Some(value) = resolve_known_value(default, type_env, env) else {
+        let Some(value) = resolve_stable_value(default, type_env, env) else {
             continue;
         };
         if !annotation.stores(&value) {
