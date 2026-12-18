@@ -242,10 +242,14 @@ impl List {
     }
 
     /// Every element as a type, read by `Value::as_type`: a type, a class or a mixin.
+    /// An element that is none of those fails, naming its index.
     pub fn dump_type(&self, destination: &mut Vec<ValueType>) -> CrushResult<()> {
         let cells = self.cells.lock();
-        for el in cells.iter() {
-            destination.push((*el.as_type()?).clone());
+        for (idx, el) in cells.iter().enumerate() {
+            match el.as_type() {
+                Ok(t) => destination.push((*t).clone()),
+                Err(e) => return command_error(format!("The element at index {}: {}", idx, e.message())),
+            }
         }
         Ok(())
     }

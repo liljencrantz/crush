@@ -132,10 +132,12 @@ A parameter's type expression (`|$p: <expr>|`) may evaluate to:
 
 - a `Value::Type` — as today, including parametrized struct types:
   `|$p: $($struct x=$float)|`, `|$p: $(typeof $sample)|`;
-- a `Value::Struct` — new: "compatible with this struct". The parameter's type is
-  that struct's *pattern type*: its members' types (its own and its class's) plus, for a
-  class, its instance fields. So `|$first: $point|` requires `$point`'s methods and
-  shared values and its instance fields — i.e. accepts point-like instances.
+- a class or mixin (a `Value::Struct` of either kind) — new: "an instance of this
+  class", or of any class including this mixin. The parameter's type is its *pattern
+  type*: its members' types plus its instance fields (for a mixin, those it
+  contributes). So `|$first: $point|` requires `$point`'s methods and shared values and
+  its instance fields — i.e. accepts point-like instances. A plain data struct is a
+  value, not a type, and is rejected (see the `Value::as_type` note below).
 
 Anything else stays an error. Applies to all three parameter kinds (normal, `@`,
 `@@`) and to `compile_signature_pure`.

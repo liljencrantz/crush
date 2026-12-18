@@ -36,3 +36,13 @@ assert ($msg == "Expected a type or a class, got a data struct. A data struct is
 # The type of a data struct works.
 $g := {|$a: $(typeof $data)| $a.x}
 assert ($($g $($struct.of x=3 y=4)) == 3)
+
+# A list of types names the argument and the index of the element that isn't one.
+$msg = ""
+try { one_of types=$($list.of $integer $data) } catch {|$e| $msg = $e.message}
+assert ($msg == "`types`: The element at index 1: Expected a type or a class, got a data struct. A data struct is a value, not a type; use `typeof` for its type.")
+
+# A csv column that isn't given a type says why.
+$msg = ""
+try { eval '$csv.from x.csv name=3' } catch {|$e| $msg = $e.message}
+assert ($msg == "Column `name` must be given a type, e.g. `name=$string`: Expected a type or a class, got a value of type `integer`.")

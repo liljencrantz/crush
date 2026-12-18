@@ -1,0 +1,36 @@
+# A class is read as the type of its instances wherever a type is expected, including
+# as a table column's type and as `convert`'s target type.
+$point := $(class {|$x: $integer $y: $integer|})
+$instance_type := $(typeof $($point.new 0 0))
+
+# As a column type: the column's type is the class's pattern.
+assert ($(table_input_stream name=$string p=$point) == $(table_input_stream name=$string p=$instance_type))
+assert ($(table name=$string p=$point) == $(table name=$string p=$instance_type))
+
+# A stream of that type carries instances of the class.
+$pipe := $($(table_input_stream name=$string p=$point).pipe)
+$w := $(seq 2 | select name={"p{}".format $value} p={$point.new $value ($value * 10)} | $pipe.write &)
+$r := $($pipe.read | materialize &)
+fg $w
+$pipe.close
+$rows := $(fg $r)
+assert ($($rows.len) == 2)
+assert ($rows[1].p.y == 10)
+assert ($(typeof $rows[1].p) == $instance_type)
+
+# As `convert`'s target: an instance already is of the class's type, so it converts to
+# itself.
+$p := $($point.new 1 2)
+$converted := $(convert $point $p)
+assert ($converted.x == 1)
+assert ($(typeof $converted) == $instance_type)
+assert ($(convert target_type=$point value=$p).y == 2)
+
+# A data struct is a value, not a type, so it is no column type or conversion target.
+$data := $($struct.of x=1 y=2)
+$msg := ""
+try { convert $data $p } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*data struct*not a type*")))
+$msg = ""
+try { table_input_stream p=$data } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*data struct*not a type*")))

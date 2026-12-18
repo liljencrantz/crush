@@ -52,10 +52,12 @@ fn from_dynamic_output(
                     (*t).clone(),
                     "a column defined by the caller.".to_string(),
                 )),
-                Err(_) => {
+                Err(e) => {
                     return arg.error(format!(
-                        "Column `{}` must be given a type, e.g. `{}=$string`",
-                        name, name
+                        "Column `{}` must be given a type, e.g. `{}=$string`: {}",
+                        name,
+                        name,
+                        e.message()
                     ));
                 }
             },

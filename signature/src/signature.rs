@@ -548,7 +548,14 @@ impl Signature {
             initialize: quote! { let mut #name = Vec::new(); },
             mappings: quote! {
                 (Some(#name_literal), #value_type) => #name.push(#mutator),
-                (Some(#name_literal), crate::lang::value::Value::List(value)) => value.#dump_all(&mut #name)?,
+                (Some(#name_literal), crate::lang::value::Value::List(value)) => {
+                    if let Err(e) = value.#dump_all(&mut #name) {
+                        return crate::lang::errors::argument_error(
+                            format!("`{}`: {}", #name_literal, e.message()),
+                            &_source,
+                        );
+                    }
+                }
             },
             unnamed_mutate: if self.is_unnamed_target {
                 Some(quote! {

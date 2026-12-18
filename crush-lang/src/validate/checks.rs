@@ -254,6 +254,17 @@ fn type_is_acceptable(expected: &ValueType, actual: &ValueType) -> bool {
     }
 }
 
+/// Whether a parameter of type `expected` takes a type (or, as a named `Vec<T>` does, a
+/// list of them): what a class or mixin argument is read as.
+fn param_accepts_type(expected: &ValueType) -> bool {
+    match expected {
+        ValueType::Type => true,
+        ValueType::List(inner) => param_accepts_type(inner),
+        ValueType::OneOf(types) => types.iter().any(param_accepts_type),
+        _ => false,
+    }
+}
+
 /// Whether `expected` is (or, via `OneOf`, could be satisfied by) `ValueType::File` --
 /// see `type_is_acceptable`'s own doc comment.
 fn expects_file(expected: &ValueType) -> bool {
@@ -281,7 +292,15 @@ fn check_argument_type(
 ) {
     let converted = to_validation_argument(arg, type_env, env, access);
     let actual = match &converted.value {
+        // A class or mixin is read as a type wherever one is expected (`Value::as_type`),
+        // so it is one as far as this check is concerned.
+        ArgumentValue::Value(v) if param_accepts_type(&param.value_type) && v.as_type().is_ok() => {
+            Some(ValueType::Type)
+        }
         ArgumentValue::Value(v) => Some(v.value_type()),
+        // A struct only known by its type may be a class or mixin, or a data struct: only
+        // the value can tell.
+        ArgumentValue::Type(ValueType::Struct(_)) if param_accepts_type(&param.value_type) => None,
         ArgumentValue::Type(t) => Some(t.clone()),
         ArgumentValue::Unknown => None,
     };
