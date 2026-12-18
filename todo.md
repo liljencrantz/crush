@@ -264,3 +264,8 @@
   one at all: what a bare `$dict` in a type position (a parameter annotation, `cast`,
   a field type) means. Today a builtin signature's `dict` is treated as `dict any any`;
   the alternative is to reject a bare `$dict` there and require `$(dict $k $v)`.
+* Make structural typing work with primitive types. Today a struct type / class pattern only matches
+  structs: a value like a string or an integer never satisfies a type that asks for members (e.g. a
+  class pattern requiring a `len` method), even when the value's type has those methods. One possible
+  approach: make primitive types into object instances, i.e. have each primitive type behave as a
+  class whose instances are the primitive values, so its methods are members a pattern can match.
