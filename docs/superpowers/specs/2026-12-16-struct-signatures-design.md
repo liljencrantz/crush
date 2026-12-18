@@ -205,11 +205,23 @@ trouble in practice, revisit it.
 > and mixin members), `List::set`/`append`/`insert` and `push`, `Dict::insert`, a struct
 > type's `.of`, a typed stream's rows (`pipe.rs`'s `validate`), a variable's
 > reassignment, and pup's list and dict readers (through `List::append`/`Dict::insert`)
-> and validation pass. Checks that store nothing keep `is`: closure parameters, `cast`,
-> a type's `__is__`/`__is_not__` (`=~`, `like`, `match`'s `is` arm) and completion.
+> and validation pass. Checks that store nothing keep `is`: `cast`, a type's
+> `__is__`/`__is_not__` (`=~`, `like`, `match`'s `is` arm) and completion.
 > This also restores master's behavior for `push` (49aa438f had switched it from type
 > equality to `is`): pushing a `list $any` holding only integers onto a
 > `list $($list $integer)` fails again.
+>
+> **Closure parameters (later user decision).** "Closure parameters should also check
+> type, not content." A parameter holds its value, so `bind_arguments` uses `stores`
+> (and `store_mismatch` for the error) for every parameter: positional, named, the
+> elements an `@`/`@@` collector gathers, and a single value appended to a list-typed
+> parameter given by name more than once; `new` binds through the same code. This
+> removes the old disagreement where a `list $any` holding `1` was refused by name (the
+> named path already compared declared element types) but accepted positionally into a
+> `list $integer` parameter. Builtin `#[signature]` arguments never used `is`: they
+> match on the value's variant, and a list argument is read element by element into a
+> new Rust `Vec` (`dump_*`), after checking the list's declared element type with
+> `is_compatible_with`, so a `list $any` is refused there too, by type.
 
 ## Checked casts: `cast`
 

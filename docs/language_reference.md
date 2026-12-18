@@ -1448,14 +1448,24 @@ $f $($struct.of x=1)
 Two struct types are equal if they have the same fields, whatever their order. A
 `list $($struct x=$float)` accepts structs that have more fields than just `x`.
 
-Checking a value against a type (a closure parameter, `=~`, `cast`) looks at what a
-list or dict declaring no element type (`list $any`) holds right now, so `$list.of` of
-differently shaped structs still passes for a list of a struct type they all fit.
-*Storing* a value where a type is declared doesn't: a list or dict stored as an
-element of a typed list or dict, in a table column, in a declared field, through a
-struct type's `.of`, or by reassigning a variable must itself declare compatible
-element (key, value) types. A `list $any` that holds only integers can't be pushed onto
-a `list $($list $integer)`, since a string could be pushed onto it afterwards.
+*Testing* a value against a type (`=~`, `like`, `match`, `type.__is__`, `cast`) looks
+at what a list or dict declaring no element type (`list $any`) holds right now, so
+`$list.of` of differently shaped structs still passes for a list of a struct type they
+all fit. *Holding* a value where a type is declared doesn't: a list or dict bound to a
+closure parameter (positional or named, or collected by `@`/`@@`, and so an argument
+to a class's `new`), stored as an element of a typed list or dict, in a table column,
+in a declared field, through a struct type's `.of`, or by reassigning a variable must
+itself declare compatible element (key, value) types. A `list $any` that holds only
+integers isn't accepted by a `list $integer` parameter, nor pushed onto a `list
+$($list $integer)`, since a string could be pushed onto it afterwards:
+
+```shell script
+$f := {|$l: $($list $integer)| $l}
+$f $($($list $integer).of 1 2)
+# [1, 2]
+$f $($list.of 1 2)
+# Error: `f`: Wrong type `list $integer` for argument `l`, expected `list $integer`.
+```
 
 ### Creating custom types
 

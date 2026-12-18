@@ -19,10 +19,11 @@ $d_msg := ""
 try { $i.d = $untyped_dict } catch {|$e| $d_msg = $e.message}
 assert ($(like $d_msg $($glob.new "*field `d`*got `dict $any $any`*")))
 
-# `new` refuses the same values.
+# `new` refuses the same values, when binding its arguments, as any closure parameter does.
 $new_msg := ""
 try { $k.new l=$($($list $integer).new) o=$untyped d=$($($dict $string $integer).new) } catch {|$e| $new_msg = $e.message}
-assert ($(like $new_msg $($glob.new "*field `o`*")))
+assert ($new_msg == "`new`: Wrong type `list $any` for argument `o`, expected `one_of $integer $(list $integer)`.") \
+    $("got: {}".format $new_msg)
 
 # The instance is untouched, and pushing a string onto the list it was offered can't
 # break it.

@@ -164,10 +164,12 @@ pub(crate) enum PositionalBinding {
     InOrder,
 }
 
-/// The error message for `value` not being of the `expected` type of the parameter
-/// `name` (`what` says which kind of parameter). A struct value names the first missing
-/// or mismatched field (`ValueTypeExt::mismatch`) rather than spelling out both struct
-/// types in full.
+/// The error message for `value` not being accepted by the `expected` type of the
+/// parameter `name` (`what` says which kind of parameter). A parameter holds its value,
+/// so it is checked as stored (`ValueTypeExt::stores`): by type, not content, so a
+/// `list $any` holding only integers isn't a `list $integer`. A struct value names the
+/// first missing or mismatched field (`ValueTypeExt::store_mismatch`) rather than
+/// spelling out both struct types in full.
 fn wrong_type(
     closure_name: &AnyStr,
     what: &str,
@@ -175,7 +177,7 @@ fn wrong_type(
     expected: &ValueType,
     value: &Value,
 ) -> String {
-    match (value, expected.mismatch(value)) {
+    match (value, expected.store_mismatch(value)) {
         (Value::Struct(_), Some(reason)) => {
             format!("`{}`: Wrong type for {} `{}`: {}.", closure_name, what, name, reason)
         }
@@ -230,7 +232,7 @@ pub(crate) fn bind_arguments(
                 Entry::Vacant(_) => {
                     if let Some(nn) = &mut named {
                         let (_, value_type) = named_remainder.as_ref().unwrap();
-                        if value_type.is(&arg.value) {
+                        if value_type.stores(&arg.value) {
                             nn.insert(Value::from(argument_name.clone()), arg.value);
                         } else {
                             return argument_error(
@@ -315,10 +317,7 @@ pub(crate) fn bind_arguments(
                                 );
                             }
                         } else {
-                            if list
-                                .element_type()
-                                .is_compatible_with(&arg.value.value_type())
-                            {
+                            if list.element_type().stores(&arg.value) {
                                 list.append(&mut vec![arg.value])?;
                             } else {
                                 return argument_error(
@@ -334,7 +333,7 @@ pub(crate) fn bind_arguments(
                             }
                         }
                     } else {
-                        if e.value().value_type.is(&arg.value) {
+                        if e.value().value_type.stores(&arg.value) {
                             let vt = e.value().value_type.clone();
                             e.insert(ArgumentData {
                                 value: Some(arg.value),
@@ -372,7 +371,7 @@ pub(crate) fn bind_arguments(
             }
             (None, None) => {
                 if let Some(arg) = unnamed.pop_front() {
-                    if data.1.value_type.is(&arg.value) {
+                    if data.1.value_type.stores(&arg.value) {
                         context.env.redeclare(data.0, arg.value)?;
                     } else {
                         return argument_error(
@@ -405,7 +404,7 @@ pub(crate) fn bind_arguments(
         Some((name, value_type)) => {
             let mut values = Vec::with_capacity(unnamed.len());
             for a in unnamed.drain(..) {
-                if value_type.is(&a.value) {
+                if value_type.stores(&a.value) {
                     values.push(a.value);
                 } else {
                     return argument_error(

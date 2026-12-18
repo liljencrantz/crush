@@ -426,12 +426,14 @@ pub trait ValueTypeExt {
     fn mismatch(&self, value: &Value) -> Option<String>;
     /// Whether `value` may be stored where this type is declared (an instance's field, a
     /// default, an element of a typed list or dict, a table cell, a reassigned
-    /// variable): like `is`, except that a list or dict is accepted by the element (key,
-    /// value) types it declares, never by the elements it currently holds -- a `list
-    /// $any` holding only integers isn't a `list $integer`, since a string can be pushed
-    /// onto it afterwards. This is the rule `new`, field assignment, `List`'s and
-    /// `Dict`'s setters, `push`, a struct type's `.of`, a stream's rows and pup all use;
-    /// `is` is for checking a value that isn't stored (a closure parameter, `=~`, `cast`).
+    /// variable, a closure parameter): like `is`, except that a list or dict is accepted
+    /// by the element (key, value) types it declares, never by the elements it currently
+    /// holds -- a `list $any` holding only integers isn't a `list $integer`, since a
+    /// string can be pushed onto it afterwards. This is the rule closure parameters
+    /// (positional, named and `@`/`@@` collectors alike, and so `new`), field
+    /// assignment, `List`'s and `Dict`'s setters, `push`, a struct type's `.of`, a
+    /// stream's rows and pup all use; `is` is for testing a value that isn't held (`=~`,
+    /// `like`, `match`, `type.__is__`, `cast`).
     fn stores(&self, value: &Value) -> bool;
     /// Why `value` may not be stored where this type is declared: `None` exactly when
     /// `stores` is true, otherwise described as by `mismatch`.

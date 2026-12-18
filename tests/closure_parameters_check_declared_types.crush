@@ -1,0 +1,45 @@
+# A closure parameter holds its value, so it checks the value's type, not its content
+# (user decision): a `list $any` holding only integers isn't a `list $integer`, since a
+# string can be pushed onto it afterwards. Positional and named arguments, `@`/`@@`
+# collectors and a class's `new` all agree.
+$untyped := $($($list $any).new)
+$untyped.push 1
+$typed := $($(list $integer).new)
+$typed.push 1
+
+$refused := {|$call $message|
+    $msg := ""
+    try { $call } catch {|$e| $msg = $e.message}
+    assert ($msg == $message) $("got: {}".format $msg)
+}
+
+$f := {|$l: $(list $integer)| $l}
+assert ($($f $typed) == $typed)
+assert ($($f l=$typed) == $typed)
+$refused {$f $untyped} "`f`: Wrong type `list $any` for argument `l`, expected `list $integer`."
+$refused {$f l=$untyped} "`f`: List of elements of type `any` can't be inserted into list of type `integer`."
+
+$g := {|@ $xs: $(list $integer)| $xs}
+assert ($($g $typed)[0] == $typed)
+$refused {$g $untyped} "`g`: Wrong type `list $any` for unnamed argument `xs`, expected `list $integer`."
+
+$h := {|@@ $xs: $(list $integer)| $xs}
+assert ($($h k=$typed)["k"] == $typed)
+$refused {$h k=$untyped} "`h`: Wrong type `list $any` for named argument `k`, expected `list $integer`."
+
+$p := $(class {|$l: $(list $integer)|})
+assert ($($p.new $typed).l == $typed)
+$refused {$p.new $untyped} "`new`: Wrong type `list $any` for argument `l`, expected `list $integer`."
+
+# A dict too.
+$d := {|$m: $(dict $string $integer)| $m}
+$untyped_dict := $($($dict $any $any).new)
+$untyped_dict["a"] = 1
+$refused {$d $untyped_dict} "`d`: Wrong type `dict $any $any` for argument `m`, expected `dict $string $integer`."
+
+# A struct is still accepted by the fields it has.
+$s := {|$x: $($struct a=$integer)| $x.a}
+assert ($($s $($struct.of a=1 b=2)) == 1)
+
+# Testing a value, rather than holding it, still looks at what the list holds.
+assert ($($(list $integer).__is__ $untyped))

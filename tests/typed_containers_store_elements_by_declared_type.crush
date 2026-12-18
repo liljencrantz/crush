@@ -47,11 +47,12 @@ $untyped.push "x"
 $back := $(val $outer | $pup.to | $pup.from)
 assert ($($back.len) == 0)
 
-# Checking a value (rather than storing it) still looks at what an untyped list holds:
-# `=~` against a type, and a closure parameter's type.
+# Testing a value (rather than holding it) still looks at what an untyped list holds:
+# `=~` against a type. A closure parameter holds its value, so it checks the type, as
+# storing does.
 assert ($untyped_dict =~ $($dict $string $integer))
 $any_ints := $($($list $any).new)
 $any_ints.push 1 2
 assert ($any_ints =~ $($list $integer))
 $takes := {|$l: $($list $integer)| $l.len}
-assert ($($takes $any_ints) == 2)
+$fails "a closure parameter" {$takes $any_ints}
