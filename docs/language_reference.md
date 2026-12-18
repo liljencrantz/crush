@@ -1306,6 +1306,32 @@ actually calls it. `($x.len > 0)` compares that uncalled method against an integ
 errors for exactly the reason above (`command` isn't comparable); `($x.len() > 0)` is
 almost certainly what was meant.
 
+### Code for a value: `repr`
+
+`repr` returns a value as code: text that, pasted back in, gives the identical value.
+Where `echo` shows a value for reading, `repr` writes it for pasting, so it quotes and
+escapes strings, always gives a float a fractional part (`1.0`, never `1`, which would
+read back as an integer), and writes a type as the expression that builds it:
+
+```shell script
+crush# repr "a\"b"
+"a\"b"
+crush# repr 1.0
+1.0
+crush# repr $(list $integer)
+$(list $integer)
+```
+
+Strings, numbers, files, durations, bools, globs, regexes and types have a
+representation. A value that has none -- the empty value, a time, a list, dict, struct,
+table, stream, scope or command -- makes `repr` fail, rather than return text that would
+read back as something else:
+
+```shell script
+crush# repr $($list.of 1 2)
+Error: A value of type `list $integer` has no literal representation
+```
+
 ### Parameterized types
 
 Several types take a type parameter -- `list`'s element type, `dict`'s key and value

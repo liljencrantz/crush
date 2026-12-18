@@ -280,6 +280,37 @@ pub fn r#typeof(mut context: CommandContext) -> CrushResult<()> {
 }
 
 #[signature(
+    types.repr,
+    can_block = false,
+    output = Known(ValueType::String),
+    short = "Return code that, pasted back in, gives the identical value.",
+    long = "The representation of a value: a string, quoted and escaped; a number, with a float always written with a fractional part (`1.0`, never `1`, which would paste back as an integer) and a negative one in parentheses; a file, a duration, a bool, a glob, a regex or a type (`$integer`, `$(list $integer)`).",
+    long = "",
+    long = "Values with no such representation -- the empty value, times, lists, dicts, structs, binaries, tables, streams, scopes, struct and table types, and commands -- make `repr` fail rather than return text that would paste back as something else. Use `echo` or string formatting to show a value for reading instead.",
+    long = "",
+    long = "If `repr`'s input is a pipeline, `repr` returns the representation of the value in",
+    long = "the pipeline. Otherwise, `repr` requires a value to be provided as an",
+    long = "argument, and returns the representation of that value instead.",
+    example = "# Returns \"a\\\"b\", with the quote escaped",
+    example = "repr \"a\\\"b\"",
+    example = "# Returns 1.0, not 1",
+    example = "repr 1.0",
+    example = "# Returns $(list $integer)",
+    example = "repr $(list $integer)",
+)]
+struct Repr {
+    #[description("the value to return the representation of.")]
+    value: Option<Value>,
+}
+
+pub fn repr(mut context: CommandContext) -> CrushResult<()> {
+    use crate::lang::util::repr::Repr as _;
+    let cfg: Repr = Repr::parse(context.remove_arguments(), &context.global_state.printer())?;
+    let value = context.input.recv_or(cfg.value)?;
+    context.output.send(Value::from(value.repr()?))
+}
+
+#[signature(
     types.like,
     can_block = true,
     output = Known(ValueType::Bool),
@@ -486,6 +517,7 @@ static TYPES_ENTRIES: phf::Map<&'static str, Entry> = phf::phf_map! {
     "convert" => Entry::Value(|| Ok(Value::Command(Convert::create_command()))),
     "cast" => Entry::Value(|| Ok(Value::Command(Cast::create_command()))),
     "typeof" => Entry::Value(|| Ok(Value::Command(TypeOf::create_command()))),
+    "repr" => Entry::Value(|| Ok(Value::Command(Repr::create_command()))),
     "like" => Entry::Value(|| Ok(Value::Command(Like::create_command()))),
     "materialize" => Entry::Value(|| Ok(Value::Command(Materialize::create_command()))),
     "definition" => Entry::Value(|| Ok(Value::Command(Definition::create_command()))),
@@ -587,7 +619,7 @@ pub fn declare(root: &Scope) -> CrushResult<()> {
              it -- `string`, `integer`, `list`, `dict`, `time`, `duration`, `table`, `re`, \
              `glob`, and the rest, each its own sub-namespace of methods (e.g. \
              `\"hello\".upper`, `$my_list.push value`). Also home to the type system's own \
-             cross-cutting machinery: `class` (defining new types), `convert`, `typeof`, \
+             cross-cutting machinery: `class` (defining new types), `convert`, `typeof`, `repr`, \
              `like` (pattern matching), `materialize`, and `dir`/`member`/`members` (generic \
              value introspection). Imported into the global scope, so both `$types.string` and \
              bare `string` refer to the same type."

@@ -1,0 +1,41 @@
+# `repr` returns code that pastes back as the identical value: evaluating it as an
+# argument (a bare file or glob as a statement would be run as a command) gives a value
+# equal to the original, of the same type.
+$check := {|$value|
+    $code := $(repr $value)
+    $back := $(eval $("val {}".format $code))
+    assert ($(typeof $back) == $(typeof $value))
+    assert ($back == $value)
+}
+$check "plain"
+$check "a\"b\\c\nd"
+$check 42
+$check (-7)
+$check 1.0
+$check (-2.5)
+$check 3s
+$check $true
+$check $false
+# Files are equal when they name the same existing file.
+$check '/'
+$check *.txt
+$check $($glob.new "a b*")
+$check ^(a+b)
+$check $integer
+$check $(list $integer)
+$check $(dict $string $(list $float))
+$check $(one_of $integer $string)
+
+# A float with no fractional part still pastes back as a float.
+assert ($(repr 1.0) == "1.0")
+assert ($(repr "a\"b") == "\"a\\\"b\"")
+assert ($(repr $(list $integer)) == "$(list $integer)")
+assert ($(repr '/tmp/some file') == "'/tmp/some file'")
+
+# Through a pipeline, too.
+assert ($(val 5 | repr) == "5")
+
+# A value with no literal is an error, never approximate text.
+$msg := ""
+try { repr $($list.of 1 2) } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*`list*` has no literal representation*")))
