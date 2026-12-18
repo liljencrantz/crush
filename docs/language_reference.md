@@ -2322,6 +2322,11 @@ crush# add a=1 b=2
 3
 ```
 
+A default must be a value the parameter's type accepts, just like an argument passed for it:
+`{|$x: $integer = 1.5| $x}` is an error. Validation reports it before anything runs when the
+default is a literal; any other default is checked when the closure is called without an
+argument for it.
+
 The default value of an argument is evaluated once, at the construction of the closure. This means that in this example,
 every call to the closure adds a new element to the list `$l`.
 

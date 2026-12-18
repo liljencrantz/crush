@@ -150,6 +150,12 @@ impl Entry {
 }
 
 impl ScopeLoader {
+    /// Declares `name` in the namespace being loaded. No declared type is recorded (see
+    /// `ScopeData::declared_types`): the namespace's own `declared_types` is empty while
+    /// it loads, since a namespace is loaded only when its mapping is empty too (it never
+    /// was, or `reload`/`clear` emptied both), and is read-only once loaded, so nothing
+    /// can reassign a member and give it a declared type. Every member has its value's
+    /// type, as a variable with no entry there does.
     pub fn declare(&mut self, name: impl Into<AnyStr>, value: Value) -> CrushResult<()> {
         let name = name.into();
         if self.mapping.contains_key(name.as_ref()) {
@@ -867,6 +873,8 @@ impl Scope {
                 // thread waking from `load_cv.wait` always finds `is_loaded ==
                 // true` already, never a stale `false`.
                 data = self.data.lock();
+                // No entry in `declared_types` can be stale for these: see
+                // `ScopeLoader::declare`.
                 tmp.copy_into(&mut data.mapping);
                 data.is_loaded = true;
                 data.is_readonly = true;
@@ -890,6 +898,8 @@ impl Scope {
                         if !data.mapping.contains_key(name) {
                             if let Some((entry_name, entry)) = table.get_entry(name) {
                                 let value = entry.materialize(*entry_name, self)?;
+                                // No entry in `declared_types` can be stale for it: see
+                                // `ScopeLoader::declare`.
                                 data.mapping.insert(AnyStr::Borrowed(*entry_name), value);
                             }
                         }
@@ -1116,7 +1126,7 @@ impl Scope {
 
     /// Redeclare a variable with the declared type `declared_type` (a closure parameter
     /// bound to an argument of its annotated type). The caller checks that `value` fits:
-    /// a parameter's argument is checked, but its default isn't.
+    /// a parameter's argument and its default are both checked (`bind_arguments`).
     pub fn redeclare_typed(
         &self,
         name: impl Into<AnyStr>,
