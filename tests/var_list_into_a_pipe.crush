@@ -1,0 +1,6 @@
+# `$var.list` writes a row per variable in scope, more than a pipe buffers, so it must
+# not run before the command reading its output has started: this used to hang.
+$var_list_probe := 1
+$n := $($var.list | count)
+assert ($n > 1)
+assert ($($var.list | where {($name == "var_list_probe")} | count) == 1)

@@ -307,7 +307,7 @@ static LIST_OUTPUT_TYPE: [ColumnType; 2] = [
 
 #[signature(
     var.list,
-    can_block = false,
+    can_block = true,
     output = Known(ValueType::table_input_stream(&LIST_OUTPUT_TYPE)),
     short = "Returns a table containing all variable names currently in scope and their types.",
     long = "A variable is in scope if it exists in the current scope, any of its parents, or any of
