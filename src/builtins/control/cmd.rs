@@ -53,15 +53,12 @@ pub struct Cmd {
 }
 
 /// An argument to an external command, as the lines of its display. A stream is read
-/// first (materialized), so its rows are what is displayed; any other value is displayed
-/// as it is, with nothing to read, so a class argument displays as its name rather than
-/// failing as `materialize` would on it.
+/// first (`Value::read_stream`), so its rows are what is displayed, as they are: a
+/// class in a row displays as its name. Any other value is displayed as it is.
 fn format_value(v: &Value) -> CrushResult<Vec<String>> {
-    let v = match v {
-        Value::TableInputStream(_) | Value::BinaryInputStream(_) => v.clone().materialize()?,
-        v => v.clone(),
-    };
-    Ok(v.to_string()
+    Ok(v.clone()
+        .read_stream()?
+        .to_string()
         .split("\n")
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())

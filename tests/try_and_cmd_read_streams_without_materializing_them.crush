@@ -1,0 +1,30 @@
+# `try` reads a stream its body returns, to catch an error only found while reading
+# it, and `cmd` reads a stream argument to display its rows. Both only read it: its
+# rows are kept as they are, not materialized, so a class or an instance in a row
+# passes through untouched.
+$point := $(class {|$x: $integer|})
+
+$caught := ""
+$r := $(try { seq 2 | select value p={$point} } catch {|$e| $caught = $e.message})
+assert ($caught == "") $("got: {}".format $caught)
+assert ($r[1].value == 1)
+assert ($($r[1].p.new x=3).x == 3)
+
+# An instance is the same instance afterwards, not a copy.
+$one := $($point.new x=5)
+$shared := $(try { seq 2 | select p={$one} })
+$shared[0].p.x = 8
+assert ($one.x == 8)
+
+# A late error is still caught.
+$late := $(try { seq 3 | select v={$value.zzz} } catch {"caught"})
+assert ($late == "caught")
+
+# `try` reads only a stream its body returns itself, not one nested inside a value it
+# returns: reading that would mean copying the value around it.
+$nested := $(try { $list.of $(seq 3 | select v={$value.zzz}) } catch {"caught"})
+assert ($nested != "caught")
+
+# `cmd` displays a stream argument whose rows hold a class.
+$out := $(convert $string $(cmd echo $(seq 1 | select c={$point})))
+assert ($out != "")

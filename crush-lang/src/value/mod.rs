@@ -813,6 +813,27 @@ impl Value {
         }
     }
 
+    /// This value, with a stream read: a table stream becomes a table of the rows it
+    /// sends, as they are (nothing in them is materialized or copied, so a class or an
+    /// instance in a row is kept), a binary stream a binary. Any other value is returned
+    /// as it is, unread, even if a stream is nested in it. For a caller that only needs
+    /// a stream read, to find out whether reading it fails or to display it, unlike
+    /// `materialize`.
+    pub fn read_stream(self) -> CrushResult<Value> {
+        Ok(match self {
+            Value::TableInputStream(output) => {
+                let mut rows = Vec::new();
+                read_rows(&output, |r| {
+                    rows.push(r);
+                    CrushResult::Ok(())
+                })?;
+                Table::from((output.column_types().clone(), rows)).into()
+            }
+            Value::BinaryInputStream(s) => read_binary(s)?,
+            v => v,
+        })
+    }
+
     /// A copy of this value with every stream in it read, at any depth, and every list,
     /// dict, table, data struct and instance in it copied. Fails on a class or a mixin
     /// anywhere in it, on an instance whose fields' declared types wouldn't accept their
@@ -826,30 +847,14 @@ impl Value {
         Ok(match self {
             Value::TableInputStream(output) => {
                 let mut rows = Vec::new();
-                // `while let Ok(r) = output.recv()` would silently treat *any* Err --
-                // including a real, late-discovered error a producer job only reports
-                // once the stream is actually drained this far (see
-                // TableInputStream::recv's own doc comment) -- as if it were just clean
-                // end-of-stream, discarding it. `is_disconnected()` is what tells the two
-                // apart: recv() only reports a genuine disconnection that way, never a
-                // real command error it recovered instead of that generic disconnection.
-                loop {
-                    match output.recv() {
-                        Ok(r) => {
-                            let idx = rows.len();
-                            rows.push(r.materialize_in(m, output.types(), idx)?)
-                        }
-                        Err(e) if e.is_disconnected() => break,
-                        Err(e) => return Err(e.into()),
-                    }
-                }
+                read_rows(&output, |r| {
+                    let idx = rows.len();
+                    rows.push(r.materialize_in(m, output.types(), idx)?);
+                    MaterializeResult::Ok(())
+                })?;
                 Table::from((ColumnType::materialize(output.types())?, rows)).into()
             }
-            Value::BinaryInputStream(mut s) => {
-                let mut vec = Vec::new();
-                std::io::copy(s.as_mut(), &mut vec).map_err(CrushError::from)?;
-                Value::from(vec)
-            }
+            Value::BinaryInputStream(s) => read_binary(s)?,
             Value::Table(t) => t.materialize_in(m)?.into(),
             Value::Dict(d) => {
                 let original = Value::Dict(d.clone());
@@ -1746,4 +1751,31 @@ mod tests {
             "10y0d0:00:01".to_string()
         );
     }
+}
+
+/// Calls `row` with each row `stream` sends, until it ends. `while let Ok(r) =
+/// stream.recv()` would silently treat *any* Err -- including a real, late-discovered
+/// error a producer job only reports once the stream is actually drained this far (see
+/// TableInputStream::recv's own doc comment) -- as if it were just clean end-of-stream,
+/// discarding it. `is_disconnected()` is what tells the two apart: recv() only reports a
+/// genuine disconnection that way, never a real command error it recovered instead of
+/// that generic disconnection.
+fn read_rows<E: From<CrushError>>(
+    stream: &TableInputStream,
+    mut row: impl FnMut(crate::lang::data::table::Row) -> Result<(), E>,
+) -> Result<(), E> {
+    loop {
+        match stream.recv() {
+            Ok(r) => row(r)?,
+            Err(e) if e.is_disconnected() => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// Everything `stream` sends, as a binary.
+fn read_binary(mut stream: BinaryInputStream) -> CrushResult<Value> {
+    let mut vec = Vec::new();
+    std::io::copy(stream.as_mut(), &mut vec).map_err(CrushError::from)?;
+    Ok(Value::from(vec))
 }

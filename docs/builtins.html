@@ -3426,6 +3426,9 @@ variant&#39;s name, e.g. <code>IOError</code>, or a custom type set via <a href=
 <a href="#control-try"><code>try</code></a> had no catch clauses of its own. With no catch clauses at all, an error
 is recovered from silently -- execution continues normally with whatever comes
 after <a href="#control-try"><code>try</code></a>.</p>
+<p>If <code>body</code> returns a stream, <a href="#control-try"><code>try</code></a> reads it, into a table of its rows as they are
+(nothing in them is materialized), so an error only found while reading it is
+caught too. A stream nested inside a value <code>body</code> returns is not read.</p>
 <h1>Examples</h1>
 <pre><code><a href="#control-try"><span class="tok-command">try</span></a> <span class="tok-operator">{</span>
   <span class="tok-command">$risky.command</span>

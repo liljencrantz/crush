@@ -124,6 +124,10 @@ fn try_dynamic_output(
     long = "`try` had no catch clauses of its own. With no catch clauses at all, an error",
     long = "is recovered from silently -- execution continues normally with whatever comes",
     long = "after `try`.",
+    long = "",
+    long = "If `body` returns a stream, `try` reads it, into a table of its rows as they are",
+    long = "(nothing in them is materialized), so an error only found while reading it is",
+    long = "caught too. A stream nested inside a value `body` returns is not read.",
     example = "try {",
     example = "  $risky.command",
     example = "} catch {",
@@ -233,21 +237,21 @@ fn r#try(mut context: CommandContext) -> CrushResult<()> {
     // value once it reads a row) -- see GlobalState::recv_job_result's and
     // TableInputStream::recv's doc comments for why that can happen at all. Nothing else
     // is guaranteed to ever read this result to find that out, so `try`, whose whole job
-    // is to know whether the body failed, has to be the one to do it: materializing a
-    // stream result below forces exactly that read, surfacing a real trailing error
-    // instead of `try` wrongly declaring success just because the body handed back a
-    // stream handle. Only a stream is materialized: any other result is passed on as it
-    // is, the same value, not a copy, since there is nothing to read (and a class, which
-    // `materialize` refuses, is an ordinary thing for a body to return).
+    // is to know whether the body failed, has to be the one to do it: reading a stream
+    // result below (`Value::read_stream`) forces exactly that read, surfacing a real
+    // trailing error instead of `try` wrongly declaring success just because the body
+    // handed back a stream handle. The stream is only read, its rows kept as they are,
+    // not materialized: a class or an instance in a row is an ordinary thing for a body
+    // to return. Only a stream the body returns itself is read; one nested inside a
+    // returned value (a list of streams, say) is not, since reading it would mean
+    // copying the value around it. Any other result is passed on as it is, the same
+    // value, not a copy.
     let (sender, receiver) = pipe();
     let body_result = cfg
         .body
         .eval(context.empty().with_scope(body_env).with_output(sender))
         .and_then(|()| receiver.recv())
-        .and_then(|v| match v {
-            Value::TableInputStream(_) | Value::BinaryInputStream(_) => v.materialize(),
-            v => Ok(v),
-        });
+        .and_then(|v| v.read_stream());
 
     let err = match body_result {
         Ok(v) => return context.output.send(v),
