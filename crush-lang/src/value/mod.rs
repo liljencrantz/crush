@@ -1014,6 +1014,13 @@ impl Value {
         if self.value_type() == new_type {
             return Ok(self);
         }
+        // The unparametrized `$list` (`$dict`) is every list's (dict's) type.
+        if matches!(
+            (&self, &new_type),
+            (Value::List(_), ValueType::List(None)) | (Value::Dict(_), ValueType::Dict(None))
+        ) {
+            return Ok(self);
+        }
 
         match (&self, &new_type) {
             (Value::Integer(i), ValueType::Bool) => return Ok(Value::Bool(*i != 0)),

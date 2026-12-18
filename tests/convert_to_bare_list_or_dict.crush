@@ -1,0 +1,17 @@
+# Converting a list to the unparametrized `$list` (a dict to `$dict`) gives it back
+# unchanged, whatever its element types: it already is one.
+$l := ([1, 2])
+assert ($(convert $list $l) == $l)
+assert ($(convert $string $(typeof $(convert $list $l))) == "list $integer")
+$a := ($list($any).of(1))
+assert ($(convert $string $(typeof $(convert $list $a))) == "list $any")
+$d := ({a: 1})
+assert ($(convert $dict $d) == $d)
+assert ($(convert $string $(typeof $(convert $dict $d))) == "dict $string $integer")
+# The same list, not a copy.
+$(convert $list $l).push 3
+assert ($l.len() == 3)
+# Anything else still isn't a list.
+$msg := ""
+try { convert $list 5 } catch {|$e| $msg = $e.message}
+assert ($msg != "")
