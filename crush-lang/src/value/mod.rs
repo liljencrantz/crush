@@ -151,9 +151,6 @@ impl Repr for Value {
         match self {
             Value::String(val) => f.write_str(escape(val).as_str()),
             Value::Integer(val) => std::fmt::Display::fmt(val, f),
-            Value::Time(_) => {
-                panic!()
-            }
             Value::Glob(val) => std::fmt::Display::fmt(val, f),
             Value::Regex(val) => write_regex_literal(f, &val.0),
             Value::File(val) => {
@@ -163,21 +160,24 @@ impl Repr for Value {
                 )?;
                 f.write_str("'")
             }
-            Value::List(_) => panic!(),
             Value::Duration(d) => repr_duration(f, d),
             Value::Scope(env) => env.fmt(f),
             Value::Bool(v) => std::fmt::Display::fmt(if *v { "$true" } else { "$false" }, f),
-            Value::Dict(_) => panic!(),
             Value::Float(val) => std::fmt::Display::fmt(val, f),
-            Value::Binary(_) => panic!(),
             Value::Type(t) => std::fmt::Display::fmt(t, f),
-            Value::Struct(_) => panic!(),
             Value::Command(cmd) => Display::fmt(cmd, f),
-            Value::TableInputStream(_)
+            Value::Empty => f.write_str("$empty"),
+            // No literal syntax: shown as `Display` shows them, which is the best a
+            // signature (a parameter's default, say) can do for one.
+            Value::Time(_)
+            | Value::List(_)
+            | Value::Dict(_)
+            | Value::Binary(_)
+            | Value::Struct(_)
+            | Value::TableInputStream(_)
             | Value::TableOutputStream(_)
             | Value::Table(_)
-            | Value::BinaryInputStream(_) => panic!(),
-            Value::Empty => f.write_str("$empty"),
+            | Value::BinaryInputStream(_) => Display::fmt(self, f),
         }
     }
 }

@@ -1,0 +1,14 @@
+# A closure whose parameter default has no literal syntax (a struct, a list, a dict,
+# a time) used to panic while rendering the closure's signature string.
+$s := $($struct.of a=1)
+$f := {|$c = $s| $c}
+assert ($($f).a == 1)
+$l := $($list.of 1 2)
+$g := {|$c = $l| $c}
+assert ($($g) == $l)
+$d := $($dict.of a 1)
+$h := {|$c = $d| $c}
+assert ($($h) == $d)
+$t := $($time.now)
+$k := {|$c = $t| $c}
+assert ($($k) == $t)

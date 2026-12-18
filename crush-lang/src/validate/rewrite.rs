@@ -42,7 +42,7 @@ use super::env::TypeEnv;
 ///   `Identifier` -- not a plain `ValueDefinition::Value`, which would render (closure
 ///   `definition`, `Display`/`Repr`, pup serialization) as the *value* rather than the
 ///   reference written: that doesn't re-parse (`$struct.of` would print as `struct.of`)
-///   and `Repr` panics outright for several value types. A writable origin (`(value, false)` -- an
+///   and `Repr` has no literal for several value types. A writable origin (`(value, false)` -- an
 ///   interactive session's own `:=` variable, say) or no match at all leaves it
 ///   untouched: it stays an ordinary, dynamically-resolved reference, exactly as before.
 /// - A `GetAttr` has only its *parent* recursed into, so `$fs.files` becomes
