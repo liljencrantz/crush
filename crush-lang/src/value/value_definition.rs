@@ -79,10 +79,12 @@ impl ValueDefinition {
             ValueDefinition::ClosureDefinition { signature, jobs, .. } => {
                 signature.iter().flat_map(|s| s.iter()).any(|p| match p {
                     ParameterDefinition::Normal(_, value_type, default, _) => {
-                        value_type.refers_to(name) || default.as_ref().is_some_and(|d| d.refers_to(name))
+                        value_type.as_ref().is_some_and(|t| t.refers_to(name)) || default.as_ref().is_some_and(|d| d.refers_to(name))
                     }
                     ParameterDefinition::Named { value_type, .. }
-                    | ParameterDefinition::Unnamed { value_type, .. } => value_type.refers_to(name),
+                    | ParameterDefinition::Unnamed { value_type, .. } => {
+                        value_type.as_ref().is_some_and(|t| t.refers_to(name))
+                    }
                     ParameterDefinition::Meta(_, _) => false,
                 }) || in_jobs(jobs)
             }

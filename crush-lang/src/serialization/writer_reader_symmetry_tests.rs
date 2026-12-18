@@ -304,7 +304,7 @@ fn command_closure(env: &Scope, defaults: Vec<Value>, body: Option<Value>, state
         .map(|(d, name)| {
             ParameterDefinition::Normal(
                 TrackedString::new(name, Location::new(0, 1)),
-                ValueDefinition::Value(Value::Type(Arc::new(ValueType::Any)), src()),
+                None,
                 Some(ValueDefinition::Value(d, src())),
                 None,
             )

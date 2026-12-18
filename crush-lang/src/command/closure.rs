@@ -1,6 +1,6 @@
 use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{Argument, ArgumentDefinition, ArgumentType, SwitchStyle};
-use crate::lang::ast::source::Source;
+use crate::lang::ast::source::{Source, SourceType};
 use crate::lang::ast::tracked_string::TrackedString;
 use crate::lang::command::{Command, CrushCommand, OutputType, Parameter, ParameterDefinition};
 use crate::lang::command_invocation::CommandInvocation;
@@ -52,6 +52,8 @@ static BLOCK_SIGNATURE_DATA: Vec<Parameter> = vec![];
 struct ArgumentData {
     value: Option<Value>,
     value_type: ValueType,
+    /// `Parameter::annotated`.
+    annotated: bool,
     default: Option<Value>,
     /// Whether `value` is a list the caller passed, bound as it is (shared): a list-typed
     /// parameter given a list by name once is that list, like any other argument. Given
@@ -201,10 +203,17 @@ pub(crate) fn wrong_type_message(what: &str, name: &str, expected: &ValueType, v
 pub(crate) const DEFAULT_OF_PARAMETER: &str = "default of parameter";
 
 /// Declares the parameter `name` bound to `value`. Its declared type, which a later
-/// reassignment must fit, is its annotation, or, unannotated (`any`), the value's type
-/// (see `ScopeData::declared_types`).
-fn bind_parameter(context: &mut EvalContext, name: AnyStr, value: Value, annotation: &ValueType) -> CrushResult<()> {
-    if *annotation == ValueType::Any {
+/// reassignment must fit, is its annotation, `$any` included, or, unannotated, the
+/// value's type (see `ScopeData::declared_types`). An unannotated parameter's type is
+/// `Any` too: `annotated` tells them apart (`Parameter::annotated`).
+fn bind_parameter(
+    context: &mut EvalContext,
+    name: AnyStr,
+    value: Value,
+    annotation: &ValueType,
+    annotated: bool,
+) -> CrushResult<()> {
+    if !annotated && *annotation == ValueType::Any {
         context.env.redeclare(name, value)
     } else {
         context.env.redeclare_typed(name, value, annotation.clone())
@@ -240,6 +249,7 @@ pub(crate) fn bind_arguments(
                 value: None,
                 default: param.default.clone(),
                 value_type: param.value_type.clone(),
+                annotated: param.annotated,
                 shared: false,
             },
         )
@@ -280,6 +290,7 @@ pub(crate) fn bind_arguments(
                             e.insert(ArgumentData {
                                 value: Some(arg.value),
                                 value_type: vt,
+                                annotated: e.value().annotated,
                                 default: None,
                                 shared: true,
                             });
@@ -292,6 +303,7 @@ pub(crate) fn bind_arguments(
                                 e.insert(ArgumentData {
                                     value: Some(Value::List(l.clone())),
                                     value_type: ValueType::List(subtype.clone()),
+                                    annotated: e.value().annotated,
                                     default: None,
                                     shared: false,
                                 });
@@ -303,6 +315,7 @@ pub(crate) fn bind_arguments(
                                 e.insert(ArgumentData {
                                     value: Some(Value::List(l.clone())),
                                     value_type: ValueType::List(subtype.clone()),
+                                    annotated: e.value().annotated,
                                     default: None,
                                     shared: false,
                                 });
@@ -359,6 +372,7 @@ pub(crate) fn bind_arguments(
                             e.insert(ArgumentData {
                                 value: Some(arg.value),
                                 value_type: vt,
+                                annotated: e.value().annotated,
                                 default: None,
                                 shared: false,
                             });
@@ -385,7 +399,7 @@ pub(crate) fn bind_arguments(
         };
         match (data.1.value, default) {
             (Some(v), _) => {
-                bind_parameter(context, data.0, v, &data.1.value_type)?;
+                bind_parameter(context, data.0, v, &data.1.value_type, data.1.annotated)?;
             }
             (None, Some(default)) => {
                 // Checked here, not only by validation, which knows a default's value
@@ -396,12 +410,12 @@ pub(crate) fn bind_arguments(
                         source,
                     );
                 }
-                bind_parameter(context, data.0, default, &data.1.value_type)?;
+                bind_parameter(context, data.0, default, &data.1.value_type, data.1.annotated)?;
             }
             (None, None) => {
                 if let Some(arg) = unnamed.pop_front() {
                     if data.1.value_type.stores(&arg.value) {
-                        bind_parameter(context, data.0, arg.value, &data.1.value_type)?;
+                        bind_parameter(context, data.0, arg.value, &data.1.value_type, data.1.annotated)?;
                     } else {
                         return argument_error(
                             wrong_type(closure_name, "argument", &data.0, &data.1.value_type, &arg.value),
@@ -866,18 +880,21 @@ impl CrushCommand for Closure {
 
 /// The type a parameter's annotation (`value_type`, the `$float` in `|$x: $float|`)
 /// evaluates to, read by `Value::as_type` -- the same reading `cast` gives its type
-/// argument.
+/// argument -- and whether it has one (`Parameter::annotated`). Unannotated, `Any`.
 fn parameter_type(
-    value_type: &ValueDefinition,
+    value_type: &Option<ValueDefinition>,
     name: &str,
     env: &Scope,
     state: &GlobalState,
-) -> CrushResult<ValueType> {
+) -> CrushResult<(ValueType, bool)> {
+    let Some(value_type) = value_type else {
+        return Ok((ValueType::Any, false));
+    };
     let value = value_type
         .eval(&mut EvalContext::new(env.clone(), state.clone(), None))?
         .1;
     match value.as_type() {
-        Ok(t) => Ok((*t).clone()),
+        Ok(t) => Ok(((*t).clone(), true)),
         Err(e) => argument_error(
             format!("Invalid type for argument `{}`: {}", name, e.message()),
             value_type.source(),
@@ -902,7 +919,7 @@ fn compile_signature(
                             .1,
                     ),
                 };
-                let value_type = parameter_type(value_type, &name.string, env, state)?;
+                let (value_type, annotated) = parameter_type(value_type, &name.string, env, state)?;
 
                 result.push(Parameter {
                     name: name.string.clone().into(),
@@ -914,10 +931,11 @@ fn compile_signature(
                     unnamed: false,
                     default,
                     dirs_only: false,
+                    annotated,
                 })
             }
             ParameterDefinition::Named { name, value_type, description } => {
-                let value_type = parameter_type(value_type, &name.string, env, state)?;
+                let (value_type, annotated) = parameter_type(value_type, &name.string, env, state)?;
                 result.push(Parameter {
                     name: name.string.clone().into(),
                     value_type,
@@ -928,10 +946,11 @@ fn compile_signature(
                     unnamed: false,
                     default: None,
                     dirs_only: false,
+                    annotated,
                 })
             }
             ParameterDefinition::Unnamed { name, value_type, description } => {
-                let value_type = parameter_type(value_type, &name.string, env, state)?;
+                let (value_type, annotated) = parameter_type(value_type, &name.string, env, state)?;
                 result.push(Parameter {
                     name: name.string.clone().into(),
                     value_type,
@@ -942,6 +961,7 @@ fn compile_signature(
                     unnamed: true,
                     default: None,
                     dirs_only: false,
+                    annotated,
                 })
             }
             ParameterDefinition::Meta(_, _) => {}
@@ -956,6 +976,7 @@ fn compile_signature(
 /// for the whole signature the moment any one of them doesn't resolve purely -- never
 /// partial, since a `Closure` with some parameters' types known and others not isn't a
 /// shape anything downstream (`param_seeds`, `return_type_of`) is built to represent.
+/// An unannotated parameter's type is `Any`, `Parameter::annotated` false.
 /// A bad type expression (something that evaluates purely but isn't a type or a class)
 /// is treated the same as "didn't resolve" here, not as `compile_signature`'s own
 /// `argument_error` -- this function only ever answers "do I know enough to type this
@@ -970,7 +991,7 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
                     None => None,
                     Some(definition) => Some(definition.eval_pure(env)?),
                 };
-                let value_type = (*value_type.eval_pure(env)?.as_type().ok()?).clone();
+                let (value_type, annotated) = parameter_type_pure(value_type, env)?;
                 result.push(Parameter {
                     name: name.string.clone().into(),
                     value_type,
@@ -981,10 +1002,11 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
                     unnamed: false,
                     default,
                     dirs_only: false,
+                    annotated,
                 })
             }
             ParameterDefinition::Named { name, value_type, description } => {
-                let value_type = (*value_type.eval_pure(env)?.as_type().ok()?).clone();
+                let (value_type, annotated) = parameter_type_pure(value_type, env)?;
                 result.push(Parameter {
                     name: name.string.clone().into(),
                     value_type,
@@ -995,10 +1017,11 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
                     unnamed: false,
                     default: None,
                     dirs_only: false,
+                    annotated,
                 })
             }
             ParameterDefinition::Unnamed { name, value_type, description } => {
-                let value_type = (*value_type.eval_pure(env)?.as_type().ok()?).clone();
+                let (value_type, annotated) = parameter_type_pure(value_type, env)?;
                 result.push(Parameter {
                     name: name.string.clone().into(),
                     value_type,
@@ -1009,12 +1032,21 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
                     unnamed: true,
                     default: None,
                     dirs_only: false,
+                    annotated,
                 })
             }
             ParameterDefinition::Meta(_, _) => {}
         }
     }
     Some(result)
+}
+
+/// `parameter_type`'s side-effect-free sibling, for `compile_signature_pure`.
+fn parameter_type_pure(value_type: &Option<ValueDefinition>, env: &Scope) -> Option<(ValueType, bool)> {
+    match value_type {
+        None => Some((ValueType::Any, false)),
+        Some(value_type) => Some(((*value_type.eval_pure(env)?.as_type().ok()?).clone(), true)),
+    }
 }
 
 fn format_default(default: &Option<ValueDefinition>) -> String {
@@ -1549,13 +1581,19 @@ impl References {
         for parameter in signature {
             match parameter {
                 ParameterDefinition::Normal(_, value_type, default, _) => {
-                    self.value(value_type, env);
+                    if let Some(value_type) = value_type {
+                        self.value(value_type, env);
+                    }
                     if let Some(default) = default {
                         self.value(default, env);
                     }
                 }
                 ParameterDefinition::Named { value_type, .. }
-                | ParameterDefinition::Unnamed { value_type, .. } => self.value(value_type, env),
+                | ParameterDefinition::Unnamed { value_type, .. } => {
+                    if let Some(value_type) = value_type {
+                        self.value(value_type, env);
+                    }
+                }
                 ParameterDefinition::Meta(..) => {}
             }
         }
@@ -1641,6 +1679,7 @@ impl<'a> ClosureSerializer<'a> {
             value_type: signature.value_type.serialize(self.elements, self.state)? as u64,
             named: signature.named,
             unnamed: signature.unnamed,
+            annotated: signature.annotated,
             default: Some(match &signature.default {
                 None => model::parameter::Default::HasDefault(false),
                 Some(default) => model::parameter::Default::DefaultValue(
@@ -1691,6 +1730,25 @@ impl<'a> ClosureSerializer<'a> {
         })
     }
 
+    /// A parameter's annotation. A parameter without one is written the way it was
+    /// before `ParameterDefinition` could tell it from an annotation of `$any`: as the
+    /// literal value `any`, which an annotation never is (`$any` is a variable,
+    /// written as one), so that a reader of either age reads what it always did, and
+    /// `ClosureDeserializer::annotation` reads it back as none.
+    fn annotation(
+        &mut self,
+        name: &TrackedString,
+        value_type: &Option<ValueDefinition>,
+    ) -> CrushResult<model::ValueDefinition> {
+        match value_type {
+            Some(value_type) => self.value_definition(value_type),
+            None => self.value_definition(&ValueDefinition::Value(
+                Value::Type(Arc::new(ValueType::Any)),
+                Source::new(SourceType::Input, name.string.as_ref()),
+            )),
+        }
+    }
+
     fn parameter_definition(
         &mut self,
         param: &ParameterDefinition,
@@ -1702,7 +1760,7 @@ impl<'a> ClosureSerializer<'a> {
                         model::NormalParameterDefinition {
                             name: n.serialize(self.elements, self.state)? as u64,
 
-                            r#type: Some(self.value_definition(t)?),
+                            r#type: Some(self.annotation(n, t)?),
 
                             default: Some(match d {
                                 None => {
@@ -1726,7 +1784,7 @@ impl<'a> ClosureSerializer<'a> {
                 ParameterDefinition::Named { name, value_type, description } => {
                     model::parameter_definition::Parameter::Named(model::VarArgDefinition {
                         name: name.serialize(self.elements, self.state)? as u64,
-                        r#type: Some(self.value_definition(value_type)?),
+                        r#type: Some(self.annotation(name, value_type)?),
                         doc: match description {
                             None => Some(model::var_arg_definition::Doc::HasDoc(false)),
                             Some(d) => Some(model::var_arg_definition::Doc::DocValue(
@@ -1738,7 +1796,7 @@ impl<'a> ClosureSerializer<'a> {
                 ParameterDefinition::Unnamed { name, value_type, description } => {
                     model::parameter_definition::Parameter::Unnamed(model::VarArgDefinition {
                         name: name.serialize(self.elements, self.state)? as u64,
-                        r#type: Some(self.value_definition(value_type)?),
+                        r#type: Some(self.annotation(name, value_type)?),
                         doc: match description {
                             None => Some(model::var_arg_definition::Doc::HasDoc(false)),
                             Some(d) => Some(model::var_arg_definition::Doc::DocValue(
@@ -2020,6 +2078,9 @@ impl<'a> ClosureDeserializer<'a> {
             complete: None,
             named: parameter.named,
             unnamed: parameter.unnamed,
+            // False in a file written before it existed: such a parameter annotated
+            // `$any` was bound as an unannotated one then, and still is.
+            annotated: parameter.annotated,
             // Not part of the pup wire format (see the serializer side): this is a
             // completion-time-only hint, never serialized, same treatment as `complete`
             // just above.
@@ -2058,6 +2119,15 @@ impl<'a> ClosureDeserializer<'a> {
         }
     }
 
+    /// A parameter's annotation: none if it is the literal value `any`, the way
+    /// `ClosureSerializer::annotation` writes a parameter without one.
+    fn annotation(&mut self, value_type: &model::ValueDefinition) -> CrushResult<Option<ValueDefinition>> {
+        Ok(match self.value_definition(value_type)? {
+            ValueDefinition::Value(Value::Type(t), _) if *t == ValueType::Any => None,
+            value_type => Some(value_type),
+        })
+    }
+
     fn parameter_definition(
         &mut self,
         parameter: &model::ParameterDefinition,
@@ -2067,7 +2137,7 @@ impl<'a> ClosureDeserializer<'a> {
             Some(model::parameter_definition::Parameter::Normal(param)) => {
                 Ok(ParameterDefinition::Normal(
                     TrackedString::deserialize(param.name as usize, self.elements, self.state)?,
-                    self.value_definition(param.r#type.as_ref().ok_or("Invalid parameter")?)?,
+                    self.annotation(param.r#type.as_ref().ok_or("Invalid parameter")?)?,
                     match &param.default {
                         None | Some(model::normal_parameter_definition::Default::HasDefault(_)) => {
                             None
@@ -2091,7 +2161,7 @@ impl<'a> ClosureDeserializer<'a> {
                         self.elements,
                         self.state,
                     )?,
-                    value_type: self.value_definition(param.r#type.as_ref().ok_or("Invalid parameter")?)?,
+                    value_type: self.annotation(param.r#type.as_ref().ok_or("Invalid parameter")?)?,
                     description: self.doc(&param.doc)?,
                 })
             }
@@ -2102,7 +2172,7 @@ impl<'a> ClosureDeserializer<'a> {
                         self.elements,
                         self.state,
                     )?,
-                    value_type: self.value_definition(param.r#type.as_ref().ok_or("Invalid parameter")?)?,
+                    value_type: self.annotation(param.r#type.as_ref().ok_or("Invalid parameter")?)?,
                     description: self.doc(&param.doc)?,
                 })
             }
@@ -2357,6 +2427,7 @@ mod tests {
             named: false,
             unnamed: false,
             dirs_only: false,
+            annotated: false,
         }
     }
 
@@ -2615,6 +2686,19 @@ mod tests {
     }
 
     #[test]
+    fn create_signature_string_shows_an_annotated_any_but_not_an_unannotated_parameter() {
+        let any_param = |name: &'static str, annotated: bool| Parameter {
+            value_type: ValueType::Any,
+            annotated,
+            ..int_param(name)
+        };
+        assert_eq!(
+            create_signature_string(&Some(AnyStr::Borrowed("f")), &vec![any_param("a", true), any_param("b", false)]),
+            "f $a: $any $b"
+        );
+    }
+
+    #[test]
     fn create_short_help_extracts_the_short_help_meta_entry() {
         // unescape() strips the first/last char, assuming they're the quotes a real
         // quoted-string token's raw text would include -- e.g. `"does a thing"`.
@@ -2655,7 +2739,7 @@ mod tests {
         env.declare("self", Value::from(ValueType::Integer)).unwrap();
         let signature: Vec<ParameterDefinition> = vec![ParameterDefinition::Normal(
             tracked("o"),
-            ValueDefinition::Identifier(Source::new(SourceType::Input, Arc::from("self")), true),
+            Some(ValueDefinition::Identifier(Source::new(SourceType::Input, Arc::from("self")), true)),
             None,
             None,
         )];

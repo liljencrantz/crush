@@ -1,0 +1,52 @@
+# A closure parameter annotated `$any` is declared `$any`, so it can be reassigned
+# anything, unlike one without an annotation, which is declared with its value's type.
+$f := {|$v: $any| $v = "s"; $v = 2; $v = $($list.of 1 2); $v = $($struct.of a=1); $v.a}
+assert ($($f 1) == 1)
+assert ($($f "x") == 1)
+
+# The annotation survives a pup round trip.
+$back := $(val $f | $pup.to | $pup.from)
+assert ($($back 1) == 1)
+
+# Unannotated: declared with the bound value's type, also after a pup round trip.
+$h := {|$v $w| $v = $w}
+$msg := ""
+try { $h 1 "x" } catch {|$e| $msg = $e.message}
+assert $(like $msg $($glob.new "Type mismatch when reassigning variable v.*"))
+$h_back := $(val $h | $pup.to | $pup.from)
+$msg = ""
+try { $h_back 1 "x" } catch {|$e| $msg = $e.message}
+assert $(like $msg $($glob.new "Type mismatch when reassigning variable v.*"))
+
+# Annotated with a concrete type: declared with it.
+$k := {|$v: $integer $w| $v = $w}
+$msg = ""
+try { $k 1 "x" } catch {|$e| $msg = $e.message}
+assert $(like $msg $($glob.new "Type mismatch when reassigning variable v.*"))
+
+# A method's parameter annotated `$any`, also of a mixin's method compiled into its
+# host and of one recompiled by `bind`, and after a pup round trip.
+$m := $(mixin {
+    put {|$v: $any $o: $self| $v = "s"; $v = $($struct.of a=3); $v.a}
+})
+$point := $(class mixins=$($list.of $m) {
+    |$x: $float|
+    set {|$v: $any| $v = "s"; $v = 1; $v = $($struct.of a=2); $v.a}
+})
+$p := $($point.new 1.0)
+assert ($($p.set "a") == 2)
+assert ($($p.put 1 $p) == 3)
+$bound := $($m.put.bind $p)
+assert ($($bound 1 $p) == 3)
+$p_back := $(val $p | $pup.to | $pup.from)
+assert ($($p_back.set "a") == 2)
+assert ($($p_back.put 1 $p_back) == 3)
+
+# A closure shows an `$any` annotation as written, and no annotation where there is
+# none, also after a pup round trip.
+$g := {|$v: $any @ $r: $any @@ $n: $any| $v}
+echo $(val $g)
+echo $(val $g | $pup.to | $pup.from)
+$u := {|$v @ $r @@ $n| $v}
+echo $(val $u)
+echo $(val $u | $pup.to | $pup.from)

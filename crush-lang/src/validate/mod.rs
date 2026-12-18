@@ -1063,7 +1063,7 @@ fn closure_param_seeds(
         .iter()
         .filter_map(|p| match p {
             ParameterDefinition::Normal(name, value_type_def, _default, _doc) => {
-                let ty = match resolve_known_value(value_type_def, type_env, env) {
+                let ty = match value_type_def.as_ref().and_then(|t| resolve_known_value(t, type_env, env)) {
                     // `ValueType::Any` is never treated as a *known* type here, even
                     // though it's a genuinely resolved `Value::Type`: it's what every
                     // parameter with no `: $type` annotation at all gets as its own
@@ -1644,7 +1644,11 @@ fn check_parameter_defaults(
         let ParameterDefinition::Normal(name, value_type_def, Some(default), _) = parameter else {
             continue;
         };
-        let Some(Ok(annotation)) = resolve_stable_value(value_type_def, type_env, env).map(|v| v.as_type()) else {
+        let Some(Ok(annotation)) = value_type_def
+            .as_ref()
+            .and_then(|t| resolve_stable_value(t, type_env, env))
+            .map(|v| v.as_type())
+        else {
             continue;
         };
         if *annotation == ValueType::Any {

@@ -716,10 +716,18 @@ pub struct Parameter {
     /// actually accepts at runtime, the same way `#[values(...)]` guides completion
     /// without validating against it.
     pub dirs_only: bool,
+    /// Whether a closure parameter's type was written in its source (`|$v: $any|`), as
+    /// opposed to left out (`|$v|`, whose `value_type` is `Any` too). It only tells the
+    /// two `Any`s apart: a parameter whose type isn't `Any` is typed either way. Binding
+    /// declares an annotated parameter with its annotation as its declared type, and an
+    /// unannotated one with its value's type (`bind_parameter` in `closure.rs`), and
+    /// `Display` shows an annotated `$any`. Every other command's parameters set it
+    /// `false`, so their `$any`s are shown as before: without a type.
+    pub annotated: bool,
 }
 
-fn fmt_value_type_annotation(value_type: &ValueType, f: &mut Formatter<'_>) -> std::fmt::Result {
-    if *value_type != ValueType::Any {
+fn fmt_value_type_annotation(value_type: &ValueType, annotated: bool, f: &mut Formatter<'_>) -> std::fmt::Result {
+    if annotated || *value_type != ValueType::Any {
         if value_type.is_parametrized() {
             f.write_str(": $(")?;
             value_type.fmt(f)?;
@@ -738,7 +746,7 @@ impl Display for Parameter {
             (false, false) => {
                 f.write_str("$")?;
                 self.name.fmt(f)?;
-                fmt_value_type_annotation(&self.value_type, f)?;
+                fmt_value_type_annotation(&self.value_type, self.annotated, f)?;
                 if let Some(default) = &self.default {
                     // `repr` first, `Display` only for a value with no literal:
                     // the two disagree exactly for the types whose real literal
@@ -755,13 +763,13 @@ impl Display for Parameter {
             (true, false) => {
                 f.write_str("@@ $")?;
                 self.name.fmt(f)?;
-                fmt_value_type_annotation(&self.value_type, f)?;
+                fmt_value_type_annotation(&self.value_type, self.annotated, f)?;
                 Ok(())
             }
             (false, true) => {
                 f.write_str("@ $")?;
                 self.name.fmt(f)?;
-                fmt_value_type_annotation(&self.value_type, f)?;
+                fmt_value_type_annotation(&self.value_type, self.annotated, f)?;
                 Ok(())
             }
             (true, true) => Ok(()), // This is an error, but per the API docs, formatting should be considered an infallible operation, so we do nothing.
@@ -821,22 +829,25 @@ pub(crate) fn input_signature_section(parameters: &[Parameter]) -> Option<String
     ))
 }
 
+/// A parameter as written. A type is `None` when the parameter has no annotation
+/// (`|$v|`), which isn't the same as an annotation of `$any` (`|$v: $any|`): see
+/// `Parameter::annotated`.
 #[derive(Clone)]
 pub enum ParameterDefinition {
     Normal(
         TrackedString,
-        ValueDefinition,
+        Option<ValueDefinition>,
         Option<ValueDefinition>,
         Option<TrackedString>,
     ),
     Named {
         name: TrackedString,
-        value_type: ValueDefinition,
+        value_type: Option<ValueDefinition>,
         description: Option<TrackedString>,
     },
     Unnamed {
         name: TrackedString,
-        value_type: ValueDefinition,
+        value_type: Option<ValueDefinition>,
         description: Option<TrackedString>,
     },
     Meta(TrackedString, TrackedString),
@@ -853,22 +864,39 @@ impl Repr for ParameterDefinition {
             | ParameterDefinition::Unnamed { description: Some(_), .. }
             | ParameterDefinition::Meta(_, _) => undocumented(),
             ParameterDefinition::Normal(name, value_type, default, None) => Ok(format!(
-                "${}: {}{}",
+                "${}{}{}",
                 name.string,
-                value_type.repr()?,
+                annotation_repr(value_type)?,
                 match default {
                     Some(default) => format!(" = {}", default.repr()?),
                     None => String::new(),
                 }
             )),
             ParameterDefinition::Named { name, value_type, .. } => {
-                Ok(format!("@@ ${}: {}", name.string, value_type.repr()?))
+                Ok(format!("@@ ${}{}", name.string, annotation_repr(value_type)?))
             }
             ParameterDefinition::Unnamed { name, value_type, .. } => {
-                Ok(format!("@ ${}: {}", name.string, value_type.repr()?))
+                Ok(format!("@ ${}{}", name.string, annotation_repr(value_type)?))
             }
         }
     }
+}
+
+/// A parameter's annotation as code, with its leading `: `, or nothing if it has none.
+fn annotation_repr(value_type: &Option<ValueDefinition>) -> CrushResult<String> {
+    Ok(match value_type {
+        Some(value_type) => format!(": {}", value_type.repr()?),
+        None => String::new(),
+    })
+}
+
+/// A parameter's annotation, with its leading `: $`, or nothing if it has none.
+fn fmt_annotation(value_type: &Option<ValueDefinition>, f: &mut Formatter<'_>) -> std::fmt::Result {
+    if let Some(value_type) = value_type {
+        f.write_str(": $")?;
+        value_type.fmt(f)?;
+    }
+    Ok(())
 }
 
 impl Display for ParameterDefinition {
@@ -877,8 +905,7 @@ impl Display for ParameterDefinition {
             ParameterDefinition::Normal(name, value_type, default, _doc) => {
                 f.write_str("$")?;
                 name.fmt(f)?;
-                f.write_str(": $")?;
-                value_type.fmt(f)?;
+                fmt_annotation(value_type, f)?;
                 if let Some(default) = default {
                     f.write_str(" = ")?;
                     default.fmt(f)?;
@@ -888,15 +915,13 @@ impl Display for ParameterDefinition {
             ParameterDefinition::Named { name, value_type, .. } => {
                 f.write_str("@@ $")?;
                 name.fmt(f)?;
-                f.write_str(": $")?;
-                value_type.fmt(f)?;
+                fmt_annotation(value_type, f)?;
                 Ok(())
             }
             ParameterDefinition::Unnamed { name, value_type, .. } => {
                 f.write_str("@ $")?;
                 name.fmt(f)?;
-                f.write_str(": $")?;
-                value_type.fmt(f)?;
+                fmt_annotation(value_type, f)?;
                 Ok(())
             }
             ParameterDefinition::Meta(_key, _value) => Ok(()),

@@ -510,6 +510,7 @@ fn parameter_from_json(v: &Json) -> CrushResult<Parameter> {
         named,
         unnamed,
         dirs_only,
+        annotated: false,
     })
 }
 

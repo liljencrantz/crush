@@ -789,6 +789,7 @@ fn new(mut context: CommandContext) -> CrushResult<()> {
             named: false,
             unnamed: false,
             dirs_only: false,
+            annotated: false,
         })
         .collect::<Vec<_>>();
     let arguments = context.remove_arguments();

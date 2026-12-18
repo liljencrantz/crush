@@ -2,7 +2,7 @@ use super::tracked_string::TrackedString;
 use super::{Node, NodeContext};
 use crate::CrushResult;
 use crate::lang::command::ParameterDefinition;
-use crate::lang::value::{ValueDefinition, ValueType};
+use crate::lang::value::ValueDefinition;
 
 #[derive(Clone, Debug)]
 pub enum ParameterNode {
@@ -17,20 +17,17 @@ pub enum ParameterNode {
     Meta(TrackedString, TrackedString),
 }
 
-/// The value-type-or-`Any` fallback shared by all three of `ParameterNode::generate`'s
-/// match arms: compile the declared type if present, otherwise default to `Any`.
+/// The annotation shared by all three of `ParameterNode::generate`'s match arms:
+/// compiled if present, `None` if the parameter has none (which isn't the same as
+/// `$any`: see `Parameter::annotated`).
 fn resolve_value_type(
     value_type: &Option<Box<Node>>,
-    name: &TrackedString,
     ctx: &NodeContext,
-) -> CrushResult<ValueDefinition> {
+) -> CrushResult<Option<ValueDefinition>> {
     value_type
         .as_ref()
         .map(|t| t.compile_argument(ctx)?.unnamed_value())
-        .unwrap_or(Ok(ValueDefinition::Value(
-            ValueType::Any.into(),
-            ctx.source.subtrackedstring(name),
-        )))
+        .transpose()
 }
 
 impl ParameterNode {
@@ -80,7 +77,7 @@ impl ParameterNode {
                 documentation,
             } => Ok(ParameterDefinition::Normal(
                 name.clone(),
-                resolve_value_type(parameter_type, name, ctx)?,
+                resolve_value_type(parameter_type, ctx)?,
                 default
                     .as_ref()
                     .map(|d| d.compile_argument(ctx))
@@ -91,12 +88,12 @@ impl ParameterNode {
             )),
             ParameterNode::Named(s, value_type, doc) => Ok(ParameterDefinition::Named {
                 name: s.clone(),
-                value_type: resolve_value_type(value_type, s, ctx)?,
+                value_type: resolve_value_type(value_type, ctx)?,
                 description: doc.clone(),
             }),
             ParameterNode::Unnamed(s, value_type, doc) => Ok(ParameterDefinition::Unnamed {
                 name: s.clone(),
-                value_type: resolve_value_type(value_type, s, ctx)?,
+                value_type: resolve_value_type(value_type, ctx)?,
                 description: doc.clone(),
             }),
             ParameterNode::Meta(k, v) => Ok(ParameterDefinition::Meta(k.clone(), v.clone())),

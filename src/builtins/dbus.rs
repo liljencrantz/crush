@@ -1050,6 +1050,7 @@ fn method_value(
             named: false,
             unnamed: false,
             dirs_only: false,
+            annotated: false,
         })
         .collect::<Vec<_>>();
 

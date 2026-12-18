@@ -577,6 +577,7 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                         unnamed: #is_unnamed_target,
                         default: #default_value_node,
                         dirs_only: #is_dirs_only,
+                        annotated: false,
                     },
                 };
             }

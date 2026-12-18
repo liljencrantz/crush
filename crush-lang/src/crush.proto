@@ -379,6 +379,10 @@ message Parameter {
   }
   bool named = 9;
   bool unnamed = 10;
+  // Whether a closure parameter's type was written in its source, so that one
+  // annotated `$any` can be told from one without an annotation (`Parameter::annotated`).
+  // False in files written before it existed.
+  bool annotated = 11;
 }
 
 message Values {
