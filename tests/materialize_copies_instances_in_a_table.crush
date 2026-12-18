@@ -1,0 +1,15 @@
+# `materialize` copies every instance in a value, a table's included, even when the
+# table was materialized already: the copy's instances are its own.
+$point := $(class {|$x: $integer|})
+$t := $(seq 2 | select p={$point.new x=$value} | materialize)
+$t2 := $(val $t | materialize)
+$t2[0].p.x = 9
+assert ($t[0].p.x == 0)
+assert ($t2[0].p.x == 9)
+
+# A list in a table is copied too.
+$lt := $(seq 1 | select l={$list.of 1} | materialize)
+$lt2 := $(val $lt | materialize)
+$lt2[0].l.push 2
+assert ($($lt[0].l.len) == 1)
+assert ($($lt2[0].l.len) == 2)

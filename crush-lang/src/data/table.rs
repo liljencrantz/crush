@@ -17,13 +17,8 @@ use std::sync::Arc;
 pub struct Table {
     types: Arc<[ColumnType]>,
     rows: Box<[Row]>,
-    materialized: bool,
 }
 
-// `materialized` is an internal bookkeeping flag (whether nested stream values have been
-// eagerly resolved), not part of a table's logical content, so it's deliberately excluded
-// here: two tables with identical types and rows are equal regardless of which one happens
-// to have been materialized.
 impl PartialEq for Table {
     fn eq(&self, other: &Table) -> bool {
         self.types == other.types && self.rows == other.rows
@@ -68,35 +63,22 @@ impl From<(Arc<[ColumnType]>, Vec<Row>)> for Table {
         Table {
             types,
             rows: Box::from(rows),
-            materialized: false,
         }
     }
 }
 
 impl Table {
-    /// A table of `rows`, already materialized: a later `materialize` returns it as it is.
-    pub(crate) fn materialized(types: Vec<ColumnType>, rows: Vec<Row>) -> Table {
-        Table {
-            types: types.into(),
-            rows: Box::from(rows),
-            materialized: true,
-        }
-    }
-
     /// A copy of this table with its cells materialized, as part of the materialization
-    /// `m`; this table itself if it was materialized already.
+    /// `m`. Always a copy, even of a table materialized already: its cells may hold
+    /// lists, dicts, structs and instances, which the copy must not share.
     pub(crate) fn materialize_in(&self, m: &mut Materializer) -> MaterializeResult<Table> {
-        if self.materialized {
-            Ok(self.clone())
-        } else {
-            let rows = self
-                .rows
-                .iter()
-                .enumerate()
-                .map(|(idx, r)| r.clone().materialize_in(m, &self.types, idx))
-                .collect::<MaterializeResult<Vec<_>>>()?;
-            Ok(Table::materialized(ColumnType::materialize(&self.types)?, rows))
-        }
+        let rows = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(idx, r)| r.clone().materialize_in(m, &self.types, idx))
+            .collect::<MaterializeResult<Vec<_>>>()?;
+        Ok(Table::from((ColumnType::materialize(&self.types)?, rows)))
     }
 
     pub fn iter(&self) -> Iter {

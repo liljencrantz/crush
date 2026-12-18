@@ -843,7 +843,7 @@ impl Value {
                         Err(e) => return Err(e.into()),
                     }
                 }
-                Table::materialized(ColumnType::materialize(output.types())?, rows).into()
+                Table::from((ColumnType::materialize(output.types())?, rows)).into()
             }
             Value::BinaryInputStream(mut s) => {
                 let mut vec = Vec::new();
