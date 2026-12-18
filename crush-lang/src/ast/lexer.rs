@@ -51,6 +51,32 @@ pub struct Lexer<'input> {
 
 pub type Spanned = Result<(usize, Token, usize), LexicalError>;
 
+/// Where a regex literal ends: given the text right after its opening `^(`, the byte
+/// offset of the `)` that closes it, or `None` if nothing does. Parentheses nest, and a
+/// `\` escapes the character after it, so `\(` and `\)` don't count; every other
+/// character, `/` included, is ordinary. The pattern is the text before that offset,
+/// verbatim -- escapes are only skipped over here, the regex engine reads them itself.
+pub fn regex_literal_end(body: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut chars = body.char_indices();
+    while let Some((idx, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                chars.next()?;
+            }
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 impl<'input> Lexer<'input> {
     pub fn new(
         input: &'input str,
@@ -283,40 +309,24 @@ impl<'input> Lexer<'input> {
     /// Scans a `^(...)` regex literal, given that the `^` has already been consumed
     /// from `self.chars` at byte offset `i`. Shared verbatim between `next_command`
     /// and `next_expr` -- regex literals have exactly one shape regardless of mode.
+    /// Where the literal ends is `regex_literal_end`'s call, the one rule `repr` also
+    /// uses to decide whether a regex has a literal.
     fn scan_regex(&mut self, i: usize) -> Spanned {
         match self.chars.peek() {
             Some((_, '(')) => {
                 self.chars.next();
-                let mut was_backslash = false;
-                let mut paren_count = 1;
-                let end;
-                loop {
-                    if was_backslash {
-                        match self.chars.next() {
-                            Some(_) => was_backslash = false,
-                            None => {
-                                return Err(LexicalError::UnexpectedEOFWithSuggestion(')'));
-                            }
-                        }
-                    } else {
-                        match self.chars.next() {
-                            Some((_, '/')) => was_backslash = true,
-                            Some((i2, ')')) => {
-                                paren_count -= 1;
-                                if paren_count == 0 {
-                                    end = i2;
-                                    break;
-                                }
-                            }
-                            Some((_, '(')) => paren_count += 1,
-                            Some((_, _)) => {}
-                            None => {
-                                return Err(LexicalError::UnexpectedEOFWithSuggestion(')'));
-                            }
-                        }
+                let body_start = i + 2;
+                let end = match regex_literal_end(&self.full_str[body_start..]) {
+                    Some(offset) => body_start + offset,
+                    None => return Err(LexicalError::UnexpectedEOFWithSuggestion(')')),
+                };
+                // Consume up to and including the closing `)`.
+                while let Some((j, _)) = self.chars.next() {
+                    if j == end {
+                        break;
                     }
                 }
-                let text = self.text_at(Location::new(i + 2, end));
+                let text = self.text_at(Location::new(body_start, end));
                 Token::Regex(text, Location::new(i, end + 1)).into()
             }
             Some((_, ch2)) => Err(LexicalError::UnexpectedCharacterWithSuggestion(*ch2, '(')),
@@ -870,5 +880,67 @@ impl Display for LexicalError {
                 f.write_str("`")
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pattern text of the single regex literal `source` lexes to, in `mode`.
+    fn regex_text(source: &str, mode: LanguageMode) -> Result<String, LexicalError> {
+        let tokens: Vec<_> = Lexer::new(source, mode, TokenizerMode::IncludeComments)
+            .collect::<Result<Vec<_>, _>>()?;
+        let regexes: Vec<_> = tokens
+            .iter()
+            .filter_map(|(start, t, end)| match t {
+                Token::Regex(text, _) => Some((text.to_string(), *start, *end)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(regexes.len(), 1, "`{}` lexed to {:?}", source, tokens);
+        Ok(regexes[0].0.clone())
+    }
+
+    #[test]
+    fn regex_literal_end_counts_unescaped_parentheses_only() {
+        assert_eq!(regex_literal_end("a)"), Some(1));
+        assert_eq!(regex_literal_end("a(b)c)rest"), Some(5));
+        assert_eq!(regex_literal_end("a/)"), Some(2));
+        assert_eq!(regex_literal_end("\\()"), Some(2));
+        assert_eq!(regex_literal_end("\\))"), Some(2));
+        assert_eq!(regex_literal_end("\\\\)"), Some(2));
+        assert_eq!(regex_literal_end("ä\\é)"), Some("ä\\é".len()));
+        assert_eq!(regex_literal_end("a"), None);
+        assert_eq!(regex_literal_end("a\\)"), None);
+        assert_eq!(regex_literal_end("a\\"), None);
+        assert_eq!(regex_literal_end("[(])"), None);
+    }
+
+    #[test]
+    fn a_backslash_escapes_and_a_slash_does_not_in_both_modes() {
+        for mode in [LanguageMode::Command, LanguageMode::Expression] {
+            assert_eq!(regex_text("^(a/)", mode).unwrap(), "a/");
+            assert_eq!(regex_text("^(a/b)", mode).unwrap(), "a/b");
+            assert_eq!(regex_text("^(\\(x\\))", mode).unwrap(), "\\(x\\)");
+            assert_eq!(regex_text("^(a\\)b) ", mode).unwrap(), "a\\)b");
+            assert_eq!(regex_text("^(a(b)+)", mode).unwrap(), "a(b)+");
+            assert_eq!(regex_text("^(a\\\\)", mode).unwrap(), "a\\\\");
+            assert_eq!(regex_text("^(a\\(b)", mode).unwrap(), "a\\(b");
+            assert!(matches!(
+                regex_text("^(a(b)", mode),
+                Err(LexicalError::UnexpectedEOFWithSuggestion(')'))
+            ));
+        }
+    }
+
+    #[test]
+    fn lexing_resumes_after_a_regex_literal() {
+        let tokens: Vec<_> = Lexer::new("^(\\)) x", LanguageMode::Command, TokenizerMode::IncludeComments)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(tokens.len(), 2);
+        assert_eq!((tokens[0].0, tokens[0].2), (0, 5));
+        assert!(matches!(&tokens[1].1, Token::String(s, _) if s.to_string() == "x"));
     }
 }

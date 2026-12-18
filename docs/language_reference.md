@@ -1160,6 +1160,13 @@ search), or a **type** (checks the value's own type, e.g. `like 5 $integer`). Gl
 aren't automatically expanded against the filesystem -- a glob is a value in its own
 right, passed to whatever command receives it, which decides what to match it against.
 
+A regex literal ends at the `)` that balances its opening `^(`, so parentheses inside
+it nest: `^(a(bc)+)` is the pattern `a(bc)+`. A backslash escapes the character after
+it, so an escaped parenthesis isn't counted: `^(\(x\))` matches the text `(x)`, and
+`^(a\)b)` matches `a)b`. The pattern is kept verbatim, escapes included, and handed to
+the regex engine as is. Every other character, `/` included, is ordinary. A parenthesis
+inside a character class, like `[(]`, is still counted, so escape it there too (`[\(]`).
+
 The value being tested against a glob, regex, or string pattern can itself be either a
 `string` or a `file` -- `like 'foo.txt' *.txt` works the same as `like "foo.txt" *.txt`.
 

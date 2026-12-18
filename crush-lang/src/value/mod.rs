@@ -31,6 +31,7 @@ use chrono::Duration;
 
 use crate::data::table::ColumnFormat;
 use crate::lang::any_str::AnyStr;
+use crate::lang::ast::lexer::regex_literal_end;
 use crate::lang::ast::tracked_string::TrackedString;
 use crate::lang::command::{Command, CommandBinder};
 use crate::lang::help::Help;
@@ -152,7 +153,7 @@ impl DisplayNonRecursive for Value {
 /// `(-$float.infinity)`; any other float always with a fractional part, so `1.0` doesn't
 /// paste back as an integer; a negative number in parentheses, since a bare `-5` isn't a
 /// number in command mode), durations, bools, globs, regexes whose pattern the literal
-/// syntax can hold, and types with a name of their own (`$integer`, `$empty`) or built
+/// syntax can hold (its unescaped parentheses balance; see `repr_regex`), and types with a name of their own (`$integer`, `$empty`) or built
 /// from those by `list`, `dict` and `one_of`. Not representable: the empty value (`$empty`
 /// is the empty *type*), times, lists, dicts, structs, binaries,
 /// tables and streams, scopes, struct and table types, and commands -- a closure literal
@@ -225,13 +226,14 @@ fn repr_float(val: f64) -> CrushResult<String> {
 }
 
 /// A glob literal, when the pattern is one the lexer reads as a glob: only bareword
-/// characters (so nothing needs escaping), not starting with a digit, and with a
-/// wildcard (else it would be a string or a file). Otherwise it's built from a string.
+/// characters (so nothing needs escaping), not starting with a digit or a `-` (the lexer
+/// doesn't start a word with either), and with a wildcard (else it would be a string or
+/// a file). Otherwise it's built from a string.
 fn repr_glob(pattern: &str) -> String {
     let word_char = |ch: char| ch.is_ascii_alphanumeric() || "*?_-.~/".contains(ch);
     let is_literal = pattern.contains(['*', '?'])
         && pattern.chars().all(word_char)
-        && !pattern.starts_with(|ch: char| ch.is_ascii_digit());
+        && !pattern.starts_with(|ch: char| ch.is_ascii_digit() || ch == '-');
     if is_literal {
         pattern.to_string()
     } else {
@@ -239,26 +241,19 @@ fn repr_glob(pattern: &str) -> String {
     }
 }
 
-/// A regex literal `^(<pattern>)` holds its pattern verbatim, except that the lexer
-/// treats `/` as an escape and ends the literal at the `)` matching its `(`. So a pattern
-/// with a `/`, or with parentheses that don't balance, has no literal.
+/// A regex literal `^(<pattern>)` holds its pattern verbatim, so a regex has one iff
+/// `<pattern>)` scans back, by the lexer's own rule (`regex_literal_end`), as exactly
+/// `<pattern>`. That rule counts unescaped parentheses and skips the character after a
+/// `\`, but knows nothing of character classes: `[(]` is a fine regex, but its `(` would
+/// be counted, so it has no literal (`[\(]` means the same and has one). Neither has a
+/// pattern ending in a lone `\`, which would escape the closing `)`.
 fn repr_regex(pattern: &str) -> CrushResult<String> {
-    let mut depth = 0usize;
-    for ch in pattern.chars() {
-        match ch {
-            '/' => return data_error("A regex with a `/` has no literal representation"),
-            '(' => depth += 1,
-            ')' if depth == 0 => {
-                return data_error("A regex with unbalanced parentheses has no literal representation");
-            }
-            ')' => depth -= 1,
-            _ => {}
-        }
+    let literal = format!("^({})", pattern);
+    if regex_literal_end(&literal[2..]) == Some(pattern.len()) {
+        Ok(literal)
+    } else {
+        data_error("A regex whose parentheses the literal syntax would miscount has no literal representation")
     }
-    if depth != 0 {
-        return data_error("A regex with unbalanced parentheses has no literal representation");
-    }
-    Ok(format!("^({})", pattern))
 }
 
 /// A type as code: `$integer` for one with a name of its own, `$(list $integer)` for one

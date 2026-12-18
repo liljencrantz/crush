@@ -1,0 +1,20 @@
+# Inside ^(...), `\` escapes the next character for parenthesis counting, and `/` is an
+# ordinary character. The pattern is kept verbatim, so the regex engine sees the escapes.
+assert $(like "a/" ^(a/))
+assert $(like "a/b" ^(a/b))
+assert $(like "(x)" ^(\(x\)))
+assert $(not $(like "x" ^(\(x\))))
+assert $(like "a)b" ^(a\)b))
+assert $(like "a(b" ^(a\(b))
+# A nested group still works, and still captures.
+assert $(like "abcbc" ^(a(bc)+))
+$nested := ^(a(bc)+)
+assert ($($nested.replace "abcbc" "$1") == "bc")
+# A backslash escaping a backslash doesn't escape the `)` after it.
+assert $(like "a\\" ^(a\\))
+# The same rules in expression mode.
+assert ("a/" =~ ^(a/))
+assert ("(x)" =~ ^(\(x\)))
+assert ("a)b" =~ ^(a\)b))
+assert ("x" !~ ^(\(x\)))
+assert ("abcbc" =~ ^(a(b(c))+))
