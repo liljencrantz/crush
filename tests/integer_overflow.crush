@@ -34,10 +34,10 @@ try { $math.abs $min } catch { |$e| $abs_errored = $true }
 assert $abs_errored "$math.abs of i128::MIN should error, not panic"
 
 # Ordinary arithmetic, well within range, still works normally.
-assert ($(2.__add__ 3) == 5) "ordinary integer addition should still work"
-assert ($(10.__sub__ 4) == 6) "ordinary integer subtraction should still work"
-assert ($(6.__mul__ 7) == 42) "ordinary integer multiplication should still work"
-assert ($(5.__neg__) == (0 - 5)) "ordinary integer negation should still work"
+assert ($((2).__add__ 3) == 5) "ordinary integer addition should still work"
+assert ($((10).__sub__ 4) == 6) "ordinary integer subtraction should still work"
+assert ($((6).__mul__ 7) == 42) "ordinary integer multiplication should still work"
+assert ($((5).__neg__) == (0 - 5)) "ordinary integer negation should still work"
 assert ($($math.abs (0 - 5)) == 5) "ordinary $math.abs should still work"
 assert ($((2 + 3)) == 5) "the + operator should still work for ordinary addition"
 assert ($((10 - 4)) == 6) "the - operator should still work for ordinary subtraction"

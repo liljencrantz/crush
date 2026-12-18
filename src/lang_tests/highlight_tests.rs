@@ -71,18 +71,36 @@ fn a_valid_format_string_literal_is_not_flagged() {
     }
 }
 
-/// The same fix must work for a method call directly on an integer/duration
-/// literal too (`5.format`-shaped, `(1h).seconds`-shaped), not just strings.
+/// The same fix must work for a method call on a parenthesized integer literal
+/// too, not just strings. (A bare `5.__add__` is a lexer error -- see the test
+/// below.)
 #[test]
 fn method_call_on_an_integer_literal_is_recognized_as_a_command() {
     let scope = Some(root_with_real_builtins());
-    let classified = classify_tokens("5.__add__ 1", &scope, LanguageMode::Command).0;
-    assert_eq!(classified[2].1, Some("command"));
+    let classified = classify_tokens("(5).__add__ 1", &scope, LanguageMode::Command).0;
+    // tokens: ExprModeStart Integer("5") SubEnd MemberOperator String("__add__") Integer("1")
+    assert_eq!(classified[4].1, Some("command"), "{:?}", classified);
 }
 
-/// A parenthesized duration literal (`(1h).seconds`, the only unambiguous way to
-/// write one as a method-call receiver -- a bare `1h.seconds` tokenizes the same
-/// way either way) resolves through `SubEnd`'s own `pending_sub_result_value`
+/// A member accessed directly on a number literal is a lexer error in either mode:
+/// the highlighter stops there, without panicking, and reports the error so the
+/// rest of the line is colored as one.
+#[test]
+fn member_access_on_a_bare_number_literal_is_a_lexer_error() {
+    let scope = Some(root_with_real_builtins());
+    for (code, mode) in [
+        ("5.__add__ 1", LanguageMode::Command),
+        ("echo (-5.abs())", LanguageMode::Command),
+        ("1.5.is_nan()", LanguageMode::Expression),
+        ("3s.nanos", LanguageMode::Expression),
+    ] {
+        let (_, had_lexer_error) = classify_tokens(code, &scope, mode);
+        assert!(had_lexer_error, "{}", code);
+    }
+}
+
+/// A parenthesized duration literal (`(1h).seconds`, the only way to write one as a
+/// method-call receiver -- a bare `1h.seconds` is a lexer error) resolves through `SubEnd`'s own `pending_sub_result_value`
 /// hand-off, not through `literal_token_value` directly on the token right before
 /// the `.` (that's the closing `)`, not a literal at all) -- see the `SubEnd` arm
 /// and its sibling `MemberOperator` arm right below it in `classify_tokens`.

@@ -1,0 +1,25 @@
+# A member can't be accessed directly on a number literal -- `-5.abs` could mean
+# `-(5.abs)` or `(-5).abs` -- in either mode: the literal must be parenthesised.
+$rejected := {|$src $literal $member|
+    $msg := ""
+    try { eval $src } catch { |$e| $msg = $e.message }
+    $expected := $("Can't access a member of a number literal directly: write `({}).{}`".format $literal $member)
+    assert ($msg == $expected) $("`{}` should be rejected, got: {}".format $src $msg)
+}
+$rejected "5.__add__ 3" "5" "__add__"
+$rejected "1.5.floor" "1.5" "floor"
+$rejected "5s.x" "5s" "x"
+$rejected "(-5.__sub__(1))" "-5" "__sub__"
+$rejected "(5.__add__(3))" "5" "__add__"
+$rejected "(1.5.floor())" "1.5" "floor"
+$rejected "(5s.x)" "5s" "x"
+$rejected "(1_000ms.nanos)" "1_000ms" "nanos"
+
+# Parenthesised, it works, and the sign belongs to the literal.
+assert ($((5).__add__ 3) == 8)
+assert ((5).__add__(3) == 8)
+assert ((-5).__sub__(1) == -6)
+assert ((1.5).is_nan() == $false)
+assert ($((1h).seconds) == 3600)
+# A `.` after a number that isn't followed by a member name lexes as before.
+assert (1.5 == 3 / 2.0)

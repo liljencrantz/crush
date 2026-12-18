@@ -1133,6 +1133,18 @@ mod tests {
         assert_eq!(&completions[0].complete(line), "x $(abcd ");
     }
 
+    /// A member accessed directly on a number literal is a lexer error: completing
+    /// one fails cleanly instead of panicking or offering the number's members.
+    #[test]
+    fn completing_a_member_of_a_number_literal_does_not_panic() {
+        let s = Scope::create_root();
+        s.declare("abcd", Value::Empty).unwrap();
+        for line in ["5.ab", "(5.ab", "x 1.5.ab", "(-5.ab", "3s.ab"] {
+            let completions = complete(line, line.len(), &s, &parser(), &empty_lister());
+            assert!(completions.map(|c| c.is_empty()).unwrap_or(true), "{}", line);
+        }
+    }
+
     #[test]
     fn check_completion_of_expression_subcommand_works() {
         let line = "x (a";

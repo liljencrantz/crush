@@ -39,7 +39,9 @@ pub struct Lexer<'input> {
     prev_end: usize,
     /// Whether the last token returned is something a member can be accessed on
     /// (a `$variable`, a closing `)`/`]`/`}`, a quoted literal, or a number) -- see
-    /// `prev_end`.
+    /// `prev_end`. A number followed by `.` and a member name never gets this far, as
+    /// `scan_number` rejects it (see `member_of_number_literal`); a number is still
+    /// listed so a `.` after one that isn't followed by a name (`1.`) lexes as it did.
     prev_item_end: bool,
     /// Whether the last token returned was a `MemberOperator`. The token immediately
     /// following it is the member name, and must be scanned with a narrower,
@@ -356,8 +358,8 @@ impl<'input> Lexer<'input> {
             match cc2 {
                 // Only consume the `.` as the start of a fractional part
                 // if a digit actually follows -- `5.3` is a real float,
-                // but `5.__neg__`/`5.len` is a number followed by member
-                // access, not a malformed float glued onto an identifier.
+                // but `5.__neg__` is a number followed by member access,
+                // which `member_of_number_literal` rejects below.
                 // `Peekable` only looks one character ahead directly, so
                 // check the one after that via a cloned iterator instead
                 // of consuming the `.` before knowing which case this is.
@@ -385,9 +387,16 @@ impl<'input> Lexer<'input> {
                 for _ in 0..n_chars {
                     self.chars.next();
                 }
+                if let Some(err) = self.member_of_number_literal(i, suffix_end + 1) {
+                    return Err(err);
+                }
                 let loc = Location::new(i, suffix_end + 1);
                 return Token::Duration(self.text_at(loc), loc).into();
             }
+        }
+
+        if let Some(err) = self.member_of_number_literal(i, end_idx + 1) {
+            return Err(err);
         }
 
         // A letter/digit/underscore glued directly onto the end of a
@@ -419,6 +428,43 @@ impl<'input> Lexer<'input> {
         } else {
             Token::Integer(self.text_at(loc), loc).into()
         }
+    }
+
+    /// The error for a member accessed directly on the number literal that spans
+    /// `start..end` (`5.__add__`, `1.5.is_nan`, `3s.seconds`, `-5.__neg__`), if a `.`
+    /// and a member name follow it. A human can't tell whether `-5.__neg__` is
+    /// `-(5.__neg__)` or `(-5).__neg__`, nor whether `1.5.is_nan` is `(1.5).is_nan` or
+    /// `1.(5.is_nan)`, so neither reading is picked: the literal must be
+    /// parenthesised, `(5).__add__`. Both modes, and the duration suffix, end up here.
+    /// A `.` that starts a fractional part (`1.5`) has already been consumed into the
+    /// literal by now, and one followed by anything but a member name (`1.`, `1..2`)
+    /// is left alone. Nor is a number that is itself a member name (`$x.5.y`) checked.
+    fn member_of_number_literal(&mut self, start: usize, end: usize) -> Option<LexicalError> {
+        if self.prev_was_member_operator {
+            return None;
+        }
+        let mut lookahead = self.chars.clone();
+        match lookahead.next() {
+            Some((_, '.')) => {}
+            _ => return None,
+        }
+        let member_start = match lookahead.peek() {
+            Some((j, ch)) if identifier_char(*ch) => *j,
+            _ => return None,
+        };
+        let mut member_end = member_start;
+        while let Some((j, ch)) = lookahead.peek().copied() {
+            if !identifier_char(ch) {
+                break;
+            }
+            member_end = j + ch.len_utf8();
+            lookahead.next();
+        }
+        self.chars = lookahead;
+        Some(LexicalError::MemberOfNumberLiteral {
+            literal: self.full_str[start..end].to_string(),
+            member: self.full_str[member_start..member_end].to_string(),
+        })
     }
 
     fn scan_quoted_string(&mut self, i: usize) -> Spanned {
@@ -762,7 +808,16 @@ fn match_duration_suffix(
             }
         }
         if matched {
+            // A `.` followed by a member name doesn't continue the word in command
+            // mode either: `5s.x` is the duration `5s` with a member access glued
+            // on, so it's reported as that (see `member_of_number_literal`).
             let boundary_ok = match lookahead.peek() {
+                Some((_, '.')) => {
+                    let mut after_dot = lookahead.clone();
+                    after_dot.next();
+                    matches!(after_dot.peek(), Some((_, ch)) if identifier_char(*ch))
+                        || !is_word_char('.')
+                }
                 Some((_, ch)) => !is_word_char(*ch),
                 None => true,
             };
@@ -890,6 +945,9 @@ pub enum LexicalError {
     /// what's almost always a typo as two unrelated arguments/values glued together
     /// with nothing between them.
     InvalidNumericLiteral(String),
+    /// A member accessed directly on a number literal, e.g. `5.__add__` -- see
+    /// `Lexer::member_of_number_literal`.
+    MemberOfNumberLiteral { literal: String, member: String },
 }
 
 impl Display for LexicalError {
@@ -919,6 +977,11 @@ impl Display for LexicalError {
                 f.write_str(s)?;
                 f.write_str("`")
             }
+            LexicalError::MemberOfNumberLiteral { literal, member } => write!(
+                f,
+                "Can't access a member of a number literal directly: write `({}).{}`",
+                literal, member
+            ),
         }
     }
 }
@@ -1015,6 +1078,64 @@ mod tests {
             Lexer::new("-5abc", LanguageMode::Expression, TokenizerMode::IncludeComments).next(),
             Some(Err(LexicalError::InvalidNumericLiteral(s))) if s == "-5abc"
         ));
+    }
+
+    /// The error, if any, lexing `source` in `mode` hits.
+    fn lex_error(source: &str, mode: LanguageMode) -> Option<LexicalError> {
+        Lexer::new(source, mode, TokenizerMode::IncludeComments)
+            .find_map(|r| r.err())
+    }
+
+    #[test]
+    fn a_member_of_a_number_literal_is_rejected_in_both_modes() {
+        for mode in [LanguageMode::Command, LanguageMode::Expression] {
+            for (source, literal, member) in [
+                ("5.__add__ 3", "5", "__add__"),
+                ("1.5.floor", "1.5", "floor"),
+                ("5s.x", "5s", "x"),
+                ("1_000ms.nanos", "1_000ms", "nanos"),
+                ("1.2.3", "1.2", "3"),
+                ("(-5.__sub__(1))", "-5", "__sub__"),
+            ] {
+                assert_eq!(
+                    lex_error(source, mode),
+                    Some(LexicalError::MemberOfNumberLiteral {
+                        literal: literal.to_string(),
+                        member: member.to_string()
+                    }),
+                    "`{}` in {:?}",
+                    source,
+                    mode
+                );
+            }
+        }
+        assert_eq!(
+            LexicalError::MemberOfNumberLiteral { literal: "-5".to_string(), member: "abs".to_string() }
+                .to_string(),
+            "Can't access a member of a number literal directly: write `(-5).abs`"
+        );
+        // In expression mode the sign belongs to the literal, so it's named too.
+        assert_eq!(
+            lex_error("-5.abs", LanguageMode::Expression),
+            Some(LexicalError::MemberOfNumberLiteral { literal: "-5".to_string(), member: "abs".to_string() })
+        );
+    }
+
+    #[test]
+    fn a_digit_then_a_dot_without_a_member_name_lexes_as_before() {
+        for mode in [LanguageMode::Command, LanguageMode::Expression] {
+            for source in ["1.5", "1.", "1. ", "1..2", "(5).__add__", "$x.len", "1.5 2"] {
+                assert_eq!(lex_error(source, mode), None, "`{}` in {:?}", source, mode);
+            }
+        }
+        assert_eq!(expr_tokens("1.5"), ["float 1.5"]);
+        assert_eq!(expr_tokens("-1.5"), ["float -1.5"]);
+        assert_eq!(expr_tokens("3s"), ["duration 3s"]);
+        assert_eq!(expr_tokens("1..2")[0], "int 1");
+        // A number that is itself a member name isn't checked.
+        assert_eq!(lex_error("$x.5.y", LanguageMode::Expression), None);
+        // Command mode: a `-5.abs` is still a word (a flag), not a number.
+        assert_eq!(lex_error("echo -5.abs", LanguageMode::Command), None);
     }
 
     #[test]

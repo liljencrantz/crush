@@ -44,12 +44,12 @@ try { eval "echo \$((0 - 170141183460469231731687303715884105727 - 1).__mod__ (0
 assert ($(like $msg $($glob.new "*overflow*"))) "integer MIN mod -1 should be a catchable error"
 # `__mod__` used to compute `(a % b + b) % b`, whose intermediate sum overflows for a
 # large positive a and b even though the true result is perfectly representable.
-assert (($(170141183460469231731687303715884105726.__mod__ 170141183460469231731687303715884105727)) == 170141183460469231731687303715884105726) \
+assert (($((170141183460469231731687303715884105726).__mod__ 170141183460469231731687303715884105727)) == 170141183460469231731687303715884105726) \
     "a large in-range mod should not overflow internally"
-assert (($(7.__mod__ 3)) == 1) "ordinary mod should still work"
+assert (($((7).__mod__ 3)) == 1) "ordinary mod should still work"
 assert (($((0 - 7).__mod__ 3)) == 2) "mod of a negative number should still be the least positive residue"
-assert (($(7.__mod__ (0 - 3))) == (0 - 2)) "mod by a negative divisor should keep its old sign convention"
-assert (($(7.__rem__ 3)) == 1) "ordinary rem should still work"
+assert (($((7).__mod__ (0 - 3))) == (0 - 2)) "mod by a negative divisor should keep its old sign convention"
+assert (($((7).__rem__ 3)) == 1) "ordinary rem should still work"
 assert (7 / 2 == 3) "ordinary integer division should still work"
 
 # The stream aggregations accumulated row after row with plain `+`/`*`, so a long

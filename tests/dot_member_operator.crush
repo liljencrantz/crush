@@ -53,10 +53,15 @@ assert $no_error "$x.len with no whitespace should be a single argument"
 # it, since an unquoted word is always a bareword/file/glob literal instead).
 assert ((("hello").len()) == ($x.len())) ". should work right after a quoted string literal"
 
-# member access works on a number literal, and a `.` immediately after a digit is only
-# the start of a float when a digit actually follows it -- `5.__neg__`/`5.len` is a
-# number followed by member access, not a malformed float glued onto an identifier.
-assert (($(2.__add__ 3)) == 5) ". should work right after an integer literal"
+# member access directly on a number literal is rejected (`-5.abs` reads as either
+# `-(5.abs)` or `(-5).abs`), with a message saying how to write it; a parenthesised
+# literal works. A `.` immediately after a digit is still the start of a float when a
+# digit follows it.
+$msg := ""
+try { eval "2.__add__ 3" } catch { |$e| $msg = $e.message }
+assert ($msg == "Can't access a member of a number literal directly: write `(2).__add__`") \
+    ". right after an integer literal should be rejected"
+assert (($((2).__add__ 3)) == 5) ". should work right after a parenthesised integer literal"
 assert ((3.14) == (3.14)) "an ordinary float literal should still parse correctly"
 
 # member access works on a regex literal too.

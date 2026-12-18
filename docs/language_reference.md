@@ -1053,7 +1053,16 @@ negative integer, `-170141183460469231731687303715884105728`, whose magnitude al
 wouldn't fit. Right after an operand, `-` subtracts, spaced or not: `$x-1`, `$x -1` and
 `(1)-2` are all subtractions. Before anything else (`-$x`, `-(1)`), it's the unary
 negation. In command mode, a bare `-5` is still a word (a flag), not a number; write
-`(-5)`.
+`(-5)`. Right after a bare word, though, `-` is still an operator, so where a value
+follows a name -- a `case` arm in expression mode, or a class member such as `f -5` --
+`-5` is 5 negated. That is the same value, except for the most negative integer, whose
+magnitude doesn't fit: parenthesise it there,
+`case (-170141183460469231731687303715884105728)`.
+
+A member can't be accessed directly on a number literal, negative or not:
+`-5.__neg__` could just as well mean `-(5.__neg__)` as `(-5).__neg__`, so it is an
+error, as are `5.__add__ 3`, `1.5.is_nan` and `3s.seconds`. Parenthesise the literal
+instead: `(-5).__neg__`, `(5).__add__ 3`, `(1h).seconds`.
 
 ### Evaluation order
 
@@ -2012,8 +2021,10 @@ Crush relies heavily on namespaces to separate commands and avoid name clashes. 
 `.` operator. Since `.` is also an ordinary character in file names and numbers
 (`backup.sh`, `3.14`), a `.` only ever starts a member chain immediately after
 something a member can meaningfully follow -- a value, a closing bracket, or a quoted
-literal -- never floating free the way it can inside a file name; see [Specifying
-which command to run](#specifying-which-command-to-run) above for how this plays out
+literal -- never floating free the way it can inside a file name. A number literal
+isn't one of them, since `1.5.is_nan` or `-5.__neg__` is hard to read: `5.__add__ 3` is
+an error, and `(5).__add__ 3` works. See [Specifying which command to
+run](#specifying-which-command-to-run) above for how this plays out
 for namespace-qualified commands specifically.
 
 `x[key]` is the other way to pull a piece out of a value -- indexing by position for a

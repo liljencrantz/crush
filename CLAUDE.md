@@ -294,7 +294,10 @@ tooling (e.g. `generate_docs.crush`) — the full semantics belong in
   found via `PATH` with no leading `./` — ambiguous with "the `sh` command in a
   `backup` namespace". A bareword `.` is always a bareword/file/glob literal, never a
   chain, unless it immediately follows something a member can already be accessed on
-  (`$var`, a closing `)`/`]`/`}`, a quoted literal, a number, a regex literal).
+  (`$var`, a closing `)`/`]`/`}`, a quoted literal, a regex literal). A number literal
+  is deliberately not on that list: `5.__add__`, `1.5.is_nan`, `3s.seconds` and
+  `-5.__neg__` are a lex error in both modes (a human can't tell `(-5).__neg__` from
+  `-(5.__neg__)`) -- write `(5).__add__`, `(-5).__neg__`.
 
 ## Workspace layout
 

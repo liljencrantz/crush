@@ -399,7 +399,7 @@ pub fn classify_tokens<'a>(
     // `literal_job_output` so a bracket that closes with nothing but a bare literal
     // inside (`(1h)`, `("x")`) can still seed a method call's receiver afterwards
     // (`(1h).seconds`), the same way a bare, unparenthesized literal already can
-    // (`1h.seconds` isn't valid syntax on its own, but the fix is the same one).
+    // (a bare `1h.seconds` is a lexer error, so the parenthesized form is the only one).
     // `None` for anything else -- a variable, a command's own output, an arithmetic
     // expression -- where only the *type* is known, never the concrete value.
     let mut literal_job_value: Option<Value> = None;
@@ -693,11 +693,12 @@ pub fn classify_tokens<'a>(
             (true, _, Token::File(_, _) | Token::QuotedFile(_, _), _) => true,
             // Same two-arm shape again, for every other literal token
             // (`QuotedString`/`Integer`/`Float`/`Duration`/`Glob`/`Regex`) a method
-            // call can be made directly on (`"{".format`, `(1h).seconds`,
-            // `5.__add__`): one right after a bareword command name is an ordinary
-            // argument, not a new command position (`new_command` becomes `false`);
-            // anywhere else (most commonly as the job's own head, as in `3.
-            // __add__ 1`), `new_command` stays `true` so the `MemberOperator` arm
+            // call can be made directly on (`"{".format`, `^(a).match`; a number
+            // literal never gets here, as `5.__add__` is a lexer error): one right
+            // after a bareword command name is an ordinary argument, not a new
+            // command position (`new_command` becomes `false`); anywhere else (most
+            // commonly as the job's own head, as in `"{}".format 1`), `new_command`
+            // stays `true` so the `MemberOperator` arm
             // below actually gets a chance to run for the token right after it.
             // Without this, none of these literal token kinds ever carried
             // `new_command == true` forward at all -- the method name right after
@@ -757,7 +758,7 @@ pub fn classify_tokens<'a>(
                 command_context = CommandContext::Known(pending_sub_result_value.take().unwrap());
                 true
             }
-            // A method call directly on a literal (`"{".format`, `5.to_string`-ish) --
+            // A method call directly on a literal (`"{".format`, `^(a).match`) --
             // unlike the two arms just above, which *narrow* an already-`Known`
             // command_context by looking up a name in it (a namespace chain's own next
             // segment), the literal itself *is* the value, so this *replaces*
