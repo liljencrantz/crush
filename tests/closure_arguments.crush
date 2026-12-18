@@ -103,7 +103,7 @@ assert ($wrong_named_scalar == "`lf`: Wrong type for argument `xs`, expected `in
 
 $wrong_named_list := ""
 try { $lf xs=$($list.of "a" "b") } catch { |$e| $wrong_named_list = $e.message }
-assert ($wrong_named_list == "`lf`: List of elements of type `string` can't be inserted into list of type `integer`.") \
+assert ($wrong_named_list == "`lf`: Wrong type `list $string` for argument `xs`, expected `list $integer`.") \
     "a whole list of the wrong element type passed to a list-typed named argument should error the same way a single wrong-typed value does"
 
 ## Serializing a closure that uses collectors and a default should preserve all of that

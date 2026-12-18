@@ -318,19 +318,21 @@ pub(crate) fn bind_arguments(
                                 );
                             }
                         };
-                        if let Value::List(arg_as_list) = arg.value {
+                        if let Value::List(arg_as_list) = &arg.value {
                             if list
                                 .element_type()
                                 .is_compatible_with(&arg_as_list.element_type())
                             {
                                 list.append(&mut arg_as_list.iter().collect())?;
                             } else {
+                                // The same message as for a list given positionally.
                                 return argument_error(
-                                    format!(
-                                        "`{}`: List of elements of type `{}` can't be inserted into list of type `{}`.",
+                                    wrong_type(
                                         closure_name,
-                                        arg_as_list.element_type().brief(),
-                                        list.element_type().brief()
+                                        "argument",
+                                        &argument_name,
+                                        &ValueType::List(Box::new(list.element_type())),
+                                        &arg.value,
                                     ),
                                     &arg.source,
                                 );

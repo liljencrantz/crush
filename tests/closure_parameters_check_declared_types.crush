@@ -17,7 +17,7 @@ $f := {|$l: $(list $integer)| $l}
 assert ($($f $typed) == $typed)
 assert ($($f l=$typed) == $typed)
 $refused {$f $untyped} "`f`: Wrong type `list $any` for argument `l`, expected `list $integer`."
-$refused {$f l=$untyped} "`f`: List of elements of type `any` can't be inserted into list of type `integer`."
+$refused {$f l=$untyped} "`f`: Wrong type `list $any` for argument `l`, expected `list $integer`."
 
 $g := {|@ $xs: $(list $integer)| $xs}
 assert ($($g $typed)[0] == $typed)
