@@ -184,6 +184,8 @@ fn lists_and_dicts_paste_back_as_themselves() {
         ty(ValueType::List(None)),
         ty(ValueType::Dict(None)),
         ty(ValueType::list(ValueType::List(None))),
+        ty(ValueType::OneOf(vec![].into())),
+        List::new(ValueType::OneOf(vec![].into()), vec![]).into(),
     ];
     for value in values {
         check_pastes_back(&value, &root, &state);
@@ -390,6 +392,13 @@ fn list_and_dict_repr_forms() {
     assert_eq!(
         dv(Dict::new(ValueType::String, ValueType::Integer).unwrap()).repr().unwrap(),
         "($dict($string, $integer).new())"
+    );
+    // An empty `one_of` has no stray space.
+    let empty_one_of = ValueType::OneOf(vec![].into());
+    assert_eq!(ty(empty_one_of.clone()).repr().unwrap(), "$(one_of)");
+    assert_eq!(
+        lv(List::new(empty_one_of, vec![])).repr().unwrap(),
+        "($list($(one_of)).new())"
     );
     assert_eq!(ty(ValueType::List(None)).repr().unwrap(), "$list");
     assert_eq!(ty(ValueType::Dict(None)).repr().unwrap(), "$dict");

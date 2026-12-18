@@ -452,8 +452,12 @@ fn repr_type(t: &ValueType) -> CrushResult<String> {
         ValueType::List(Some(element)) => Ok(format!("$(list {})", repr_type(element)?)),
         ValueType::Dict(Some((key, value))) => Ok(format!("$(dict {} {})", repr_type(key)?, repr_type(value)?)),
         ValueType::OneOf(types) => Ok(format!(
-            "$(one_of {})",
-            types.iter().map(repr_type).collect::<CrushResult<Vec<_>>>()?.join(" ")
+            "$(one_of{})",
+            types
+                .iter()
+                .map(|t| Ok(format!(" {}", repr_type(t)?)))
+                .collect::<CrushResult<Vec<_>>>()?
+                .concat()
         )),
         other => match other.simple_name() {
             Some(name) => Ok(format!("${}", name)),
