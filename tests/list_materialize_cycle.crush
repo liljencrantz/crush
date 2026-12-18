@@ -1,0 +1,25 @@
+# Materializing a list that contains itself used to hang: List's materialize held the
+# list's lock while materializing its elements, so meeting the same list again
+# deadlocked. Like a dict, it now fails cleanly instead.
+$cyc := $($($list $any).new)
+$cyc.push $cyc
+$msg := ""
+try { $cm := $(val $cyc | materialize) } catch {|$e| $msg = $e.message}
+assert ($msg == "Can't materialize a list that (directly or indirectly) contains itself") \
+    $("got: {}".format $msg)
+
+# Through a data struct, too.
+$s := $($struct.of)
+$l := $($list.of $s)
+$s.l = $l
+$msg = ""
+try { val $s | materialize } catch {|$e| $msg = $e.message}
+assert ($msg == "Can't materialize a struct that (directly or indirectly) contains itself") \
+    $("got: {}".format $msg)
+
+# A list that is only shared, not cyclic, materializes, and stays shared in the copy.
+$shared := $($list.of 1 2)
+$both := $(val $($list.of $shared $shared) | materialize)
+$both[0].push 3
+assert ($($both[1].len) == 3)
+assert ($($shared.len) == 2)
