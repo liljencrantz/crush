@@ -804,7 +804,7 @@ mod struct_is_tests {
     #[test]
     fn is_on_self_referential_struct_terminates() {
         let s = Struct::new(vec![("a", Value::Integer(1))], None);
-        s.set("me", Value::Struct(s.clone()));
+        s.set("me", Value::Struct(s.clone())).unwrap();
         let v = Value::Struct(s);
         assert!(ValueType::empty_struct().is(&v));
         assert!(expect(&[("me", ValueType::empty_struct())]).is(&v));
