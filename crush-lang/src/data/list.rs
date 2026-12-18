@@ -98,19 +98,9 @@ impl List {
         }
     }
 
+    /// A list of `cells`, of the element type `infer_element_type` gives them.
     pub fn new_without_type(cells: Vec<Value>) -> List {
-        let types = cells
-            .iter()
-            .map(|a| a.value_type())
-            .collect::<HashSet<ValueType>>();
-        List::new(
-            if types.len() == 1 {
-                cells[0].value_type()
-            } else {
-                ValueType::Any
-            },
-            cells,
-        )
+        List::new(infer_element_type(cells.iter().map(|c| c.value_type())), cells)
     }
 
     pub fn len(&self) -> usize {
@@ -222,7 +212,7 @@ impl List {
     }
 
     pub fn list_type(&self) -> ValueType {
-        ValueType::List(Box::from(self.cell_type.clone()))
+        ValueType::list(self.cell_type.clone())
     }
 
     /// A copy of this list with its elements materialized, as part of the
@@ -337,6 +327,18 @@ impl List {
     dump_to!(dump_command, Command, Command, |c: &Command| c.clone());
     dump_to!(dump_struct, Struct, Struct, ValueType::empty_struct(), |s: &Struct| s.clone());
 }
+/// The element (or dict value) type inferred for a list (or dict) made of values of
+/// `types` without one declared (`$list.of`, a list literal): the type they all share,
+/// or `any` if they differ (or there are none).
+pub fn infer_element_type(types: impl IntoIterator<Item = ValueType>) -> ValueType {
+    let mut types = types.into_iter().collect::<HashSet<ValueType>>();
+    if types.len() == 1 {
+        types.drain().next().unwrap()
+    } else {
+        ValueType::Any
+    }
+}
+
 impl DisplayNonRecursive for List {
     fn fmt_non_recursive(
         &self,

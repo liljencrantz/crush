@@ -546,6 +546,8 @@ message Type {
     STRUCT = 15; // Reserved: never produced or accepted. Structs use StructType.
     ANY = 16;
     BINARY_STREAM = 17;
+    LIST = 18; // The unparametrized list type, `$list`. A parametrized one uses ListType.
+    DICT = 19; // The unparametrized dict type, `$dict`. A parametrized one uses DictType.
   }
   oneof type {
     SimpleTypeKind simple_type = 1;

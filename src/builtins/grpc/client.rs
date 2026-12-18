@@ -759,7 +759,7 @@ fn message_fields(descriptor: &MessageDescriptor, path: &mut Vec<String>) -> Vec
         .map(|field| {
             let scalar_type = crush_type_inner(field.kind(), path);
             let actual_type = if field.is_list() {
-                ValueType::List(Box::from(scalar_type))
+                ValueType::list(scalar_type)
             } else {
                 scalar_type
             };
@@ -785,9 +785,9 @@ fn crush_type_inner(kind: Kind, path: &mut Vec<String>) -> ValueType {
         Kind::Bytes => ValueType::Binary,
         Kind::Message(msg) => {
             if msg.is_map_entry() {
-                ValueType::Dict(
-                    Box::from(crush_type_inner(msg.map_entry_key_field().kind(), path)),
-                    Box::from(crush_type_inner(msg.map_entry_value_field().kind(), path)),
+                ValueType::dict(
+                    crush_type_inner(msg.map_entry_key_field().kind(), path),
+                    crush_type_inner(msg.map_entry_value_field().kind(), path),
                 )
             } else if path.iter().any(|name| name == msg.full_name()) {
                 ValueType::Any

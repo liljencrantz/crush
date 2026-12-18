@@ -82,6 +82,10 @@ $check_type := {|$name $t|
 }
 
 $check_type "list of string" $(list $string)
+$check_type "unparametrized list" $list
+$check_type "list of any" $(list $any)
+$check_type "unparametrized dict" $dict
+$check_type "list of unparametrized list" $(list $list)
 $check_type "list of list of integer" $(list $(list $integer))
 $check_type "dict string->integer" $(dict $string $integer)
 $check_type "dict string->list of integer" $(dict $string $(list $integer))

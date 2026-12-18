@@ -1598,7 +1598,7 @@ mod tests {
         s.set("me", l.into()).unwrap();
         s.set("direct", Value::Struct(s.clone())).unwrap();
         let t = names(&Value::Struct(s).value_type());
-        assert_eq!(t[1].1, ValueType::List(Box::new(ValueType::empty_struct())));
+        assert_eq!(t[1].1, ValueType::list(ValueType::empty_struct()));
         assert_eq!(t[2].1, ValueType::empty_struct());
     }
 

@@ -143,7 +143,7 @@ impl SimpleSignature {
             SimpleSignature::Command => ValueType::Command,
             SimpleSignature::Duration => ValueType::Duration,
             SimpleSignature::Struct => ValueType::empty_struct(),
-            SimpleSignature::Dict => ValueType::Dict(Box::new(ValueType::Any), Box::new(ValueType::Any)),
+            SimpleSignature::Dict => ValueType::dict(ValueType::Any, ValueType::Any),
             SimpleSignature::Stream => ValueType::Any,
             SimpleSignature::Value => ValueType::Any,
             SimpleSignature::PathBuf => ValueType::File,

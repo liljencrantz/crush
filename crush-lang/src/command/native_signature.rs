@@ -17,8 +17,10 @@
 //!   is spelled `"re"`, not `"regex"` -- that's `ValueType::Regex`'s actual `Display`/
 //!   `simple_name()` output (and the real name of the builtin type, `$re`), even though the
 //!   spec's own prose refers to it informally as "regex".
-//! - `{"list": <value-type>}` -- a list of the given element type.
-//! - `{"dict": [<key-type>, <value-type>]}`.
+//! - `{"list": <value-type>}` -- a list of the given element type; the bare string `"list"`
+//!   is the unparametrized list type (`$list`), which accepts any list.
+//! - `{"dict": [<key-type>, <value-type>]}`; the bare string `"dict"` is the unparametrized
+//!   dict type (`$dict`).
 //! - `{"table"|"table_input_stream"|"table_output_stream": [<column>...]}`, where each
 //!   `<column>` is `{"name": string, "type": <value-type>, "description": string
 //!   (optional)}`.
@@ -100,12 +102,14 @@ pub fn value_type_to_json(t: &ValueType) -> Json {
             map.insert("struct".to_string(), Json::Object(inner));
             Json::Object(map)
         }
-        ValueType::List(element) => {
+        ValueType::List(None) => Json::String("list".to_string()),
+        ValueType::Dict(None) => Json::String("dict".to_string()),
+        ValueType::List(Some(element)) => {
             let mut map = serde_json::Map::new();
             map.insert("list".to_string(), value_type_to_json(element));
             Json::Object(map)
         }
-        ValueType::Dict(key, value) => {
+        ValueType::Dict(Some((key, value))) => {
             let mut map = serde_json::Map::new();
             map.insert(
                 "dict".to_string(),
@@ -175,6 +179,8 @@ pub fn value_type_from_json(v: &Json) -> CrushResult<ValueType> {
             "any" => Ok(ValueType::Any),
             "empty" => Ok(ValueType::Empty),
             "struct" => Ok(ValueType::empty_struct()),
+            "list" => Ok(ValueType::List(None)),
+            "dict" => Ok(ValueType::Dict(None)),
             other => data_error(format!(
                 "Unknown value type `{}` in native command signature",
                 other
@@ -190,7 +196,7 @@ pub fn value_type_from_json(v: &Json) -> CrushResult<ValueType> {
             // `map.len() == 1` was just checked above, so this is guaranteed to exist.
             let (key, value) = map.iter().next().unwrap();
             match key.as_str() {
-                "list" => Ok(ValueType::List(Box::new(value_type_from_json(value)?))),
+                "list" => Ok(ValueType::list(value_type_from_json(value)?)),
                 "dict" => {
                     let arr = match value.as_array() {
                         Some(a) => a,
@@ -207,10 +213,7 @@ pub fn value_type_from_json(v: &Json) -> CrushResult<ValueType> {
                              [key-type, value-type]",
                         );
                     }
-                    Ok(ValueType::Dict(
-                        Box::new(value_type_from_json(&arr[0])?),
-                        Box::new(value_type_from_json(&arr[1])?),
-                    ))
+                    Ok(ValueType::dict(value_type_from_json(&arr[0])?, value_type_from_json(&arr[1])?))
                 }
                 "struct" => {
                     let obj = match value.as_object() {
@@ -733,14 +736,21 @@ mod tests {
 
     #[test]
     fn list_type_round_trips() {
-        let t = ValueType::List(Box::new(ValueType::String));
+        let t = ValueType::list(ValueType::String);
         assert_eq!(value_type_from_json(&value_type_to_json(&t)).unwrap(), t);
     }
 
     #[test]
     fn dict_type_round_trips() {
-        let t = ValueType::Dict(Box::new(ValueType::String), Box::new(ValueType::Integer));
+        let t = ValueType::dict(ValueType::String, ValueType::Integer);
         assert_eq!(value_type_from_json(&value_type_to_json(&t)).unwrap(), t);
+    }
+
+    #[test]
+    fn unparametrized_list_and_dict_types_round_trip() {
+        for t in [ValueType::List(None), ValueType::Dict(None)] {
+            assert_eq!(value_type_from_json(&value_type_to_json(&t)).unwrap(), t);
+        }
     }
 
     #[test]

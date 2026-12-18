@@ -580,7 +580,7 @@ mod cmdcache {
     #[signature(
         crush.cmdcache.list,
         needs_scope = false,
-        output = Known(ValueType::Dict(Box::new(ValueType::String), Box::new(ValueType::File))),
+        output = Known(ValueType::dict(ValueType::String, ValueType::File)),
         short = "Every external command name currently cached, mapped to its resolved full path.",
         long = "This is the same cache $crush.cmdcache.evict clears and both",
         long = "resolve_external_command (actually running an external command) and \"did you",

@@ -1026,7 +1026,7 @@ mod tests {
     fn a_row_stores_a_list_cell_by_its_declared_element_type() {
         use crate::lang::data::list::List;
         use crate::lang::value::ValueType;
-        let integers = ValueType::List(Box::new(ValueType::Integer));
+        let integers = ValueType::list(ValueType::Integer);
         let (output, input) = unlimited_streams(vec![ColumnType::new("l", integers, "")]);
         let untyped = Value::List(Arc::new(List::new(ValueType::Any, [Value::Integer(1)])));
         let typed = Value::List(Arc::new(List::new(ValueType::Integer, [Value::Integer(1)])));

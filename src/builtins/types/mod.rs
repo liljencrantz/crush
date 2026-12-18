@@ -411,7 +411,7 @@ pub fn val(mut context: CommandContext) -> CrushResult<()> {
     types.dir,
     can_block = false,
     short = "List the member names of a value.",
-    output = Known(ValueType::List(Box::from(ValueType::String))),
+    output = Known(ValueType::list(ValueType::String)),
     long = "Works on any value -- a struct's own fields, a scope's local variables, or",
     long = "(for anything else, including a type value like `$float`) the methods its",
     long = "type declares.",
@@ -549,15 +549,13 @@ static TYPES_ENTRIES: phf::Map<&'static str, Entry> = phf::phf_map! {
     "empty" => Entry::Value(|| Ok(ValueType::Empty.into())),
     "float" => Entry::Value(|| Ok(ValueType::Float.into())),
     "integer" => Entry::Value(|| Ok(ValueType::Integer.into())),
-    "list" => Entry::Value(|| Ok(ValueType::List(Box::from(ValueType::Any)).into())),
+    "list" => Entry::Value(|| Ok(ValueType::List(None).into())),
     "string" => Entry::Value(|| Ok(ValueType::String.into())),
     "glob" => Entry::Value(|| Ok(ValueType::Glob.into())),
     "re" => Entry::Value(|| Ok(ValueType::Regex.into())),
     "duration" => Entry::Value(|| Ok(ValueType::Duration.into())),
     "time" => Entry::Value(|| Ok(ValueType::Time.into())),
-    "dict" => Entry::Value(|| Ok(ValueType::Dict(
-        Box::from(ValueType::Empty),
-        Box::from(ValueType::Empty)).into())),
+    "dict" => Entry::Value(|| Ok(ValueType::Dict(None).into())),
 
     "table" => Entry::Value(|| Ok(ValueType::Table(Arc::from([])).into())),
     "table_input_stream" => Entry::Value(|| Ok(ValueType::TableInputStream(Arc::from([])).into())),
@@ -574,7 +572,7 @@ static TYPES_ENTRIES: phf::Map<&'static str, Entry> = phf::phf_map! {
 fn resolve_fields(value_type: &ValueType) -> &'static OrderedMap<AnyStr, Command> {
     match value_type {
         ValueType::List(_) => list::methods(),
-        ValueType::Dict(_, _) => dict::methods(),
+        ValueType::Dict(_) => dict::methods(),
         ValueType::String => string::methods(),
         ValueType::File => file::methods(),
         ValueType::Regex => re::methods(),

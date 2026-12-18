@@ -316,15 +316,9 @@ fn known_parametrized_type(job: &Job, type_env: &TypeEnv, env: &Scope, read_only
     }
     let arguments: Vec<&ValueType> = arguments.iter().map(|t| &**t).collect();
     let parametrized = match (&*base, &arguments[..]) {
-        (ValueType::List(element), [t]) if **element == ValueType::Any => {
-            ValueType::List(Box::new((*t).clone()))
-        }
-        (ValueType::Dict(key, value), [k, v])
-            if **key == ValueType::Empty && **value == ValueType::Empty && k.is_hashable() =>
-        {
-            ValueType::Dict(Box::new((*k).clone()), Box::new((*v).clone()))
-        }
-        (t @ (ValueType::List(_) | ValueType::Dict(_, _)), []) => t.clone(),
+        (ValueType::List(None), [t]) => ValueType::list((*t).clone()),
+        (ValueType::Dict(None), [k, v]) if k.is_hashable() => ValueType::dict((*k).clone(), (*v).clone()),
+        (t @ (ValueType::List(_) | ValueType::Dict(_)), []) => t.clone(),
         _ => return None,
     };
     Some(Value::Type(Arc::new(parametrized)))

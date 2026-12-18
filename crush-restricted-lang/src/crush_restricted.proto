@@ -208,6 +208,8 @@ message Type {
     STRUCT = 15; // Reserved: never produced or accepted (crush-lang's StructType arm is not in this narrowed oneof).
     ANY = 16;
     BINARY_STREAM = 17;
+    LIST = 18; // Never produced or accepted here (crush-lang's unparametrized `$list`).
+    DICT = 19; // Never produced or accepted here (crush-lang's unparametrized `$dict`).
   }
   oneof type {
     SimpleTypeKind simple_type = 1;

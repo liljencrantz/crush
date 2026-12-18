@@ -621,15 +621,14 @@ fn value_type_for_signature(signature: &str) -> ValueType {
                 .and_then(split_signature)
                 .as_deref()
             {
-                Ok([key, value]) => ValueType::Dict(
-                    Box::from(value_type_for_signature(key)),
-                    Box::from(value_type_for_signature(value)),
-                ),
+                Ok([key, value]) => {
+                    ValueType::dict(value_type_for_signature(key), value_type_for_signature(value))
+                }
                 _ => ValueType::Any,
             }
         }
-        Some(b'a') => ValueType::List(Box::from(value_type_for_signature(&signature[1..]))),
-        Some(b'(') => ValueType::List(Box::from(ValueType::Any)),
+        Some(b'a') => ValueType::list(value_type_for_signature(&signature[1..])),
+        Some(b'(') => ValueType::list(ValueType::Any),
         _ => ValueType::Any,
     }
 }
@@ -638,7 +637,7 @@ fn value_type_for_signature(signature: &str) -> ValueType {
 /// received list or dict depend on its contents.
 fn column_type_for_signature(signature: &str) -> ValueType {
     match value_type_for_signature(signature) {
-        ValueType::List(_) | ValueType::Dict(_, _) => ValueType::Any,
+        ValueType::List(_) | ValueType::Dict(_) => ValueType::Any,
         t => t,
     }
 }
@@ -1772,9 +1771,9 @@ mod tests {
     fn signatures_map_to_crush_types() {
         assert!(
             value_type_for_signature("a{sv}")
-                == ValueType::Dict(Box::from(ValueType::String), Box::from(ValueType::Any))
+                == ValueType::dict(ValueType::String, ValueType::Any)
         );
-        assert!(value_type_for_signature("ao") == ValueType::List(Box::from(ValueType::String)));
+        assert!(value_type_for_signature("ao") == ValueType::list(ValueType::String));
         assert!(value_type_for_signature("t") == ValueType::Integer);
     }
 

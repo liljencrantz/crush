@@ -280,7 +280,7 @@ pub(crate) fn bind_arguments(
                     }
                 }
                 Entry::Occupied(mut e) => {
-                    if let ValueType::List(subtype) = &e.value().value_type {
+                    if let Some(subtype) = e.value().value_type.list_element().cloned() {
                         // The first list given by name is bound as it is, shared.
                         if e.value().value.is_none()
                             && matches!(arg.value, Value::List(_))
@@ -302,7 +302,7 @@ pub(crate) fn bind_arguments(
                                 let l = Arc::new(l.copy());
                                 e.insert(ArgumentData {
                                     value: Some(Value::List(l.clone())),
-                                    value_type: ValueType::List(subtype.clone()),
+                                    value_type: e.value().value_type.clone(),
                                     annotated: e.value().annotated,
                                     default: None,
                                     shared: false,
@@ -311,10 +311,10 @@ pub(crate) fn bind_arguments(
                             }
                             Some(Value::List(l)) => l.clone(),
                             None => {
-                                let l = Arc::new(List::new((**subtype).clone(), vec![]));
+                                let l = Arc::new(List::new(subtype.clone(), vec![]));
                                 e.insert(ArgumentData {
                                     value: Some(Value::List(l.clone())),
-                                    value_type: ValueType::List(subtype.clone()),
+                                    value_type: e.value().value_type.clone(),
                                     annotated: e.value().annotated,
                                     default: None,
                                     shared: false,
@@ -344,7 +344,7 @@ pub(crate) fn bind_arguments(
                                         closure_name,
                                         "argument",
                                         &argument_name,
-                                        &ValueType::List(Box::new(list.element_type())),
+                                        &ValueType::list(list.element_type()),
                                         &arg.value,
                                     ),
                                     &arg.source,

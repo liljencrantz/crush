@@ -1,0 +1,68 @@
+# The bare `$list` and `$dict` are types of their own, naming no element (key, value)
+# type: they display as `list` and `dict`, and aren't `list $any`/`dict $any $any`.
+assert ($(convert $string $list) == "list")
+assert ($(convert $string $dict) == "dict")
+assert ($(repr $list) == "$list")
+assert ($(repr $dict) == "$dict")
+assert ($(convert $string $($list $any)) == "list $any")
+assert ($(convert $string $($dict $any $any)) == "dict $any $any")
+assert ($list != $list($any))
+assert ($dict != $dict($any, $any))
+assert ($list($any) == $($list $any))
+# Parametrizing it works as before, and a parametrized type can't be parametrized again.
+assert ($(convert $string ($list($integer))) == "list $integer")
+assert ($(convert $string ($dict($string, $integer))) == "dict $string $integer")
+$msg := ""
+try { eval 'val ($list($any)($integer))' } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*already has the subtype*"))
+
+# A value's type always names its element types.
+assert ($(convert $string $(typeof ($list($any).new()))) == "list $any")
+assert ($(convert $string $(typeof ($dict($any, $any).new()))) == "dict $any $any")
+assert ($(convert $string $(typeof ([1, 2]))) == "list $integer")
+
+# So `.new` on the bare type is an error, statically and at run time.
+$msg = ""
+try { eval 'val ($list.new())' } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*`$list` has no element type*"))
+$msg = ""
+try { eval 'val ($dict.new())' } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*`$dict` has no key or value type*"))
+$new := {|$t| val ($t.new())}
+$msg = ""
+try { $new $list } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*`$list` has no element type*"))
+$msg = ""
+try { $new $dict } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*`$dict` has no key or value type*"))
+
+# As a type to check against, the bare type accepts every list (dict), as `list $any`
+# (`dict $any $any`) does.
+$integers := ([1, 2])
+$strings := ({a: b})
+assert ($integers =~ $list)
+assert ($integers =~ $list($any))
+assert ($strings =~ $dict)
+assert ($strings =~ $dict($any, $any))
+assert (!(1 =~ $list))
+assert (!($integers =~ $dict))
+$takes_list := {|$l: $list| $l.len}
+assert ($($takes_list $integers) == 2)
+$takes_dict := {|$d: $dict| $d.len}
+assert ($($takes_dict $strings) == 1)
+assert ($($takes_dict ($dict($integer, $any).new())) == 0)
+$msg = ""
+try { $takes_list 5 } catch {|$e| $msg = $e.message}
+assert ($msg != "")
+
+# A variable holding a `list $any` (the bare type is never a value's type, so never a
+# variable's) still takes any list afterwards, and one holding a `list $integer` doesn't.
+$l := ($list($any).new())
+$l = (["a"])
+$l = $integers
+assert ($(convert $string $(typeof $l)) == "list $integer")
+$k := ([1])
+$set_k := {|$v| $k = $v}
+$msg = ""
+try { $set_k ($list($any).new()) } catch {|$e| $msg = $e.message}
+assert ($msg != "")

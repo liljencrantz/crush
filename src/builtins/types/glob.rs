@@ -118,7 +118,7 @@ fn __is_not__(mut context: CommandContext) -> CrushResult<()> {
     types.glob.files,
     can_block = true,
     needs_scope = false,
-    output = Known(ValueType::List(Box::from(ValueType::File))),
+    output = Known(ValueType::list(ValueType::File)),
     short = "Perform file matching of this glob.",
 )]
 struct Files {

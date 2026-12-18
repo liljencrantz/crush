@@ -31,8 +31,13 @@ pub enum ValueType {
     TableOutputStream(Arc<[ColumnType]>),
     Table(Arc<[ColumnType]>),
     Struct(Arc<StructType>),
-    List(Box<ValueType>),
-    Dict(Box<ValueType>, Box<ValueType>),
+    /// A list type. `None` is the unparametrized type `$list`, which names no element
+    /// type and accepts any list (like `list $any` does). Only a type value can be
+    /// unparametrized: the type of a list value always names its element type.
+    List(Option<Box<ValueType>>),
+    /// A dict type: its key and value types, or `None` for the unparametrized `$dict`
+    /// (see `List`). A dict type names both or neither.
+    Dict(Option<(Box<ValueType>, Box<ValueType>)>),
     Scope,
     Bool,
     Float,
@@ -47,6 +52,36 @@ pub enum ValueType {
 impl ValueType {
     pub fn table_input_stream(columns: &[ColumnType]) -> ValueType {
         ValueType::TableInputStream(columns.into())
+    }
+
+    /// The list type of elements of type `element`.
+    pub fn list(element: ValueType) -> ValueType {
+        ValueType::List(Some(Box::new(element)))
+    }
+
+    /// The dict type of keys of type `key` and values of type `value`.
+    pub fn dict(key: ValueType, value: ValueType) -> ValueType {
+        ValueType::Dict(Some((Box::new(key), Box::new(value))))
+    }
+
+    /// The element type of a list type, or `None` if this isn't a list type. The
+    /// unparametrized `$list` gives `any`, which accepts the same lists it does.
+    pub fn list_element(&self) -> Option<&ValueType> {
+        match self {
+            ValueType::List(Some(e)) => Some(e),
+            ValueType::List(None) => Some(&ValueType::Any),
+            _ => None,
+        }
+    }
+
+    /// The key and value types of a dict type, or `None` if this isn't a dict type. The
+    /// unparametrized `$dict` gives `any` and `any`, which accept the same dicts it does.
+    pub fn dict_types(&self) -> Option<(&ValueType, &ValueType)> {
+        match self {
+            ValueType::Dict(Some((k, v))) => Some((k, v)),
+            ValueType::Dict(None) => Some((&ValueType::Any, &ValueType::Any)),
+            _ => None,
+        }
     }
 
     pub fn one_of(options: Vec<ValueType>) -> ValueType {
@@ -104,8 +139,15 @@ impl ValueType {
                 !actuals.is_empty() && actuals.iter().all(|a| self.compatible(a, unknown_fits, memo))
             }
             (ValueType::OneOf(types), _) => types.iter().any(|t| t.compatible(actual, unknown_fits, memo)),
-            (ValueType::List(expected), ValueType::List(actual)) => expected.compatible(actual, unknown_fits, memo),
-            (ValueType::Dict(expected_key, expected_value), ValueType::Dict(actual_key, actual_value)) => {
+            // The unparametrized `list`/`dict` is treated as `list $any`/`dict $any $any`
+            // on either side.
+            (ValueType::List(_), ValueType::List(_)) => self
+                .list_element()
+                .unwrap()
+                .compatible(actual.list_element().unwrap(), unknown_fits, memo),
+            (ValueType::Dict(_), ValueType::Dict(_)) => {
+                let (expected_key, expected_value) = self.dict_types().unwrap();
+                let (actual_key, actual_value) = actual.dict_types().unwrap();
                 expected_key.compatible(actual_key, unknown_fits, memo)
                     && expected_value.compatible(actual_value, unknown_fits, memo)
             }
@@ -151,7 +193,7 @@ impl ValueType {
         match self {
             ValueType::Scope
             | ValueType::List(_)
-            | ValueType::Dict(_, _)
+            | ValueType::Dict(_)
             | ValueType::Command
             | ValueType::BinaryInputStream
             | ValueType::TableInputStream(_)
@@ -179,8 +221,8 @@ impl ValueType {
 
     pub fn is_parametrized(&self) -> bool {
         match self {
-            ValueType::List(_)
-            | ValueType::Dict(_, _)
+            ValueType::List(Some(_))
+            | ValueType::Dict(Some(_))
             | ValueType::TableOutputStream(_)
             | ValueType::TableInputStream(_)
             | ValueType::Table(_)
@@ -217,12 +259,14 @@ impl ValueType {
             ValueType::BinaryInputStream => Some("binary_stream"),
             ValueType::Binary => Some("binary"),
             ValueType::Type => Some("type"),
+            ValueType::List(None) => Some("list"),
+            ValueType::Dict(None) => Some("dict"),
             ValueType::TableInputStream(_)
             | ValueType::TableOutputStream(_)
             | ValueType::Table(_)
             | ValueType::Struct(_)
-            | ValueType::List(_)
-            | ValueType::Dict(_, _)
+            | ValueType::List(Some(_))
+            | ValueType::Dict(Some(_))
             | ValueType::OneOf(_) => None,
         }
     }
@@ -316,11 +360,11 @@ impl Display for Brief<'_> {
                 f.write_str("table")?;
                 Brief::write_columns(f, columns)
             }
-            ValueType::List(value_type) => {
+            ValueType::List(Some(value_type)) => {
                 f.write_str("list ")?;
                 nested(value_type).subfmt(f)
             }
-            ValueType::Dict(key_type, value_type) => {
+            ValueType::Dict(Some((key_type, value_type))) => {
                 f.write_str("dict ")?;
                 nested(key_type).subfmt(f)?;
                 f.write_str(" ")?;
@@ -424,7 +468,9 @@ impl Display for ValueType {
             | ValueType::Any
             | ValueType::BinaryInputStream
             | ValueType::Binary
-            | ValueType::Type => unreachable!("simple_name() handled this variant above"),
+            | ValueType::Type
+            | ValueType::List(None)
+            | ValueType::Dict(None) => unreachable!("simple_name() handled this variant above"),
             ValueType::TableInputStream(columns) => {
                 f.write_str("table_input_stream")?;
                 for i in columns.iter() {
@@ -457,11 +503,11 @@ impl Display for ValueType {
                 }
                 Ok(())
             }
-            ValueType::List(value_type) => {
+            ValueType::List(Some(value_type)) => {
                 f.write_str("list ")?;
                 value_type.subfmt(f)
             }
-            ValueType::Dict(key_type, value_type) => {
+            ValueType::Dict(Some((key_type, value_type))) => {
                 f.write_str("dict ")?;
                 key_type.subfmt(f)?;
                 f.write_str(" ")?;
@@ -483,7 +529,7 @@ impl Display for ValueType {
 mod tests {
     use super::*;
     use crate::struct_type::StructType;
-    use ValueType::{Any, Float, Integer, List, String};
+    use ValueType::{Any, Float, Integer, String};
 
     fn columns(f: &[(&'static str, ValueType)]) -> Vec<ColumnType> {
         f.iter()
@@ -506,17 +552,17 @@ mod tests {
         assert!(!Integer.is_compatible_with(&empty));
         assert!(!empty.is_compatible_with(&empty));
         assert!(!ValueType::one_of(vec![Integer, String]).is_compatible_with(&empty));
-        assert!(!List(Box::new(Integer)).is_compatible_with(&List(Box::new(empty.clone()))));
-        assert!(List(Box::new(Any)).is_compatible_with(&List(Box::new(empty.clone()))));
+        assert!(!ValueType::list(Integer).is_compatible_with(&ValueType::list(empty.clone())));
+        assert!(ValueType::list(Any).is_compatible_with(&ValueType::list(empty.clone())));
         assert!(!Integer.may_accept(&empty));
     }
 
     #[test]
     fn brief_renders_nested_structs_as_struct() {
         let inner = st(&[("a", Integer)]);
-        let outer = st(&[("x", inner.clone()), ("l", List(Box::new(inner)))]);
+        let outer = st(&[("x", inner.clone()), ("l", ValueType::list(inner))]);
         assert_eq!(outer.brief().to_string(), "struct x=$struct l=$(list $struct)");
-        assert_eq!(List(Box::new(Integer)).brief().to_string(), "list $integer");
+        assert_eq!(ValueType::list(Integer).brief().to_string(), "list $integer");
         assert_eq!(Integer.brief().to_string(), "integer");
     }
 
@@ -596,22 +642,16 @@ mod tests {
 
     #[test]
     fn compatibility_recurses_through_lists() {
-        let expected = List(Box::new(st(&[("x", Float)])));
-        assert!(expected.is_compatible_with(&List(Box::new(st(&[("x", Float), ("y", Float)])))));
-        assert!(!expected.is_compatible_with(&List(Box::new(st(&[("y", Float)])))));
+        let expected = ValueType::list(st(&[("x", Float)]));
+        assert!(expected.is_compatible_with(&ValueType::list(st(&[("x", Float), ("y", Float)]))));
+        assert!(!expected.is_compatible_with(&ValueType::list(st(&[("y", Float)]))));
     }
 
     #[test]
     fn compatibility_recurses_through_dicts() {
-        let expected = ValueType::Dict(Box::new(String), Box::new(st(&[("x", Float)])));
-        assert!(expected.is_compatible_with(&ValueType::Dict(
-            Box::new(String),
-            Box::new(st(&[("x", Float), ("y", Float)]))
-        )));
-        assert!(!expected.is_compatible_with(&ValueType::Dict(
-            Box::new(Integer),
-            Box::new(st(&[("x", Float)]))
-        )));
+        let expected = ValueType::dict(String, st(&[("x", Float)]));
+        assert!(expected.is_compatible_with(&ValueType::dict(String, st(&[("x", Float), ("y", Float)]))));
+        assert!(!expected.is_compatible_with(&ValueType::dict(Integer, st(&[("x", Float)]))));
     }
 
     #[test]
@@ -674,10 +714,44 @@ mod tests {
             "table x=$float"
         );
         assert_eq!(
-            List(Box::new(st(&[("x", Float)]))).to_string(),
+            ValueType::list(st(&[("x", Float)])).to_string(),
             "list $(struct x=$float)"
         );
-        assert_eq!(List(Box::new(ValueType::empty_struct())).to_string(), "list $struct");
+        assert_eq!(ValueType::list(ValueType::empty_struct()).to_string(), "list $struct");
+    }
+
+    #[test]
+    fn unparametrized_list_and_dict() {
+        let list = ValueType::List(None);
+        let dict = ValueType::Dict(None);
+        assert_eq!(list.to_string(), "list");
+        assert_eq!(dict.to_string(), "dict");
+        assert_eq!(list.brief().to_string(), "list");
+        assert_eq!(ValueType::list(Any).to_string(), "list $any");
+        assert_eq!(ValueType::dict(Any, Any).to_string(), "dict $any $any");
+        assert_eq!(ValueType::list(list.clone()).to_string(), "list $list");
+        assert_ne!(list, ValueType::list(Any));
+        assert_ne!(dict, ValueType::dict(Any, Any));
+        assert!(!list.is_parametrized());
+        assert!(!dict.is_parametrized());
+        assert_eq!(list.simple_name(), Some("list"));
+        assert_eq!(dict.simple_name(), Some("dict"));
+        // The bare type accepts any list, as `list $any` does, and is accepted where
+        // `list $any` would be.
+        for t in [ValueType::list(Integer), ValueType::list(Any), list.clone()] {
+            assert!(list.is_compatible_with(&t));
+            assert!(ValueType::list(Any).is_compatible_with(&t));
+        }
+        assert!(!ValueType::list(Integer).is_compatible_with(&list));
+        assert!(ValueType::list(Integer).may_accept(&list));
+        for t in [ValueType::dict(String, Integer), ValueType::dict(Any, Any), dict.clone()] {
+            assert!(dict.is_compatible_with(&t));
+            assert!(ValueType::dict(Any, Any).is_compatible_with(&t));
+        }
+        assert!(!ValueType::dict(String, Integer).is_compatible_with(&dict));
+        assert!(!list.is_compatible_with(&dict));
+        assert!(!list.is_hashable());
+        assert!(!dict.is_hashable());
     }
 
     #[test]

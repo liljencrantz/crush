@@ -10,6 +10,8 @@ use crate::lang::state::argument_vector::ArgumentVector;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::this::This;
 use crate::lang::value::Value;
+use crate::lang::value::value_type::ValueTypeExt;
+use crate::lang::data::list::infer_element_type;
 use crate::lang::{data::dict::Dict, value::ValueType};
 use crate::util::replace::Replace;
 use itertools::Itertools;
@@ -26,8 +28,8 @@ use super::validation_argument::{argument_value_type, find_argument};
 /// need to special-case it away here.
 fn receiver_dict_types(receiver: &Option<ArgumentValue>) -> Option<(ValueType, ValueType)> {
     match receiver {
-        Some(ArgumentValue::Type(ValueType::Dict(k, v))) => {
-            Some((k.as_ref().clone(), v.as_ref().clone()))
+        Some(ArgumentValue::Type(t @ ValueType::Dict(_))) => {
+            t.dict_types().map(|(k, v)| (k.clone(), v.clone()))
         }
         Some(ArgumentValue::Value(Value::Dict(d))) => Some((d.key_type(), d.value_type())),
         _ => None,
@@ -100,8 +102,8 @@ struct Call {
 
 fn __call__(mut context: CommandContext) -> CrushResult<()> {
     match context.this.r#type()? {
-        ValueType::Dict(t1, t2) => match (*t1, *t2) {
-            (ValueType::Empty, ValueType::Empty) => {
+        ValueType::Dict(types) => match types {
+            None => {
                 let cfg: Call =
                     Call::parse(context.remove_arguments(), &context.global_state.printer())?;
                 if !cfg.key_type.is_hashable() {
@@ -111,14 +113,14 @@ fn __call__(mut context: CommandContext) -> CrushResult<()> {
                     ));
                 }
                 context.output.send(
-                    ValueType::Dict(Box::new(cfg.key_type), Box::new(cfg.value_type)).into(),
+                    ValueType::dict(cfg.key_type, cfg.value_type).into(),
                 )
             }
-            (t1, t2) => {
+            Some(types) => {
                 if context.arguments.is_empty() {
                     context
                         .output
-                        .send(ValueType::Dict(Box::from(t1), Box::from(t2)).into())
+                        .send(ValueType::Dict(Some(types)).into())
                 } else {
                     command_error("Tried to set subtype on a `dict` that already has a subtype.")
                 }
@@ -131,18 +133,28 @@ fn __call__(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.dict.new,
     can_block = false,
-    output = Known(ValueType::Dict(Box::from(ValueType::Any), Box::from(ValueType::Any))),
+    output = Known(ValueType::dict(ValueType::Any, ValueType::Any)),
     dynamic_output = new_dynamic_output,
     short = "Create an empty new dict.",
-    long = "This method takes no arguments, but must not be called on a raw dict type. You must call it on a parametrized dict type, like $(dict $string $string).",
-    example = "$my_dict := $($(dict $string $integer).new)",
+    long = "This method takes no arguments, but must not be called on the unparametrized `$dict`,",
+    long = "which names no key or value type. Call it on a parametrized dict type, like",
+    long = "`$dict($string, $string)`; for an empty dict that can hold anything, use",
+    long = "`$dict($any, $any).new()`.",
+    example = "$my_dict := $dict($string, $integer).new()",
 )]
 struct New {}
+
+/// The error for `.new` called on the unparametrized `$dict`.
+const NEW_ON_BARE_DICT: &str =
+    "`$dict` has no key or value type, so it can't make a dict. Give them, e.g. `$dict($any, $any).new()`.";
 
 fn new(mut context: CommandContext) -> CrushResult<()> {
     context.arguments.check_len(0)?;
     let t = context.this.r#type()?;
-    if let ValueType::Dict(key_type, value_type) = t {
+    if let ValueType::Dict(None) = t {
+        return command_error(NEW_ON_BARE_DICT);
+    }
+    if let ValueType::Dict(Some((key_type, value_type))) = t {
         if !key_type.is_hashable() {
             command_error(format!(
                 "Tried to create a `dict` instance with the key type `{}`, which is not hashable.",
@@ -166,11 +178,11 @@ fn new_dynamic_output(
     _arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {
     Ok(match receiver {
-        Some(ArgumentValue::Value(Value::Type(t)))
-            if matches!(&*t, ValueType::Dict(k, _) if k.is_hashable()) =>
-        {
-            Known((*t).clone())
-        }
+        Some(ArgumentValue::Value(Value::Type(t))) => match &*t {
+            ValueType::Dict(None) => return command_error(NEW_ON_BARE_DICT),
+            ValueType::Dict(Some((k, _))) if k.is_hashable() => Known((*t).clone()),
+            _ => OutputType::Unknown,
+        },
         _ => OutputType::Unknown,
     })
 }
@@ -186,8 +198,13 @@ fn new_dynamic_output(
 /// the moment any one argument's own type isn't statically known -- `of`'s own
 /// arguments are overwhelmingly literals in practice, unlike most other dict/list
 /// constructors this session, so this is expected to fire often, not just in tests.
+///
+/// Called on a known parametrized dict type, the output is exactly that type instead,
+/// with every key and value whose type is statically known checked against it (see
+/// `fn of`). Called on a receiver that might be either (not statically known), the
+/// output is unknown.
 fn dict_of_dynamic_output(
-    _receiver: Option<ArgumentValue>,
+    receiver: Option<ArgumentValue>,
     _input: PipeInputType,
     arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {
@@ -197,6 +214,48 @@ fn dict_of_dynamic_output(
     if has_named && has_unnamed {
         return command_error("Cannot specify both elements and values.");
     }
+
+    match &receiver {
+        None => {}
+        Some(ArgumentValue::Value(Value::Type(t))) if matches!(&**t, ValueType::Dict(None)) => {}
+        Some(ArgumentValue::Value(this)) => match declared_dict_types(&Some(this.clone())) {
+            Some((key_type, value_type)) => {
+                if arguments.len() % 2 == 1 && has_unnamed {
+                    return command_error("Expected an even number of arguments");
+                }
+                for (idx, arg) in arguments.iter().enumerate() {
+                    let (expected, what) = match &arg.argument_type {
+                        Some(name) => {
+                            if !key_type.may_accept(&ValueType::String) {
+                                return arg.error(format!(
+                                    "Key `{}` doesn't fit the dict: expected `{}`, got `string`.",
+                                    name,
+                                    key_type.brief(),
+                                ));
+                            }
+                            (&value_type, format!("Value `{}`", name))
+                        }
+                        None if idx % 2 == 0 => (&key_type, format!("Key {}", idx / 2)),
+                        None => (&value_type, format!("Value {}", idx / 2)),
+                    };
+                    if let Some(actual) = argument_value_type(&arg.value) {
+                        if !expected.may_accept(&actual) {
+                            return arg.error(format!(
+                                "{} doesn't fit the dict: expected `{}`, got `{}`.",
+                                what,
+                                expected.brief(),
+                                actual.brief()
+                            ));
+                        }
+                    }
+                }
+                return Ok(Known(ValueType::dict(key_type, value_type)));
+            }
+            None => return Ok(Unknown),
+        },
+        Some(_) => return Ok(Unknown),
+    }
+
     if arguments.is_empty() {
         return command_error("No values specified.");
     }
@@ -218,10 +277,7 @@ fn dict_of_dynamic_output(
         } else {
             ValueType::Any
         };
-        return Ok(Known(ValueType::Dict(
-            Box::new(ValueType::String),
-            Box::new(value_type),
-        )));
+        return Ok(Known(ValueType::dict(ValueType::String, value_type)));
     }
 
     if arguments.len() % 2 == 1 {
@@ -248,7 +304,7 @@ fn dict_of_dynamic_output(
     } else {
         ValueType::Any
     };
-    Ok(Known(ValueType::Dict(Box::new(key_type), Box::new(value_type))))
+    Ok(Known(ValueType::dict(key_type, value_type)))
 }
 
 #[signature(
@@ -260,10 +316,19 @@ fn dict_of_dynamic_output(
     long = "If the keys are strings, you can provide the elements as named arguments. Otherwise, you must provide them as a list of alternating keys and values.",
     long = "",
     long = "You must not mix named and unnamed arguments.",
+    long = "",
+    long = "Called on the unparametrized `$dict`, the key and value types are inferred from the",
+    long = "elements: the keys must all have the same type, and the value type is the type the",
+    long = "values all share, or `$any` if they differ. A dict literal (`{a: 1, b: 2}`) is the",
+    long = "same as this. Called on a parametrized dict type, the new dict has exactly that type,",
+    long = "and every key and value must fit it (named arguments' keys are strings); there, no",
+    long = "elements at all gives an empty dict.",
     example = "# Create a dict with the keys 1, 2, and 3, and the corresponding values a, b, and c.",
     example = "$by_number := $($dict.of 1 a 2 b 3 c)",
     example = "# Create a dict with the keys a, b, and c, and the corresponding values 1, 2, and 3.",
     example = "$by_name := $($dict.of a=1 b=2 c=3)",
+    example = "# Create a dict of type `dict $string $any`, though every value is an integer.",
+    example = "$d := $dict($string, $any).of(a, 1, b, 2)",
 )]
 struct Of {
     #[unnamed()]
@@ -274,28 +339,81 @@ struct Of {
     values: OrderedStringMap<Value>,
 }
 
+/// The key and value types of the parametrized dict type `.of` was called on, if it
+/// was: then the new dict has exactly those types, rather than ones inferred from its
+/// elements.
+fn declared_dict_types(this: &Option<Value>) -> Option<(ValueType, ValueType)> {
+    match this {
+        Some(Value::Type(t)) => match &**t {
+            ValueType::Dict(Some((k, v))) => Some(((**k).clone(), (**v).clone())),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `of` on a parametrized dict type: a dict of exactly `key_type` and `value_type`, every
+/// key and value of which must fit them (see `ValueTypeExt::stores`). An entry is named
+/// in an error by its key if `named` (given as a named argument), else by its position.
+fn typed_of(
+    key_type: ValueType,
+    value_type: ValueType,
+    pairs: impl Iterator<Item = (Value, Value)>,
+    named: bool,
+) -> CrushResult<Dict> {
+    if !key_type.is_hashable() {
+        return command_error(format!(
+            "Tried to create a `dict` instance with the key type `{}`, which is not hashable.",
+            key_type.brief()
+        ));
+    }
+    let mut entries = OrderedMap::new();
+    for (idx, (key, value)) in pairs.enumerate() {
+        let entry = if named { format!("`{}`", key) } else { idx.to_string() };
+        if let Some(reason) = key_type.store_mismatch(&key) {
+            return command_error(format!("Key {} doesn't fit the dict: {}.", entry, reason));
+        }
+        if let Some(reason) = value_type.store_mismatch(&value) {
+            return command_error(format!("Value {} doesn't fit the dict: {}.", entry, reason));
+        }
+        entries.insert(key, value);
+    }
+    Dict::new_with_data(key_type, value_type, entries)
+}
+
 fn of(mut context: CommandContext) -> CrushResult<()> {
+    let declared = declared_dict_types(&context.this);
     let cfg = Of::parse(context.remove_arguments(), &context.global_state.printer())?;
+
+    if let Some((key_type, value_type)) = declared {
+        if !cfg.elements.is_empty() && !cfg.values.is_empty() {
+            return command_error("Cannot specify both elements and values.");
+        }
+        if cfg.elements.len() % 2 == 1 {
+            return command_error("Expected an even number of arguments");
+        }
+        let dict = if cfg.values.is_empty() {
+            typed_of(key_type, value_type, cfg.elements.into_iter().tuples(), false)?
+        } else {
+            typed_of(
+                key_type,
+                value_type,
+                cfg.values.into_iter().map(|(k, v)| (Value::from(k), v)),
+                true,
+            )?
+        };
+        return context.output.send(dict.into());
+    }
 
     match (cfg.elements.is_empty(), cfg.values.is_empty()) {
         (false, false) => command_error("Cannot specify both elements and values."),
         (true, true) => command_error("No values specified."),
         (true, false) => {
-            let mut value_types = HashSet::new();
             let mut entries = OrderedMap::new();
-
-            let mut arg = cfg.values.into_iter();
-
-            while let Some((key, value)) = arg.next() {
-                value_types.insert(value.value_type());
+            for (key, value) in cfg.values.into_iter() {
                 entries.insert(Value::from(key), value);
             }
-
-            let value_type = if value_types.len() == 1 {
-                value_types.drain().next().unwrap()
-            } else {
-                ValueType::Any
-            };
+            let value_type = infer_element_type(entries.iter().map(|(_, v)| v.value_type()));
 
             context
                 .output
@@ -305,28 +423,13 @@ fn of(mut context: CommandContext) -> CrushResult<()> {
             if cfg.elements.len() % 2 == 1 {
                 command_error("Expected an even number of arguments")
             } else {
-                let mut key_types = HashSet::new();
-                let mut value_types = HashSet::new();
+                let Some((key_type, value_type)) = Dict::infer_types(cfg.elements.iter().tuples()) else {
+                    return command_error("Multiple key types specified in `dict`.");
+                };
                 let mut entries = OrderedMap::new();
-
-                let mut arg = cfg.elements.into_iter();
-
-                while let Some((key, value)) = arg.next_tuple() {
-                    key_types.insert(key.value_type());
-                    value_types.insert(value.value_type());
+                for (key, value) in cfg.elements.into_iter().tuples() {
                     entries.insert(key, value);
                 }
-
-                if key_types.len() != 1 {
-                    return command_error("Multiple key types specified in `dict`.");
-                }
-
-                let key_type = key_types.drain().next().unwrap();
-                let value_type = if value_types.len() == 1 {
-                    value_types.drain().next().unwrap()
-                } else {
-                    ValueType::Any
-                };
 
                 context
                     .output
@@ -527,7 +630,7 @@ fn echo_receiver_dict_type(
 ) -> CrushResult<OutputType> {
     Ok(match receiver_dict_types(&receiver) {
         Some((key_type, value_type)) => {
-            Known(ValueType::Dict(Box::new(key_type), Box::new(value_type)))
+            Known(ValueType::dict(key_type, value_type))
         }
         None => Unknown,
     })
@@ -613,7 +716,7 @@ fn value_type(mut context: CommandContext) -> CrushResult<()> {
     types.dict.collect,
     can_block = true,
     needs_scope = false,
-    output = Known(ValueType::Dict(Box::from(ValueType::Any), Box::from(ValueType::Any))),
+    output = Known(ValueType::dict(ValueType::Any, ValueType::Any)),
     short = "Create a new dict by reading the specified columns from the input.",
     long = "Input must be a table stream (or table) piped in, with at least the two named",
     long = "columns. Every row becomes one key/value pair: `key_column`'s value in that row",
@@ -705,7 +808,7 @@ fn dict_join_dynamic_output(
     } else {
         ValueType::Any
     };
-    Ok(Known(ValueType::Dict(Box::new(key_type), Box::new(value_type))))
+    Ok(Known(ValueType::dict(key_type, value_type)))
 }
 
 #[signature(
@@ -768,10 +871,7 @@ mod tests {
     use std::sync::Arc;
 
     fn dict_receiver(key_type: ValueType, value_type: ValueType) -> Option<ArgumentValue> {
-        Some(ArgumentValue::Type(ValueType::Dict(
-            Box::new(key_type),
-            Box::new(value_type),
-        )))
+        Some(ArgumentValue::Type(ValueType::dict(key_type, value_type)))
     }
 
     fn named_arg(name: &'static str, value: ArgumentValue) -> ValidationArgument {
@@ -935,7 +1035,7 @@ mod tests {
     }
 
     fn dict_type(k: ValueType, v: ValueType) -> ValueType {
-        ValueType::Dict(Box::new(k), Box::new(v))
+        ValueType::dict(k, v)
     }
 
     #[test]
@@ -943,7 +1043,7 @@ mod tests {
         let receiver = dict_receiver(ValueType::String, ValueType::Integer);
         let args = vec![typed_arg(dict_type(ValueType::String, ValueType::Integer))];
         match dict_join_dynamic_output(receiver, PipeInputType::None, &args).unwrap() {
-            OutputType::Known(ValueType::Dict(k, v)) => {
+            OutputType::Known(ValueType::Dict(Some((k, v)))) => {
                 assert_eq!(*k, ValueType::String);
                 assert_eq!(*v, ValueType::Integer);
             }
@@ -963,7 +1063,7 @@ mod tests {
         let receiver = dict_receiver(ValueType::String, ValueType::Integer);
         let args = vec![typed_arg(dict_type(ValueType::String, ValueType::String))];
         match dict_join_dynamic_output(receiver, PipeInputType::None, &args).unwrap() {
-            OutputType::Known(ValueType::Dict(k, v)) => {
+            OutputType::Known(ValueType::Dict(Some((k, v)))) => {
                 assert_eq!(*k, ValueType::String);
                 assert_eq!(*v, ValueType::Any);
             }
@@ -993,7 +1093,7 @@ mod tests {
             named_arg("b", ArgumentValue::Type(ValueType::Integer)),
         ];
         match dict_of_dynamic_output(None, PipeInputType::None, &args).unwrap() {
-            OutputType::Known(ValueType::Dict(k, v)) => {
+            OutputType::Known(ValueType::Dict(Some((k, v)))) => {
                 assert_eq!(*k, ValueType::String);
                 assert_eq!(*v, ValueType::Integer);
             }
@@ -1008,7 +1108,7 @@ mod tests {
             named_arg("b", ArgumentValue::Type(ValueType::String)),
         ];
         match dict_of_dynamic_output(None, PipeInputType::None, &args).unwrap() {
-            OutputType::Known(ValueType::Dict(k, v)) => {
+            OutputType::Known(ValueType::Dict(Some((k, v)))) => {
                 assert_eq!(*k, ValueType::String);
                 assert_eq!(*v, ValueType::Any);
             }
@@ -1025,7 +1125,7 @@ mod tests {
             typed_arg(ValueType::String),
         ];
         match dict_of_dynamic_output(None, PipeInputType::None, &args).unwrap() {
-            OutputType::Known(ValueType::Dict(k, v)) => {
+            OutputType::Known(ValueType::Dict(Some((k, v)))) => {
                 assert_eq!(*k, ValueType::Integer);
                 assert_eq!(*v, ValueType::String);
             }

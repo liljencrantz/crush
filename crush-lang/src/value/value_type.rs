@@ -149,7 +149,7 @@ pub(crate) fn with_is_memo<T>(f: impl FnOnce() -> T) -> T {
 /// isn't identified by address at all.
 fn with_root<T>(this: &ValueType, check: impl FnOnce(&ValueType) -> T) -> T {
     with_is_memo(|| match this {
-        ValueType::List(_) | ValueType::Dict(_, _) | ValueType::OneOf(_) => {
+        ValueType::List(Some(_)) | ValueType::Dict(Some(_)) | ValueType::OneOf(_) => {
             let id = structural_id(this);
             let root = IS_MEMO.with(|m| m.borrow().roots.get(&id).cloned());
             let root = match root {
@@ -177,8 +177,8 @@ fn structural_id(this: &ValueType) -> usize {
         | ValueType::Table(_)
         | ValueType::TableInputStream(_)
         | ValueType::TableOutputStream(_) => return type_id(this),
-        ValueType::List(e) => TypeKey::List(structural_id(e)),
-        ValueType::Dict(k, v) => TypeKey::Dict(structural_id(k), structural_id(v)),
+        ValueType::List(Some(e)) => TypeKey::List(structural_id(e)),
+        ValueType::Dict(Some((k, v))) => TypeKey::Dict(structural_id(k), structural_id(v)),
         ValueType::OneOf(types) => TypeKey::OneOf(types.iter().map(structural_id).collect()),
         leaf => TypeKey::Leaf(leaf.clone()),
     };
@@ -223,8 +223,8 @@ fn type_id(this: &ValueType) -> usize {
         return id;
     }
     let key = match this {
-        ValueType::List(e) => TypeKey::List(type_id(e)),
-        ValueType::Dict(k, v) => TypeKey::Dict(type_id(k), type_id(v)),
+        ValueType::List(Some(e)) => TypeKey::List(type_id(e)),
+        ValueType::Dict(Some((k, v))) => TypeKey::Dict(type_id(k), type_id(v)),
         ValueType::OneOf(types) => TypeKey::OneOf(types.iter().map(type_id).collect()),
         ValueType::Struct(s) => {
             let mut fields = column_ids(&s.fields);
@@ -302,7 +302,9 @@ fn is_memoized(this: &ValueType, value: &Value, stored: bool) -> bool {
         // Only a struct type accepts a struct (`Any`/`OneOf` were handled above); decide
         // without deriving the struct's type.
         (_, Value::Struct(_)) => false,
-        (ValueType::List(expected), Value::List(l)) => match l.element_type() {
+        // The unparametrized `list`/`dict` accepts every list/dict.
+        (ValueType::List(None), Value::List(_)) | (ValueType::Dict(None), Value::Dict(_)) => true,
+        (ValueType::List(Some(expected)), Value::List(l)) => match l.element_type() {
             // A list that declares no element type is checked by its current elements,
             // unless it is to be stored: then it could hold anything later.
             ValueType::Any if !stored => memoized(
@@ -312,7 +314,7 @@ fn is_memoized(this: &ValueType, value: &Value, stored: bool) -> bool {
             ),
             declared => expected.is_compatible_with(&declared),
         },
-        (ValueType::Dict(ek, ev), Value::Dict(d)) => {
+        (ValueType::Dict(Some((ek, ev))), Value::Dict(d)) => {
             if stored {
                 return ek.is_compatible_with(&d.key_type()) && ev.is_compatible_with(&d.value_type());
             }
@@ -469,9 +471,10 @@ fn materialize_type(
             ValueType::Struct(res)
         }
         ValueType::Table(r) => ValueType::Table(ColumnType::materialize(r)?.into()),
-        ValueType::List(l) => ValueType::List(Box::from(materialize_type(l, memo)?)),
-        ValueType::Dict(k, v) => {
-            ValueType::Dict(Box::from(materialize_type(k, memo)?), Box::from(materialize_type(v, memo)?))
+        ValueType::List(None) | ValueType::Dict(None) => this.clone(),
+        ValueType::List(Some(l)) => ValueType::list(materialize_type(l, memo)?),
+        ValueType::Dict(Some((k, v))) => {
+            ValueType::dict(materialize_type(k, memo)?, materialize_type(v, memo)?)
         }
         ValueType::OneOf(types) => ValueType::OneOf(std::borrow::Cow::Owned(
             types
@@ -621,7 +624,7 @@ impl Help for ValueType {
             ValueType::Table(_) => "A table of rows.",
             ValueType::Struct(_) => "A mapping from name to value.",
             ValueType::List(_) => "A mutable list of items, usually of the same type.",
-            ValueType::Dict(_, _) => "A mutable mapping from one set of values to another.",
+            ValueType::Dict(_) => "A mutable mapping from one set of values to another.",
             ValueType::Scope => "A scope in the Crush namespace.",
             ValueType::Bool => "True or false.",
             ValueType::Float => {
@@ -821,7 +824,7 @@ Lists are mutable: elements can be appended, removed, or replaced in place. The 
 similar type is `table`, which is also an ordered sequence of items but where each item
 is a row of several named, differently-typed columns rather than a single value.",
 
-            ValueType::Dict(_, _) => "Create a dict with the `$dict.of` command, e.g.
+            ValueType::Dict(_) => "Create a dict with the `$dict.of` command, e.g.
 `$dict.of a=1 b=2`, or by collecting key/value columns out of piped table input with
 `$dict.collect`.
 
@@ -1135,7 +1138,7 @@ mod struct_is_tests {
                 sv(&[("a", Value::Integer(1)), ("b", Value::Integer(2))]),
             ],
         );
-        let t = ValueType::List(Box::new(expect(&[("a", ValueType::Integer)])));
+        let t = ValueType::list(expect(&[("a", ValueType::Integer)]));
         let lv: Value = l.into();
         assert!(t.is(&lv));
         if let Value::List(l) = &lv {
@@ -1153,10 +1156,10 @@ mod struct_is_tests {
         let s = expect(&[("a", ValueType::Integer)]);
         let sizes = with_is_memo(|| {
             for _ in 0..100 {
-                let t = ValueType::List(Box::new(ValueType::OneOf(std::borrow::Cow::Owned(vec![
+                let t = ValueType::list(ValueType::OneOf(std::borrow::Cow::Owned(vec![
                     ValueType::Integer,
                     s.clone(),
-                ]))));
+                ])));
                 assert!(t.is(&lv));
                 assert!(!t.stores(&lv));
             }
@@ -1164,10 +1167,10 @@ mod struct_is_tests {
         });
         assert_eq!(sizes.0, 1);
         let after_one = with_is_memo(|| {
-            let t = ValueType::List(Box::new(ValueType::OneOf(std::borrow::Cow::Owned(vec![
+            let t = ValueType::list(ValueType::OneOf(std::borrow::Cow::Owned(vec![
                 ValueType::Integer,
                 s.clone(),
-            ]))));
+            ])));
             assert!(t.is(&lv));
             memo_sizes()
         });
@@ -1188,7 +1191,7 @@ mod struct_is_tests {
         let lv: Value = List::new(ValueType::Any, vec![Value::Integer(1)]).into();
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             with_is_memo(|| {
-                assert!(ValueType::List(Box::new(ValueType::Integer)).is(&lv));
+                assert!(ValueType::list(ValueType::Integer).is(&lv));
                 assert!(memo_len() > 0);
                 panic!("in a memo");
             })
@@ -1208,7 +1211,7 @@ mod struct_is_tests {
         });
         assert_eq!(memo_sizes(), (0, 0, 0));
         let lv: Value = List::new(ValueType::Any, vec![Value::Integer(1)]).into();
-        assert!(ValueType::List(Box::new(ValueType::Integer)).is(&lv));
+        assert!(ValueType::list(ValueType::Integer).is(&lv));
         assert_eq!(memo_len(), 0);
     }
 
@@ -1220,7 +1223,7 @@ mod struct_is_tests {
     fn equal_types_at_different_addresses_share_memo_entries() {
         const K: usize = 100;
         const M: i128 = 10_000;
-        let types: Vec<ValueType> = (0..K).map(|_| ValueType::List(Box::new(ValueType::Integer))).collect();
+        let types: Vec<ValueType> = (0..K).map(|_| ValueType::list(ValueType::Integer)).collect();
         let lv: Value = List::new(ValueType::Any, (0..M).map(Value::Integer).collect::<Vec<_>>()).into();
         let entries = with_is_memo(|| {
             assert!(types.iter().all(|t| t.is(&lv)));
@@ -1236,7 +1239,7 @@ mod struct_is_tests {
         });
         assert_eq!(entries, 2);
         // Unequal types don't share an entry.
-        let other = ValueType::List(Box::new(ValueType::String));
+        let other = ValueType::list(ValueType::String);
         assert!(with_is_memo(|| types[0].is(&lv) && !other.is(&lv) && memo_len() == 2));
     }
 
@@ -1272,8 +1275,8 @@ mod struct_is_tests {
                 id_of(&ValueType::TableOutputStream(shared)),
             );
             assert_ne!(
-                id_of(&ValueType::List(Box::new(q("x")))),
-                id_of(&ValueType::List(Box::new(q("y")))),
+                id_of(&ValueType::list(q("x"))),
+                id_of(&ValueType::list(q("y"))),
             );
         });
     }
@@ -1315,8 +1318,8 @@ mod struct_is_tests {
         let integers: Value = List::new(ValueType::Any, vec![Value::Integer(1)]).into();
         with_is_memo(|| {
             for _ in 0..1000 {
-                assert!(ValueType::List(Box::new(ValueType::Integer)).is(&integers));
-                assert!(!ValueType::List(Box::new(ValueType::String)).is(&integers));
+                assert!(ValueType::list(ValueType::Integer).is(&integers));
+                assert!(!ValueType::list(ValueType::String).is(&integers));
                 let s = expect(&[("a", ValueType::Integer)]);
                 assert!(s.is(&sv(&[("a", Value::Integer(1))])));
                 drop(s);
@@ -1331,33 +1334,33 @@ mod struct_is_tests {
     fn shared_untyped_list_dag_is_checked_in_linear_time() {
         const DEPTH: usize = 64;
         let mut list: Value = List::new(ValueType::Any, vec![Value::Integer(1)]).into();
-        let mut list_type = ValueType::List(Box::new(ValueType::Integer));
+        let mut list_type = ValueType::list(ValueType::Integer);
         for _ in 0..DEPTH {
             list = List::new(ValueType::Any, vec![list.clone(), list.clone()]).into();
-            list_type = ValueType::List(Box::new(list_type));
+            list_type = ValueType::list(list_type);
         }
         assert!(list_type.is(&list));
-        assert!(!ValueType::List(Box::new(list_type)).is(&list));
+        assert!(!ValueType::list(list_type).is(&list));
     }
 
     /// `stores` takes a list or dict by the element types it declares, never by what it
     /// holds right now, which could change; `is` looks at what it holds.
     #[test]
     fn stores_takes_containers_by_their_declared_types() {
-        let integers = ValueType::List(Box::new(ValueType::Integer));
+        let integers = ValueType::list(ValueType::Integer);
         let untyped: Value = List::new(ValueType::Any, vec![Value::Integer(1)]).into();
         let typed: Value = List::new(ValueType::Integer, vec![Value::Integer(1)]).into();
         assert!(integers.is(&untyped));
         assert!(!integers.stores(&untyped));
         assert!(integers.stores(&typed));
-        assert!(ValueType::List(Box::new(ValueType::Any)).stores(&typed));
+        assert!(ValueType::list(ValueType::Any).stores(&typed));
         let one_of = ValueType::one_of(vec![ValueType::Integer, integers.clone()]);
         assert!(one_of.is(&untyped));
         assert!(!one_of.stores(&untyped));
         assert!(one_of.stores(&typed));
         assert!(one_of.store_mismatch(&untyped).is_some());
 
-        let dict_type = ValueType::Dict(Box::new(ValueType::String), Box::new(ValueType::Integer));
+        let dict_type = ValueType::dict(ValueType::String, ValueType::Integer);
         let d = crate::lang::data::dict::Dict::new(ValueType::Any, ValueType::Any).unwrap();
         d.insert(Value::from("a"), Value::Integer(1)).unwrap();
         let d = Value::Dict(Arc::new(d));
@@ -1376,7 +1379,7 @@ mod struct_is_tests {
         let v = sv(&[("a", Value::Integer(1))]);
         assert!(ValueType::Any.is(&v));
         let l: Value = List::new(ValueType::Any, vec![v.clone(), v.clone()]).into();
-        assert!(ValueType::List(Box::new(ValueType::Any)).is(&l));
+        assert!(ValueType::list(ValueType::Any).is(&l));
         let one_of = ValueType::OneOf(std::borrow::Cow::Owned(vec![
             ValueType::Integer,
             expect(&[("a", ValueType::Integer)]),

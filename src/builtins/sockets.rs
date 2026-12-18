@@ -16,7 +16,7 @@ static TCP_OUTPUT_TYPE: LazyLock<[ColumnType; 6]> = LazyLock::new(|| [
     ColumnType::new("local_port", ValueType::Integer, "the local port the socket is bound to."),
     ColumnType::new("remote_address", ValueType::String, "the remote peer's IP address."),
     ColumnType::new("remote_port", ValueType::Integer, "the remote peer's port."),
-    ColumnType::new("pids", ValueType::List(Box::from(ValueType::Integer)), "the ids of the processes that own the socket."),
+    ColumnType::new("pids", ValueType::list(ValueType::Integer), "the ids of the processes that own the socket."),
     ColumnType::new("state", ValueType::String, "the connection's current TCP state, e.g. listen or established."),
 ]);
 
@@ -57,7 +57,7 @@ fn tcp(mut context: CommandContext) -> CrushResult<()> {
 static UDP_OUTPUT_TYPE: LazyLock<[ColumnType; 3]> = LazyLock::new(|| [
     ColumnType::new("local_address", ValueType::String, "the local IP address the socket is bound to."),
     ColumnType::new("local_port", ValueType::Integer, "the local port the socket is bound to."),
-    ColumnType::new("pids", ValueType::List(Box::from(ValueType::Integer)), "the ids of the processes that own the socket."),
+    ColumnType::new("pids", ValueType::list(ValueType::Integer), "the ids of the processes that own the socket."),
 ]);
 
 #[signature(
@@ -97,7 +97,7 @@ static UNIX_OUTPUT_TYPE: LazyLock<[ColumnType; 5]> = LazyLock::new(|| [
     ColumnType::new("inode", ValueType::Integer, "the socket's inode number."),
     ColumnType::new("socket_type", ValueType::String, "the socket's type: stream, datagram, or seqpacket."),
     ColumnType::new("state", ValueType::String, "the socket's current state, e.g. listening, connected, or unconnected."),
-    ColumnType::new("pids", ValueType::List(Box::from(ValueType::Integer)), "the ids of the processes that have this socket open."),
+    ColumnType::new("pids", ValueType::list(ValueType::Integer), "the ids of the processes that have this socket open."),
 ]);
 
 #[cfg(target_os = "linux")]

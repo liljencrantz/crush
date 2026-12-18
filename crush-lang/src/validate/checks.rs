@@ -251,8 +251,8 @@ fn type_is_acceptable(expected: &ValueType, actual: &ValueType) -> bool {
         return true;
     }
     match expected {
-        ValueType::List(inner) => {
-            matches!(actual, ValueType::List(_)) || type_is_acceptable(inner, actual)
+        ValueType::List(_) => {
+            matches!(actual, ValueType::List(_)) || type_is_acceptable(expected.list_element().unwrap(), actual)
         }
         _ => false,
     }
@@ -263,7 +263,7 @@ fn type_is_acceptable(expected: &ValueType, actual: &ValueType) -> bool {
 fn param_accepts_type(expected: &ValueType) -> bool {
     match expected {
         ValueType::Type => true,
-        ValueType::List(inner) => param_accepts_type(inner),
+        ValueType::List(Some(inner)) => param_accepts_type(inner),
         ValueType::OneOf(types) => types.iter().any(param_accepts_type),
         _ => false,
     }
@@ -556,7 +556,7 @@ fn resolve_output(output: &OutputType, input: &PipeInputType) -> PipeInputType {
 fn is_extra_streamable(t: &ValueType) -> bool {
     matches!(
         t,
-        ValueType::List(_) | ValueType::Dict(_, _) | ValueType::Struct(_) | ValueType::Scope | ValueType::Glob
+        ValueType::List(_) | ValueType::Dict(_) | ValueType::Struct(_) | ValueType::Scope | ValueType::Glob
     )
 }
 
@@ -752,8 +752,8 @@ mod tests {
     #[test]
     fn a_dict_typed_argument_is_accepted_by_a_rust_dict_parameter() {
         // A Rust `Dict` signature field is declared as `Dict(Any, Any)` (Ruling 1).
-        let expected = ValueType::Dict(Box::new(ValueType::Any), Box::new(ValueType::Any));
-        let actual = ValueType::Dict(Box::new(ValueType::String), Box::new(ValueType::Integer));
+        let expected = ValueType::dict(ValueType::Any, ValueType::Any);
+        let actual = ValueType::dict(ValueType::String, ValueType::Integer);
         assert!(type_is_acceptable(&expected, &actual));
     }
 

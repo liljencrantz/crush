@@ -45,22 +45,16 @@ pub(super) fn deserialize_value_type_sized(
                     14 => ValueType::Time,
                     16 => ValueType::Any,
                     17 => ValueType::BinaryInputStream,
+                    18 => ValueType::List(None),
+                    19 => ValueType::Dict(None),
                     _ => return error("Unrecognised type"),
                 }),
-                model::r#type::Type::ListType(l) => Ok(ValueType::List(Box::from(
+                model::r#type::Type::ListType(l) => Ok(ValueType::list(
                     deserialize_value_type_sized_into(&mut size, l.element_type as usize, elements, state)?,
-                ))),
-                model::r#type::Type::DictType(d) => Ok(ValueType::Dict(
-                    Box::from(deserialize_value_type_sized_into(&mut size,
-                        d.key_type as usize,
-                        elements,
-                        state,
-                    )?),
-                    Box::from(deserialize_value_type_sized_into(&mut size,
-                        d.value_type as usize,
-                        elements,
-                        state,
-                    )?),
+                )),
+                model::r#type::Type::DictType(d) => Ok(ValueType::dict(
+                    deserialize_value_type_sized_into(&mut size, d.key_type as usize, elements, state)?,
+                    deserialize_value_type_sized_into(&mut size, d.value_type as usize, elements, state)?,
                 )),
                 model::r#type::Type::TableType(tt) => Ok(ValueType::Table(
                     tt.column_types
@@ -187,7 +181,9 @@ fn serialize_value_type_unguarded(
         ValueType::Any => SimpleTypeKind::Any,
         ValueType::Binary => SimpleTypeKind::Binary,
         ValueType::Type => SimpleTypeKind::Type,
-        ValueType::List(t) => {
+        ValueType::List(None) => SimpleTypeKind::List,
+        ValueType::Dict(None) => SimpleTypeKind::Dict,
+        ValueType::List(Some(t)) => {
             let l = model::ListType {
                 element_type: t.serialize(elements, state)? as u64,
             };
@@ -214,7 +210,7 @@ fn serialize_value_type_unguarded(
             });
             return Ok(idx);
         }
-        ValueType::Dict(t1, t2) => {
+        ValueType::Dict(Some((t1, t2))) => {
             let d = model::DictType {
                 key_type: t1.serialize(elements, state)? as u64,
                 value_type: t2.serialize(elements, state)? as u64,
@@ -301,6 +297,19 @@ mod tests {
             _ => panic!("not a struct"),
         }
         assert_eq!(round_trip(&ValueType::empty_struct()).unwrap(), ValueType::empty_struct());
+    }
+
+    #[test]
+    fn unparametrized_list_and_dict_types_round_trip() {
+        for t in [
+            ValueType::List(None),
+            ValueType::Dict(None),
+            ValueType::list(ValueType::Any),
+            ValueType::dict(ValueType::Any, ValueType::Any),
+            ValueType::list(ValueType::List(None)),
+        ] {
+            assert_eq!(round_trip(&t).unwrap(), t);
+        }
     }
 
     #[test]

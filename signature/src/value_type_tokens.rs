@@ -37,14 +37,16 @@ pub fn value_type_to_tokens(vt: &types::ValueType) -> TokenStream {
         }
         types::ValueType::Binary => quote! { crate::lang::value::ValueType::Binary },
         types::ValueType::Type => quote! { crate::lang::value::ValueType::Type },
-        types::ValueType::List(inner) => {
+        types::ValueType::List(None) => quote! { crate::lang::value::ValueType::List(None) },
+        types::ValueType::Dict(None) => quote! { crate::lang::value::ValueType::Dict(None) },
+        types::ValueType::List(Some(inner)) => {
             let inner_tokens = value_type_to_tokens(inner);
             // `Box::new`, not `Box::from` -- `Box::new` has special compiler support that
             // makes it usable in a const context; `Box::from` is an ordinary (non-const)
             // trait method that happens to call `Box::new` internally, so swapping it in
             // here would make this whole value non-const, defeating
             // `completion_data_const_eligible`'s rvalue static promotion.
-            quote! { crate::lang::value::ValueType::List(Box::new(#inner_tokens)) }
+            quote! { crate::lang::value::ValueType::List(Some(Box::new(#inner_tokens))) }
         }
         types::ValueType::OneOf(items) => {
             let item_tokens: Vec<TokenStream> = items.iter().map(value_type_to_tokens).collect();
@@ -52,10 +54,10 @@ pub fn value_type_to_tokens(vt: &types::ValueType) -> TokenStream {
                 crate::lang::value::ValueType::OneOf(std::borrow::Cow::Borrowed(&[#(#item_tokens),*]))
             }
         }
-        types::ValueType::Dict(key, value) => {
+        types::ValueType::Dict(Some((key, value))) => {
             let key_tokens = value_type_to_tokens(key);
             let value_tokens = value_type_to_tokens(value);
-            quote! { crate::lang::value::ValueType::Dict(Box::new(#key_tokens), Box::new(#value_tokens)) }
+            quote! { crate::lang::value::ValueType::Dict(Some((Box::new(#key_tokens), Box::new(#value_tokens)))) }
         }
         types::ValueType::Struct(_)
         | types::ValueType::Table(_)

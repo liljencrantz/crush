@@ -500,7 +500,7 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                 // function call is never promoted either.
                 completion_data_const_eligible &= !matches!(
                     type_data.crush_internal_type,
-                    types::ValueType::List(_) | types::ValueType::Dict(_, _) | types::ValueType::Struct(_)
+                    types::ValueType::List(_) | types::ValueType::Dict(_) | types::ValueType::Struct(_)
                 );
 
                 signature.push(type_data.signature);

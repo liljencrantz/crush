@@ -107,7 +107,7 @@ fn __super__(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.scope.__all__,
     can_block = false,
-    output = Known(ValueType::List(Box::new(ValueType::String))),
+    output = Known(ValueType::list(ValueType::String)),
     short = "The names of all variable visible from the current scope.",
 )]
 struct All {}
@@ -130,7 +130,7 @@ fn __all__(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.scope.__local__,
     can_block = false,
-    output = Known(ValueType::List(Box::new(ValueType::String))),
+    output = Known(ValueType::list(ValueType::String)),
     short = "The names of all variables defined in the local scope.",
 )]
 struct Local {}
@@ -181,7 +181,7 @@ fn __name__(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.scope.__use__,
     can_block = false,
-    output = Known(ValueType::List(Box::new(ValueType::Scope))),
+    output = Known(ValueType::list(ValueType::Scope)),
     short = "All use imports in this scope.",
 )]
 struct Use {}

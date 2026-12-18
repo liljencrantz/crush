@@ -118,7 +118,7 @@ fn lower(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.string.split,
     can_block = false,
-    output = Known(ValueType::List(Box::from(ValueType::String))),
+    output = Known(ValueType::list(ValueType::String)),
     short = "Splits a string using the specified separator.",
     example = "# Returns [\"Hello\", \"World\"]",
     example = "\"Hello World\".split \" \"",

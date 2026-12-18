@@ -322,12 +322,13 @@ fn repr_regex(pattern: &str) -> CrushResult<String> {
     }
 }
 
-/// A type as code: `$integer` for one with a name of its own, `$(list $integer)` for one
-/// built by `list`, `dict` or `one_of`.
+/// A type as code: `$integer` for one with a name of its own (including the
+/// unparametrized `$list` and `$dict`), `$(list $integer)` for one built by `list`,
+/// `dict` or `one_of`.
 fn repr_type(t: &ValueType) -> CrushResult<String> {
     match t {
-        ValueType::List(element) => Ok(format!("$(list {})", repr_type(element)?)),
-        ValueType::Dict(key, value) => Ok(format!("$(dict {} {})", repr_type(key)?, repr_type(value)?)),
+        ValueType::List(Some(element)) => Ok(format!("$(list {})", repr_type(element)?)),
+        ValueType::Dict(Some((key, value))) => Ok(format!("$(dict {} {})", repr_type(key)?, repr_type(value)?)),
         ValueType::OneOf(types) => Ok(format!(
             "$(one_of {})",
             types.iter().map(repr_type).collect::<CrushResult<Vec<_>>>()?.join(" ")
@@ -936,7 +937,7 @@ impl Value {
             | ValueType::Table(_)
             | ValueType::Struct(_)
             | ValueType::List(_)
-            | ValueType::Dict(_, _)
+            | ValueType::Dict(_)
             | ValueType::Scope
             | ValueType::Empty
             | ValueType::Any
@@ -1579,7 +1580,7 @@ mod tests {
         // even for two rows whose dict cell is the exact same value.
         let columns = vec![ColumnType::new(
             "a",
-            ValueType::Dict(Box::new(ValueType::Integer), Box::new(ValueType::Integer)),
+            ValueType::dict(ValueType::Integer, ValueType::Integer),
             "",
         )];
         let empty_dict = || Value::Dict(Arc::new(Dict::new(ValueType::Integer, ValueType::Integer).unwrap()));
@@ -1686,7 +1687,7 @@ mod tests {
                 | ValueType::TableOutputStream(_)
                 | ValueType::Table(_)
                 | ValueType::List(_)
-                | ValueType::Dict(_, _)
+                | ValueType::Dict(_)
                 | ValueType::OneOf(_) => {
                     // Carries a subtype (or a whole column schema), exercising
                     // value_type_serializer.rs's recursive cases -- round-tripped and

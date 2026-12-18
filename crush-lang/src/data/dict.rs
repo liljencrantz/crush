@@ -40,6 +40,27 @@ impl Dict {
         }
     }
 
+    /// The key and value types inferred for a dict of `entries` without them declared
+    /// (`$dict.of`, a dict literal): the keys' type, which they must all share (else
+    /// `None`), and the type `infer_element_type` gives the values.
+    pub fn infer_types<'a>(
+        entries: impl IntoIterator<Item = (&'a Value, &'a Value)>,
+    ) -> Option<(ValueType, ValueType)> {
+        let mut key_types = HashSet::new();
+        let mut value_types = Vec::new();
+        for (k, v) in entries {
+            key_types.insert(k.value_type());
+            value_types.push(v.value_type());
+        }
+        if key_types.len() != 1 {
+            return None;
+        }
+        Some((
+            key_types.drain().next().unwrap(),
+            crate::lang::data::list::infer_element_type(value_types),
+        ))
+    }
+
     pub fn new_with_data(
         key_type: ValueType,
         value_type: ValueType,
@@ -122,10 +143,7 @@ impl Dict {
         self.value_type.clone()
     }
     pub fn dict_type(&self) -> ValueType {
-        ValueType::Dict(
-            Box::from(self.key_type.clone()),
-            Box::from(self.value_type.clone()),
-        )
+        ValueType::dict(self.key_type.clone(), self.value_type.clone())
     }
 
     pub fn elements(&self) -> Vec<(Value, Value)> {

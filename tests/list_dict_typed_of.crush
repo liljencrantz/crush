@@ -1,0 +1,66 @@
+# `.of` on the bare `$list`/`$dict` infers the element (key, value) types, as a literal
+# does; on a parametrized type, the new list (dict) has exactly that type.
+assert ($(convert $string $(typeof ($list.of(1, 2)))) == "list $integer")
+assert ($(convert $string $(typeof ($list.of(1, 2.0)))) == "list $any")
+assert ($(convert $string $(typeof ([1, 2]))) == "list $integer")
+assert ($(convert $string $(typeof ({a: 1}))) == "dict $string $integer")
+assert ($(convert $string $(typeof ($list($any).of(1, 2)))) == "list $any")
+assert ($(convert $string $(typeof ($list($one_of($integer, $float)).of(1, 2)))) == "list $(one_of $integer $float)")
+assert ($(convert $string $(typeof ($dict($string, $any).of(a, 1, b, 2)))) == "dict $string $any")
+assert ($(convert $string $(typeof ($dict($string, $any).of(a=1, b=2)))) == "dict $string $any")
+$l := ($list($any).of(1, 2))
+assert ($l == ([1, 2]))
+# A `list $any` can then hold anything.
+$l.push "x"
+assert ($l[2] == "x")
+$d := ($dict($string, $any).of(a=1))
+$d["b"] = "x"
+assert ($d["b"] == "x")
+
+# On a parametrized type, no elements give an empty list (dict); on the bare type, it's
+# still an error.
+assert ($(convert $string $(typeof ($list($integer).of()))) == "list $integer")
+assert ($(convert $string $(typeof ($dict($string, $integer).of()))) == "dict $string $integer")
+$msg := ""
+try { eval 'val ($list.of())' } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*Expected at least one argument*"))
+
+# Every element must fit the type, by the rule for storing a value where a type is
+# declared: a list holding only integers, but declaring `any`, isn't a `list $integer`.
+# Found statically where the elements' types are known...
+$msg = ""
+try { eval 'val ($list($integer).of(1, "a"))' } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*Element 1 doesn't fit the list: expected `integer`, got `string`*"))
+$msg = ""
+try { eval 'val ($dict($string, $integer).of(a, "b"))' } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*Value 0 doesn't fit the dict: expected `integer`, got `string`*"))
+$msg = ""
+try { eval 'val ($dict($string, $integer).of(1, 2))' } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*Key 0 doesn't fit the dict: expected `string`, got `integer`*"))
+# ...a named argument's key is a string...
+$msg = ""
+try { eval 'val ($dict($integer, $integer).of(a=1))' } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*Key `a` doesn't fit the dict: expected `integer`, got `string`*"))
+# ...and otherwise at run time.
+$list_of := {|$t $a $b| val ($t.of($a, $b))}
+$msg = ""
+try { $list_of ($list($integer)) 1 a } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*Element 1 doesn't fit the list: expected `integer`, got `string`*"))
+$msg = ""
+try { $list_of ($list($list($integer))) ([1]) ($list($any).of(2)) } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*Element 1 doesn't fit the list*"))
+$dict_of := {|$t $k $v| val ($t.of($k, $v))}
+$msg = ""
+try { $dict_of ($dict($string, $integer)) a b } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*Value 0 doesn't fit the dict: expected `integer`, got `string`*"))
+$msg = ""
+try { $dict_of ($dict($string, $integer)) 1 2 } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*Key 0 doesn't fit the dict: expected `string`, got `integer`*"))
+$named_of := {|$t $v| val ($t.of(a=$v))}
+$msg = ""
+try { $named_of ($dict($integer, $integer)) 1 } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*Key `a` doesn't fit the dict: expected `integer`, got `string`*"))
+$msg = ""
+try { $named_of ($dict($string, $integer)) x } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*Value `a` doesn't fit the dict: expected `integer`, got `string`*"))
+assert ($(convert $string $(typeof $($named_of ($dict($string, $any)) 1))) == "dict $string $any")

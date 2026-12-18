@@ -90,8 +90,9 @@ fn shallow_hash<H: Hasher>(value_type: &ValueType, state: &mut H) {
     std::mem::discriminant(value_type).hash(state);
     match value_type {
         ValueType::Struct(_) => {}
-        ValueType::List(t) => shallow_hash(t, state),
-        ValueType::Dict(k, v) => {
+        ValueType::List(None) | ValueType::Dict(None) => {}
+        ValueType::List(Some(t)) => shallow_hash(t, state),
+        ValueType::Dict(Some((k, v))) => {
             shallow_hash(k, state);
             shallow_hash(v, state);
         }

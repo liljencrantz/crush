@@ -538,7 +538,7 @@ impl Signature {
             crush_internal_type: if self.is_unnamed_target {
                 sub_type
             } else {
-                types::ValueType::List(Box::from(sub_type))
+                types::ValueType::list(sub_type)
             },
             signature: format!(
                 "[{}={}...]",

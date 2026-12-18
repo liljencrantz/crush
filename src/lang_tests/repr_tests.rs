@@ -154,11 +154,8 @@ fn every_representable_value_pastes_back_as_itself() {
         ty(ValueType::Type),
         ty(ValueType::Binary),
         ty(ValueType::BinaryInputStream),
-        ty(ValueType::List(Box::new(ValueType::Integer))),
-        ty(ValueType::Dict(
-            Box::new(ValueType::String),
-            Box::new(ValueType::List(Box::new(ValueType::Integer))),
-        )),
+        ty(ValueType::list(ValueType::Integer)),
+        ty(ValueType::dict(ValueType::String, ValueType::list(ValueType::Integer))),
         ty(ValueType::OneOf(vec![ValueType::Integer, ValueType::String].into())),
     ];
     for value in values {
@@ -218,7 +215,7 @@ fn values_without_a_literal_are_errors() {
         regex("[(]"),
         Value::Empty,
         ty(ValueType::empty_struct()),
-        ty(ValueType::List(Box::new(ValueType::empty_struct()))),
+        ty(ValueType::list(ValueType::empty_struct())),
     ];
     for value in values {
         assert!(value.repr().is_err(), "`{}` has a repr", value);

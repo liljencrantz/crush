@@ -1018,7 +1018,7 @@ fn class_member_of_the_wrong_type_is_a_clean_error() {
 fn container_element_with_an_incompatible_declared_type_is_a_clean_error() {
     use crate::lang::data::dict::Dict;
     use crate::lang::data::list::List;
-    let integers = ValueType::List(Box::new(ValueType::Integer));
+    let integers = ValueType::list(ValueType::Integer);
     // Built unchecked: the shell itself refuses to build these.
     let untyped = Value::List(Arc::new(List::new(ValueType::Any, [Value::Integer(1)])));
     let typed = Value::List(Arc::new(List::new(ValueType::Integer, [Value::Integer(1)])));
@@ -1128,12 +1128,12 @@ fn shared_list_dag_in_an_instance_field_reads_back_in_linear_time() {
     let mut list_type = ValueType::Integer;
     let mut list = Arc::new(List::new(list_type.clone(), [Value::Integer(SENTINEL)]));
     for _ in 0..DEPTH {
-        list_type = ValueType::List(Box::new(list_type));
+        list_type = ValueType::list(list_type);
         list = Arc::new(List::new(list_type.clone(), [Value::List(list.clone()), Value::List(list.clone())]));
     }
     let class = Struct::new_class(
         Vec::<(&str, Value)>::new(),
-        vec![crate::lang::data::table::ColumnType::new("l", ValueType::List(Box::new(list_type)), "")],
+        vec![crate::lang::data::table::ColumnType::new("l", ValueType::list(list_type), "")],
     )
     .unwrap();
     let instance = Struct::new(vec![("l", Value::List(list))], Some(class));
@@ -1160,7 +1160,7 @@ fn many_classes_sharing_an_untyped_list_are_refused_quickly() {
                 Vec::<(&str, Value)>::new(),
                 vec![crate::lang::data::table::ColumnType::new(
                     "l",
-                    ValueType::List(Box::new(ValueType::Integer)),
+                    ValueType::list(ValueType::Integer),
                     "",
                 )],
             )
@@ -1183,7 +1183,7 @@ fn many_classes_sharing_an_untyped_list_are_refused_quickly() {
 #[test]
 fn instance_fields_holding_untyped_containers_are_clean_errors() {
     let column = |name: &'static str, t: ValueType| crate::lang::data::table::ColumnType::new(name, t, "");
-    let list_of_integers = ValueType::List(Box::new(ValueType::Integer));
+    let list_of_integers = ValueType::list(ValueType::Integer);
     let cases: Vec<(&str, ValueType, Value)> = vec![
         (
             "l",
@@ -1195,7 +1195,7 @@ fn instance_fields_holding_untyped_containers_are_clean_errors() {
             ValueType::one_of(vec![ValueType::Integer, list_of_integers]),
             Value::List(Arc::new(List::new(ValueType::Any, [Value::Integer(1)]))),
         ),
-        ("d", ValueType::Dict(Box::new(ValueType::String), Box::new(ValueType::Integer)), {
+        ("d", ValueType::dict(ValueType::String, ValueType::Integer), {
             let d = crate::lang::data::dict::Dict::new(ValueType::Any, ValueType::Any).unwrap();
             d.insert(Value::from("a"), Value::Integer(1)).unwrap();
             Value::Dict(Arc::new(d))

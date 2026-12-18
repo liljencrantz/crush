@@ -25,7 +25,7 @@ use super::validation_argument::{argument_value_type, find_argument};
 /// `receiver_dict_types` (`dict.rs`) includes `Dict(Any, Any)`.
 fn receiver_list_element_type(receiver: &Option<ArgumentValue>) -> Option<ValueType> {
     match receiver {
-        Some(ArgumentValue::Type(ValueType::List(t))) => Some(t.as_ref().clone()),
+        Some(ArgumentValue::Type(t @ ValueType::List(_))) => t.list_element().cloned(),
         Some(ArgumentValue::Value(Value::List(l))) => Some(l.element_type()),
         _ => None,
     }
@@ -123,19 +123,19 @@ struct Call {
 
 fn __call__(mut context: CommandContext) -> CrushResult<()> {
     match context.this.r#type()? {
-        ValueType::List(c) => match *c {
-            ValueType::Any => {
+        ValueType::List(c) => match c {
+            None => {
                 let cfg: Call =
                     Call::parse(context.remove_arguments(), &context.global_state.printer())?;
                 context
                     .output
-                    .send(ValueType::List(Box::new(cfg.value_type)).into())
+                    .send(ValueType::list(cfg.value_type).into())
             }
-            c => {
+            Some(c) => {
                 if context.arguments.is_empty() {
                     context
                         .output
-                        .send(ValueType::List(Box::from(c)).into())
+                        .send(ValueType::List(Some(c)).into())
                 } else {
                     command_error(format!(
                         "Tried to set subtype on a `list` that already has the subtype `{}`.",
@@ -150,8 +150,16 @@ fn __call__(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.list.of,
     can_block = false,
-    output = Known(ValueType::List(Box::from(ValueType::Any))),
+    output = Known(ValueType::list(ValueType::Any)),
+    dynamic_output = of_dynamic_output,
     short = "Create a new list containing the supplied elements.",
+    long = "Called on the unparametrized `$list`, the element type is inferred from the elements: the",
+    long = "type they all share, or `$any` if they differ. A list literal (`[1, 2, 3]`) is the same as",
+    long = "this. Called on a parametrized list type, the new list has exactly that type, and every",
+    long = "element must fit it; there, no elements at all gives an empty list.",
+    example = "$list.of 1 2 3",
+    example = "$list($any).of(1, 2)",
+    example = "$list($one_of($integer, $float)).of(2, 3.5)",
 )]
 struct Of {
     #[description("the elements of the new list.")]
@@ -159,21 +167,76 @@ struct Of {
     values: Vec<Value>,
 }
 
-fn of(mut context: CommandContext) -> CrushResult<()> {
-    let cfg: Of = Of::parse(context.remove_arguments(), &context.global_state.printer())?;
-    match cfg.values.len() {
-        0 => command_error("Expected at least one argument."),
-        _ => context
-            .output
-            .send(List::new_without_type(cfg.values).into()),
+/// The parametrized list type `.of` was called on, if it was: then the new list has
+/// exactly that type, rather than one inferred from its elements.
+fn declared_list_type(this: &Option<Value>) -> Option<ValueType> {
+    match this {
+        Some(Value::Type(t)) => match &**t {
+            ValueType::List(Some(e)) => Some((**e).clone()),
+            _ => None,
+        },
+        _ => None,
     }
+}
+
+fn of(mut context: CommandContext) -> CrushResult<()> {
+    let declared = declared_list_type(&context.this);
+    let cfg: Of = Of::parse(context.remove_arguments(), &context.global_state.printer())?;
+    match declared {
+        Some(element_type) => {
+            for (idx, value) in cfg.values.iter().enumerate() {
+                if let Some(reason) = element_type.store_mismatch(value) {
+                    return command_error(format!(
+                        "Element {} doesn't fit the list: {}.",
+                        idx, reason
+                    ));
+                }
+            }
+            context.output.send(List::new(element_type, cfg.values).into())
+        }
+        None => match cfg.values.len() {
+            0 => command_error("Expected at least one argument."),
+            _ => context
+                .output
+                .send(List::new_without_type(cfg.values).into()),
+        },
+    }
+}
+
+/// `of`'s own `dynamic_output`: called on a known parametrized list type, a list of
+/// exactly that type, with every element whose type is statically known checked
+/// against it; otherwise a list of unknown element type, as before.
+fn of_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    let Some(ArgumentValue::Value(receiver)) = receiver else {
+        return Ok(Known(ValueType::list(ValueType::Any)));
+    };
+    let Some(element_type) = declared_list_type(&Some(receiver)) else {
+        return Ok(Known(ValueType::list(ValueType::Any)));
+    };
+    for (idx, arg) in arguments.iter().enumerate() {
+        if let Some(actual) = argument_value_type(&arg.value) {
+            if !element_type.may_accept(&actual) {
+                return arg.error(format!(
+                    "Element {} doesn't fit the list: expected `{}`, got `{}`.",
+                    idx,
+                    element_type.brief(),
+                    actual.brief()
+                ));
+            }
+        }
+    }
+    Ok(Known(ValueType::list(element_type)))
 }
 
 #[signature(
     types.list.collect,
     can_block = true,
     needs_scope = false,
-    output = Known(ValueType::List(Box::from(ValueType::Any))),
+    output = Known(ValueType::list(ValueType::Any)),
     short = "Create a new list by reading a column from the input.",
     long = "Input must be a table stream (or table) piped in. `column` picks which column",
     long = "becomes the list's elements, so it works directly on a multi-column table with no",
@@ -227,32 +290,43 @@ fn collect(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.list.new,
     can_block = false,
-    output = Known(ValueType::List(Box::from(ValueType::Any))),
+    output = Known(ValueType::list(ValueType::Any)),
     dynamic_output = new_dynamic_output,
-    short = "Create a new list with the specified element type.",
-    example = "$l := $($(list $string).new)",
+    short = "Create a new, empty list with the specified element type.",
+    long = "Must be called on a parametrized list type, like `$list($string)`; the unparametrized",
+    long = "`$list` names no element type. For an empty list that can hold anything, use",
+    long = "`$list($any).new()`.",
+    example = "$l := $list($string).new()",
 )]
 struct New {}
+
+/// The error for `.new` called on the unparametrized `$list`.
+const NEW_ON_BARE_LIST: &str =
+    "`$list` has no element type, so it can't make a list. Give one, e.g. `$list($any).new()`.";
 
 fn new(mut context: CommandContext) -> CrushResult<()> {
     context.arguments.check_len(0)?;
     match context.this.r#type()? {
-        ValueType::List(t) => context.output.send(List::new(*t, []).into()),
+        ValueType::List(Some(t)) => context.output.send(List::new(*t, []).into()),
+        ValueType::List(None) => command_error(NEW_ON_BARE_LIST),
         _ => command_error("Expected `this` to be a list type."),
     }
 }
 
 /// `new`'s own `dynamic_output`: a list of the receiver's element type, when the
-/// receiver is a known list type (`$($(list $integer).new)`).
+/// receiver is a known list type (`$list($integer).new()`), and an error when it is
+/// known to be the unparametrized `$list`.
 fn new_dynamic_output(
     receiver: Option<ArgumentValue>,
     _input: PipeInputType,
     _arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {
     Ok(match receiver {
-        Some(ArgumentValue::Value(Value::Type(t))) if matches!(*t, ValueType::List(_)) => {
-            Known((*t).clone())
-        }
+        Some(ArgumentValue::Value(Value::Type(t))) => match &*t {
+            ValueType::List(Some(_)) => Known((*t).clone()),
+            ValueType::List(None) => return command_error(NEW_ON_BARE_LIST),
+            _ => OutputType::Unknown,
+        },
         _ => OutputType::Unknown,
     })
 }
@@ -315,15 +389,15 @@ fn push_dynamic_output(
             }
         }
     }
-    Ok(Known(ValueType::List(Box::new(
+    Ok(Known(ValueType::list(
         element_type.unwrap_or(ValueType::Any),
-    ))))
+    )))
 }
 
 #[signature(
     types.list.push,
     can_block = false,
-    output = Known(ValueType::List(Box::from(ValueType::Any))),
+    output = Known(ValueType::list(ValueType::Any)),
     dynamic_output = push_dynamic_output,
     short = "Push elements to the end of the list.",
 )]
@@ -411,7 +485,7 @@ fn clear_dynamic_output(
     _arguments: &[ValidationArgument],
 ) -> CrushResult<OutputType> {
     Ok(match receiver_list_element_type(&receiver) {
-        Some(t) => Known(ValueType::List(Box::new(t))),
+        Some(t) => Known(ValueType::list(t)),
         None => Unknown,
     })
 }
@@ -555,7 +629,7 @@ fn truncate(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     types.list.clone,
     can_block = false,
-    output = Known(ValueType::List(Box::from(ValueType::Any))),
+    output = Known(ValueType::list(ValueType::Any)),
     short = "Create a duplicate of the list.",
 )]
 struct CloneCmd {}
@@ -633,9 +707,9 @@ mod tests {
     use std::sync::Arc;
 
     fn list_receiver(element_type: ValueType) -> Option<ArgumentValue> {
-        Some(ArgumentValue::Type(ValueType::List(Box::new(
+        Some(ArgumentValue::Type(ValueType::list(
             element_type,
-        ))))
+        )))
     }
 
     fn named_arg(name: &'static str, value: ArgumentValue) -> ValidationArgument {
@@ -662,7 +736,7 @@ mod tests {
         match push_dynamic_output(list_receiver(ValueType::Integer), PipeInputType::None, &args)
             .unwrap()
         {
-            OutputType::Known(ValueType::List(t)) => assert_eq!(*t, ValueType::Integer),
+            OutputType::Known(ValueType::List(Some(t))) => assert_eq!(*t, ValueType::Integer),
             other => panic!("expected Known(List(Integer)), got {:?}", other),
         }
     }

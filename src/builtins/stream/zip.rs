@@ -21,7 +21,7 @@ fn is_streamable(t: &ValueType) -> bool {
             | ValueType::TableOutputStream(_)
             | ValueType::Table(_)
             | ValueType::List(_)
-            | ValueType::Dict(_, _)
+            | ValueType::Dict(_)
             | ValueType::Struct(_)
             | ValueType::Scope
             | ValueType::Glob
@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn extra_streamable_types_are_accepted_but_not_combined() {
         let args = vec![
-            typed_arg(ValueType::List(Box::new(ValueType::Integer))),
+            typed_arg(ValueType::list(ValueType::Integer)),
             typed_arg(ValueType::TableInputStream(columns_b().into())),
         ];
         match zip_dynamic_output(None, PipeInputType::None, &args).unwrap() {
