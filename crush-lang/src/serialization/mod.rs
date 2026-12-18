@@ -59,16 +59,18 @@ pub mod model {
 /// A simple value as a key of `SerializationState::values`, the elements already written
 /// for each distinct simple value. Stricter than `Value`'s own equality, which calls an
 /// integer and a float equal when they are numerically (`1 == 1.0`), and a file equal to
-/// a string or another file naming the same file on disk: two values are one key only
-/// if they are the same kind of value and equal, and two files only if their paths are.
-/// Otherwise the second would be written as a reference to the first, and read back as
-/// it.
+/// a string or another file naming the same file on disk (`'/tmp/'` and `'/tmp'`), and
+/// `-0.0` equal to `0.0`: two values are one key only if they are the same kind of value
+/// and equal, two floats only if their bits are, and two files only if their paths are
+/// the same text. Otherwise the second would be written as a reference to the first,
+/// and read back as it. (Equal bits or path text make equal `Value`s, which hash alike.)
 pub struct PupValueKey(pub Value);
 
 impl PartialEq for PupValueKey {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
-            (Value::File(a), Value::File(b)) => a == b,
+            (Value::File(a), Value::File(b)) => a.as_os_str() == b.as_os_str(),
+            (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
             (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b) && a == b,
         }
     }

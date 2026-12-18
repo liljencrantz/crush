@@ -13,3 +13,14 @@ val $($(list $any).of 1.0 $($c.new v=1)) | $pup.to ./.test_pup_keeps_equal_integ
 $back2 := $($pup.from ./.test_pup_keeps_equal_integer_and_float_apart)
 rm ./.test_pup_keeps_equal_integer_and_float_apart
 assert ($back2[1].v == 1)
+# Nor are -0.0 and 0.0 one value, though they compare equal, nor '/tmp/' and '/tmp',
+# which name the same file.
+val $($(list $any).of 0.0 (-0.0) '/tmp' '/tmp/' '/tmp/' (-0.0)) | $pup.to ./.test_pup_keeps_equal_integer_and_float_apart
+$back3 := $($pup.from ./.test_pup_keeps_equal_integer_and_float_apart)
+rm ./.test_pup_keeps_equal_integer_and_float_apart
+assert ($(repr $back3[0]) == "0.0")
+assert ($(repr $back3[1]) == "(-0.0)")
+assert ($(repr $back3[5]) == "(-0.0)")
+assert ($(repr $back3[2]) == "'/tmp'")
+assert ($(repr $back3[3]) == "'/tmp/'")
+assert ($(repr $back3[4]) == "'/tmp/'")
