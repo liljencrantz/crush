@@ -2345,6 +2345,7 @@ fn walk_jobs(
                     // same per-job-list extent (see
                     // `tests/validate_use_is_dynamic_scope_mutation.crush`).
                     *past_dynamic_scope_mutation = true;
+                    type_env.forget_all_instance_types();
                 }
                 Some(DeclarationKind::Unset(names)) => {
                     new_command = bake_declaration_command(invocation, type_env, env, mode, *past_dynamic_scope_mutation);
@@ -2411,6 +2412,11 @@ fn walk_jobs(
                     if !is_arm_keyword_position {
                         if is_dynamic_scope_mutation(invocation.command(), &ctx.dynamic_scope_mutating_cmds, env) {
                             *past_dynamic_scope_mutation = true;
+                            // It may reassign any class variable, anywhere: forget them
+                            // all, in every frame, as a `=` forgets the one it reassigns
+                            // -- so one in a closure body counts wherever the closure
+                            // is called.
+                            type_env.forget_all_instance_types();
                         }
                         if is_dynamic_scope_mutation(invocation.command(), &ctx.env_mutating_cmds, env) {
                             ctx.env_mutated.set(true);
@@ -2564,6 +2570,7 @@ fn walk_jobs(
 
             if is_spread_declaration {
                 *past_dynamic_scope_mutation = true;
+                type_env.forget_all_instance_types();
             }
 
             new_commands.push(rewrite::rebuild_invocation(invocation, new_command, new_arguments, env));

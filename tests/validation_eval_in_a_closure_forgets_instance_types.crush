@@ -1,0 +1,23 @@
+# An `eval` (or `source`, a `var.use`, a spread declaration) may reassign any class
+# variable, so validation forgets every instance type it knows once it meets one, in
+# a closure body too, as a `=` there forgets the one it reassigns: whenever the
+# closure is called, `$point` may be another class afterwards.
+$point := $(class {|$x: $integer|})
+$other := $(class {|$y: $integer|})
+$q := $($other.new y=1)
+$h := {eval '$point = $other'}
+$h
+$q = $($point.new y=2)
+assert ($q.y == 2)
+
+# Called in a loop.
+$point2 := $(class {|$x: $integer|})
+$h2 := {eval '$point2 = $other'}
+$r := $($other.new y=1)
+$i := 0
+while {($i < 2)} {
+    if ($i == 1) { $r = $($point2.new y=3) }
+    $h2
+    $i = ($i + 1)
+}
+assert ($r.y == 3)
