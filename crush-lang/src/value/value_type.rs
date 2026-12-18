@@ -11,7 +11,7 @@ use crate::lang::command::Command;
 use crate::lang::data::table::ColumnTypeExt;
 use crate::lang::errors::{CrushResult, command_error, error};
 use crate::lang::help::Help;
-use crate::lang::{data::table::ColumnType, value::Value};
+use crate::lang::{data::table::{ColumnFormat, ColumnType}, value::Value};
 use crate::util::glob::Glob;
 use const_format::formatcp;
 use itertools::Itertools;
@@ -20,21 +20,43 @@ use regex::Regex;
 use std::sync::{Arc, OnceLock};
 pub use ::types::ValueType;
 
-/// A type, as the `is` memo identifies it: structurally, so that equal types share their
-/// memo entries whatever their addresses (a type read from pup is a separate copy per
-/// field that declares it, so K classes declaring `list $integer` hold K different but
-/// equal types, which would otherwise each walk a list they all share). Built bottom-up
-/// from the ids of a type's parts, so that every type node is identified once, in time
-/// proportional to its own size, never its whole subtree's.
+/// A type, as the `is` memo identifies it: structurally and exactly, so that equal types
+/// share their memo entries whatever their addresses (a type read from pup is a separate
+/// copy per field that declares it, so K classes declaring `list $integer` hold K
+/// different but equal types, which would otherwise each walk a list they all share),
+/// and unequal types never do. Built bottom-up from the ids of a type's parts, so that
+/// every type node is identified once, in time proportional to its own size, never its
+/// whole subtree's: two keys are compared and hashed by their own ids and names only,
+/// never by descending into the types they stand for.
 #[derive(PartialEq, Eq, Hash)]
 enum TypeKey {
     List(usize),
     Dict(usize, usize),
     OneOf(Vec<usize>),
-    /// Any other type, by its own `Eq`/`Hash`: a struct type hashes only its own fields,
-    /// down to the next struct type, and compares shared types without looking inside
-    /// (see `StructType`); a table type's columns are shared too.
-    Other(ValueType),
+    /// A struct type's fields (name, format, type id), sorted, since a struct type's
+    /// equality ignores the order of its fields.
+    Struct(Vec<(AnyStr, ColumnFormat, usize)>),
+    /// A table type's columns, in order: which kind of table, and each column's name,
+    /// format and type id.
+    Table(u8, Vec<(AnyStr, ColumnFormat, usize)>),
+    /// Any other type, which has no parts: by its own `Eq`/`Hash`.
+    Leaf(ValueType),
+}
+
+/// What keeps a type node the memo identified by address alive for as long as the memo
+/// records that address, so it can't be freed and the address reused by another type.
+/// Never read, only held.
+#[allow(dead_code)]
+enum Pin {
+    /// A root type every `is`/`mismatch`/`stores`/`store_mismatch` call checks against:
+    /// a copy, so that it is the memo's own (a copy is cheap: struct types and column
+    /// lists are shared, not copied). Its list, dict and `one_of` nodes, and everything
+    /// reachable from it, live as long as it does.
+    Root(Arc<ValueType>),
+    /// A struct type, by the address of its shared `StructType`.
+    Struct(Arc<::types::StructType>),
+    /// A table type's columns, by the address of its shared column list.
+    Columns(Arc<[ColumnType]>),
 }
 
 /// A memoized check: a value (a struct by identity, a list or dict by the address of its
@@ -43,11 +65,14 @@ type IsKey = (usize, bool, u64);
 
 struct IsMemo {
     depth: usize,
-    // The id of each type checked so far, by its address. The types are borrowed for
-    // the whole outermost `with_is_memo` call, so no address is reused by another type
-    // while the memo lasts.
-    type_ids: std::collections::HashMap<usize, usize>,
-    // The id of each distinct type checked so far.
+    // The roots checked against so far (see `Pin::Root`).
+    roots: Vec<Pin>,
+    // The id of each type node identified so far, by its address (and, for a struct or
+    // table, a tag: a table's shared column list may be shared by tables of different
+    // kinds). Each address lies within a root in `roots`, or is the shared part pinned
+    // alongside it here, so no address is reused by another type while it is recorded.
+    type_ids: std::collections::HashMap<(usize, u8), (usize, Option<Pin>)>,
+    // The id of each distinct type identified so far.
     types: std::collections::HashMap<TypeKey, usize>,
     // Results of the checks done so far during the outermost `with_is_memo` in progress.
     // Each entry keeps its value alive, so no key can be reused by another value while
@@ -58,6 +83,7 @@ struct IsMemo {
 thread_local! {
     static IS_MEMO: std::cell::RefCell<IsMemo> = std::cell::RefCell::new(IsMemo {
         depth: 0,
+        roots: Vec::new(),
         type_ids: std::collections::HashMap::new(),
         types: std::collections::HashMap::new(),
         results: std::collections::HashMap::new(),
@@ -67,42 +93,93 @@ thread_local! {
 /// Runs `f` with the `is` memo active, clearing it once the outermost call is done.
 /// Every `is`/`mismatch` call inside `f` shares the one memo, so a caller checking many
 /// values that share parts (pup's validation pass, say) checks each shared struct, list
-/// or dict against a given type -- or any type equal to it -- once. Every type checked
-/// inside `f` must outlive it.
+/// or dict against a given type -- or any type equal to it -- once.
 pub(crate) fn with_is_memo<T>(f: impl FnOnce() -> T) -> T {
     IS_MEMO.with(|m| m.borrow_mut().depth += 1);
     let res = f();
-    IS_MEMO.with(|m| {
+    let cleared = IS_MEMO.with(|m| {
         let mut m = m.borrow_mut();
         m.depth -= 1;
         if m.depth == 0 {
-            m.results.clear();
-            m.type_ids.clear();
             m.types.clear();
+            // Dropped below, outside the borrow, in case dropping something takes the
+            // memo again.
+            Some((
+                std::mem::take(&mut m.results),
+                std::mem::take(&mut m.type_ids),
+                std::mem::take(&mut m.roots),
+            ))
+        } else {
+            None
         }
     });
+    drop(cleared);
     res
 }
 
-/// The memo's id of `this` (see `TypeKey`): equal types have equal ids. Each type node
-/// (by address) is identified once; recursive only into a list, dict or `one_of` type's
-/// parts, so no deeper than the type itself.
+/// Runs `check` inside the memo against `this`, as the memo's own copy (see
+/// `Pin::Root`): the only way into `is_memoized`/`mismatch_memoized`, and so into
+/// `type_id`, which only ever sees nodes of a pinned root.
+fn with_root<T>(this: &ValueType, check: impl FnOnce(&ValueType) -> T) -> T {
+    with_is_memo(|| {
+        let root = Arc::new(this.clone());
+        IS_MEMO.with(|m| m.borrow_mut().roots.push(Pin::Root(root.clone())));
+        check(&root)
+    })
+}
+
+fn table_tag(this: &ValueType) -> u8 {
+    match this {
+        ValueType::Table(_) => 1,
+        ValueType::TableInputStream(_) => 2,
+        _ => 3,
+    }
+}
+
+fn column_ids(columns: &[ColumnType]) -> Vec<(AnyStr, ColumnFormat, usize)> {
+    columns
+        .iter()
+        .map(|c| (c.name_any().clone(), c.format, type_id(&c.cell_type)))
+        .collect()
+}
+
+/// The memo's id of `this` (see `TypeKey`): equal types have equal ids, unequal types
+/// unequal ones. Each type node is identified once: a struct type or table by the
+/// address of its shared part, which every copy of the type shares; a list, dict or
+/// `one_of` by its own address. Recursive only into a node's parts, so no deeper than
+/// the type itself; and only on a node not identified before, so in all linear in the
+/// number of distinct type nodes. Only for a node of a root pinned by `with_root`.
 fn type_id(this: &ValueType) -> usize {
-    let address = this as *const ValueType as usize;
-    if let Some(id) = IS_MEMO.with(|m| m.borrow().type_ids.get(&address).copied()) {
+    let (address, pin) = match this {
+        ValueType::Struct(s) => ((Arc::as_ptr(s) as usize, 0), Some(Pin::Struct(s.clone()))),
+        ValueType::Table(c) | ValueType::TableInputStream(c) | ValueType::TableOutputStream(c) => (
+            (Arc::as_ptr(c) as *const ColumnType as usize, table_tag(this)),
+            Some(Pin::Columns(c.clone())),
+        ),
+        _ => ((this as *const ValueType as usize, 0), None),
+    };
+    if let Some(id) = IS_MEMO.with(|m| m.borrow().type_ids.get(&address).map(|(id, _)| *id)) {
         return id;
     }
     let key = match this {
         ValueType::List(e) => TypeKey::List(type_id(e)),
         ValueType::Dict(k, v) => TypeKey::Dict(type_id(k), type_id(v)),
         ValueType::OneOf(types) => TypeKey::OneOf(types.iter().map(type_id).collect()),
-        other => TypeKey::Other(other.clone()),
+        ValueType::Struct(s) => {
+            let mut fields = column_ids(&s.fields);
+            fields.sort();
+            TypeKey::Struct(fields)
+        }
+        ValueType::Table(c) | ValueType::TableInputStream(c) | ValueType::TableOutputStream(c) => {
+            TypeKey::Table(table_tag(this), column_ids(c))
+        }
+        leaf => TypeKey::Leaf(leaf.clone()),
     };
     IS_MEMO.with(|m| {
         let mut m = m.borrow_mut();
         let next = m.types.len();
         let id = *m.types.entry(key).or_insert(next);
-        m.type_ids.insert(address, id);
+        m.type_ids.insert(address, (id, pin));
         id
     })
 }
@@ -311,19 +388,19 @@ impl ValueTypeExt for ValueType {
     }
 
     fn is(&self, value: &Value) -> bool {
-        with_is_memo(|| is_memoized(self, value, false))
+        with_root(self, |this| is_memoized(this, value, false))
     }
 
     fn mismatch(&self, value: &Value) -> Option<String> {
-        with_is_memo(|| mismatch_memoized(self, value, false))
+        with_root(self, |this| mismatch_memoized(this, value, false))
     }
 
     fn stores(&self, value: &Value) -> bool {
-        with_is_memo(|| is_memoized(self, value, true))
+        with_root(self, |this| is_memoized(this, value, true))
     }
 
     fn store_mismatch(&self, value: &Value) -> Option<String> {
-        with_is_memo(|| mismatch_memoized(self, value, true))
+        with_root(self, |this| mismatch_memoized(this, value, true))
     }
 
     fn materialize(&self) -> CrushResult<ValueType> {
@@ -957,6 +1034,91 @@ mod struct_is_tests {
         // Unequal types don't share an entry.
         let other = ValueType::List(Box::new(ValueType::String));
         assert!(with_is_memo(|| types[0].is(&lv) && !other.is(&lv) && memo_len() == 2));
+    }
+
+    /// The memo's id of `t`, as `is` sees it.
+    fn id_of(t: &ValueType) -> usize {
+        with_root(t, type_id)
+    }
+
+    fn distinct_types() -> usize {
+        IS_MEMO.with(|m| m.borrow().types.len())
+    }
+
+    /// Ids are exact: equal types share one, whatever their field order or addresses;
+    /// types that differ only below a nested struct, or only in the kind of a table,
+    /// don't.
+    #[test]
+    fn type_ids_are_exact() {
+        let p = |n: &'static str| expect(&[(n, ValueType::Integer)]);
+        let q = |n: &'static str| expect(&[("a", p(n)), ("b", ValueType::String)]);
+        let q_reordered = expect(&[("b", ValueType::String), ("a", p("x"))]);
+        let columns = [ColumnType::new("c", p("x"), "")];
+        with_is_memo(|| {
+            assert_eq!(id_of(&q("x")), id_of(&q("x")));
+            assert_eq!(id_of(&q("x")), id_of(&q_reordered));
+            assert_ne!(id_of(&q("x")), id_of(&q("y")));
+            assert_ne!(
+                id_of(&ValueType::Table(columns.as_slice().into())),
+                id_of(&ValueType::TableInputStream(columns.as_slice().into())),
+            );
+            let shared: Arc<[ColumnType]> = columns.as_slice().into();
+            assert_ne!(
+                id_of(&ValueType::Table(shared.clone())),
+                id_of(&ValueType::TableOutputStream(shared)),
+            );
+            assert_ne!(
+                id_of(&ValueType::List(Box::new(q("x")))),
+                id_of(&ValueType::List(Box::new(q("y")))),
+            );
+        });
+    }
+
+    /// `K` triples of struct types `{b: {a: {x_i: integer}}}` that differ only in their
+    /// innermost field's name. A struct type's own `Hash` stops at a nested struct
+    /// type, so all `K` outer (and middle) types hash alike; keyed by it, identifying
+    /// each would compare it with every earlier one, `K^2 / 2` comparisons -- minutes
+    /// for this `K`. Keyed by its fields' ids, each type is identified once.
+    #[test]
+    fn struct_types_differing_below_a_nested_struct_are_identified_in_linear_time() {
+        const K: usize = 20_000;
+        let names: Vec<String> = (0..K).map(|i| format!("x{}", i)).collect();
+        let types: Vec<ValueType> = names
+            .iter()
+            .map(|n| {
+                let p = ValueType::struct_of(&[ColumnType::new_from_string(n.clone(), ValueType::Integer, String::new())]);
+                let q = expect(&[("a", p)]);
+                expect(&[("b", q)])
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        let (ids, distinct) = with_is_memo(|| {
+            let ids: std::collections::HashSet<usize> = types.iter().map(id_of).collect();
+            (ids.len(), distinct_types())
+        });
+        let elapsed = start.elapsed();
+        assert_eq!(ids, K);
+        // Three struct types per triple, and `integer`.
+        assert_eq!(distinct, 3 * K + 1);
+        assert!(elapsed < std::time::Duration::from_secs(10), "took {:?}", elapsed);
+    }
+
+    /// The memo keeps every type it identified by address alive while it records that
+    /// address: a type checked and dropped inside one memo can't have its address reused
+    /// by a different type that is then mistaken for it.
+    #[test]
+    fn a_dropped_type_s_address_is_never_mistaken_for_another_type() {
+        let integers: Value = List::new(ValueType::Any, vec![Value::Integer(1)]).into();
+        with_is_memo(|| {
+            for _ in 0..1000 {
+                assert!(ValueType::List(Box::new(ValueType::Integer)).is(&integers));
+                assert!(!ValueType::List(Box::new(ValueType::String)).is(&integers));
+                let s = expect(&[("a", ValueType::Integer)]);
+                assert!(s.is(&sv(&[("a", Value::Integer(1))])));
+                drop(s);
+                assert!(!expect(&[("a", ValueType::String)]).is(&sv(&[("a", Value::Integer(1))])));
+            }
+        });
     }
 
     /// A shared DAG of `list $any`s, `DEPTH` deep, each holding the one below twice:
