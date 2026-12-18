@@ -75,9 +75,11 @@ impl List {
     /// Shared by `set`/`append`/`insert`: all three need to reject a value whose type
     /// doesn't match this list's own element type, with the same detailed message --
     /// previously duplicated 3x, with `set`'s own copy silently drifting to a bare
-    /// "Invalid argument type" with none of the detail the other two give.
+    /// "Invalid argument type" with none of the detail the other two give. The value is
+    /// stored, so it is checked by `ValueTypeExt::stores`: a list or dict element by the
+    /// element types it declares, never by what it happens to hold right now.
     fn check_cell_type(&self, value: &Value) -> CrushResult<()> {
-        if !self.cell_type.is(value) {
+        if !self.cell_type.stores(value) {
             return command_error(format!(
                 "Invalid argument type. Tried to insert a value of type `{}` into a list of type `{}`",
                 value.value_type().brief(),

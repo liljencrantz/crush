@@ -653,8 +653,10 @@ impl TableInputStream {
                 row.cells().len()
             ));
         }
+        // Each cell is stored in a column of a declared type, so checked by `stores`: a
+        // list or dict by the element types it declares, never by what it holds now.
         for (c, ct) in row.cells().iter().zip(self.types.iter()) {
-            if !ct.cell_type.is(c) {
+            if !ct.cell_type.stores(c) {
                 return error(
                     format!(
                         "Pipeline expected column `{}` to be of type `{}`, but was of type `{}`.",
@@ -1015,6 +1017,24 @@ mod tests {
             first_saw_terminate,
             second_saw_terminate,
         );
+    }
+
+    /// A cell is stored in a column of a declared type, so a list is taken by the
+    /// element type it declares: a `list $any` holding only integers isn't sent into a
+    /// `list $integer` column (a string could be pushed onto it afterwards).
+    #[test]
+    fn a_row_stores_a_list_cell_by_its_declared_element_type() {
+        use crate::lang::data::list::List;
+        use crate::lang::value::ValueType;
+        let integers = ValueType::List(Box::new(ValueType::Integer));
+        let (output, input) = unlimited_streams(vec![ColumnType::new("l", integers, "")]);
+        let untyped = Value::List(Arc::new(List::new(ValueType::Any, [Value::Integer(1)])));
+        let typed = Value::List(Arc::new(List::new(ValueType::Integer, [Value::Integer(1)])));
+        output.send(Row::new(vec![untyped])).unwrap();
+        output.send(Row::new(vec![typed])).unwrap();
+        // Rows are checked as they are read.
+        assert!(input.recv().is_err());
+        assert!(input.recv().is_ok());
     }
 
     // Regression tests for recv_or_pause, the piece Job::eval uses to notice a job it's

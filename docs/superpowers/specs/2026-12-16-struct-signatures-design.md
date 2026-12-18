@@ -173,6 +173,22 @@ trouble in practice, revisit it.
 > `list $any` instead). The static checker tracks the type of the variable's *first*
 > value, so static and runtime checks can differ.
 
+> **Implementation note: storing vs. checking (user decision).** "`$i.l = $l` should
+> absolutely validate against the actual type of the list parametrization, never what
+> values it currently happens to hold." `ValueTypeExt::is` looks at what a list or dict
+> declaring no element type holds (so `$list.of` of differently shaped structs passes for
+> a list of a struct type); `ValueTypeExt::stores` takes a list or dict by the element
+> types it declares, never by its contents. Everything that *stores* a value where a
+> type is declared uses `stores`: declared fields (`new`, `__setattr__`, defaults, class
+> and mixin members), `List::set`/`append`/`insert` and `push`, `Dict::insert`, a struct
+> type's `.of`, a typed stream's rows (`pipe.rs`'s `validate`), a variable's
+> reassignment, and pup's list and dict readers (through `List::append`/`Dict::insert`)
+> and validation pass. Checks that store nothing keep `is`: closure parameters, `cast`,
+> a type's `__is__`/`__is_not__` (`=~`, `like`, `match`'s `is` arm) and completion.
+> This also restores master's behavior for `push` (49aa438f had switched it from type
+> equality to `is`): pushing a `list $any` holding only integers onto a
+> `list $($list $integer)` fails again.
+
 ## Checked casts: `cast`
 
 `cast $x $target` checks that `$x` is compatible with `$target` and, if so, returns `$x`

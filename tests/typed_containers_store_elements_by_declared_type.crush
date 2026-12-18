@@ -1,0 +1,57 @@
+# A list or dict stored as an element of a typed container (a list, a dict, a table
+# column -- see pipe.rs's unit test --, a parametrized struct type's `.of`, a variable
+# being reassigned) must declare a compatible element (key, value) type: it is never
+# accepted by what it holds right now, since a value of another type could be added to
+# it afterwards.
+$untyped := $($($list $any).new)
+$untyped.push 1
+$untyped_dict := $($($dict $any $any).new)
+$untyped_dict["a"] = 1
+$integers := $($($list $integer).new)
+$integers.push 1
+$fails := {|$what $op|
+    $msg := ""
+    try { $op } catch {|$e| $msg = $e.message}
+    assert ($msg != "") $("{} was accepted".format $what)
+}
+
+$lli := $($($list $($list $integer)).new)
+$lli.push $integers
+$fails "push" {$lli.push $untyped}
+$fails "insert" {$lli.insert 0 $untyped}
+$fails "set" {$lli[0] = $untyped}
+assert ($($lli.len) == 1)
+
+$dli := $($($dict $string $($list $integer)).new)
+$dli["ok"] = $integers
+$fails "dict insert" {$dli["a"] = $untyped}
+$dsi := $($($dict $string $($dict $string $integer)).new)
+$fails "dict insert of a dict" {$dsi["a"] = $untyped_dict}
+assert ($($dli.len) == 1)
+
+# A parametrized struct type's `.of` builds a struct of that type, so its fields too.
+$t := $($struct l=$($list $integer))
+assert ($($t.of l=$integers).l == $integers)
+$fails "struct .of" {$t.of l=$untyped}
+
+
+# A variable is reassigned by the same rule.
+$v := $integers
+$fails "reassignment" {$v = $untyped}
+
+# The gap that let pup fail to read back what the shell built: the push now fails, so
+# the outer list stays empty and round-trips.
+$outer := $($($list $($list $integer)).new)
+$fails "push" {$outer.push $untyped}
+$untyped.push "x"
+$back := $(val $outer | $pup.to | $pup.from)
+assert ($($back.len) == 0)
+
+# Checking a value (rather than storing it) still looks at what an untyped list holds:
+# `=~` against a type, and a closure parameter's type.
+assert ($untyped_dict =~ $($dict $string $integer))
+$any_ints := $($($list $any).new)
+$any_ints.push 1 2
+assert ($any_ints =~ $($list $integer))
+$takes := {|$l: $($list $integer)| $l.len}
+assert ($($takes $any_ints) == 2)

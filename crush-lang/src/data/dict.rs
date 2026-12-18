@@ -98,15 +98,17 @@ impl Dict {
     pub fn insert(&self, key: Value, value: Value) -> CrushResult<()> {
         // Type-check before taking the entries lock: checking an `Any`-typed dict value
         // walks its elements (`elements()` locks), so inserting a dict into itself
-        // would otherwise deadlock on our own lock.
-        if !self.key_type.is(&key) {
+        // would otherwise deadlock on our own lock. Both are stored, so checked by
+        // `ValueTypeExt::stores`: a list or dict by the element types it declares,
+        // never by what it happens to hold right now.
+        if !self.key_type.stores(&key) {
             return command_error(format!(
                 "Invalid key type, expected `{}`, got `{}`.",
                 self.key_type.brief(),
                 key.value_type().brief()
             ));
         }
-        if !self.value_type.is(&value) {
+        if !self.value_type.stores(&value) {
             return command_error(format!(
                 "Invalid value type, expected `{}`, got `{}`.",
                 self.value_type.brief(),

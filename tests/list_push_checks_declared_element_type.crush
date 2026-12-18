@@ -1,0 +1,9 @@
+# Regression (found by the user): pushing a `list $any` onto a `list $list $integer` was
+# accepted on this branch because the `list $any` happened to hold only integers, though
+# a string could be pushed onto it afterwards. As on master, the push must fail.
+$lli := $($($list $($list $integer)).new); $la := $($($list $any).new); $la.push 3;
+$msg := ""
+try { $lli.push $la } catch {|$e| $msg = $e.message}
+assert ($msg == "Invalid element type, tried to push en element of type `list $any` into a list of `list $integer`.") \
+    $("got: {}".format $msg)
+assert ($($lli.len) == 0)

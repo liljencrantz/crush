@@ -2174,8 +2174,11 @@ fn replacement_is_compatible(old: &Value, new: &Value) -> bool {
                 }
             }
             (Value::Struct(_), _) => return false,
+            // The new value is stored in the variable in the old one's place, so checked
+            // by `stores`: a list or dict by the element types it declares, not by what
+            // it holds right now, as when it was declared.
             _ => {
-                if !old.value_type().is(&new) {
+                if !old.value_type().stores(&new) {
                     return false;
                 }
             }

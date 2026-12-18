@@ -321,8 +321,10 @@ fn push(mut context: CommandContext) -> CrushResult<()> {
     let l = context.this.list()?;
     let mut cfg: Push = Push::parse(context.remove_arguments(), &context.global_state.printer())?;
 
+    // Each element is stored, so checked by `stores`: a list by the element type it
+    // declares, never by what it holds right now (`List::append` checks the same).
     for el in &cfg.values {
-        if !l.element_type().is(el) {
+        if !l.element_type().stores(el) {
             return command_error(format!(
                 "Invalid element type, tried to push en element of type `{}` into a list of `{}`.",
                 el.value_type().brief(),

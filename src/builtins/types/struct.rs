@@ -101,7 +101,10 @@ fn of(mut context: CommandContext) -> CrushResult<()> {
                         fields[idx].name()
                     ));
                 }
-                if !fields[idx].cell_type.is(&arg.value) {
+                // The result's type is derived from its values, so it is of this type
+                // only if each value is stored by its field's type (`stores`: a list
+                // by the element type it declares, not by what it holds right now).
+                if !fields[idx].cell_type.stores(&arg.value) {
                     return command_error(format!(
                         "The field `{}` must be of type {}, but the value given was of type {}",
                         fields[idx].name(),
