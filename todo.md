@@ -125,17 +125,6 @@
   `ct.cell_type.is(cell)` like `validate` does needs care, since `Value::materialize`
   may leave a materialized table's column types saying `table_input_stream`. Found
   during the same sweep.
-* Defining a closure whose parameter default is a struct, list, dict, binary or
-  table value (e.g. `$f := {|$x=$($struct.of a=1)| val $x}`) panics the whole
-  process. Building the closure's signature string (`create_signature_string` ->
-  `Parameter`'s `Display`) renders the default with `Value::repr`, and that
-  function's `List`/`Dict`/`Binary`/`Struct`/`Empty`/table/stream arms are bare
-  `panic!()`s (`crush-lang/src/value/mod.rs:174-188`). Those arms need a real
-  rendering (or `Parameter` needs to fall back to `Display` for values with no
-  literal syntax). Found during review of the pup deserializer bounds sweep;
-  unrelated to it. See `tests/closure_with_struct_default_panics_bug.crush`/
-  `.crush.status` for the repro (exits 101, a Rust panic, only while the bug
-  reproduces; not a fix).
 * `Scope::collect_internal` (behind `dump`/`dump_local`/`local_value_pairs`) still
   walks `parent` and `uses` one path at a time, with no memoization, so a scope
   reachable along several paths is visited once per path -- exponential in depth

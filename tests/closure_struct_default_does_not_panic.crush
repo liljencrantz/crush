@@ -1,5 +1,7 @@
 # A closure whose parameter default has no literal syntax (a struct, a list, a dict,
-# a time) used to panic while rendering the closure's signature string.
+# a time) used to panic while rendering the closure's signature string, which shows
+# such a default as `Display` does instead. (Formerly the known-bug repro
+# closure_with_struct_default_panics_bug.)
 $s := $($struct.of a=1)
 $f := {|$c = $s| $c}
 assert ($($f).a == 1)
