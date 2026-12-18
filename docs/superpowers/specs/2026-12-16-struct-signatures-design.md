@@ -140,6 +140,21 @@ A parameter's type expression (`|$p: <expr>|`) may evaluate to:
 Anything else stays an error. Applies to all three parameter kinds (normal, `@`,
 `@@`) and to `compile_signature_pure`.
 
+> **Implementation note: `Value::as_type` (user decision).** Only a *class or mixin*
+> struct reads as a type, not any struct: "If it is a type variant, it returns itself.
+> If it is a class, it returns the struct signatures. Otherwise it fails." A mixin is
+> accepted too (its pattern; an extension of that wording). A plain data struct is an
+> error ("Expected a type or a class, got a data struct ..."); `|$p: $(typeof
+> $sample)|` requires a sample's type. `Value::as_type` returns an `Arc<ValueType>`
+> (a `Value::Type`'s own `Arc`, or a new one around the class's shared pattern
+> `Arc<StructType>`, so no type is deep-copied) and is used everywhere a value is
+> read as a type: closure parameter annotations (`compile_signature`,
+> `compile_signature_pure`, the static checker's parameter seeds), `cast`, every
+> `#[signature]` field declared `ValueType` (so `one_of`, `list`, `dict`, `$struct`,
+> `table`, `convert`, csv columns, ... all accept a class), and `List::dump_type`.
+> A method parameter may use `$self` (`|$n: $(one_of $self $empty)|`); a field type
+> still can't.
+
 ## Variable reassignment and `push`
 
 `Scope::set` (reassignment with `=`) today requires the new value's type to equal
@@ -164,8 +179,9 @@ naming the first missing or mismatched field. Its only effect is on what the sta
 checker knows: the result's type is `$target`'s, so code after it can rely on that.
 
 `$target` is read exactly as a closure parameter's type annotation: a type
-(`$($struct x=$float)`, `$integer`, ...) or a struct value meaning "compatible with
-this struct" (`$point` requires `$point`'s members and instance fields). `cast` isn't
+(`$($struct x=$float)`, `$integer`, ...) or a class (`$point` requires `$point`'s
+members and instance fields). (Implemented with `Value::as_type`: a plain data struct
+is rejected, see Closure parameters.) `cast` isn't
 limited to structs; it's equally useful for any value whose type the checker
 doesn't know, such as a `$json.from` result.
 

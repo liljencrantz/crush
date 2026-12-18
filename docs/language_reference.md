@@ -1454,6 +1454,15 @@ shows it, is just its members: the class itself has no `x` or `y`.
 A mixin used as a type stands for the instances of any class that includes it: its
 members followed by the fields it contributes.
 
+A class or mixin works wherever a type is expected, not only as a parameter's type:
+`$(one_of $point $empty)`, `$(list $point)`, `$(dict $string $point)`,
+`$($struct p=$point)`, a table's column types, `convert`. A plain data struct (from
+`$struct.of`) does not: it is a value, not a type, and using it as one is an error --
+`$(typeof $s)` gives its type.
+
+A method's parameters can use `$self`, so a method can take an optional point:
+`set_next {|$n: $(one_of $self $empty)| ...}`. A field's type can't (see below).
+
 A class literal's block is a signature and member declarations only. A field's type
 can't be the class being defined, as the field types are evaluated before the class
 exists.
@@ -1591,6 +1600,8 @@ crush# cast "a" $integer
 Error: `cast`: the value isn't of the specified type: expected `integer`, got `string`.
 crush# cast $($struct.of x=1.0) $point
 Error: `cast`: the value isn't of the specified type: missing field `len`.
+crush# cast 1 $($struct.of x=1.0)
+Error: `cast`: `target`: Expected a type or a class, got a data struct. A data struct is a value, not a type; use `typeof` for its type.
 ```
 
 In expression mode, `cast($p, $point)`.
@@ -2092,12 +2103,12 @@ add 1.0
 ```
 
 The type can be a simple value such as `$integer` or `$string`, or it can be a command substitution that returns a type,
-such as `one_of $integer $float` (see [Parameterized types](#parameterized-types)). If the value provided is not a
-type, an error is emitted.
+such as `one_of $integer $float` (see [Parameterized types](#parameterized-types)). A class or mixin works as a type
+too, and accepts its instances. Any other value, a plain data struct included, is an error: a data struct is a value,
+not a type, so use `$(typeof $sample)` to require the type of `$sample`.
 
 A struct type is checked structurally (see [Compatibility](#compatibility)), so a parameter
-can require just the fields a closure uses. A class or mixin works as a type too, and
-accepts its instances:
+can require just the fields a closure uses:
 
 ```shell script
 $f := {|$p: $($struct x=$float)| $p.x}

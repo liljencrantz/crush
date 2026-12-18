@@ -256,7 +256,10 @@
   an instance's declared class fields are typed by their declaration.
 * Class field types can't refer to `$self` yet: `$next: $(one_of $self $empty)` should
   work (today: "Unknown variable `self`", since field types are evaluated before the
-  class exists; see `tests/class_self_reference.crush`).
+  class exists; see `tests/class_self_reference.crush`). A *method* parameter already
+  can (`|$n: $(one_of $self $empty)|`, since `one_of` accepts a class via
+  `Value::as_type`), and so can a field typed with another, already-defined class
+  (`tests/class_as_type.crush`).
 * Decide what the "default specialization" of `$dict` is, and whether there should be
   one at all: what a bare `$dict` in a type position (a parameter annotation, `cast`,
   a field type) means. Today a builtin signature's `dict` is treated as `dict any any`;

@@ -6472,7 +6472,7 @@ the second stream, and so on. All streams must have identical column types.</p>
 <h3 class="cmd-title"><code>$types.cast</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$types.cast</span> <span class="tok-string_literal">value</span><span class="tok-operator">=</span><span class="tok-string_literal">any</span> <span class="tok-string_literal">target</span><span class="tok-operator">=</span><span class="tok-string_literal">any</span></code></pre>
 <p>Check that a value is of the specified type, and return it unchanged.</p>
-<p><code>target</code> is read exactly as a closure parameter&#39;s type annotation is: a type (<code>$integer</code>, <code>$($struct x=$float)</code>, ...), or a struct value, meaning &quot;compatible with this struct&quot; -- a class requires its members and its instance fields.</p>
+<p><code>target</code> is read exactly as a closure parameter&#39;s type annotation is: a type (<code>$integer</code>, <code>$($struct x=$float)</code>, ...), or a class, meaning the type of its instances -- its members and its instance fields. A mixin stands for the type of an instance of any class that includes it. A plain data struct is a value, not a type, and is rejected; use <a href="#types-typeof"><code>typeof</code></a> to get its type.</p>
 <p>If <code>value</code> is of that type, <a href="#types-cast"><code>cast</code></a> returns <code>value</code> itself: the same value, not a copy or a conversion. Otherwise it fails, naming the first missing or mismatched field of a struct. Its only other effect is on what the static checker knows: the result&#39;s type is <code>target</code>&#39;s, so code after it can rely on that, e.g. for the output of <code>$json.from</code>.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Fails unless $p has every member and field of the class $point</span>
@@ -6483,7 +6483,7 @@ the second stream, and so on. All streams must have identical column types.</p>
 <ul>
 <li><p><code>value</code> (any) the value to check.</p>
 </li>
-<li><p><code>target</code> (any) the type to check the value against: a type, or a struct.</p>
+<li><p><code>target</code> (any) the type to check the value against: a type, a class or a mixin.</p>
 </li>
 </ul>
 </div>
