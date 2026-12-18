@@ -5,7 +5,7 @@ use crate::lang::command::OutputType::Known;
 use crate::lang::command::{Command, OutputType, PipeInputType};
 use crate::lang::data::list::List;
 use crate::lang::data::table::{ColumnType, Row};
-use crate::lang::errors::{CrushResult, command_error, data_error};
+use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::ordered_string_map::OrderedStringMap;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Entry;
@@ -309,7 +309,7 @@ pub fn repr(mut context: CommandContext) -> CrushResult<()> {
     let value = context.input.recv_or(cfg.value)?;
     match value.repr() {
         Ok(code) => context.output.send(Value::from(code)),
-        Err(e) => data_error(format!("`repr`: {}", e.message())),
+        Err(e) => Err(e.with_message_prefix("`repr`: ")),
     }
 }
 

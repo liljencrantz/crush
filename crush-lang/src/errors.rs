@@ -347,6 +347,37 @@ impl CrushError {
         }
     }
 
+    /// Returns the same error, of the same type, with `prefix` put in front of its
+    /// message -- to say what failed (`"`repr`: "`, say) without losing what kind of
+    /// failure it was. An error that wraps a third-party error value rather than a
+    /// message of its own (an `IOError`, a `RegexError`, ...) has no message to put a
+    /// prefix in front of, and is returned unchanged.
+    pub fn with_message_prefix(self, prefix: &str) -> CrushError {
+        let prefixed = |message: String| format!("{}{}", prefix, message);
+        let error_type = match self.error_type {
+            InvalidArgument(m) => InvalidArgument(prefixed(m)),
+            InvalidData(m) => InvalidData(prefixed(m)),
+            GenericError(m) => GenericError(prefixed(m)),
+            AssertionError(m) => AssertionError(prefixed(m)),
+            ValidationError(m) => ValidationError(prefixed(m)),
+            ExternalCommandError(m) => ExternalCommandError(prefixed(m)),
+            ExecutionError(m) => ExecutionError(prefixed(m)),
+            ProcessExitedWithStatus(m) => ProcessExitedWithStatus(prefixed(m)),
+            ProcessKilledBySignal(m) => ProcessKilledBySignal(prefixed(m)),
+            Thrown(t, m) => Thrown(t, prefixed(m)),
+            SendError(m) => SendError(prefixed(m)),
+            ParseError(m, location) => ParseError(prefixed(m), location),
+            PoisonError(m) => PoisonError(prefixed(m)),
+            ByteUnitError(m) => ByteUnitError(prefixed(m)),
+            LoginsError(m) => LoginsError(prefixed(m)),
+            SerializationError(m) => SerializationError(prefixed(m)),
+            InvalidJump(m) => InvalidJump(prefixed(m)),
+            External(t, m) => External(t, prefixed(m)),
+            other => other,
+        };
+        CrushError { error_type, ..self }
+    }
+
     /// Returns an identical error but with its stack trace populated based on the
     /// supplied scope.
     pub fn with_trace(self, scope: &Scope) -> CrushError {
@@ -719,6 +750,26 @@ mod tests {
         let code = original.type_name();
         let rebuilt = crush_error_type_from_code(&code, "x".into());
         assert!(matches!(rebuilt, CrushErrorType::InvalidData(m) if m == "x"));
+    }
+
+    /// A prefixed error keeps its type (and, for a thrown error, its custom type).
+    #[test]
+    fn message_prefix_keeps_the_error_type() {
+        for e in [
+            CrushError::from(InvalidArgument("x".into())),
+            CrushError::from(SerializationError("x".into())),
+            CrushError::from(Thrown("Custom".into(), "x".into())),
+            CrushError::from(External("SomeError", "x".into())),
+        ] {
+            let type_name = e.error_type().type_name();
+            let prefixed = e.with_message_prefix("p: ");
+            assert_eq!(prefixed.error_type().type_name(), type_name);
+            assert_eq!(prefixed.message(), "p: x");
+        }
+        // No message of its own to prefix: unchanged.
+        let io = CrushError::from(IOError(std::io::Error::other("x"))).with_message_prefix("p: ");
+        assert!(matches!(io.error_type(), IOError(_)));
+        assert_eq!(io.message(), "x");
     }
 
     #[test]
