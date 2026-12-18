@@ -1011,6 +1011,36 @@ fn class_member_of_the_wrong_type_is_a_clean_error() {
     assert_type_error(decode_bytes(tampered(Value::Struct(class), string("not a number"))), "n");
 }
 
+/// A list read into a typed list, or a dict into a typed dict, must declare compatible
+/// element types, as the shell requires when it pushes or inserts one: a `list $any`
+/// holding only integers isn't stored in a `list $(list $integer)`.
+#[test]
+fn container_element_with_an_incompatible_declared_type_is_a_clean_error() {
+    use crate::lang::data::dict::Dict;
+    use crate::lang::data::list::List;
+    let integers = ValueType::List(Box::new(ValueType::Integer));
+    // Built unchecked: the shell itself refuses to build these.
+    let untyped = Value::List(Arc::new(List::new(ValueType::Any, [Value::Integer(1)])));
+    let typed = Value::List(Arc::new(List::new(ValueType::Integer, [Value::Integer(1)])));
+    let outer = |inner: Value| Value::List(Arc::new(List::new(integers.clone(), [inner])));
+    assert!(decode_bytes(frames_of(outer(typed.clone()))).is_ok());
+    assert!(decode_bytes(frames_of(outer(untyped.clone()))).is_err());
+
+    let dict = |inner: Value| {
+        let mut entries = ordered_map::OrderedMap::new();
+        entries.insert(Value::from("a"), inner);
+        Value::Dict(Arc::new(Dict::new_with_data(ValueType::String, integers.clone(), entries).unwrap()))
+    };
+    assert!(decode_bytes(frames_of(dict(typed))).is_ok());
+    assert!(decode_bytes(frames_of(dict(untyped))).is_err());
+}
+
+/// `value`, serialized as is.
+fn frames_of(value: Value) -> Vec<u8> {
+    let sv = build_serialized_value(value).unwrap();
+    frames(sv.root, sv.elements)
+}
+
 /// A mixin member of the wrong type: a mixin is read back with the pattern it was
 /// written with, which says `integer`, while the member holds a string.
 #[test]
