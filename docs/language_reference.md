@@ -1430,6 +1430,22 @@ which declare their fields (try `typeof $($host.memory)`).
 In expression mode, the same thing reads `$struct(x=$float, y=$float)` and
 `$point.of(1.0, y=2.0)`.
 
+A struct displays (in a table cell, with `convert $string`, in a `.format`) as the
+command that builds it. Each field value is written the way it would be written as an
+argument: a value with a literal as that literal, bare (`1`, `1.0`, `"x y"`, `5s`,
+`$integer`, `(-5)`); a nested struct, which is itself a command, in `$()`; a list or a
+dict, whose display is an expression-mode literal, in `()`; a command or closure bare.
+A value with no literal (a time, binary data, a table, `<empty>`) is written as it
+displays anywhere else, and a struct, list or dict already being displayed is `...`:
+
+```shell script
+crush# convert $string $($struct.of a=1 b="x y" c=$($struct.of d=2.0) l=$($(list $integer).of 1 2))
+$struct.of a=1 b="x y" c=$($struct.of d=2.0) l=([1, 2])
+```
+
+This is for reading, not a promise that the text parses back to an equal value; that
+is what `repr` is for, and a struct has no `repr`.
+
 #### Classes
 
 Use `class` to define a real type with methods. A class is declared from a closure
@@ -1492,6 +1508,23 @@ Error: Can't set `z`: it isn't a field of this instance's class, whose fields ar
 ```
 
 A member can not have the same name as an instance field.
+
+A class (and a mixin) is named by the first variable it is declared to: `$point :=
+$(class ...)` names it `point`, including a declaration inside a closure or a module,
+and a destructuring one. Later aliases (`$p2 := $point`) and assignments to an existing
+variable never rename it, so a class keeps the name it was created under wherever it
+goes, even out of the closure that declared it. The name survives `pup`. An instance
+displays as the call that creates it, with its declared fields in order, and a class
+or mixin as a reference to it:
+
+```shell script
+crush# convert $string $($point.new x=1.0 y=2.0)
+$point.new x=1.0 y=2.0
+crush# convert $string $point
+$point
+crush# convert $string $($(class {|$x: $float|}).new x=1.0)
+<anonymous class>.new x=1.0
+```
 
 `$self` is available inside a class's members and means the class itself, so `__add__`
 above takes and returns points. A class is also a type: a parameter declared `|$q: $point|` accepts

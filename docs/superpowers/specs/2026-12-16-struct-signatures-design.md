@@ -360,6 +360,33 @@ fields.)
 > set when the mixin compiles its methods, and serialized with it), never merely
 > because the closure sees a variable named `self`.
 
+> **Implementation note: class names and struct display (user decisions).** A class
+> or mixin takes the name of the first variable it is declared to ("option 1"):
+> `ClassData`/`MixinData` hold it in a write-once `OnceLock<AnyStr>` -- the one thing
+> about a class that can still change, once, lock-free to read. Only a declaration
+> names: `$var.let` (`:=`, in any scope: a closure's, a module's) and
+> `$var.let_destructure` call `Struct::propose_name`, which sets the name if there is
+> none. `=` (`$var.set`) doesn't: reassigning an existing variable is rebinding, not
+> creating, and naming there would let `$tmp = $other_class` rename a class created
+> and named elsewhere only if it happened to be anonymous -- surprising either way.
+> Aliases, closure parameters and other bindings never name. `materialize` keeps the
+> name; pup carries it as `optional string name` in `ClassKind` (4) and `MixinKind`
+> (5), mirrored in `crush_restricted.proto`, with no version bump (pup is unreleased
+> on this branch); an empty name is rejected as corrupt.
+>
+> A struct displays as the command that builds it: a data struct `$struct.of a=1
+> b="x"`, an instance `$point.new x=1.0 y=2.0` (its declared fields only, in
+> declaration order; `<anonymous class>.new x=1.0` if its class has no name), a class
+> or mixin as a reference to it, `$point`, or `<anonymous class>`/`<anonymous mixin>`.
+> A field value is written bare if it has a literal (`Repr`: `1`, `1.0`, `"x y"`,
+> `5s`, `$integer`, `'/tmp'`, `*.txt`; a negative number keeps the parentheses repr
+> needs, `(-5)`); in `$()` if it is a data struct or instance (a command invocation);
+> in `()` if it is a list or dict (an expression-mode literal; a dict now displays as
+> one, `{a: 1, b: 2}`, not `dict{a: 1 b: 2}`); bare if it is a class, mixin or command.
+> Anything else (the empty value, a time, binary, tables, streams, scopes) has no
+> literal and is written as its usual display. Cycles still print `...`. Display is not
+> `repr`: a struct still has no `repr`.
+
 ### Migration
 
 The old form (`$(class)` or `$(class $parent)` followed by assigning members,

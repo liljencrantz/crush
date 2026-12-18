@@ -1,0 +1,38 @@
+# A class takes the name of the first variable it is declared to, and an instance
+# displays as the `new` call that builds it: its declared fields, in order.
+$point := $(class {|$x: $float $y: $float| len {|| 1.0}})
+$p := $($point.new x=1.0 y=2.0)
+echo $(convert $string $p)
+echo $(convert $string $point)
+
+# A nested instance is a command invocation, so it is in `$()`.
+$line := $(class {|$from: $point $to: $point|})
+echo $(convert $string $($line.new from=$p to=$($point.new x=3.0 y=(-4.5))))
+
+# An alias doesn't rename a class.
+$alias := $point
+echo $(convert $string $($alias.new x=0.5 y=0.0))
+
+# Nor does assigning it to an existing variable.
+$first := $(class {|$z: $integer|})
+$first = $(class {|$z: $integer|})
+echo $(convert $string $($first.new z=1))
+
+# A class never declared to a variable has no name.
+echo $(convert $string $($(class {|$x: $float|}).new x=1.0))
+
+# A class declared inside a closure keeps that inner name when it is returned.
+$make := {|| $c := $(class {|$v: $integer|}); $c}
+$made := $($make)
+echo $(convert $string $($made.new v=3))
+
+# Destructuring declares, so it names too.
+[$q $r] := $($(list $any).of $(class {|$w: $integer|}) 2)
+echo $(convert $string $q)
+
+# Mixins are named the same way.
+$ordered := $(mixin {|$rank: $integer|})
+echo $(convert $string $ordered) $(convert $string $(mixin {|$rank: $integer|}))
+
+# A class in a data struct is a reference to it, so it is bare.
+echo $(convert $string $($struct.of cls=$point inst=$p))

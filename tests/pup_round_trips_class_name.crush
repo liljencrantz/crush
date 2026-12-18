@@ -1,0 +1,8 @@
+# A class's and a mixin's name survive a pup round trip, and so does an anonymous
+# class's lack of one.
+$point := $(class {|$x: $float $y: $float|})
+$ordered := $(mixin {|$rank: $integer|})
+val $($struct.of p=$($point.new x=1.0 y=2.0) m=$ordered a=$($(class {|$v: $integer|}).new v=1)) | $pup.to ./.test_pup_round_trips_class_name
+$back := $($pup.from ./.test_pup_round_trips_class_name)
+rm ./.test_pup_round_trips_class_name
+echo $(convert $string $back)

@@ -1,0 +1,15 @@
+# A data struct displays as the `$struct.of` call that builds it. Simple values are
+# bare, as their literals; a nested struct is a command invocation, so it is in `$()`;
+# a list or dict is an expression-mode literal, so it is in `()`.
+$s := $($struct.of a=1 b="x y" f=1.0 n=(-5) t=$true d=5s ty=$integer)
+echo $(convert $string $s)
+$nested := $($struct.of inner=$($struct.of c=2) l=$($(list $integer).of 1 2) d=$($(dict $string $integer).of a 1 b 2))
+echo $(convert $string $nested)
+# A struct that holds itself shows `...` where it repeats.
+$cyc := $($struct.of l=$($(list $any).new))
+$cyc.l.push $cyc
+echo $(convert $string $cyc)
+# Display is not repr: a struct still has no literal representation.
+$msg := ""
+try { repr $s } catch {|$e| $msg = $e.message}
+assert ($msg != "")

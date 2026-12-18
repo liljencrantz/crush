@@ -127,12 +127,14 @@ fn deserialize_frozen(
             let members = deserialize_members(&s.members, elements, state)?;
             let defaults = deserialize_members(&c.defaults, elements, state)?;
             state.building.remove(&id);
-            Struct::new_class_unchecked(
+            let class = Struct::new_class_unchecked(
                 any_str_pairs(members),
                 instance_fields,
                 any_str_pairs(defaults),
                 pattern,
-            )?
+            )?;
+            set_name(&class, &c.name)?;
+            class
         }
         Some(model::r#struct::Kind::MixinKind(m)) => {
             let instance_fields = deserialize_columns(&m.instance_fields, elements, state)?;
@@ -141,13 +143,15 @@ fn deserialize_frozen(
             let members = deserialize_members(&s.members, elements, state)?;
             let defaults = deserialize_members(&m.defaults, elements, state)?;
             state.building.remove(&id);
-            Struct::new_mixin_unchecked(
+            let mixin = Struct::new_mixin_unchecked(
                 any_str_pairs(members),
                 instance_fields,
                 any_str_pairs(defaults),
                 requires,
                 m.methods.iter().map(|name| AnyStr::from(name.clone())).collect(),
-            )?
+            )?;
+            set_name(&mixin, &m.name)?;
+            mixin
         }
         _ => return error("Expected a class or a mixin"),
     };
@@ -156,6 +160,19 @@ fn deserialize_frozen(
     state.structs.insert(id, res.clone());
     state.fill_deferred(mark, elements)?;
     Ok(res)
+}
+
+/// Names a class or mixin read from pup by the name it was written with, if any. A
+/// name is a variable's, so an empty one is corrupt.
+fn set_name(frozen: &Struct, name: &Option<String>) -> CrushResult<()> {
+    match name {
+        None => Ok(()),
+        Some(name) if name.is_empty() => error("Corrupt pup value: a class or mixin with an empty name"),
+        Some(name) => {
+            frozen.propose_name(name.clone());
+            Ok(())
+        }
+    }
 }
 
 impl Serializable<Struct> for Struct {
@@ -255,6 +272,7 @@ impl Serializable<Struct> for Struct {
                             instance_fields,
                             pattern: Some(model::StructType { fields: pattern }),
                             defaults,
+                            name: c.name().map(|name| name.to_string()),
                         }),
                     )
                 } else if let Some(m) = self.as_mixin() {
@@ -271,6 +289,7 @@ impl Serializable<Struct> for Struct {
                             requires,
                             defaults,
                             methods: m.methods().iter().map(|name| name.to_string()).collect(),
+                            name: m.name().map(|name| name.to_string()),
                         }),
                     )
                 } else {

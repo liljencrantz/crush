@@ -29,10 +29,25 @@ struct Let {
     variables: OrderedStringMap<Value>,
 }
 
+/// Declares the variable `name`, and names an unnamed class or mixin it holds after it:
+/// a class or mixin is named by the first variable it is declared to, and only by a
+/// declaration (`:=`), never by a later assignment (`=`) or alias.
+fn declare_naming(scope: &Scope, name: String, value: Value) -> CrushResult<()> {
+    let class = match &value {
+        Value::Struct(s) => Some(s.clone()),
+        _ => None,
+    };
+    scope.declare(name.clone(), value)?;
+    if let Some(class) = class {
+        class.propose_name(name);
+    }
+    Ok(())
+}
+
 pub fn r#let(mut context: CommandContext) -> CrushResult<()> {
     let cfg = Let::parse(context.remove_arguments(), context.global_state.printer())?;
-    for arg in cfg.variables {
-        context.scope.declare(arg.0, arg.1)?;
+    for (name, value) in cfg.variables {
+        declare_naming(&context.scope, name, value)?;
     }
     context.output.send(Value::Empty)
 }
@@ -131,7 +146,7 @@ pub fn let_destructure(mut context: CommandContext) -> CrushResult<()> {
     let cfg = LetDestructure::parse(context.remove_arguments(), context.global_state.printer())?;
     let values = destructure(cfg.value, cfg.names.len())?;
     for (name, value) in cfg.names.into_iter().zip(values) {
-        context.scope.declare(name, value)?;
+        declare_naming(&context.scope, name, value)?;
     }
     context.output.send(Value::Empty)
 }

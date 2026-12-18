@@ -157,6 +157,7 @@ message ClassKind {
   repeated uint64 instance_fields = 1;
   StructType pattern = 2;
   repeated uint64 defaults = 3;
+  optional string name = 4;
 }
 
 message MixinKind {
@@ -164,6 +165,7 @@ message MixinKind {
   repeated uint64 requires = 2;
   repeated uint64 defaults = 3;
   repeated string methods = 4;
+  optional string name = 5;
 }
 
 // Mirrors crush-lang's StructType message; only referenced by ClassKind above.

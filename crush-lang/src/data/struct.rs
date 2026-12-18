@@ -11,13 +11,14 @@ use crate::lang::value::value_type::{ValueTypeExt, with_is_memo};
 use crate::util::display_non_recursive::DisplayNonRecursive;
 use crate::util::identity_arc::Identity;
 use crate::util::replace::Replace;
+use crate::util::repr::Repr;
 use chrono::Duration;
 use ordered_map::OrderedMap;
 use types::struct_type::StructType;
 use std::collections::{HashMap, HashSet};
 use std::fmt::{Display, Formatter};
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use parking_lot::Mutex;
 
 static STRUCT_STREAM_TYPE: [ColumnType; 2] = [
@@ -162,9 +163,16 @@ pub struct ClassData {
     defaults: Vec<(AnyStr, Value)>,
     /// The type of the class's instances, its pattern: its members, then its fields.
     pattern: Arc<StructType>,
+    /// The name of the first variable the class was declared to, if it has been (see
+    /// `Struct::propose_name`). Written once, and read without a lock.
+    name: OnceLock<AnyStr>,
 }
 
 impl ClassData {
+    pub fn name(&self) -> Option<&AnyStr> {
+        self.name.get()
+    }
+
     pub fn members(&self) -> &Members {
         &self.members
     }
@@ -204,9 +212,15 @@ pub struct MixinData {
     /// The mixin as a type pattern: the type of an instance of a class including it, its
     /// members then the fields it contributes.
     pattern: Arc<StructType>,
+    /// The name of the first variable the mixin was declared to, as `ClassData::name`.
+    name: OnceLock<AnyStr>,
 }
 
 impl MixinData {
+    pub fn name(&self) -> Option<&AnyStr> {
+        self.name.get()
+    }
+
     pub fn members(&self) -> &Members {
         &self.members
     }
@@ -477,6 +491,7 @@ impl Struct {
                 field_index,
                 defaults,
                 pattern,
+                name: OnceLock::new(),
             })),
         })
     }
@@ -535,6 +550,7 @@ impl Struct {
                 defaults,
                 methods,
                 pattern,
+                name: OnceLock::new(),
             })),
         })
     }
@@ -628,6 +644,30 @@ impl Struct {
         match (&self.shape, &other.shape) {
             (Shape::Instance(a), Shape::Instance(b)) => Arc::ptr_eq(&a.class, &b.class),
             _ => false,
+        }
+    }
+
+    /// The name of a class or mixin: the first variable it was declared to, if any.
+    pub fn name(&self) -> Option<&AnyStr> {
+        match &self.shape {
+            Shape::Class(c) => c.name(),
+            Shape::Mixin(m) => m.name(),
+            _ => None,
+        }
+    }
+
+    /// Names a class or mixin `name`, unless it already has a name: the first name a
+    /// class or mixin is given is its name for good, whatever it is later bound to.
+    /// Does nothing to any other struct. A class is immutable and shared, so this is the
+    /// one thing about it that can still change, once, and without a lock.
+    pub fn propose_name(&self, name: impl Into<AnyStr>) {
+        let slot = match &self.shape {
+            Shape::Class(c) => &c.name,
+            Shape::Mixin(m) => &m.name,
+            _ => return,
+        };
+        if slot.get().is_none() {
+            let _ = slot.set(name.into());
         }
     }
 
@@ -900,6 +940,7 @@ impl Struct {
                     field_index: c.field_index.clone(),
                     defaults: materialize_pairs(&c.defaults)?,
                     pattern: c.pattern.clone(),
+                    name: c.name.clone(),
                 })),
             },
             Shape::Mixin(m) => Struct {
@@ -910,38 +951,90 @@ impl Struct {
                     defaults: materialize_pairs(&m.defaults)?,
                     methods: m.methods.clone(),
                     pattern: m.pattern.clone(),
+                    name: m.name.clone(),
                 })),
             },
         })
     }
 }
 
+/// A struct as the command that builds it: `$struct.of a=1 b="x"` for a data struct,
+/// `$point.new x=1.0 y=2.0` for an instance (its class's display, then `.new` and its own
+/// fields, in declaration order). A class or mixin displays as a reference to it, `$point`,
+/// by the name of the first variable it was declared to (see `propose_name`), or as
+/// `<anonymous class>`/`<anonymous mixin>` if it has none. Each field value is written as
+/// `fmt_field_value` does.
 impl DisplayNonRecursive for Struct {
     fn fmt_non_recursive(
         &self,
         f: &mut Formatter<'_>,
         seen: &mut HashSet<u64>,
     ) -> std::fmt::Result {
+        match &self.shape {
+            Shape::Class(c) => return fmt_frozen_name(f, c.name(), "class"),
+            Shape::Mixin(m) => return fmt_frozen_name(f, m.name(), "mixin"),
+            Shape::Data(_) | Shape::Instance(_) => {}
+        }
         if seen.contains(&self.id()) {
             return f.write_str("...");
         }
         seen.insert(self.id());
 
-        f.write_str("$struct.of")?;
-        if let Some(class) = self.class() {
-            f.write_str(" class=(")?;
-            class.fmt_non_recursive(f, seen)?;
-            f.write_str(")")?;
+        match &self.shape {
+            Shape::Instance(i) => {
+                fmt_frozen_name(f, i.class.name(), "class")?;
+                f.write_str(".new")?;
+            }
+            _ => f.write_str("$struct.of")?,
         }
 
         for (name, value) in self.local_elements().iter() {
             f.write_str(" ")?;
             name.fmt(f)?;
-            f.write_str("=(")?;
-            value.fmt_non_recursive(f, seen)?;
-            f.write_str(")")?;
+            f.write_str("=")?;
+            fmt_field_value(value, f, seen)?;
         }
         Ok(())
+    }
+}
+
+/// `$name`, or `<anonymous {what}>`.
+fn fmt_frozen_name(f: &mut Formatter<'_>, name: Option<&AnyStr>, what: &str) -> std::fmt::Result {
+    match name {
+        Some(name) => write!(f, "${}", name),
+        None => write!(f, "<anonymous {}>", what),
+    }
+}
+
+/// A field value in a struct's display, written so that it reads as the argument it
+/// would be in command mode: a value with a literal as that literal (`1`, `1.0`, `"x"`,
+/// `5s`, `$integer`, see `Repr`), bare; a data struct or an instance, a command
+/// invocation, in a `$()`; a list or a dict, whose display is an expression-mode
+/// literal, in `()`; a class or mixin (`$point`) and a command or closure, bare. Anything
+/// else (the empty value, a time, binary data, a table or stream, a scope) has no
+/// literal, and is written bare, as it displays anywhere else. A struct, list or dict
+/// already being displayed is `...`, as everywhere.
+fn fmt_field_value(value: &Value, f: &mut Formatter<'_>, seen: &mut HashSet<u64>) -> std::fmt::Result {
+    let wrap = |f: &mut Formatter<'_>, seen: &mut HashSet<u64>, open: &str, id: u64| {
+        if seen.contains(&id) {
+            return f.write_str("...");
+        }
+        f.write_str(open)?;
+        value.fmt_non_recursive(f, seen)?;
+        f.write_str(")")
+    };
+    match value {
+        Value::Struct(s) => match s.kind() {
+            StructKind::Data | StructKind::Instance => wrap(f, seen, "$(", s.id()),
+            StructKind::Class | StructKind::Mixin => s.fmt_non_recursive(f, seen),
+        },
+        Value::List(l) => wrap(f, seen, "(", l.id()),
+        Value::Dict(d) => wrap(f, seen, "(", d.id()),
+        Value::Command(_) => value.fmt_non_recursive(f, seen),
+        _ => match value.repr() {
+            Ok(text) => f.write_str(&text),
+            Err(_) => value.fmt_non_recursive(f, seen),
+        },
     }
 }
 
@@ -1091,6 +1184,47 @@ mod tests {
         assert!(!instance.is_frozen());
         assert!(class.is_frozen());
         assert!(class.class().is_none());
+    }
+
+    /// A class keeps the first name it is given; a copy (`materialize`) keeps it too.
+    #[test]
+    fn a_class_keeps_its_first_name() {
+        let class = class_with_len();
+        assert!(class.name().is_none());
+        class.propose_name("point");
+        class.propose_name("alias");
+        assert_eq!(class.name().map(|n| n.to_string()), Some("point".to_string()));
+        assert_eq!(class.materialize().unwrap().name().map(|n| n.to_string()), Some("point".to_string()));
+        // Naming a data struct does nothing.
+        let data = Struct::empty();
+        data.propose_name("s");
+        assert!(data.name().is_none());
+    }
+
+    #[test]
+    fn display_is_the_command_that_builds_the_struct() {
+        let class = class_with_len();
+        let instance = Struct::new_instance(vec![("x".into(), Value::Integer(1))], class.clone()).unwrap();
+        assert_eq!(class.to_string(), "<anonymous class>");
+        assert_eq!(instance.to_string(), "<anonymous class>.new x=1");
+        class.propose_name("point");
+        assert_eq!(class.to_string(), "$point");
+        assert_eq!(instance.to_string(), "$point.new x=1");
+        let data = Struct::new(
+            vec![
+                ("a", Value::Integer(-2)),
+                ("b", Value::from("x y")),
+                ("f", Value::Float(1.0)),
+                ("i", Value::Struct(instance)),
+                ("c", Value::Struct(class)),
+                ("e", Value::Empty),
+            ],
+            None,
+        );
+        assert_eq!(
+            data.to_string(),
+            "$struct.of a=(-2) b=\"x y\" f=1.0 i=$($point.new x=1) c=$point e=<empty>"
+        );
     }
 
     /// A field's position comes from the class's one name -> index map, shared by every

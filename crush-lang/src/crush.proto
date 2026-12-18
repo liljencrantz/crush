@@ -620,6 +620,8 @@ message ClassKind {
   // Member elements: default values of instance fields, by name. Values, so written
   // and read with the struct's members, not with its kind.
   repeated uint64 defaults = 3;
+  // The class's name: the first variable it was declared to. Absent if it has none.
+  optional string name = 4;
 }
 
 message MixinKind {
@@ -629,6 +631,8 @@ message MixinKind {
   repeated uint64 defaults = 3;
   // The names of the members that are methods, compiled again into each host class.
   repeated string methods = 4;
+  // The mixin's name, as ClassKind's.
+  optional string name = 5;
 }
 
 message Member {

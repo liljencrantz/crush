@@ -1,0 +1,1 @@
+$struct.of p=$($point.new x=1.0 y=2.0) m=$ordered a=$(<anonymous class>.new v=1)
