@@ -1,0 +1,26 @@
+# A list passed by name to a list-typed parameter (or a class's list-typed field, through
+# `new`) is that list, shared like any other value, as it is when passed positionally or
+# assigned: it used to be copied, since a list-typed parameter collects repeated named
+# arguments into a new list.
+$k := $(class {|$l: $($list $integer)|})
+$l := $($($list $integer).new)
+$named := $($k.new l=$l)
+$positional := $($k.new $l)
+$assigned := $($k.new l=$($($list $integer).new))
+$assigned.l = $l
+$f := {|$x: $($list $integer)| $x}
+$from_closure := $($f x=$l)
+$l.push 1
+assert ($named.l == $l)
+assert ($positional.l == $l)
+assert ($assigned.l == $l)
+assert ($from_closure == $l)
+assert ($($named.l.len) == 1)
+
+# Given by name more than once, the arguments are collected into a new list, as before,
+# and the caller's list is left alone.
+$both := $($f x=$l x=$($($list $integer).new) x=2)
+assert ($($both.len) == 2)
+assert ($($l.len) == 1)
+$elements := $($f x=1 x=2)
+assert ($($elements.len) == 2)

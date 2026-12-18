@@ -313,6 +313,13 @@ fields.)
 > duck typing uses a plain struct type. Member listing order is: mixin members (in
 > mixin order), then the class's own, then the root mixin's; override precedence is
 > class, then mixins, then root.
+>
+> A list passed by name to a list-typed field (`$k.new l=$l`) is that list, shared, as
+> when passed positionally or assigned (`$i.l = $l`). It used to be copied: `new` binds
+> like a closure call, and a list-typed closure parameter collects a named argument given
+> several times (`x=1 x=2`, or lists, concatenated) into a new list, which it also did
+> for one given once. Now the first list given by name is bound as it is (if `stores`
+> accepts it); only a second one starts a new list, copying the caller's into it first.
 
 ### Instances
 

@@ -53,6 +53,11 @@ struct ArgumentData {
     value: Option<Value>,
     value_type: ValueType,
     default: Option<Value>,
+    /// Whether `value` is a list the caller passed, bound as it is (shared): a list-typed
+    /// parameter given a list by name once is that list, like any other argument. Given
+    /// by name again, the arguments are collected into a new list instead, so the
+    /// caller's list is copied into it first, never appended to.
+    shared: bool,
 }
 
 impl ClosureType {
@@ -214,6 +219,7 @@ pub(crate) fn bind_arguments(
                 value: None,
                 default: param.default.clone(),
                 value_type: param.value_type.clone(),
+                shared: false,
             },
         )
     }
@@ -244,7 +250,32 @@ pub(crate) fn bind_arguments(
                 }
                 Entry::Occupied(mut e) => {
                     if let ValueType::List(subtype) = &e.value().value_type {
+                        // The first list given by name is bound as it is, shared.
+                        if e.value().value.is_none()
+                            && matches!(arg.value, Value::List(_))
+                            && e.value().value_type.stores(&arg.value)
+                        {
+                            let vt = e.value().value_type.clone();
+                            e.insert(ArgumentData {
+                                value: Some(arg.value),
+                                value_type: vt,
+                                default: None,
+                                shared: true,
+                            });
+                            continue;
+                        }
                         let list = match &e.value().value {
+                            // Given by name again: collect into a copy, not the caller's list.
+                            Some(Value::List(l)) if e.value().shared => {
+                                let l = Arc::new(l.copy());
+                                e.insert(ArgumentData {
+                                    value: Some(Value::List(l.clone())),
+                                    value_type: ValueType::List(subtype.clone()),
+                                    default: None,
+                                    shared: false,
+                                });
+                                l
+                            }
                             Some(Value::List(l)) => l.clone(),
                             None => {
                                 let l = Arc::new(List::new((**subtype).clone(), vec![]));
@@ -252,6 +283,7 @@ pub(crate) fn bind_arguments(
                                     value: Some(Value::List(l.clone())),
                                     value_type: ValueType::List(subtype.clone()),
                                     default: None,
+                                    shared: false,
                                 });
                                 l
                             }
@@ -308,6 +340,7 @@ pub(crate) fn bind_arguments(
                                 value: Some(arg.value),
                                 value_type: vt,
                                 default: None,
+                                shared: false,
                             });
                         } else {
                             return argument_error(
