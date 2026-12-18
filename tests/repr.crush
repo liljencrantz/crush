@@ -38,4 +38,4 @@ assert ($(val 5 | repr) == "5")
 # A value with no literal is an error, never approximate text.
 $msg := ""
 try { repr $($list.of 1 2) } catch {|$e| $msg = $e.message}
-assert ($(like $msg $($glob.new "*`list*` has no literal representation*")))
+assert ($(like $msg $($glob.new "`repr`: *`list*` has no literal representation*")))
