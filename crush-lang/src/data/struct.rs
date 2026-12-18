@@ -1102,6 +1102,9 @@ pub fn fmt_element(
         Value::List(l) => wrap(f, seen, "(", l.id()),
         Value::Dict(d) => wrap(f, seen, "(", d.id()),
         Value::Command(_) => value.fmt_non_recursive(f, seen),
+        Value::String(s) if context == ElementContext::Literal => {
+            f.write_str(&crate::lang::value::repr_string_in_expression(s))
+        }
         Value::Integer(_) | Value::Float(_) | Value::Duration(_) => match value.repr() {
             Ok(text) => f.write_str(without_negative_parens(&text)),
             Err(_) => value.fmt_non_recursive(f, seen),

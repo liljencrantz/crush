@@ -235,6 +235,30 @@ fn is_bare_word(s: &str) -> bool {
     )
 }
 
+/// `s` as a string inside an expression-mode literal (a list's element, a dict's key or
+/// value): bare only when it is a plain word both as a command's argument
+/// (`is_bare_word`) and on its own in expression mode, where `a-b` is a subtraction and
+/// `not` an operator, so those are quoted.
+pub fn repr_string_in_expression(s: &str) -> String {
+    if is_bare_word(s) && is_bare_expression_word(s) {
+        s.to_string()
+    } else {
+        escape(s)
+    }
+}
+
+/// Whether `s`, written bare in expression mode, lexes as exactly one plain word that is
+/// `s` itself.
+fn is_bare_expression_word(s: &str) -> bool {
+    use crate::lang::ast::lexer::{LanguageMode, Lexer, TokenizerMode};
+    use crate::lang::ast::token::Token;
+    let mut tokens = Lexer::new(s, LanguageMode::Expression, TokenizerMode::SkipComments);
+    matches!(
+        (tokens.next(), tokens.next()),
+        (Some(Ok((_, Token::String(word, _), _))), None) if word.as_ref() as &str == s
+    )
+}
+
 /// A bare `-5` (or `-5s`) is a word in command mode, not a number; `(-5)` is a number in
 /// both modes.
 fn negative_in_parens(text: String) -> String {

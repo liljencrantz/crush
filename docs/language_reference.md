@@ -1135,8 +1135,11 @@ crush# convert $string $($list.of 1.0 "a b" c $($list.of 1 2))
 [1.0, "a b", c, [1, 2]]
 ```
 
-Like a struct's display, this is for reading: a plain-word string written bare is a
-variable reference in expression mode, so the text doesn't promise to paste back.
+A string is written bare only when it is a plain word in expression mode too: `a-b` is
+a subtraction there and `a~` doesn't lex as one word, so `$list.of "a-b" abc` displays
+as `["a-b", abc]`, and a list or dict of numbers and strings pastes back (inside `()`)
+as an equal one. A value with no literal (a time, binary data, a table) is still
+written as it displays, so the text as a whole is for reading, not a promise.
 
 A bracketed name list on the left of `:=`/`=` is unrelated syntax -- that's
 [destructuring](#destructuring-assignment), not a list literal, even though it uses the

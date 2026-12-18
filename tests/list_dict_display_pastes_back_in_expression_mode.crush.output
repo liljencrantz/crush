@@ -1,0 +1,2 @@
+["a-b", "x-1", "a~", "a-", "~a", "-a", abc, a_b, true, not, "and", "x1-2"]
+{"a-b": "x-1", abc: 1, not: "a~"}

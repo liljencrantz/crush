@@ -1,0 +1,16 @@
+# A list's or dict's display is an expression-mode literal, so a string in it is bare
+# only when it is a plain word there too: `a-b` would be a subtraction and `a~` doesn't
+# lex as one word, so they are quoted, and the text evaluates back to an equal value.
+$l := $($list.of "a-b" "x-1" "a~" "a-" "~a" "-a" abc "a_b" "true" "not" "and" "x1-2")
+$text := $(convert $string $l)
+echo $text
+assert ($(eval $("({})".format $text)) == $l)
+
+$d := $($dict.of "a-b" "x-1" abc 1 "not" "a~")
+$dtext := $(convert $string $d)
+echo $dtext
+assert ($(eval $("({})".format $dtext)) == $d)
+
+# Nested in a list, a dict's keys and values follow the same rule.
+$nested := $($list.of $d $($list.of "a-b" abc))
+assert ($(eval $("({})".format $(convert $string $nested))) == $nested)
