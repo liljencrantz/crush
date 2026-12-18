@@ -100,6 +100,17 @@ fn materialize_pairs(pairs: &[(AnyStr, Value)]) -> CrushResult<Vec<(AnyStr, Valu
         .collect()
 }
 
+/// A mixin's pattern: its members, by the types they have, then its instance fields.
+fn mixin_pattern(members: &Members, instance_fields: &[ColumnType]) -> Arc<StructType> {
+    Arc::new(StructType::new(
+        members
+            .iter()
+            .map(|(name, value)| field_column(name.clone(), value.value_type()))
+            .chain(instance_fields.iter().cloned())
+            .collect(),
+    ))
+}
+
 /// The position of each of `fields` by name. Fails on a name declared twice, or one
 /// `members` also has: a class's (or mixin's) pattern lists both, and an instance's
 /// members are its class's members and its fields, side by side.
@@ -535,13 +546,7 @@ impl Struct {
     ) -> CrushResult<Struct> {
         let members = Members::new(members.into_iter().map(|(k, v)| (k.into(), v)).collect());
         field_index(&instance_fields, &members, "mixin")?;
-        let pattern = Arc::new(StructType::new(
-            members
-                .iter()
-                .map(|(name, value)| field_column(name.clone(), value.value_type()))
-                .chain(instance_fields.iter().cloned())
-                .collect(),
-        ));
+        let pattern = mixin_pattern(&members, &instance_fields);
         Ok(Struct {
             shape: Shape::Mixin(Arc::new(MixinData {
                 members,
@@ -899,7 +904,9 @@ impl Struct {
 
     /// A copy of this struct whose values are materialized. An instance keeps its class,
     /// so it fails if a materialized field's type is one its class doesn't accept (a
-    /// field declared a `table_input_stream` can't hold the `table` it materializes to).
+    /// field declared a `table_input_stream` can't hold the `table` it materializes to);
+    /// so does a class if a materialized member or default doesn't fit its pattern or
+    /// field, and a mixin if a materialized default doesn't fit its field.
     pub fn materialize(&self) -> CrushResult<Struct> {
         Ok(match &self.shape {
             Shape::Data(d) => {
@@ -933,27 +940,45 @@ impl Struct {
                 }
                 Struct::instance_with_values(i.class.clone(), values)
             }
-            Shape::Class(c) => Struct {
-                shape: Shape::Class(Arc::new(ClassData {
-                    members: c.members.materialize()?,
-                    instance_fields: c.instance_fields.clone(),
-                    field_index: c.field_index.clone(),
-                    defaults: materialize_pairs(&c.defaults)?,
-                    pattern: c.pattern.clone(),
-                    name: c.name.clone(),
-                })),
-            },
-            Shape::Mixin(m) => Struct {
-                shape: Shape::Mixin(Arc::new(MixinData {
-                    members: m.members.materialize()?,
-                    instance_fields: m.instance_fields.clone(),
-                    requires: m.requires.clone(),
-                    defaults: materialize_pairs(&m.defaults)?,
-                    methods: m.methods.clone(),
-                    pattern: m.pattern.clone(),
-                    name: m.name.clone(),
-                })),
-            },
+            Shape::Class(c) => {
+                let class = Struct {
+                    shape: Shape::Class(Arc::new(ClassData {
+                        members: c.members.materialize()?,
+                        instance_fields: c.instance_fields.clone(),
+                        field_index: c.field_index.clone(),
+                        defaults: materialize_pairs(&c.defaults)?,
+                        pattern: c.pattern.clone(),
+                        name: c.name.clone(),
+                    })),
+                };
+                // As for an instance: a materialized member or default can have a type
+                // the class's pattern or field doesn't accept, and the class keeps both.
+                if let Some(reason) = class.type_mismatch() {
+                    return data_error(format!("Can't materialize a class: {}", reason));
+                }
+                class
+            }
+            Shape::Mixin(m) => {
+                let members = m.members.materialize()?;
+                // A mixin's pattern is its members' types, so it is computed again from
+                // the materialized members, as reading the mixin back from pup would.
+                let pattern = mixin_pattern(&members, &m.instance_fields);
+                let mixin = Struct {
+                    shape: Shape::Mixin(Arc::new(MixinData {
+                        members,
+                        instance_fields: m.instance_fields.clone(),
+                        requires: m.requires.clone(),
+                        defaults: materialize_pairs(&m.defaults)?,
+                        methods: m.methods.clone(),
+                        pattern,
+                        name: m.name.clone(),
+                    })),
+                };
+                if let Some(reason) = mixin.type_mismatch() {
+                    return data_error(format!("Can't materialize a mixin: {}", reason));
+                }
+                mixin
+            }
         })
     }
 }
