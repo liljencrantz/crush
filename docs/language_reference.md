@@ -1457,8 +1457,10 @@ command that builds it. Each field value is written the way it would be written 
 argument: a value with a literal as that literal, bare (`1`, `1.0`, `"x y"`, `5s`,
 `$integer`, `(-5)`); a nested struct, which is itself a command, in `$()`; a list or a
 dict, whose display is an expression-mode literal, in `()`; a command or closure bare.
-A value with no literal (a time, binary data, a table, `<empty>`) is written as it
-displays anywhere else, and a struct, list or dict already being displayed is `...`:
+A value with no literal (a time, binary data, a table, the empty value, `<empty>`) is
+written as it displays anywhere else (`$empty` is the empty *type*, which has a
+literal, so a field holding it is written `$empty`), and a struct, list or dict already
+being displayed is `...`:
 
 ```shell script
 crush# convert $string $($struct.of a=1 b="x y" c=$($struct.of d=2.0) l=$($(list $integer).of 1 2))

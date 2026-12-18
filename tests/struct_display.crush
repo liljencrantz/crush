@@ -5,6 +5,9 @@ $s := $($struct.of a=1 b="x y" f=1.0 n=(-5) t=$true d=5s ty=$integer)
 echo $(convert $string $s)
 $nested := $($struct.of inner=$($struct.of c=2) l=$($(list $integer).of 1 2) d=$($(dict $string $integer).of a 1 b 2))
 echo $(convert $string $nested)
+# The empty value has no literal, so it is written as it displays, `<empty>`; `$empty`
+# is the empty *type*, written as its literal.
+echo $(convert $string $($struct.of e=$(cd .) t=$empty))
 # A struct that holds itself shows `...` where it repeats.
 $cyc := $($struct.of l=$($(list $any).new))
 $cyc.l.push $cyc
