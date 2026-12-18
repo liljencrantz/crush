@@ -1011,6 +1011,32 @@ fn class_member_of_the_wrong_type_is_a_clean_error() {
     assert_type_error(decode_bytes(tampered(Value::Struct(class), string("not a number"))), "n");
 }
 
+/// A mixin member of the wrong type: a mixin is read back with the pattern it was
+/// written with, which says `integer`, while the member holds a string.
+#[test]
+fn mixin_member_of_the_wrong_type_is_a_clean_error() {
+    let mixin = Struct::new_mixin(vec![("n", Value::Integer(SENTINEL))], vec![], vec![]).unwrap();
+    assert!(decode_bytes(tampered(Value::Struct(mixin.clone()), el(E::SmallInteger(1)))).is_ok());
+    assert_type_error(decode_bytes(tampered(Value::Struct(mixin), string("not a number"))), "n");
+}
+
+/// A mixin member typed by a struct whose contents are only filled in after the mixin
+/// is created: its pattern is the one it was written with, not one computed from the
+/// still-unfilled struct, and the member is checked against it once the whole value is
+/// read.
+#[test]
+fn mixin_member_checked_after_its_deferred_contents_are_filled() {
+    let inner = Struct::new(vec![("a", Value::Integer(SENTINEL))], None);
+    let mixin = Struct::new_mixin(vec![("s", Value::Struct(inner))], vec![], vec![]).unwrap();
+    let pattern = mixin.pattern_type();
+    let Value::Struct(back) = decode_bytes(tampered(Value::Struct(mixin.clone()), el(E::SmallInteger(1)))).unwrap()
+    else {
+        panic!("expected a struct")
+    };
+    assert!(*back.pattern_type() == *pattern, "the mixin's pattern changed");
+    assert_type_error(decode_bytes(tampered(Value::Struct(mixin), string("a"))), "s");
+}
+
 /// An instance field holding a value of a type other than its class declares.
 #[test]
 fn instance_field_of_the_wrong_type_is_a_clean_error() {

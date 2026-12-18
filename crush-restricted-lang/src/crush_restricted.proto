@@ -166,9 +166,10 @@ message MixinKind {
   repeated uint64 defaults = 3;
   repeated string methods = 4;
   optional string name = 5;
+  StructType pattern = 6;
 }
 
-// Mirrors crush-lang's StructType message; only referenced by ClassKind above.
+// Mirrors crush-lang's StructType message; only referenced by ClassKind and MixinKind above.
 message StructType {
   repeated uint64 fields = 1;
   // Was instance_fields, before a struct type became just its list of fields.

@@ -111,6 +111,27 @@ fn mixin_pattern(members: &Members, instance_fields: &[ColumnType]) -> Arc<Struc
     ))
 }
 
+/// Fails unless `pattern` has the shape of a class's or mixin's pattern: one field per
+/// member, named as it and in order, then exactly `instance_fields`.
+fn check_pattern_shape(
+    pattern: &StructType,
+    members: &Members,
+    instance_fields: &[ColumnType],
+    what: &str,
+) -> CrushResult<()> {
+    let member_count = members.entries.len();
+    if pattern.fields.len() != member_count + instance_fields.len()
+        || !pattern.fields[..member_count]
+            .iter()
+            .zip(members.names())
+            .all(|(column, name)| column.name() == name.as_ref())
+        || pattern.fields[member_count..] != instance_fields[..]
+    {
+        return data_error(format!("A {}'s pattern must be its members, then its instance fields", what));
+    }
+    Ok(())
+}
+
 /// The position of each of `fields` by name. Fails on a name declared twice, or one
 /// `members` also has: a class's (or mixin's) pattern lists both, and an instance's
 /// members are its class's members and its fields, side by side.
@@ -485,16 +506,7 @@ impl Struct {
     ) -> CrushResult<Struct> {
         let members = Members::new(members.into_iter().map(|(k, v)| (k.into(), v)).collect());
         let field_index = field_index(&instance_fields, &members, "class")?;
-        let member_count = members.entries.len();
-        if pattern.fields.len() != member_count + instance_fields.len()
-            || !pattern.fields[..member_count]
-                .iter()
-                .zip(members.names())
-                .all(|(column, name)| column.name() == name.as_ref())
-            || pattern.fields[member_count..] != instance_fields[..]
-        {
-            return data_error("A class's pattern must be its members, then its instance fields");
-        }
+        check_pattern_shape(&pattern, &members, &instance_fields, "class")?;
         Ok(Struct {
             shape: Shape::Class(Arc::new(ClassData {
                 members,
@@ -528,25 +540,36 @@ impl Struct {
         requires: Vec<ColumnType>,
         methods: Vec<AnyStr>,
     ) -> CrushResult<Struct> {
-        let mixin = Struct::new_mixin_unchecked(members, instance_fields, defaults, requires, methods)?;
+        let mixin = Struct::new_mixin_unchecked(members, instance_fields, defaults, requires, methods, None)?;
         match mixin.type_mismatch() {
             Some(reason) => data_error(format!("Not a valid mixin: {}", reason)),
             None => Ok(mixin),
         }
     }
 
-    /// `new_mixin_with_defaults`, without checking the defaults' types, for the
-    /// deserializer (see `new_class_unchecked`).
+    /// `new_mixin_with_defaults`, without checking the types of the members and
+    /// defaults, for the deserializer (see `new_class_unchecked`). The deserializer
+    /// passes the `pattern` the mixin was written with, which must have a class
+    /// pattern's shape: a mixin's pattern is otherwise computed from its members' types,
+    /// and while a mixin is read the data structs its members hold are still unfilled,
+    /// so their types aren't known yet.
     pub(crate) fn new_mixin_unchecked(
         members: Vec<(impl Into<AnyStr>, Value)>,
         instance_fields: Vec<ColumnType>,
         defaults: Vec<(AnyStr, Value)>,
         requires: Vec<ColumnType>,
         methods: Vec<AnyStr>,
+        pattern: Option<Arc<StructType>>,
     ) -> CrushResult<Struct> {
         let members = Members::new(members.into_iter().map(|(k, v)| (k.into(), v)).collect());
         field_index(&instance_fields, &members, "mixin")?;
-        let pattern = mixin_pattern(&members, &instance_fields);
+        let pattern = match pattern {
+            Some(pattern) => {
+                check_pattern_shape(&pattern, &members, &instance_fields, "mixin")?;
+                pattern
+            }
+            None => mixin_pattern(&members, &instance_fields),
+        };
         Ok(Struct {
             shape: Shape::Mixin(Arc::new(MixinData {
                 members,
@@ -564,8 +587,9 @@ impl Struct {
     /// does: a class's members must be of the types its pattern gives them, an
     /// instance's fields of the types its class declares, and a class's or mixin's
     /// defaults of the types of their fields (which it must declare). A data struct
-    /// declares no types. A mixin's pattern is computed from its members, so they
-    /// always match it. Each is held for as long as the struct is, so each is checked
+    /// declares no types. A mixin's members must be of the types its pattern gives
+    /// them, too: computed from them, it always does, but one read from pup is the
+    /// pattern it was written with. Each is held for as long as the struct is, so each is checked
     /// by `ValueTypeExt::stores`: a list or dict by the element types it declares, not
     /// by its current contents.
     ///
@@ -598,8 +622,19 @@ impl Struct {
             Shape::Mixin(m) => {
                 let fields: HashMap<&str, &ColumnType> =
                     m.instance_fields.iter().map(|f| (f.name(), f)).collect();
-                defaults_mismatch(&m.defaults, |name| fields.get(name).copied())
-                    .map(|reason| format!("the mixin's {}", reason))
+                m.members
+                    .iter()
+                    .zip(m.pattern.fields.iter())
+                    .find_map(|((name, value), column)| {
+                        column
+                            .cell_type
+                            .store_mismatch(value)
+                            .map(|reason| format!("the mixin's member `{}`: {}", name, reason))
+                    })
+                    .or_else(|| {
+                        defaults_mismatch(&m.defaults, |name| fields.get(name).copied())
+                            .map(|reason| format!("the mixin's {}", reason))
+                    })
             }
         })
     }

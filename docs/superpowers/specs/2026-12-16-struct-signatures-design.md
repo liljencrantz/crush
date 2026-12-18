@@ -444,6 +444,16 @@ borrows `class`'s syntax and meaning:
 > command-valued member is copied unchanged. `.bind` on a command refers to the command
 > itself rather than its output, the one exception to member access auto-invoking a
 > command; `$($cmd).bind` reaches an output's own `bind` field.
+>
+> A mixin's pattern is computed from its members' types when it is created, but pup
+> stores it (`MixinKind.pattern`, 6, as `ClassKind.pattern`; mirrored in
+> `crush_restricted.proto`, no version bump since pup is unreleased on this branch)
+> and a mixin read back uses the stored one: on reading, the data structs its members
+> hold aren't filled in yet, so a recomputed pattern would lose their fields
+> (`config: struct` instead of `config: struct retries=$integer`). The stored pattern
+> must have a class pattern's shape (the members' names in order, then exactly the
+> instance fields), and pup's validation pass checks every mixin member against it with
+> `stores`, as it does a class's.
 
 ### Calling an overridden mixin method: `bind`
 

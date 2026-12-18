@@ -1,0 +1,10 @@
+# A mixin read from pup keeps the pattern it was written with: its data-struct members
+# aren't filled in yet when it is created on reading, so a pattern computed from them
+# then would lose their fields (`config: struct` instead of `config: struct retries=$integer`).
+$m := $(mixin {||
+    config $($struct.of retries=3)
+    n 4
+})
+$back := $(val $m | $pup.to | $pup.from)
+assert ($(list $back) == $(list $m))
+assert ($(convert $string $(list $back)) == "list $(struct config=$(struct retries=$integer) n=$integer)")

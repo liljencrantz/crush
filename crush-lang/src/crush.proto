@@ -633,6 +633,9 @@ message MixinKind {
   repeated string methods = 4;
   // The mixin's name, as ClassKind's.
   optional string name = 5;
+  // The mixin as a type, as stored, as ClassKind's: its members' types can't be
+  // computed again on reading, as the data structs they hold aren't filled in yet.
+  StructType pattern = 6;
 }
 
 message Member {

@@ -139,6 +139,8 @@ fn deserialize_frozen(
         Some(model::r#struct::Kind::MixinKind(m)) => {
             let instance_fields = deserialize_columns(&m.instance_fields, elements, state)?;
             let requires = deserialize_columns(&m.requires, elements, state)?;
+            let pattern = m.pattern.clone().unwrap_or_default();
+            let pattern = Arc::new(StructType::new(deserialize_columns(&pattern.fields, elements, state)?));
             state.building.insert(id);
             let members = deserialize_members(&s.members, elements, state)?;
             let defaults = deserialize_members(&m.defaults, elements, state)?;
@@ -149,6 +151,7 @@ fn deserialize_frozen(
                 any_str_pairs(defaults),
                 requires,
                 m.methods.iter().map(|name| AnyStr::from(name.clone())).collect(),
+                Some(pattern),
             )?;
             set_name(&mixin, &m.name)?;
             mixin
@@ -278,6 +281,7 @@ impl Serializable<Struct> for Struct {
                 } else if let Some(m) = self.as_mixin() {
                     let instance_fields = serialize_columns(m.instance_fields(), elements, state)?;
                     let requires = serialize_columns(m.requires(), elements, state)?;
+                    let pattern = serialize_columns(&m.pattern().fields, elements, state)?;
                     state.building.insert(idx);
                     let members = serialize_members(m.members().iter().cloned().collect(), elements, state)?;
                     let defaults = serialize_members(m.defaults().to_vec(), elements, state)?;
@@ -290,6 +294,7 @@ impl Serializable<Struct> for Struct {
                             defaults,
                             methods: m.methods().iter().map(|name| name.to_string()).collect(),
                             name: m.name().map(|name| name.to_string()),
+                            pattern: Some(model::StructType { fields: pattern }),
                         }),
                     )
                 } else {
