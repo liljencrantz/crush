@@ -60,7 +60,6 @@ enum Pin {
 type IsKey = (usize, bool, u64);
 
 struct IsMemo {
-    depth: usize,
     // The list, dict and `one_of` roots checked against so far, as the memo's own
     // copies, one per distinct type, by type id (see `with_root`). Each copy's nodes,
     // and everything reachable from them, live as long as it does.
@@ -79,13 +78,35 @@ struct IsMemo {
 }
 
 thread_local! {
+    /// How many `with_is_memo` calls are in progress on this thread. Kept apart from
+    /// the memo itself, so leaving one always lowers it, even when the memo can't be
+    /// borrowed then.
+    static IS_MEMO_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static IS_MEMO: std::cell::RefCell<IsMemo> = std::cell::RefCell::new(IsMemo {
-        depth: 0,
         roots: std::collections::HashMap::new(),
         type_ids: std::collections::HashMap::new(),
         types: std::collections::HashMap::new(),
         results: std::collections::HashMap::new(),
     });
+}
+
+/// Empties the memo, returning what it held, to be dropped by the caller outside the
+/// borrow, in case dropping something takes the memo again. Nothing if the memo is
+/// borrowed.
+fn take_memo_entries() -> Option<(
+    std::collections::HashMap<IsKey, (bool, Value)>,
+    std::collections::HashMap<(usize, u8), (usize, Option<Pin>)>,
+    std::collections::HashMap<usize, Arc<ValueType>>,
+)> {
+    IS_MEMO.with(|m| {
+        let mut m = m.try_borrow_mut().ok()?;
+        m.types.clear();
+        Some((
+            std::mem::take(&mut m.results),
+            std::mem::take(&mut m.type_ids),
+            std::mem::take(&mut m.roots),
+        ))
+    })
 }
 
 /// Runs `f` with the `is` memo active, clearing it once the outermost call is done.
@@ -98,30 +119,23 @@ pub(crate) fn with_is_memo<T>(f: impl FnOnce() -> T) -> T {
     struct Leave;
     impl Drop for Leave {
         fn drop(&mut self) {
-            let cleared = IS_MEMO.with(|m| {
+            let depth = IS_MEMO_DEPTH.with(|d| {
+                d.set(d.get() - 1);
+                d.get()
+            });
+            if depth == 0 {
                 // `try_borrow_mut`: if a panic unwound out of a borrow, it was released
                 // on the way, but never panic in a drop that may run during unwinding.
-                let Ok(mut m) = m.try_borrow_mut() else {
-                    return None;
-                };
-                m.depth -= 1;
-                if m.depth == 0 {
-                    m.types.clear();
-                    // Dropped below, outside the borrow, in case dropping something
-                    // takes the memo again.
-                    Some((
-                        std::mem::take(&mut m.results),
-                        std::mem::take(&mut m.type_ids),
-                        std::mem::take(&mut m.roots),
-                    ))
-                } else {
-                    None
-                }
-            });
-            drop(cleared);
+                // If it can't be borrowed, the entries are left behind for the next
+                // outermost call to clear when it starts.
+                drop(take_memo_entries());
+            }
         }
     }
-    IS_MEMO.with(|m| m.borrow_mut().depth += 1);
+    if IS_MEMO_DEPTH.with(|d| d.replace(d.get() + 1)) == 0 {
+        // Anything a previous outermost call couldn't clear when it left.
+        drop(take_memo_entries());
+    }
     let _leave = Leave;
     f()
 }
@@ -241,7 +255,7 @@ fn memo_len() -> usize {
 fn memo_sizes() -> (usize, usize, usize) {
     IS_MEMO.with(|m| {
         let m = m.borrow();
-        (m.roots.len(), m.type_ids.len(), m.depth)
+        (m.roots.len(), m.type_ids.len(), IS_MEMO_DEPTH.with(|d| d.get()))
     })
 }
 
@@ -1181,6 +1195,20 @@ mod struct_is_tests {
         }));
         assert!(res.is_err());
         assert_eq!(memo_sizes(), (0, 0, 0));
+        assert_eq!(memo_len(), 0);
+    }
+
+    /// Leaving the outermost memo while the memo is borrowed (so it can't be cleared
+    /// then) still lowers the depth, so the next check starts a fresh memo.
+    #[test]
+    fn leaving_the_memo_while_it_is_borrowed_lowers_the_depth() {
+        IS_MEMO.with(|m| {
+            let _borrowed = m.borrow();
+            with_is_memo(|| ());
+        });
+        assert_eq!(memo_sizes(), (0, 0, 0));
+        let lv: Value = List::new(ValueType::Any, vec![Value::Integer(1)]).into();
+        assert!(ValueType::List(Box::new(ValueType::Integer)).is(&lv));
         assert_eq!(memo_len(), 0);
     }
 
