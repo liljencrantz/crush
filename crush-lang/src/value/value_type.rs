@@ -49,11 +49,6 @@ enum TypeKey {
 /// Never read, only held.
 #[allow(dead_code)]
 enum Pin {
-    /// A root type every `is`/`mismatch`/`stores`/`store_mismatch` call checks against:
-    /// a copy, so that it is the memo's own (a copy is cheap: struct types and column
-    /// lists are shared, not copied). Its list, dict and `one_of` nodes, and everything
-    /// reachable from it, live as long as it does.
-    Root(Arc<ValueType>),
     /// A struct type, by the address of its shared `StructType`.
     Struct(Arc<::types::StructType>),
     /// A table type's columns, by the address of its shared column list.
@@ -66,8 +61,10 @@ type IsKey = (usize, bool, u64);
 
 struct IsMemo {
     depth: usize,
-    // The roots checked against so far (see `Pin::Root`).
-    roots: Vec<Pin>,
+    // The list, dict and `one_of` roots checked against so far, as the memo's own
+    // copies, one per distinct type, by type id (see `with_root`). Each copy's nodes,
+    // and everything reachable from them, live as long as it does.
+    roots: std::collections::HashMap<usize, Arc<ValueType>>,
     // The id of each type node identified so far, by its address (and, for a struct or
     // table, a tag: a table's shared column list may be shared by tables of different
     // kinds). Each address lies within a root in `roots`, or is the shared part pinned
@@ -84,7 +81,7 @@ struct IsMemo {
 thread_local! {
     static IS_MEMO: std::cell::RefCell<IsMemo> = std::cell::RefCell::new(IsMemo {
         depth: 0,
-        roots: Vec::new(),
+        roots: std::collections::HashMap::new(),
         type_ids: std::collections::HashMap::new(),
         types: std::collections::HashMap::new(),
         results: std::collections::HashMap::new(),
@@ -96,36 +93,85 @@ thread_local! {
 /// values that share parts (pup's validation pass, say) checks each shared struct, list
 /// or dict against a given type -- or any type equal to it -- once.
 pub(crate) fn with_is_memo<T>(f: impl FnOnce() -> T) -> T {
-    IS_MEMO.with(|m| m.borrow_mut().depth += 1);
-    let res = f();
-    let cleared = IS_MEMO.with(|m| {
-        let mut m = m.borrow_mut();
-        m.depth -= 1;
-        if m.depth == 0 {
-            m.types.clear();
-            // Dropped below, outside the borrow, in case dropping something takes the
-            // memo again.
-            Some((
-                std::mem::take(&mut m.results),
-                std::mem::take(&mut m.type_ids),
-                std::mem::take(&mut m.roots),
-            ))
-        } else {
-            None
+    /// Leaves the memo on drop, so a panic in `f` can't leave the depth raised and the
+    /// memo's entries (and the values they hold) behind for the next check on this thread.
+    struct Leave;
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            let cleared = IS_MEMO.with(|m| {
+                // `try_borrow_mut`: if a panic unwound out of a borrow, it was released
+                // on the way, but never panic in a drop that may run during unwinding.
+                let Ok(mut m) = m.try_borrow_mut() else {
+                    return None;
+                };
+                m.depth -= 1;
+                if m.depth == 0 {
+                    m.types.clear();
+                    // Dropped below, outside the borrow, in case dropping something
+                    // takes the memo again.
+                    Some((
+                        std::mem::take(&mut m.results),
+                        std::mem::take(&mut m.type_ids),
+                        std::mem::take(&mut m.roots),
+                    ))
+                } else {
+                    None
+                }
+            });
+            drop(cleared);
         }
-    });
-    drop(cleared);
-    res
+    }
+    IS_MEMO.with(|m| m.borrow_mut().depth += 1);
+    let _leave = Leave;
+    f()
 }
 
-/// Runs `check` inside the memo against `this`, as the memo's own copy (see
-/// `Pin::Root`): the only way into `is_memoized`/`mismatch_memoized`, and so into
-/// `type_id`, which only ever sees nodes of a pinned root.
+/// Runs `check` inside the memo against `this`. `type_id` identifies a list, dict or
+/// `one_of` node by its address, so such a root is checked as the memo's own copy, which
+/// lives as long as the memo (see `IsMemo::roots`); a copy is made once per distinct type
+/// (equal types share one), however many checks against it run inside one outer memo.
+/// Any other root needs no copy: a struct type or table is identified by the address of
+/// its shared part, which `type_id` pins itself, and every other type has no parts and
+/// isn't identified by address at all.
 fn with_root<T>(this: &ValueType, check: impl FnOnce(&ValueType) -> T) -> T {
-    with_is_memo(|| {
-        let root = Arc::new(this.clone());
-        IS_MEMO.with(|m| m.borrow_mut().roots.push(Pin::Root(root.clone())));
-        check(&root)
+    with_is_memo(|| match this {
+        ValueType::List(_) | ValueType::Dict(_, _) | ValueType::OneOf(_) => {
+            let id = structural_id(this);
+            let root = IS_MEMO.with(|m| m.borrow().roots.get(&id).cloned());
+            let root = match root {
+                Some(root) => root,
+                None => {
+                    let root = Arc::new(this.clone());
+                    IS_MEMO.with(|m| m.borrow_mut().roots.insert(id, root.clone()));
+                    root
+                }
+            };
+            check(&root)
+        }
+        _ => check(this),
+    })
+}
+
+/// The memo's id of `this`, as `type_id` gives it, but without identifying (or
+/// recording) its list, dict and `one_of` nodes by address, so it works on a type the
+/// memo doesn't hold: for `with_root` to find the root already pinned for an equal type.
+/// Linear in those nodes; a struct type or table part goes through `type_id`, by the
+/// address of its shared part.
+fn structural_id(this: &ValueType) -> usize {
+    let key = match this {
+        ValueType::Struct(_)
+        | ValueType::Table(_)
+        | ValueType::TableInputStream(_)
+        | ValueType::TableOutputStream(_) => return type_id(this),
+        ValueType::List(e) => TypeKey::List(structural_id(e)),
+        ValueType::Dict(k, v) => TypeKey::Dict(structural_id(k), structural_id(v)),
+        ValueType::OneOf(types) => TypeKey::OneOf(types.iter().map(structural_id).collect()),
+        leaf => TypeKey::Leaf(leaf.clone()),
+    };
+    IS_MEMO.with(|m| {
+        let mut m = m.borrow_mut();
+        let next = m.types.len();
+        *m.types.entry(key).or_insert(next)
     })
 }
 
@@ -188,6 +234,15 @@ fn type_id(this: &ValueType) -> usize {
 #[cfg(test)]
 fn memo_len() -> usize {
     IS_MEMO.with(|m| m.borrow().results.len())
+}
+
+/// How many roots and type nodes the memo holds, and its depth.
+#[cfg(test)]
+fn memo_sizes() -> (usize, usize, usize) {
+    IS_MEMO.with(|m| {
+        let m = m.borrow();
+        (m.roots.len(), m.type_ids.len(), m.depth)
+    })
 }
 
 /// `check()`, memoized under `key`: the members of structs (and the elements of lists
@@ -1073,6 +1128,60 @@ mod struct_is_tests {
             l.append(&mut vec![sv(&[("b", Value::Integer(2))])]).unwrap();
         }
         assert!(!t.is(&lv));
+    }
+
+    /// Checks against equal list types inside one outer memo pin one copy of the type,
+    /// not one per check, and identify its nodes once: the memo grows with the distinct
+    /// types checked against, not with the number of checks.
+    #[test]
+    fn equal_roots_are_pinned_once() {
+        let lv: Value = List::new(ValueType::Any, vec![Value::Integer(1)]).into();
+        let s = expect(&[("a", ValueType::Integer)]);
+        let sizes = with_is_memo(|| {
+            for _ in 0..100 {
+                let t = ValueType::List(Box::new(ValueType::OneOf(std::borrow::Cow::Owned(vec![
+                    ValueType::Integer,
+                    s.clone(),
+                ]))));
+                assert!(t.is(&lv));
+                assert!(!t.stores(&lv));
+            }
+            memo_sizes()
+        });
+        assert_eq!(sizes.0, 1);
+        let after_one = with_is_memo(|| {
+            let t = ValueType::List(Box::new(ValueType::OneOf(std::borrow::Cow::Owned(vec![
+                ValueType::Integer,
+                s.clone(),
+            ]))));
+            assert!(t.is(&lv));
+            memo_sizes()
+        });
+        assert_eq!(sizes.1, after_one.1);
+        // A struct root isn't copied: its shared part is pinned by `type_id` alone.
+        let sv = sv(&[("a", Value::Integer(1))]);
+        assert_eq!(with_is_memo(|| {
+            assert!(s.is(&sv));
+            memo_sizes().0
+        }), 0);
+        assert_eq!(memo_sizes(), (0, 0, 0));
+    }
+
+    /// A panic inside a memo leaves it, as returning would: the depth back at zero and
+    /// nothing left behind for the next check on the thread.
+    #[test]
+    fn a_panic_leaves_the_memo() {
+        let lv: Value = List::new(ValueType::Any, vec![Value::Integer(1)]).into();
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_is_memo(|| {
+                assert!(ValueType::List(Box::new(ValueType::Integer)).is(&lv));
+                assert!(memo_len() > 0);
+                panic!("in a memo");
+            })
+        }));
+        assert!(res.is_err());
+        assert_eq!(memo_sizes(), (0, 0, 0));
+        assert_eq!(memo_len(), 0);
     }
 
     /// `K` equal `list $integer` types at `K` addresses, as pup reads them (one per field
