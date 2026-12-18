@@ -828,7 +828,9 @@ fn set_field(target: &Struct, name: &str, value: Value) -> CrushResult<()> {
                 .join(", ")
         ));
     };
-    if let Some(reason) = cell_type.mismatch(&value) {
+    // The rule `new` applies too (see `Struct::new_instance`): a list or dict must
+    // declare compatible element types, not merely hold compatible elements right now.
+    if let Some(reason) = cell_type.store_mismatch(&value) {
         return command_error(format!("Can't set field `{}`: {}.", name, reason));
     }
     target.set(name, value)?;

@@ -20,21 +20,46 @@ use regex::Regex;
 use std::sync::{Arc, OnceLock};
 pub use ::types::ValueType;
 
-type IsKey = (usize, u64);
+/// A type, as the `is` memo identifies it: structurally, so that equal types share their
+/// memo entries whatever their addresses (a type read from pup is a separate copy per
+/// field that declares it, so K classes declaring `list $integer` hold K different but
+/// equal types, which would otherwise each walk a list they all share). Built bottom-up
+/// from the ids of a type's parts, so that every type node is identified once, in time
+/// proportional to its own size, never its whole subtree's.
+#[derive(PartialEq, Eq, Hash)]
+enum TypeKey {
+    List(usize),
+    Dict(usize, usize),
+    OneOf(Vec<usize>),
+    /// Any other type, by its own `Eq`/`Hash`: a struct type hashes only its own fields,
+    /// down to the next struct type, and compares shared types without looking inside
+    /// (see `StructType`); a table type's columns are shared too.
+    Other(ValueType),
+}
+
+/// A memoized check: a value (a struct by identity, a list or dict by the address of its
+/// shared `Arc`) against a type (by its `TypeKey` id), in one mode (`stored` or not).
+type IsKey = (usize, bool, u64);
 
 struct IsMemo {
     depth: usize,
-    // Results of checking a struct (by identity), list or dict (by the address of its
-    // shared `Arc`) against a type (a struct type by the address of its shared `Arc`,
-    // a list or dict type by its own address) during the outermost `with_is_memo` in
-    // progress. The types are borrowed for that whole call; each entry keeps its value
-    // alive, so no key can be reused by another value while the memo lasts.
+    // The id of each type checked so far, by its address. The types are borrowed for
+    // the whole outermost `with_is_memo` call, so no address is reused by another type
+    // while the memo lasts.
+    type_ids: std::collections::HashMap<usize, usize>,
+    // The id of each distinct type checked so far.
+    types: std::collections::HashMap<TypeKey, usize>,
+    // Results of the checks done so far during the outermost `with_is_memo` in progress.
+    // Each entry keeps its value alive, so no key can be reused by another value while
+    // the memo lasts.
     results: std::collections::HashMap<IsKey, (bool, Value)>,
 }
 
 thread_local! {
     static IS_MEMO: std::cell::RefCell<IsMemo> = std::cell::RefCell::new(IsMemo {
         depth: 0,
+        type_ids: std::collections::HashMap::new(),
+        types: std::collections::HashMap::new(),
         results: std::collections::HashMap::new(),
     });
 }
@@ -42,7 +67,8 @@ thread_local! {
 /// Runs `f` with the `is` memo active, clearing it once the outermost call is done.
 /// Every `is`/`mismatch` call inside `f` shares the one memo, so a caller checking many
 /// values that share parts (pup's validation pass, say) checks each shared struct, list
-/// or dict against a given type once. Every type checked inside `f` must outlive it.
+/// or dict against a given type -- or any type equal to it -- once. Every type checked
+/// inside `f` must outlive it.
 pub(crate) fn with_is_memo<T>(f: impl FnOnce() -> T) -> T {
     IS_MEMO.with(|m| m.borrow_mut().depth += 1);
     let res = f();
@@ -51,9 +77,39 @@ pub(crate) fn with_is_memo<T>(f: impl FnOnce() -> T) -> T {
         m.depth -= 1;
         if m.depth == 0 {
             m.results.clear();
+            m.type_ids.clear();
+            m.types.clear();
         }
     });
     res
+}
+
+/// The memo's id of `this` (see `TypeKey`): equal types have equal ids. Each type node
+/// (by address) is identified once; recursive only into a list, dict or `one_of` type's
+/// parts, so no deeper than the type itself.
+fn type_id(this: &ValueType) -> usize {
+    let address = this as *const ValueType as usize;
+    if let Some(id) = IS_MEMO.with(|m| m.borrow().type_ids.get(&address).copied()) {
+        return id;
+    }
+    let key = match this {
+        ValueType::List(e) => TypeKey::List(type_id(e)),
+        ValueType::Dict(k, v) => TypeKey::Dict(type_id(k), type_id(v)),
+        ValueType::OneOf(types) => TypeKey::OneOf(types.iter().map(type_id).collect()),
+        other => TypeKey::Other(other.clone()),
+    };
+    IS_MEMO.with(|m| {
+        let mut m = m.borrow_mut();
+        let next = m.types.len();
+        let id = *m.types.entry(key).or_insert(next);
+        m.type_ids.insert(address, id);
+        id
+    })
+}
+
+#[cfg(test)]
+fn memo_len() -> usize {
+    IS_MEMO.with(|m| m.borrow().results.len())
 }
 
 /// `check()`, memoized under `key`: the members of structs (and the elements of lists
@@ -70,49 +126,62 @@ fn memoized(key: IsKey, value: &Value, check: impl FnOnce() -> bool) -> bool {
     res
 }
 
-/// Whether struct `s` has every field `expected` requires, with an accepted type.
-fn struct_is(expected: &Arc<::types::StructType>, s: &crate::lang::data::r#struct::Struct, value: &Value) -> bool {
+/// Whether struct `s` has every field the struct type `this` (whose fields are
+/// `expected`) requires, with an accepted type.
+fn struct_is(
+    this: &ValueType,
+    expected: &Arc<::types::StructType>,
+    s: &crate::lang::data::r#struct::Struct,
+    value: &Value,
+    stored: bool,
+) -> bool {
     use crate::util::identity_arc::Identity;
-    memoized((Arc::as_ptr(expected) as usize, s.id()), value, || {
+    memoized((type_id(this), stored, s.id()), value, || {
         expected.fields.iter().all(|field| {
             s.get(field.name())
-                .is_some_and(|member| is_memoized(&field.cell_type, &member))
+                .is_some_and(|member| is_memoized(&field.cell_type, &member, stored))
         })
     })
 }
 
-/// `ValueTypeExt::is`, inside an active memo (see `with_is_memo`).
-fn is_memoized(this: &ValueType, value: &Value) -> bool {
+/// `ValueTypeExt::is` (or, if `stored`, `ValueTypeExt::stores`), inside an active memo
+/// (see `with_is_memo`).
+fn is_memoized(this: &ValueType, value: &Value, stored: bool) -> bool {
     match (this, value) {
         // First, so that an `Any` check never pays to derive the value's type.
         (ValueType::Any, _) => true,
-        (ValueType::OneOf(types), _) => types.iter().any(|t| is_memoized(t, value)),
-        (ValueType::Struct(expected), Value::Struct(s)) => struct_is(expected, s, value),
+        (ValueType::OneOf(types), _) => types.iter().any(|t| is_memoized(t, value, stored)),
+        (ValueType::Struct(expected), Value::Struct(s)) => struct_is(this, expected, s, value, stored),
         // Only a struct type accepts a struct (`Any`/`OneOf` were handled above); decide
         // without deriving the struct's type.
         (_, Value::Struct(_)) => false,
         (ValueType::List(expected), Value::List(l)) => match l.element_type() {
-            ValueType::Any => memoized(
-                (this as *const ValueType as usize, Arc::as_ptr(l) as usize as u64),
+            // A list that declares no element type is checked by its current elements,
+            // unless it is to be stored: then it could hold anything later.
+            ValueType::Any if !stored => memoized(
+                (type_id(this), stored, Arc::as_ptr(l) as usize as u64),
                 value,
-                || l.iter().all(|e| is_memoized(expected, &e)),
+                || l.iter().all(|e| is_memoized(expected, &e, false)),
             ),
             declared => expected.is_compatible_with(&declared),
         },
         (ValueType::Dict(ek, ev), Value::Dict(d)) => {
+            if stored {
+                return ek.is_compatible_with(&d.key_type()) && ev.is_compatible_with(&d.value_type());
+            }
             let check = || {
                 let keys = match d.key_type() {
-                    ValueType::Any => d.elements().iter().all(|(k, _)| is_memoized(ek, k)),
+                    ValueType::Any => d.elements().iter().all(|(k, _)| is_memoized(ek, k, false)),
                     declared => ek.is_compatible_with(&declared),
                 };
                 keys && match d.value_type() {
-                    ValueType::Any => d.elements().iter().all(|(_, v)| is_memoized(ev, v)),
+                    ValueType::Any => d.elements().iter().all(|(_, v)| is_memoized(ev, v, false)),
                     declared => ev.is_compatible_with(&declared),
                 }
             };
             match (d.key_type(), d.value_type()) {
                 (ValueType::Any, _) | (_, ValueType::Any) => memoized(
-                    (this as *const ValueType as usize, Arc::as_ptr(d) as usize as u64),
+                    (type_id(this), stored, Arc::as_ptr(d) as usize as u64),
                     value,
                     check,
                 ),
@@ -123,10 +192,11 @@ fn is_memoized(this: &ValueType, value: &Value) -> bool {
     }
 }
 
-/// `ValueTypeExt::mismatch`, inside an active memo (see `with_is_memo`). Only descends
-/// into a field that doesn't match, so it follows a single path through the value.
-fn mismatch_memoized(this: &ValueType, value: &Value) -> Option<String> {
-    if is_memoized(this, value) {
+/// `ValueTypeExt::mismatch` (or, if `stored`, `ValueTypeExt::store_mismatch`), inside
+/// an active memo (see `with_is_memo`). Only descends into a field that doesn't match,
+/// so it follows a single path through the value.
+fn mismatch_memoized(this: &ValueType, value: &Value, stored: bool) -> Option<String> {
+    if is_memoized(this, value, stored) {
         return None;
     }
     match (this, value) {
@@ -135,7 +205,7 @@ fn mismatch_memoized(this: &ValueType, value: &Value) -> Option<String> {
                 match s.get(field.name()) {
                     None => return Some(format!("missing field `{}`", field.name())),
                     Some(member) => {
-                        if let Some(reason) = mismatch_memoized(&field.cell_type, &member) {
+                        if let Some(reason) = mismatch_memoized(&field.cell_type, &member, stored) {
                             return Some(format!("field `{}`: {}", field.name(), reason));
                         }
                     }
@@ -208,6 +278,15 @@ pub trait ValueTypeExt {
     /// description of the first failure -- for a struct type, the first required field
     /// that is missing or (recursively) mismatched.
     fn mismatch(&self, value: &Value) -> Option<String>;
+    /// Whether `value` may be stored where this type is declared (an instance's field, a
+    /// default): like `is`, except that a list or dict is accepted by the element (key,
+    /// value) types it declares, never by the elements it currently holds -- a `list
+    /// $any` holding only integers isn't a `list $integer`, since a string can be pushed
+    /// onto it afterwards. This is the rule `new`, field assignment and pup all use.
+    fn stores(&self, value: &Value) -> bool;
+    /// Why `value` may not be stored where this type is declared: `None` exactly when
+    /// `stores` is true, otherwise described as by `mismatch`.
+    fn store_mismatch(&self, value: &Value) -> Option<String>;
     fn materialize(&self) -> CrushResult<ValueType>;
     fn parse(&self, s: &str) -> CrushResult<Value>;
 }
@@ -232,11 +311,19 @@ impl ValueTypeExt for ValueType {
     }
 
     fn is(&self, value: &Value) -> bool {
-        with_is_memo(|| is_memoized(self, value))
+        with_is_memo(|| is_memoized(self, value, false))
     }
 
     fn mismatch(&self, value: &Value) -> Option<String> {
-        with_is_memo(|| mismatch_memoized(self, value))
+        with_is_memo(|| mismatch_memoized(self, value, false))
+    }
+
+    fn stores(&self, value: &Value) -> bool {
+        with_is_memo(|| is_memoized(self, value, true))
+    }
+
+    fn store_mismatch(&self, value: &Value) -> Option<String> {
+        with_is_memo(|| mismatch_memoized(self, value, true))
     }
 
     fn materialize(&self) -> CrushResult<ValueType> {
@@ -842,6 +929,80 @@ mod struct_is_tests {
             l.append(&mut vec![sv(&[("b", Value::Integer(2))])]).unwrap();
         }
         assert!(!t.is(&lv));
+    }
+
+    /// `K` equal `list $integer` types at `K` addresses, as pup reads them (one per field
+    /// that declares the type), checked in one memo against one shared `list $any` of
+    /// `M` integers: the list is walked once, not `K` times -- one memo entry, keyed by
+    /// the type's structure, not its address.
+    #[test]
+    fn equal_types_at_different_addresses_share_memo_entries() {
+        const K: usize = 100;
+        const M: i128 = 10_000;
+        let types: Vec<ValueType> = (0..K).map(|_| ValueType::List(Box::new(ValueType::Integer))).collect();
+        let lv: Value = List::new(ValueType::Any, (0..M).map(Value::Integer).collect::<Vec<_>>()).into();
+        let entries = with_is_memo(|| {
+            assert!(types.iter().all(|t| t.is(&lv)));
+            memo_len()
+        });
+        assert_eq!(entries, 1);
+        // Equal struct types too, and the list in a field of each.
+        let structs: Vec<ValueType> = types.iter().map(|t| expect(&[("l", t.clone())])).collect();
+        let sv = sv(&[("l", lv.clone())]);
+        let entries = with_is_memo(|| {
+            assert!(structs.iter().all(|t| t.is(&sv)));
+            memo_len()
+        });
+        assert_eq!(entries, 2);
+        // Unequal types don't share an entry.
+        let other = ValueType::List(Box::new(ValueType::String));
+        assert!(with_is_memo(|| types[0].is(&lv) && !other.is(&lv) && memo_len() == 2));
+    }
+
+    /// A shared DAG of `list $any`s, `DEPTH` deep, each holding the one below twice:
+    /// `2^DEPTH` paths, but each list is checked once.
+    #[test]
+    fn shared_untyped_list_dag_is_checked_in_linear_time() {
+        const DEPTH: usize = 64;
+        let mut list: Value = List::new(ValueType::Any, vec![Value::Integer(1)]).into();
+        let mut list_type = ValueType::List(Box::new(ValueType::Integer));
+        for _ in 0..DEPTH {
+            list = List::new(ValueType::Any, vec![list.clone(), list.clone()]).into();
+            list_type = ValueType::List(Box::new(list_type));
+        }
+        assert!(list_type.is(&list));
+        assert!(!ValueType::List(Box::new(list_type)).is(&list));
+    }
+
+    /// `stores` takes a list or dict by the element types it declares, never by what it
+    /// holds right now, which could change; `is` looks at what it holds.
+    #[test]
+    fn stores_takes_containers_by_their_declared_types() {
+        let integers = ValueType::List(Box::new(ValueType::Integer));
+        let untyped: Value = List::new(ValueType::Any, vec![Value::Integer(1)]).into();
+        let typed: Value = List::new(ValueType::Integer, vec![Value::Integer(1)]).into();
+        assert!(integers.is(&untyped));
+        assert!(!integers.stores(&untyped));
+        assert!(integers.stores(&typed));
+        assert!(ValueType::List(Box::new(ValueType::Any)).stores(&typed));
+        let one_of = ValueType::one_of(vec![ValueType::Integer, integers.clone()]);
+        assert!(one_of.is(&untyped));
+        assert!(!one_of.stores(&untyped));
+        assert!(one_of.stores(&typed));
+        assert!(one_of.store_mismatch(&untyped).is_some());
+
+        let dict_type = ValueType::Dict(Box::new(ValueType::String), Box::new(ValueType::Integer));
+        let d = crate::lang::data::dict::Dict::new(ValueType::Any, ValueType::Any).unwrap();
+        d.insert(Value::from("a"), Value::Integer(1)).unwrap();
+        let d = Value::Dict(Arc::new(d));
+        assert!(dict_type.is(&d));
+        assert!(!dict_type.stores(&d));
+
+        // Through a struct type's field, too.
+        let s = sv(&[("l", untyped.clone())]);
+        assert!(expect(&[("l", integers.clone())]).is(&s));
+        assert!(!expect(&[("l", integers.clone())]).stores(&s));
+        assert!(expect(&[("l", integers)]).store_mismatch(&s).unwrap().contains("field `l`"));
     }
 
     #[test]

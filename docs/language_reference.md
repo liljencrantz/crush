@@ -1712,7 +1712,10 @@ $r.x
 `__setitem__(key, value)`. Plain member assignment, `x.attr = value`, works the same
 way, calling `__setattr__(attr, value)`. Every class gets a default `__setattr__` (and
 `__setitem__`) from the root mixin, which assigns a *declared field* of the instance,
-checking the value against the field's type, and rejects anything else. A struct made
+checking the value against the field's type, and rejects anything else. A list or dict
+is checked by the element types it declares, not by what it holds right now: a `list
+$any` that holds only integers can't be assigned to a `list $integer` field, since a
+string could be pushed onto it afterwards. `new` checks its arguments the same way. A struct made
 with `$struct.of` has no `__setattr__` at all, which is why it's immutable --
 there's nothing for `x.attr = value` to call. Classes and mixins are frozen the same
 way. A class can declare its own `__setattr__` member, which then takes the place of the

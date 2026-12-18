@@ -123,18 +123,19 @@ fn field_index(fields: &[ColumnType], members: &Members, what: &str) -> CrushRes
     Ok(index)
 }
 
-/// Why `values` aren't of the types of `fields`, in order, if they aren't.
+/// Why `values` can't be stored in `fields` (see `ValueTypeExt::stores`), in order, if
+/// they can't.
 fn fields_mismatch(fields: &[ColumnType], values: &[Value]) -> Option<String> {
     fields.iter().zip(values).find_map(|(field, value)| {
         field
             .cell_type
-            .mismatch(value)
+            .store_mismatch(value)
             .map(|reason| format!("field `{}`: {}", field.name(), reason))
     })
 }
 
-/// Why `defaults` aren't of the types of the fields `field` finds by name, if they
-/// aren't, or are for a field it doesn't find.
+/// Why `defaults` can't be stored in the fields `field` finds by name (see
+/// `ValueTypeExt::stores`), if they can't, or are for a field it doesn't find.
 fn defaults_mismatch<'a>(
     defaults: &[(AnyStr, Value)],
     field: impl Fn(&str) -> Option<&'a ColumnType>,
@@ -143,7 +144,7 @@ fn defaults_mismatch<'a>(
         None => Some(format!("default for `{}`, which isn't one of its instance fields", name)),
         Some(f) => f
             .cell_type
-            .mismatch(value)
+            .store_mismatch(value)
             .map(|reason| format!("default for field `{}`: {}", name, reason)),
     })
 }
@@ -376,6 +377,17 @@ impl Struct {
         Ok(Struct::instance_with_values(class, values))
     }
 
+    /// An instance of `class` holding `values`, in the order of its `instance_fields`,
+    /// unchecked: for tests that need an instance the checked constructors refuse.
+    #[cfg(test)]
+    pub(crate) fn new_instance_unchecked(values: Vec<Value>, class: &Struct) -> Struct {
+        let Shape::Class(class) = &class.shape else {
+            panic!("not a class");
+        };
+        assert_eq!(values.len(), class.instance_fields.len());
+        Struct::instance_with_values(class.clone(), values)
+    }
+
     /// An instance of `class` holding `values`, in the order of its `instance_fields`.
     fn instance_with_values(class: Arc<ClassData>, values: Vec<Value>) -> Struct {
         Struct {
@@ -532,7 +544,9 @@ impl Struct {
     /// instance's fields of the types its class declares, and a class's or mixin's
     /// defaults of the types of their fields (which it must declare). A data struct
     /// declares no types. A mixin's pattern is computed from its members, so they
-    /// always match it.
+    /// always match it. Each is held for as long as the struct is, so each is checked
+    /// by `ValueTypeExt::stores`: a list or dict by the element types it declares, not
+    /// by its current contents.
     ///
     /// Looks at this struct only, not at the structs its values hold (except as far as
     /// checking a value against a struct type does), and takes at most one lock at a
@@ -553,7 +567,7 @@ impl Struct {
                 .find_map(|((name, value), column)| {
                     column
                         .cell_type
-                        .mismatch(value)
+                        .store_mismatch(value)
                         .map(|reason| format!("the class's member `{}`: {}", name, reason))
                 })
                 .or_else(|| {

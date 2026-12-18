@@ -1061,28 +1061,98 @@ fn class_member_checked_after_its_deferred_contents_are_filled() {
     assert_type_error(decode_bytes(tampered(Value::Struct(class), string("a"))), "s");
 }
 
-/// An instance field typed `list of list of ... integer`, `DEPTH` deep, holding lists of
-/// `any` that each hold the one below twice: `2^DEPTH` paths, but only `DEPTH` lists.
-/// Checked once per list, not once per path, both when the instance is created and when
-/// it is read back -- and a wrong element at the bottom is still found.
+/// An instance field typed `list of list of ... integer`, `DEPTH` deep, holding lists
+/// that each declare the type one level down and hold the list below twice: `2^DEPTH`
+/// paths, but only `DEPTH` lists. Only their declared types are compared, so it reads
+/// back at once -- and a wrong element at the bottom is still refused, by the list it
+/// is read into.
 #[test]
-fn shared_list_dag_in_an_instance_field_is_checked_in_linear_time() {
+fn shared_list_dag_in_an_instance_field_reads_back_in_linear_time() {
     const DEPTH: usize = 64;
-    let leaf = || Arc::new(List::new(ValueType::Any, [Value::Integer(SENTINEL)]));
-    let mut list = leaf();
-    let mut list_type = ValueType::List(Box::new(ValueType::Integer));
+    let mut list_type = ValueType::Integer;
+    let mut list = Arc::new(List::new(list_type.clone(), [Value::Integer(SENTINEL)]));
     for _ in 0..DEPTH {
-        list = Arc::new(List::new(ValueType::Any, [Value::List(list.clone()), Value::List(list.clone())]));
         list_type = ValueType::List(Box::new(list_type));
+        list = Arc::new(List::new(list_type.clone(), [Value::List(list.clone()), Value::List(list.clone())]));
     }
     let class = Struct::new_class(
         Vec::<(&str, Value)>::new(),
-        vec![crate::lang::data::table::ColumnType::new("l", list_type, "")],
+        vec![crate::lang::data::table::ColumnType::new("l", ValueType::List(Box::new(list_type)), "")],
     )
     .unwrap();
     let instance = Struct::new(vec![("l", Value::List(list))], Some(class));
+    let start = std::time::Instant::now();
     assert!(decode_bytes(tampered(Value::Struct(instance.clone()), el(E::SmallInteger(1)))).is_ok());
-    assert_type_error(decode_bytes(tampered(Value::Struct(instance), string("x"))), "l");
+    assert_clean_error(decode_bytes(tampered(Value::Struct(instance), string("x"))), "string in a list of integers");
+    assert!(start.elapsed().as_secs() < 5, "took {:?}", start.elapsed());
+}
+
+/// `K` classes, each declaring the field `l: list $integer` -- `K` separate, equal types
+/// once read -- and an instance of each, all holding one shared `list $any` of `M`
+/// integers. A `list $any` can't be stored where a `list $integer` is declared, whatever
+/// it holds right now (see `ValueTypeExt::stores`), so the file is refused, naming the
+/// field, without walking the list at all. Before, it was accepted after walking the list
+/// once per class: `K * M` from a file of size `K + M`.
+#[test]
+fn many_classes_sharing_an_untyped_list_are_refused_quickly() {
+    const K: usize = 400;
+    const M: i128 = 100_000;
+    let shared = Value::List(Arc::new(List::new(ValueType::Any, (0..M).map(Value::Integer).collect::<Vec<_>>())));
+    let instances: Vec<Value> = (0..K)
+        .map(|_| {
+            let class = Struct::new_class(
+                Vec::<(&str, Value)>::new(),
+                vec![crate::lang::data::table::ColumnType::new(
+                    "l",
+                    ValueType::List(Box::new(ValueType::Integer)),
+                    "",
+                )],
+            )
+            .unwrap();
+            Value::Struct(Struct::new_instance_unchecked(vec![shared.clone()], &class))
+        })
+        .collect();
+    let value = Value::List(Arc::new(List::new(ValueType::Any, instances)));
+    let mut buf = Vec::new();
+    serialize_writer_sync(value, &mut buf).unwrap();
+    let start = std::time::Instant::now();
+    assert_type_error(decode_bytes(buf), "l");
+    assert!(start.elapsed().as_secs() < 5, "took {:?}", start.elapsed());
+}
+
+/// An instance field typed `list $integer` holding a `list $any`, a `one_of` field
+/// holding one, and a `dict $string $integer` field holding a `dict $any $any`, each
+/// holding only accepted elements: refused, since `new` and field assignment refuse
+/// them too -- the shell can't build such an instance, so pup doesn't read one.
+#[test]
+fn instance_fields_holding_untyped_containers_are_clean_errors() {
+    let column = |name: &'static str, t: ValueType| crate::lang::data::table::ColumnType::new(name, t, "");
+    let list_of_integers = ValueType::List(Box::new(ValueType::Integer));
+    let cases: Vec<(&str, ValueType, Value)> = vec![
+        (
+            "l",
+            list_of_integers.clone(),
+            Value::List(Arc::new(List::new(ValueType::Any, [Value::Integer(1)]))),
+        ),
+        (
+            "o",
+            ValueType::one_of(vec![ValueType::Integer, list_of_integers]),
+            Value::List(Arc::new(List::new(ValueType::Any, [Value::Integer(1)]))),
+        ),
+        ("d", ValueType::Dict(Box::new(ValueType::String), Box::new(ValueType::Integer)), {
+            let d = crate::lang::data::dict::Dict::new(ValueType::Any, ValueType::Any).unwrap();
+            d.insert(Value::from("a"), Value::Integer(1)).unwrap();
+            Value::Dict(Arc::new(d))
+        }),
+    ];
+    for (name, t, value) in cases {
+        let class = Struct::new_class(Vec::<(&str, Value)>::new(), vec![column(name, t)]).unwrap();
+        assert!(Struct::new_instance(vec![(name.into(), value.clone())], class.clone()).is_err());
+        let instance = Struct::new_instance_unchecked(vec![value], &class);
+        let mut buf = Vec::new();
+        serialize_writer_sync(Value::Struct(instance), &mut buf).unwrap();
+        assert_type_error(decode_bytes(buf), name);
+    }
 }
 
 /// One broken instance among many of the same class, deep inside a list.

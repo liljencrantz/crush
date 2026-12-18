@@ -1,0 +1,45 @@
+# A list or dict is stored in a declared field by the element types it declares, not by
+# what it holds right now: a `list $any` holding only integers can have a string pushed
+# onto it afterwards, which would break a `list $integer` field. Assignment, `new` and
+# pup all apply the one rule, so pup reads back every instance the shell can build.
+$k := $(class {|$l: $(list $integer) $o: $(one_of $integer $(list $integer)) $d: $(dict $string $integer)|})
+$i := $($k.new l=$($($list $integer).new) o=1 d=$($($dict $string $integer).new))
+$untyped := $($($list $any).new)
+$untyped.push 1
+
+$l_msg := ""
+try { $i.l = $untyped } catch {|$e| $l_msg = $e.message}
+assert ($(like $l_msg $($glob.new "*field `l`*expected `list $integer`, got `list $any`*")))
+$o_msg := ""
+try { $i.o = $untyped } catch {|$e| $o_msg = $e.message}
+assert ($(like $o_msg $($glob.new "*field `o`*got `list $any`*")))
+$untyped_dict := $($($dict $any $any).new)
+$untyped_dict["a"] = 1
+$d_msg := ""
+try { $i.d = $untyped_dict } catch {|$e| $d_msg = $e.message}
+assert ($(like $d_msg $($glob.new "*field `d`*got `dict $any $any`*")))
+
+# `new` refuses the same values.
+$new_msg := ""
+try { $k.new l=$($($list $integer).new) o=$untyped d=$($($dict $string $integer).new) } catch {|$e| $new_msg = $e.message}
+assert ($(like $new_msg $($glob.new "*field `o`*")))
+
+# The instance is untouched, and pushing a string onto the list it was offered can't
+# break it.
+$untyped.push "x"
+assert ($($i.o) == 1)
+$back := $(val $i | $pup.to | $pup.from)
+assert ($($back.o) == 1)
+
+# Properly typed containers are stored, and round-trip through pup.
+$integers := $($($list $integer).new)
+$integers.push 1 2
+$i.l = $integers
+$i.o = $integers
+$words := $($($dict $string $integer).new)
+$words["a"] = 1
+$i.d = $words
+$back = $(val $i | $pup.to | $pup.from)
+assert ($($back.l) == $integers)
+assert ($($back.o) == $integers)
+assert ($($back.d["a"]) == 1)

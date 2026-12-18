@@ -2136,7 +2136,8 @@ mod tests {
 /// deriving either one's full `StructType`, so a very deep struct neither costs a type
 /// derivation nor can overflow the stack here. A struct is trivially compatible with itself.
 /// A field `old`'s class declares is checked against its declared type, not against the
-/// value `old` currently holds there (as `Struct::struct_type` types it), and an instance
+/// value `old` currently holds there (as `Struct::struct_type` types it), by the rule a
+/// field is assigned by (`ValueTypeExt::stores`), and an instance
 /// of `old`'s own class is compatible as it is: it has the very same type.
 fn replacement_is_compatible(old: &Value, new: &Value) -> bool {
     use crate::lang::util::identity_arc::Identity;
@@ -2161,7 +2162,7 @@ fn replacement_is_compatible(old: &Value, new: &Value) -> bool {
                                 // A field old's class declares keeps its declared type,
                                 // whatever old currently holds there.
                                 Some(cell_type) => {
-                                    if !cell_type.is(&nv) {
+                                    if !cell_type.stores(&nv) {
                                         return false;
                                     }
                                 }
