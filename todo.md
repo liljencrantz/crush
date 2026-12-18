@@ -268,3 +268,11 @@
 * `repr` of a list or dict loses sharing: two references to one list read back as two separate,
   equal lists (and a list or dict that contains itself has no `repr` at all). A DAG of shared lists
   is also written out in full along every path, so its `repr` can be exponentially long.
+* File equality and hashing disagree. `==` on files compares where the paths lead when both exist
+  (`'/tmp' == '/private/tmp'` on macOS) and also equals a string with the same text (`'/tmp' == "/tmp"`,
+  and `'nosuch' == "nosuch"`), but a file hashes as its raw path and a string as a string. So equal
+  values can be two separate dict keys (`$dict($any, $integer).of('nosuch', 1, "nosuch", 2)` has two
+  entries) and `uniq` keeps both.
+* Validation can't check a member access on a variable holding a type (`$t := $list; $t.nosuch`):
+  it only knows the variable is some `type`, so the error comes at runtime. It could still report a
+  member that no builtin type has.
