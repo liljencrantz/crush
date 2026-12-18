@@ -9,3 +9,5 @@ $q
 $ordered
 <anonymous mixin>
 $struct.of cls=$point inst=$($point.new x=1.0 y=2.0)
+<anonymous class>
+<anonymous class>

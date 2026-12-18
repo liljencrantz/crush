@@ -454,6 +454,11 @@ fields.)
 > the dict literal form `{a: 1, b: 2}` is kept. A plain-word string bare is a variable in
 > expression mode, so this is display, not a repr: lists and dicts still have none.
 > No existing golden output changed; `tests/list_dict_display.crush` pins the format.
+>
+> Class naming is unchanged (user decision): "A class that is not assigned to a simple
+> scope name does not get a name, it is anonymous." Only `:=` and destructuring to plain
+> names name a class; `$ns.x = ...`, struct members and class members never do
+> (`tests/class_names.crush` pins a struct member and an assigned instance field).
 
 > **Implementation note: `materialize` (user decision).** "Make the type of the field
 > of the struct be the new type of the value. Also, refuse to materialize classes and

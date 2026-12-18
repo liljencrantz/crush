@@ -36,3 +36,12 @@ echo $(convert $string $ordered) $(convert $string $(mixin {|$rank: $integer|}))
 
 # A class in a data struct is a reference to it, so it is bare.
 echo $(convert $string $($struct.of cls=$point inst=$p))
+
+# Only `:=` and destructuring to a plain name name a class: one held as a struct member,
+# or assigned to a member with `$x.member =`, stays anonymous.
+$holder := $($struct.of cls=$(class {|$x: $integer|}))
+echo $(convert $string $holder.cls)
+$box := $(class {|$c: $any|})
+$b := $($box.new c=0)
+$b.c = $(class {|$z: $integer|})
+echo $(convert $string $b.c)

@@ -1566,7 +1566,9 @@ A class (and a mixin) is named by the first variable it is declared to: `$point 
 $(class ...)` names it `point`, including a declaration inside a closure or a module,
 and a destructuring one. Later aliases (`$p2 := $point`) and assignments to an existing
 variable never rename it, so a class keeps the name it was created under wherever it
-goes, even out of the closure that declared it. The name survives `pup`. An instance
+goes, even out of the closure that declared it. A class that isn't declared to a plain
+name is anonymous: one held as a struct member (`$($struct.of cls=$(class ...))`) or
+assigned to a member (`$b.c = $(class ...)`) never gets a name. The name survives `pup`. An instance
 displays as the call that creates it, with its declared fields in order, and a class
 or mixin as a reference to it:
 
