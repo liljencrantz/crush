@@ -1,0 +1,51 @@
+# A parameter's default must be a value its declared type stores, exactly like an
+# argument passed for it: a default the annotation doesn't accept is an error, never a
+# value silently bound to a parameter that promised another type.
+
+# A default whose value is known before the closure runs (a literal) is refused by
+# validation, before anything runs.
+$static_msg := ""
+try {
+    eval "{|$x: $integer = 1.5| $x}"
+} catch {|$e| $static_msg = $e.message}
+assert ($(like $static_msg $($glob.new "*Wrong type `float` for default of parameter `x`, expected `integer`*"))) \
+    $("got: {}".format $static_msg)
+
+# Any other default is checked when it is bound: when the closure is called without
+# an argument for it.
+$s := "a"
+$g := {|$x: $integer = $s| $x}
+$runtime_msg := ""
+try { $g } catch {|$e| $runtime_msg = $e.message}
+assert ($runtime_msg == "`g`: Wrong type `string` for default of parameter `x`, expected `integer`.") \
+    $("got: {}".format $runtime_msg)
+# An argument of the right type is still accepted.
+assert ($($g 5) == 5)
+assert ($($g x=6) == 6)
+
+# A class's fields are its parameters: the same goes for their defaults.
+$p := $(class {|$x: $integer = $s|})
+$new_msg := ""
+try { $p.new } catch {|$e| $new_msg = $e.message}
+assert ($new_msg == "`new`: Wrong type `string` for default of parameter `x`, expected `integer`.") \
+    $("got: {}".format $new_msg)
+assert ($($p.new 7).x == 7)
+
+# A default is stored, so it is checked by its type, not its content: a `list $any`
+# holding only integers is not a `list $integer`.
+$untyped := $($($list $any).new)
+$untyped.push 1
+$l := {|$xs: $(list $integer) = $untyped| $xs}
+$list_msg := ""
+try { $l } catch {|$e| $list_msg = $e.message}
+assert ($list_msg == "`l`: Wrong type `list $any` for default of parameter `xs`, expected `list $integer`.") \
+    $("got: {}".format $list_msg)
+
+# Defaults the annotation accepts keep working.
+$n := 3
+assert ($({|$x: $integer = 1| $x}) == 1)
+assert ($({|$x: $integer = $n| $x}) == 3)
+assert ($({|$x: $(one_of $integer $string) = $s| $x}) == "a")
+assert ($({|$x: $(list $integer) = $($list.of 1 2)| $x}) == $($list.of 1 2))
+assert ($({|$x = $s| $x}) == "a")
+assert ($({|$x: $any = 1.5| $x}) == 1.5)
