@@ -195,6 +195,8 @@ impl PartialEq for Dict {
     }
 }
 
+/// A dict in expression mode's dict literal syntax, `{a: 1, b: 2}` (its keys and values as
+/// they display, so not necessarily a literal that parses back).
 impl DisplayNonRecursive for Dict {
     fn fmt_non_recursive(
         &self,
@@ -206,14 +208,14 @@ impl DisplayNonRecursive for Dict {
         }
         seen.insert(self.id());
 
-        f.write_str("dict{")?;
+        f.write_str("{")?;
         let entries = self.entries.lock();
         let mut first = true;
         for (k, v) in &mut entries.iter() {
             if first {
                 first = false;
             } else {
-                f.write_str(" ")?;
+                f.write_str(", ")?;
             }
             k.fmt_non_recursive(f, seen)?;
             f.write_str(": ")?;
