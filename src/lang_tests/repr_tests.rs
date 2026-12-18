@@ -54,6 +54,8 @@ fn ty(t: ValueType) -> Value {
 fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::File(a), Value::File(b)) => a == b,
+        // NaN is never equal to itself.
+        (Value::Float(a), Value::Float(b)) if a.is_nan() => b.is_nan(),
         _ => a == b && a.value_type() == b.value_type(),
     }
 }
@@ -75,6 +77,9 @@ fn every_representable_value_pastes_back_as_itself() {
         Value::Float(2.5e-7),
         Value::Float(1e300),
         Value::Float(-0.0),
+        Value::Float(f64::NAN),
+        Value::Float(f64::INFINITY),
+        Value::Float(f64::NEG_INFINITY),
         Value::Duration(Duration::seconds(1)),
         Value::Duration(Duration::milliseconds(5000)),
         Value::Duration(Duration::milliseconds(1500)),
@@ -138,13 +143,17 @@ fn a_float_never_pastes_back_as_an_integer() {
 }
 
 #[test]
+fn nan_and_the_infinities_are_the_float_constants() {
+    assert_eq!(Value::Float(f64::NAN).repr().unwrap(), "$($float.nan)");
+    assert_eq!(Value::Float(f64::INFINITY).repr().unwrap(), "$($float.infinity)");
+    assert_eq!(Value::Float(f64::NEG_INFINITY).repr().unwrap(), "(-$float.infinity)");
+}
+
+#[test]
 fn values_without_a_literal_are_errors() {
     let (root, _state) = root_with_real_builtins();
     let closure = root.get("echo").unwrap().expect("echo");
     let values = vec![
-        Value::Float(f64::NAN),
-        Value::Float(f64::INFINITY),
-        Value::Float(f64::NEG_INFINITY),
         Value::Time(chrono::Local::now()),
         List::new(ValueType::Integer, vec![Value::Integer(1)]).into(),
         Value::Struct(Struct::new(vec![("a", Value::Integer(1))], None)),

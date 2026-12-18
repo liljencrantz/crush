@@ -148,12 +148,13 @@ impl DisplayNonRecursive for Value {
 
 /// `Repr`'s contract holds here as everywhere: the text pastes back as an equal value,
 /// or `repr` fails. Representable: strings (quoted and escaped), files (single-quoted),
-/// integers and finite floats (a float always with a fractional part, so `1.0` doesn't
+/// integers and floats (NaN and the infinities as `$($float.nan)`, `$($float.infinity)` and
+/// `(-$float.infinity)`; any other float always with a fractional part, so `1.0` doesn't
 /// paste back as an integer; a negative number in parentheses, since a bare `-5` isn't a
 /// number in command mode), durations, bools, globs, regexes whose pattern the literal
 /// syntax can hold, and types with a name of their own (`$integer`, `$empty`) or built
 /// from those by `list`, `dict` and `one_of`. Not representable: the empty value (`$empty`
-/// is the empty *type*), NaN and infinite floats, times, lists, dicts, structs, binaries,
+/// is the empty *type*), times, lists, dicts, structs, binaries,
 /// tables and streams, scopes, struct and table types, and commands -- a closure literal
 /// pasted again is a new closure, not this one, and a builtin is only reachable by a path
 /// that can be shadowed or rebound.
@@ -205,8 +206,16 @@ fn negative_in_parens(text: String) -> String {
 /// exponent, which the lexer doesn't read: `f64`'s `Display` never writes one, and writes
 /// the shortest text that parses back to the same `f64`.
 fn repr_float(val: f64) -> CrushResult<String> {
-    if !val.is_finite() {
-        return data_error(format!("The float `{}` has no literal representation", val));
+    // No literal for these. `$float.nan` and `$float.infinity` are commands, so the bare
+    // ones need `$()`; in an expression, negation calls `$float.infinity` itself.
+    if val.is_nan() {
+        return Ok("$($float.nan)".to_string());
+    }
+    if val == f64::INFINITY {
+        return Ok("$($float.infinity)".to_string());
+    }
+    if val == f64::NEG_INFINITY {
+        return Ok("(-$float.infinity)".to_string());
     }
     let mut text = val.to_string();
     if !text.contains('.') {
