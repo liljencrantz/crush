@@ -1,3 +1,4 @@
+use crate::lang::value::ClassMaterialization;
 use crate::lang::signature::binary_input::ToReader;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::{value::Value, value::ValueType};
@@ -49,7 +50,7 @@ fn from_yaml(yaml_value: &serde_yaml_ng::Value) -> CrushResult<Value> {
 }
 
 fn to_yaml(value: Value) -> CrushResult<serde_yaml_ng::Value> {
-    match value.materialize()? {
+    match value.materialize_with(ClassMaterialization::Keep)? {
         Value::File(s) => Ok(serde_yaml_ng::Value::from(
             s.to_str().ok_or("Invalid filename")?,
         )),

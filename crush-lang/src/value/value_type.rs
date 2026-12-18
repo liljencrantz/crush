@@ -17,6 +17,7 @@ use const_format::formatcp;
 use itertools::Itertools;
 use ordered_map::OrderedMap;
 use regex::Regex;
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 pub use ::types::ValueType;
 
@@ -344,6 +345,74 @@ impl From<Arc<ValueType>> for Value {
     }
 }
 
+/// `ValueTypeExt::materialize`, memoized per struct type (by address) in `memo`, so a
+/// type derived from a DAG of shared structs is materialized in linear time.
+fn materialize_type(
+    this: &ValueType,
+    memo: &mut HashMap<usize, Arc<::types::StructType>>,
+) -> CrushResult<ValueType> {
+    Ok(match this {
+        ValueType::String
+        | ValueType::Integer
+        | ValueType::Time
+        | ValueType::Duration
+        | ValueType::Glob
+        | ValueType::Regex
+        | ValueType::Command
+        | ValueType::File
+        | ValueType::Scope
+        | ValueType::Float
+        | ValueType::Empty
+        | ValueType::Any
+        | ValueType::Binary
+        | ValueType::Type
+        | ValueType::Bool => this.clone(),
+        ValueType::BinaryInputStream => ValueType::Binary,
+        ValueType::TableInputStream(o) => ValueType::Table(ColumnType::materialize(o)?.into()),
+        ValueType::TableOutputStream(_) => {
+            return command_error("Can't materialize `$table_output_stream`");
+        }
+        // A data struct's type is its values' types, so a materialized one's fields
+        // are typed as their materialized values: a stream field becomes a table.
+        ValueType::Struct(st) => {
+            let key = Arc::as_ptr(st) as usize;
+            if let Some(done) = memo.get(&key) {
+                return Ok(ValueType::Struct(done.clone()));
+            }
+            let fields = st
+                .fields
+                .iter()
+                .map(|f| {
+                    Ok(ColumnType::with_any(
+                        f.name_any().clone(),
+                        f.format,
+                        materialize_type(&f.cell_type, memo)?,
+                        f.help_any().clone(),
+                    ))
+                })
+                .collect::<CrushResult<Vec<_>>>()?;
+            let res = if fields == st.fields {
+                st.clone()
+            } else {
+                Arc::new(::types::StructType::new(fields))
+            };
+            memo.insert(key, res.clone());
+            ValueType::Struct(res)
+        }
+        ValueType::Table(r) => ValueType::Table(ColumnType::materialize(r)?.into()),
+        ValueType::List(l) => ValueType::List(Box::from(materialize_type(l, memo)?)),
+        ValueType::Dict(k, v) => {
+            ValueType::Dict(Box::from(materialize_type(k, memo)?), Box::from(materialize_type(v, memo)?))
+        }
+        ValueType::OneOf(types) => ValueType::OneOf(std::borrow::Cow::Owned(
+            types
+                .iter()
+                .map(|t| materialize_type(t, memo))
+                .collect::<CrushResult<Vec<_>>>()?,
+        )),
+    })
+}
+
 /// `ValueType` methods that need `crush`-only machinery (`Command`, `Value`, `CrushResult`,
 /// the builtin type registry) and so can't live in the standalone `types` crate alongside
 /// the type itself -- see that crate's docs. Call sites use these exactly like inherent
@@ -404,41 +473,7 @@ impl ValueTypeExt for ValueType {
     }
 
     fn materialize(&self) -> CrushResult<ValueType> {
-        Ok(match self {
-            ValueType::String
-            | ValueType::Integer
-            | ValueType::Time
-            | ValueType::Duration
-            | ValueType::Glob
-            | ValueType::Regex
-            | ValueType::Command
-            | ValueType::File
-            | ValueType::Scope
-            | ValueType::Float
-            | ValueType::Empty
-            | ValueType::Any
-            | ValueType::Binary
-            | ValueType::Type
-            | ValueType::Struct(_)
-            | ValueType::Bool => self.clone(),
-            ValueType::BinaryInputStream => ValueType::Binary,
-            ValueType::TableInputStream(o) => ValueType::Table(ColumnType::materialize(o)?.into()),
-            ValueType::TableOutputStream(_) => {
-                return command_error("Can't materialize `$table_output_stream`");
-            }
-            ValueType::Table(r) => ValueType::Table(ColumnType::materialize(r)?.into()),
-            ValueType::List(l) => ValueType::List(Box::from(l.materialize()?)),
-            ValueType::Dict(k, v) => {
-                ValueType::Dict(Box::from(k.materialize()?), Box::from(v.materialize()?))
-            }
-
-            ValueType::OneOf(types) => ValueType::OneOf(std::borrow::Cow::Owned(
-                types
-                    .iter()
-                    .map(|t| t.materialize())
-                    .collect::<CrushResult<Vec<_>>>()?,
-            )),
-        })
+        materialize_type(self, &mut HashMap::new())
     }
 
     fn parse(&self, s: &str) -> CrushResult<Value> {
@@ -970,6 +1005,33 @@ mod struct_is_tests {
                 .map(|(n, t)| ColumnType::new(n, t.clone(), ""))
                 .collect::<Vec<_>>(),
         )
+    }
+
+    /// A materialized struct type's fields are their materialized types, as a
+    /// materialized data struct's values are; a struct shared by several fields is
+    /// materialized once, and one with nothing to materialize is kept as it is.
+    #[test]
+    fn materialize_materializes_struct_fields() {
+        let stream = ValueType::TableInputStream(vec![ColumnType::new("v", ValueType::Integer, "")].into());
+        let table = ValueType::Table(vec![ColumnType::new("v", ValueType::Integer, "")].into());
+        let inner = expect(&[("s", stream)]);
+        let outer = expect(&[("a", inner.clone()), ("b", inner), ("n", ValueType::Integer)]);
+        let materialized = outer.materialize().unwrap();
+        let want_inner = expect(&[("s", table)]);
+        assert_eq!(
+            materialized,
+            expect(&[("a", want_inner.clone()), ("b", want_inner), ("n", ValueType::Integer)])
+        );
+        let ValueType::Struct(m) = &materialized else { panic!() };
+        let (ValueType::Struct(a), ValueType::Struct(b)) = (&m.fields[0].cell_type, &m.fields[1].cell_type) else {
+            panic!()
+        };
+        assert!(Arc::ptr_eq(a, b), "a shared struct type was materialized twice");
+        let plain = expect(&[("n", ValueType::Integer)]);
+        let (ValueType::Struct(before), ValueType::Struct(after)) = (&plain, &plain.materialize().unwrap()) else {
+            panic!()
+        };
+        assert!(Arc::ptr_eq(before, after));
     }
 
     #[test]

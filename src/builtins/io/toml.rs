@@ -1,3 +1,4 @@
+use crate::lang::value::ClassMaterialization;
 use crate::builtins::external_error::ToCrushError;
 use crate::lang::signature::binary_input::ToReader;
 use crate::lang::state::contexts::CommandContext;
@@ -80,7 +81,7 @@ fn from(mut context: CommandContext) -> CrushResult<()> {
 }
 
 fn to_toml(value: Value) -> CrushResult<toml::Value> {
-    match value.materialize()? {
+    match value.materialize_with(ClassMaterialization::Keep)? {
         Value::File(s) => Ok(toml::Value::from(
             s.to_str()
                 .ok_or(format!("Invalid filename `{}`.", s.display()))?,

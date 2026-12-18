@@ -10,7 +10,7 @@ use crate::lang::job_control::{ChannelBasedController, StreamControlMessage};
 use crate::lang::ordered_string_map::OrderedStringMap;
 use crate::lang::state::global_state::RunMode;
 use crate::lang::state::scope::Scope;
-use crate::lang::value::Value;
+use crate::lang::value::{ClassMaterialization, Value};
 use crate::lang::value::Value::{Binary, BinaryInputStream};
 use crate::lang::value::ValueType;
 use crate::state::contexts::CommandContext;
@@ -54,7 +54,7 @@ pub struct Cmd {
 
 fn format_value(v: &Value) -> CrushResult<Vec<String>> {
     Ok(v.clone()
-        .materialize()?
+        .materialize_with(ClassMaterialization::Keep)?
         .to_string()
         .split("\n")
         .filter(|s| !s.is_empty())

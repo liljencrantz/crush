@@ -369,8 +369,7 @@ fields.)
 > none. `=` (`$var.set`) doesn't: reassigning an existing variable is rebinding, not
 > creating, and naming there would let `$tmp = $other_class` rename a class created
 > and named elsewhere only if it happened to be anonymous -- surprising either way.
-> Aliases, closure parameters and other bindings never name. `materialize` keeps the
-> name; pup carries it as `optional string name` in `ClassKind` (4) and `MixinKind`
+> Aliases, closure parameters and other bindings never name. Pup carries it as `optional string name` in `ClassKind` (4) and `MixinKind`
 > (5), mirrored in `crush_restricted.proto`, with no version bump (pup is unreleased
 > on this branch); an empty name is rejected as corrupt.
 >
@@ -386,6 +385,22 @@ fields.)
 > Anything else (the empty value, a time, binary, tables, streams, scopes) has no
 > literal and is written as its usual display. Cycles still print `...`. Display is not
 > `repr`: a struct still has no `repr`.
+
+> **Implementation note: `materialize` (user decision).** "Make the type of the field
+> of the struct be the new type of the value. Also, refuse to materialize classes and
+> class instances. Just throw an error." A data struct's type is derived from its
+> values, so a materialized one's stream field is a table field as is (and
+> `ValueType::materialize` materializes a struct type's fields likewise, so the static
+> type agrees). `materialize` on a class, a mixin (treated as a class; the user didn't
+> name mixins) or an instance fails: "Can't materialize an instance of a class (an
+> instance of `$point`): classes, mixins and instances of classes are never
+> materialized". This replaces the earlier materialize-then-check of the declared types.
+> One *held* in a value being materialized is kept as it is, shared, if it holds no
+> stream (it has nothing to materialize, and a table of instances stays materializable),
+> and is refused like a top-level one if it does (the result would hold an unread
+> stream); the error doesn't name the path. Builtins that materialize a value only to
+> read its streams (`try`, the json/yaml/toml `to`, `cmd`'s arguments) keep every class,
+> mixin and instance as it is (`ClassMaterialization::Keep`).
 
 ### Migration
 

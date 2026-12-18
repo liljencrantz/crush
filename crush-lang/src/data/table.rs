@@ -5,7 +5,7 @@ use crate::lang::errors::{CrushError, CrushResult, command_error, data_error, eo
 use crate::lang::pipe::TableStreamReader;
 use crate::lang::serialization::model::{Element, element};
 use crate::lang::serialization::{DeserializationState, Serializable, SerializationState, element_at, model};
-use crate::lang::value::ValueType;
+use crate::lang::value::{ClassMaterialization, ValueType};
 use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::{data::r#struct::Struct, value::Value};
 use chrono::Duration;
@@ -74,6 +74,10 @@ impl From<(Arc<[ColumnType]>, Vec<Row>)> for Table {
 
 impl Table {
     pub fn materialize(&self) -> CrushResult<Table> {
+        self.materialize_with(ClassMaterialization::KeepWithoutStreams)
+    }
+
+    pub fn materialize_with(&self, classes: ClassMaterialization) -> CrushResult<Table> {
         if self.materialized {
             Ok(self.clone())
         } else {
@@ -81,11 +85,13 @@ impl Table {
                 .rows
                 .to_vec()
                 .drain(..)
-                .map(|r| r.materialize())
+                .map(|r| r.materialize_with(classes))
                 .collect::<CrushResult<Vec<_>>>()?;
             Ok(Table {
                 types: ColumnType::materialize(&self.types)?.into(),
-                materialized: true,
+                // With `Keep`, a kept instance may still hold a stream, so the table isn't
+                // done: a later `materialize` must look at it again.
+                materialized: classes == ClassMaterialization::KeepWithoutStreams,
                 rows: Box::from(rows),
             })
         }
@@ -191,12 +197,16 @@ impl Row {
         self.cells.append(values);
     }
 
-    pub fn materialize(mut self) -> CrushResult<Row> {
+    pub fn materialize(self) -> CrushResult<Row> {
+        self.materialize_with(ClassMaterialization::KeepWithoutStreams)
+    }
+
+    pub fn materialize_with(mut self, classes: ClassMaterialization) -> CrushResult<Row> {
         Ok(Row {
             cells: self
                 .cells
                 .drain(..)
-                .map(|c| c.materialize())
+                .map(|c| c.materialize_with(classes))
                 .collect::<CrushResult<Vec<_>>>()?,
         })
     }

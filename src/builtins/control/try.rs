@@ -5,7 +5,7 @@ use crate::lang::errors::{CrushError, CrushResult, command_error};
 use crate::lang::pipe::pipe;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::ScopeType;
-use crate::lang::value::Value;
+use crate::lang::value::{ClassMaterialization, Value};
 use crate::lang::value::ValueType;
 use signature::signature;
 
@@ -233,15 +233,17 @@ fn r#try(mut context: CommandContext) -> CrushResult<()> {
     // value once it reads a row) -- see GlobalState::recv_job_result's and
     // TableInputStream::recv's doc comments for why that can happen at all. Nothing else
     // is guaranteed to ever read this result to find that out, so `try`, whose whole job
-    // is to know whether the body failed, has to be the one to do it: `.materialize()`
+    // is to know whether the body failed, has to be the one to do it: `.materialize_with`
     // below forces exactly that read, surfacing a real trailing error instead of `try`
-    // wrongly declaring success just because the body handed back a stream handle.
+    // wrongly declaring success just because the body handed back a stream handle. A
+    // class, mixin or instance in the result is kept as it is (`Keep`), not refused:
+    // `try { $point.new ... }` is an ordinary thing to write.
     let (sender, receiver) = pipe();
     let body_result = cfg
         .body
         .eval(context.empty().with_scope(body_env).with_output(sender))
         .and_then(|()| receiver.recv())
-        .and_then(|v| v.materialize());
+        .and_then(|v| v.materialize_with(ClassMaterialization::Keep));
 
     let err = match body_result {
         Ok(v) => return context.output.send(v),

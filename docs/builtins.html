@@ -6640,6 +6640,8 @@ operator (or <code>!~</code> for the negation).</p>
 <h3 class="cmd-title"><code>$types.materialize</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$types.materialize</span></code></pre>
 <p>Recursively convert all streams in io to materialized form.</p>
+<p>Lists, dicts, tables and data structs are copied, with every stream in them read: a stream becomes a table, or a binary, and a data struct&#39;s field holding one becomes a field of that type.</p>
+<p>A class, a mixin or an instance of a class is never materialized, since its declared types are fixed and a materialized value may not fit them: materializing one is an error. One held in a value being materialized is kept as it is, the same value, unless it holds a stream, which is an error too.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Put a table of files in the current directory into the variable $f</span>
 <span class="tok-identifier">$f</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><a href="#fs-files"><span class="tok-command">files</span></a> <span class="tok-operator">|</span> <a href="#types-materialize"><span class="tok-command">materialize</span></a><span class="tok-operator">)</span>

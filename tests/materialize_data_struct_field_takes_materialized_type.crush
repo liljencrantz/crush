@@ -1,0 +1,9 @@
+# A data struct's type is derived from its values, so materializing one gives its
+# fields the types of their materialized values: a stream field becomes a table field.
+$s := $($struct.of s=$(seq 3) n=1 inner=$($struct.of b=$(seq 2)))
+$m := $(val $s | materialize)
+assert ($(convert $string $(typeof $m)) == "struct s=$(table value=$integer) n=$integer inner=$(struct b=$(table value=$integer))")
+# A table, so reading it is not destructive.
+assert ($m.s.len() == 3)
+assert ($m.s.len() == 3)
+assert ($m.inner.b.len() == 2)

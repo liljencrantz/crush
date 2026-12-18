@@ -1,7 +1,7 @@
 use crate::lang::errors::{CrushResult, command_error, error, eof_error};
 use crate::lang::pipe::TableStreamReader;
 use crate::lang::value::value_type::ValueTypeExt;
-use crate::lang::{data::table::ColumnType, data::table::Row, value::Value, value::ValueType};
+use crate::lang::{data::table::ColumnType, data::table::Row, value::ClassMaterialization, value::Value, value::ValueType};
 use crate::util::display_non_recursive::DisplayNonRecursive;
 use crate::util::identity_arc::Identity;
 use crate::util::replace::Replace;
@@ -140,18 +140,22 @@ impl Dict {
     }
 
     pub fn materialize(&self) -> CrushResult<Dict> {
+        self.materialize_with(ClassMaterialization::KeepWithoutStreams)
+    }
+
+    pub fn materialize_with(&self, classes: ClassMaterialization) -> CrushResult<Dict> {
         let id = self.id();
         if !MATERIALIZING.with(|m| m.borrow_mut().insert(id)) {
             return error("Can't materialize a dict that (directly or indirectly) contains itself");
         }
-        let res = self.materialize_impl();
+        let res = self.materialize_impl(classes);
         MATERIALIZING.with(|m| {
             m.borrow_mut().remove(&id);
         });
         res
     }
 
-    fn materialize_impl(&self) -> CrushResult<Dict> {
+    fn materialize_impl(&self, classes: ClassMaterialization) -> CrushResult<Dict> {
         // Snapshot and release the lock *before* materializing each entry -- a value
         // being materialized can itself be (or contain) this same dict, and
         // materializing it recurses back into this method, which would try to lock
@@ -160,7 +164,7 @@ impl Dict {
         let entries = self.entries.lock().clone();
         let mut map = OrderedMap::with_capacity(entries.len());
         for (k, v) in entries.iter() {
-            map.insert(k.clone().materialize()?, v.clone().materialize()?);
+            map.insert(k.clone().materialize_with(classes)?, v.clone().materialize_with(classes)?);
         }
         Ok(Dict {
             key_type: self.key_type.materialize()?,

@@ -541,6 +541,24 @@ impl From<&Bytes> for Value {
     }
 }
 
+/// What `Value::materialize_with` does on meeting a class, a mixin or an instance of a
+/// class held in the value being materialized. None of them is ever materialized (user
+/// decision): its declared types are fixed, and a materialized value (a stream read into
+/// a table) may not fit them. `materialize` refuses one outright; one nested in what it
+/// materializes is kept as it is (shared, not copied) if it holds no stream, since
+/// then it has nothing to materialize, so a table of instances can still be
+/// materialized.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClassMaterialization {
+    /// Keep one that holds no stream, at any depth, as it is; fail on one that does,
+    /// since the result would hold an unread stream. What `materialize` does.
+    KeepWithoutStreams,
+    /// Keep it as it is, the same value, with any stream it holds left unread: for a
+    /// builtin that only needs the streams of a value it was handed read (`try`, and
+    /// the json, yaml and toml `to`), and has no reason to refuse an instance in it.
+    Keep,
+}
+
 impl Value {
     pub fn bind(self, this: Value) -> Value {
         match self {
@@ -747,7 +765,41 @@ impl Value {
         }
     }
 
+    /// A copy of this value with every stream in it read, at any depth, and every data
+    /// struct, list, dict and table in it copied. Fails on a class, a mixin or an
+    /// instance of a class, and on a value holding one that holds a stream (see
+    /// `ClassMaterialization`).
     pub fn materialize(self) -> CrushResult<Value> {
+        match &self {
+            Value::Struct(s) => Ok(Value::Struct(s.materialize()?)),
+            _ => self.materialize_with(ClassMaterialization::KeepWithoutStreams),
+        }
+    }
+
+    /// Whether this value holds a stream (is one, or has one in a struct's members or
+    /// fields, a list, a dict or a table, at any depth). `seen` holds the ids of the
+    /// structs, lists and dicts already looked at, so a cycle is walked once.
+    pub fn holds_stream(&self, seen: &mut HashSet<u64>) -> bool {
+        match self {
+            Value::TableInputStream(_) | Value::TableOutputStream(_) | Value::BinaryInputStream(_) => true,
+            Value::Struct(s) => {
+                seen.insert(s.id())
+                    && (s.local_elements().iter().any(|(_, v)| v.holds_stream(seen))
+                        || s.field_defaults().iter().any(|(_, v)| v.holds_stream(seen)))
+            }
+            Value::List(l) => seen.insert(l.id()) && l.iter().any(|v| v.holds_stream(seen)),
+            Value::Dict(d) => {
+                seen.insert(d.id())
+                    && d.elements().iter().any(|(k, v)| k.holds_stream(seen) || v.holds_stream(seen))
+            }
+            Value::Table(t) => t.iter().any(|r| r.cells().iter().any(|v| v.holds_stream(seen))),
+            _ => false,
+        }
+    }
+
+    /// `materialize`, except that `classes` says what to do on meeting a class, a mixin
+    /// or an instance of a class.
+    pub fn materialize_with(self, classes: ClassMaterialization) -> CrushResult<Value> {
         Ok(match self {
             Value::TableInputStream(output) => {
                 let mut rows = Vec::new();
@@ -760,7 +812,7 @@ impl Value {
                 // real command error it recovered instead of that generic disconnection.
                 loop {
                     match output.recv() {
-                        Ok(r) => rows.push(r.materialize()?),
+                        Ok(r) => rows.push(r.materialize_with(classes)?),
                         Err(e) if e.is_disconnected() => break,
                         Err(e) => return Err(e),
                     }
@@ -772,10 +824,10 @@ impl Value {
                 std::io::copy(s.as_mut(), &mut vec)?;
                 Value::from(vec)
             }
-            Value::Table(r) => r.materialize()?.into(),
-            Value::Dict(d) => d.materialize()?.into(),
-            Value::Struct(r) => Value::Struct(r.materialize()?),
-            Value::List(l) => l.materialize()?.into(),
+            Value::Table(r) => r.materialize_with(classes)?.into(),
+            Value::Dict(d) => d.materialize_with(classes)?.into(),
+            Value::Struct(r) => Value::Struct(r.materialize_with(classes)?),
+            Value::List(l) => l.materialize_with(classes)?.into(),
             Value::TableOutputStream(_) => {
                 return error("Value of type table_output_stream can't be materialized");
             }

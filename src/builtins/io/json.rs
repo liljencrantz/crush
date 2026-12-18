@@ -1,7 +1,7 @@
 use crate::lang::errors::CrushError;
 use crate::lang::signature::binary_input::ToReader;
 use crate::lang::state::contexts::CommandContext;
-use crate::lang::value::Value;
+use crate::lang::value::{ClassMaterialization, Value};
 use std::io::{BufReader, Write};
 
 use crate::lang::command::OutputType::Unknown;
@@ -53,7 +53,7 @@ fn from_json(json_value: &serde_json::Value) -> CrushResult<Value> {
 }
 
 fn to_json(value: Value) -> CrushResult<serde_json::Value> {
-    let v = value.materialize()?;
+    let v = value.materialize_with(ClassMaterialization::Keep)?;
     match v {
         Value::File(s) => Ok(serde_json::Value::from(
             s.to_str()

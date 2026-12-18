@@ -9,7 +9,7 @@ use crate::lang::signature::files::Files;
 use crate::lang::state::scope::Scope;
 use crate::lang::vec_reader::VecReader;
 use crate::lang::value::value_type::ValueTypeExt;
-use crate::lang::{value::Value, value::ValueType};
+use crate::lang::{value::ClassMaterialization, value::Value, value::ValueType};
 use crate::util::display_non_recursive::DisplayNonRecursive;
 use crate::util::identity_arc::Identity;
 use crate::util::replace::Replace;
@@ -222,10 +222,14 @@ impl List {
     }
 
     pub fn materialize(&self) -> CrushResult<List> {
+        self.materialize_with(ClassMaterialization::KeepWithoutStreams)
+    }
+
+    pub fn materialize_with(&self, classes: ClassMaterialization) -> CrushResult<List> {
         let cells = self.cells.lock();
         let vec: Vec<Value> = cells
             .iter()
-            .map(|c| c.clone().materialize())
+            .map(|c| c.clone().materialize_with(classes))
             .collect::<CrushResult<Vec<_>>>()?;
         Ok(List {
             cell_type: self.cell_type.materialize()?,

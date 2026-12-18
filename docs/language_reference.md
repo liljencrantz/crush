@@ -611,6 +611,13 @@ crush# $m
 ... (same rows printed again) ...
 ```
 
+Lists, dicts, tables and data structs are copied along the way. A data struct's type is
+its values' types, so a materialized one's stream field is a table field. A class, a mixin
+or an instance of a class is never materialized: its declared types are fixed, and a
+materialized value may not fit them, so `materialize` on one is an error. One held in a
+value being materialized (a table of instances, say) is kept as it is, the same value,
+unless it holds a stream, which is an error too.
+
 ## Command substitutions
 
 To use the output of one command as an *argument* to another (rather than as its input),

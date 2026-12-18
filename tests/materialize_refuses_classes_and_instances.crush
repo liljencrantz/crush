@@ -1,0 +1,50 @@
+# A class, a mixin or an instance of a class is never materialized (user decision): its
+# declared types are fixed, and a materialized value (a stream read into a table) may
+# not fit them. `materialize` fails clearly instead.
+$point := $(class {|$x: $integer|})
+$ordered := $(mixin {|| n 1})
+$refused := {|$value $what|
+    $msg := ""
+    try { val $value | materialize } catch {|$e| $msg = $e.message}
+    assert ($msg == $("Can't materialize {}: classes, mixins and instances of classes are never materialized".format $what)) \
+        $("got: {}".format $msg)
+}
+$refused $point "a class (`$point`)"
+$refused $ordered "a mixin (`$ordered`)"
+$refused $($point.new x=1) "an instance of a class (an instance of `$point`)"
+$refused $(class {|| }) "a class (`<anonymous class>`)"
+# Not even one whose stream would materialize to a type its class accepts.
+$any_class := $(class {|$s: $any|})
+$refused $($any_class.new s=$(seq 3)) "an instance of a class (an instance of `$any_class`)"
+
+# One held in a data struct, list, dict or table being materialized has nothing to
+# materialize if it holds no stream: it is kept as it is, the same value, so a stream
+# or table of instances can still be materialized.
+$i := $($point.new x=1)
+$s := $(val $($struct.of a=$($struct.of b=$i) l=$($list.of 1 $i) d=$($dict.of k $point)) | materialize)
+$i.x = 2
+assert ($s.a.b.x == 2)
+assert ($s.l[1].x == 2)
+assert ($s.d["k"] == $point)
+$t := $(seq 2 | select value p={$point.new $value} | materialize)
+assert ($t[1].p.x == 1)
+
+# But one that holds a stream is refused, wherever it is: the result would hold an
+# unread stream.
+$k := $(class {|$s: $table_input_stream|})
+$held := $($k.new s=$(seq 3))
+$refused_held := {|$value|
+    $msg := ""
+    try { val $value | materialize } catch {|$e| $msg = $e.message}
+    assert ($msg == "Can't materialize an instance of a class (an instance of `$k`) that holds a stream: classes, mixins and instances of classes are never materialized") \
+        $("got: {}".format $msg)
+}
+$refused_held $($struct.of a=$held)
+$refused_held $($list.of $($list.of $held))
+$refused_held $($struct.of a=$($struct.of b=$($list.of $($struct.of c=$held))))
+
+# Only `materialize` refuses: `try` (which reads its result's streams) and `$json.to`
+# keep an instance as it is.
+$tried := $(try { $point.new x=2 } catch {|$e| echo $e})
+assert ($tried.x == 2)
+assert ($(convert $string $(val $($point.new x=1) | $json.to)) == "{\n  \"x\": 1\n}")
