@@ -259,6 +259,15 @@ fields.)
 > static checker only sees a class's members, so `new` on a receiver known only by its
 > type has an unknown output; with the receiver's value known, its output is the
 > pattern type.
+>
+> An instance's type (`Struct::struct_type`, so `value_type`) is exactly its class's
+> pattern: the same `Arc`, cloned in O(1) without taking the instance's lock, also for
+> an instance nested in a data struct. Its members are typed as they were when the
+> class was created. `Struct::new_class` computes the pattern itself;
+> `new_class_with_defaults`, which `class` and pup call with a pattern computed
+> elsewhere, rejects one that isn't the class's member names, in order, then exactly its
+> instance fields (the members' types aren't checked: `class` types its methods as
+> commands before they exist).
 
 > **Implementation note.** `new` binds exactly like a closure call: positional
 > arguments fill only fields without a default; defaulted fields are set by name
@@ -309,8 +318,15 @@ fields.)
 > its members but its methods, and the same pattern -- then build the real one and
 > rebind `$self` to it in every scope the methods see it in, before anything else can
 > see them. A parameter typed `|$o: $self|` only reads the pattern, which is the
-> same. (A method that stores `$self` itself while it is created, e.g. as a parameter
-> default, keeps the placeholder.)
+> same. A parameter *default*, also evaluated while the methods are created, can't use
+> `$self` (user decision, "at least for now"): it would see the placeholder, whose
+> methods are `$empty`. `class` and `mixin` check every own method's defaults on the
+> code, before evaluating anything (`ValueDefinition::refers_to("self")`, which also
+> looks inside substitutions and nested closure literals), and fail with "`$self` can't
+> be used in a parameter default"; the static checker flags the same thing in a class
+> or mixin literal. An inherited method was checked when its class or mixin was
+> created. Lifting this needs the class to exist before its methods, e.g. write-once
+> member slots (see `todo.md`).
 >
 > Pup reads a class or mixin whole -- its kind, then its members and defaults -- and
 > only then creates it. A runtime class refers to itself only through mutable values

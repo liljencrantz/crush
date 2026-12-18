@@ -7,7 +7,8 @@ use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{ArgumentType, ArgumentValue, ValidationArgument};
 use crate::lang::command::OutputType::Known;
 use crate::lang::command::{
-    Command, CrushCommand, OutputType, Parameter, PipeInputType, bind_parameter_values,
+    Command, CrushCommand, OutputType, Parameter, ParameterDefinition, PipeInputType,
+    bind_parameter_values,
 };
 use crate::lang::data::r#struct::Struct;
 use crate::lang::data::table::{ColumnFormat, ColumnType};
@@ -422,6 +423,9 @@ fn create_methods(
             }
         }
     }
+    for member in &declaration.members {
+        check_defaults_dont_use_self(&member.name, &member.value, if for_mixin { "mixin" } else { "class" })?;
+    }
     let self_scope = declaration.scope.create_child(&declaration.scope, ScopeType::Block);
     self_scope.declare("self", self_value)?;
     self_scopes.push(self_scope.clone());
@@ -436,6 +440,29 @@ fn create_methods(
         }
     }
     Ok((methods, self_scopes))
+}
+
+/// A method's parameter defaults can't use `$self`: they are evaluated while the
+/// methods are created, before the class or mixin exists, so `$self` would be the
+/// placeholder standing in for it, whose methods are all `$empty`. Parameter types can,
+/// since they only need its pattern, which the placeholder has. Checked on the code,
+/// before anything is evaluated. A method inherited from a class or mixin was checked
+/// when that one was created.
+fn check_defaults_dont_use_self(name: &AnyStr, value: &ValueDefinition, what: &str) -> CrushResult<()> {
+    if let ValueDefinition::ClosureDefinition { signature: Some(parameters), .. } = value {
+        if let Some(parameter) = parameters.iter().find_map(|p| match p {
+            ParameterDefinition::Normal(parameter, _, Some(default), _) if default.refers_to("self") => {
+                Some(parameter)
+            }
+            _ => None,
+        }) {
+            return command_error(format!(
+                "`{}`: `$self` can't be used in a parameter default (`${}` of method `{}`): defaults are evaluated before the {} exists.",
+                what, parameter.string, name, what
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Binds `$self` to `target` in every scope `create_methods` bound it to a placeholder in.
@@ -931,6 +958,51 @@ mod tests {
             new_dynamic_output(Some(ArgumentValue::Unknown), PipeInputType::None, &[]).unwrap(),
             OutputType::Unknown
         ));
+    }
+
+    /// The members of the class body `code` (`class {|| ...}`), as `class` reads them.
+    fn members(code: &str) -> Vec<(AnyStr, ValueDefinition)> {
+        let source = Source::new(SourceType::Input, Arc::from(code));
+        let jobs = crate::lang::parser::Parser::new()
+            .parse(&source, &Scope::create_root(), crate::lang::ast::lexer::LanguageMode::Command)
+            .unwrap();
+        let ValueDefinition::ClosureDefinition { jobs: body, .. } = &jobs[0].commands()[0].arguments()[0].value
+        else {
+            panic!("not a closure literal")
+        };
+        body.iter()
+            .map(|job| {
+                let member = &job.commands()[0];
+                (AnyStr::from(member.command().to_string()), member.arguments()[0].value.clone())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn self_in_a_parameter_default_is_rejected() {
+        for code in [
+            "class {|| m {|$f = $self| $f}}",
+            "class {|| m {|$f = $self.same| $f}}",
+            "class {|| m {|$f = $(typeof $self)| $f}}",
+            "class {|| m {|$f = {$self}| $f}}",
+        ] {
+            let (name, value) = members(code).remove(0);
+            let err = check_defaults_dont_use_self(&name, &value, "class").expect_err(code);
+            assert!(err.message().contains("`$self` can't be used in a parameter default"), "{}", code);
+            assert!(err.message().contains("`$f` of method `m`"), "{}", err.message());
+        }
+    }
+
+    #[test]
+    fn self_elsewhere_in_a_method_is_allowed() {
+        for code in [
+            "class {|| m {|$o: $self| $o}}",
+            "class {|| m {|$o: $self $f = 1| $self}}",
+            "class {|| m {|$f = $selfish| $f}}",
+        ] {
+            let (name, value) = members(code).remove(0);
+            assert!(check_defaults_dont_use_self(&name, &value, "class").is_ok(), "{}", code);
+        }
     }
 
     #[test]

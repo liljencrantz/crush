@@ -1,0 +1,36 @@
+# A method's parameter defaults are evaluated while the class or mixin is being
+# created, before it exists, so they can't use `$self`: doing so is an error when the
+# class or mixin is created, not a default that silently holds `$empty`.
+$class_msg := ""
+try {
+    eval "class {|| same {|| 1}; s2 {|$f = $self.same| $f} }"
+} catch {|$e| $class_msg = $e.message}
+assert ($(like $class_msg $($glob.new "*`$self`*parameter default*`$f`*`s2`*")))
+
+$nested_msg := ""
+try {
+    eval "class {|| t {|$t = $(typeof $self)| $t} }"
+} catch {|$e| $nested_msg = $e.message}
+assert ($(like $nested_msg $($glob.new "*`$self`*parameter default*`$t`*")))
+
+$mixin_msg := ""
+try {
+    eval "mixin {|| s2 {|$f = $self| $f} }"
+} catch {|$e| $mixin_msg = $e.message}
+assert ($(like $mixin_msg $($glob.new "*`$self`*parameter default*`$f`*`s2`*")))
+
+# Parameter types still can use `$self`: they only need the class's pattern.
+$node := $(class {|$value: $integer|
+    same {|$o: $self| ($this.value == $o.value)}
+})
+$a := $($node.new 1)
+assert $($a.same $($node.new 1))
+$wrong := ""
+try { $a.same 1 } catch {|$e| $wrong = $e.message}
+assert ($wrong != "")
+
+# Method bodies still see the real class.
+$counter := $(class {|$n: $integer|
+    next {|| $self.new ($this.n + 1)}
+})
+assert ($($($counter.new 1).next).n == 2)

@@ -1,5 +1,7 @@
 # Todo
 
+* Allow `$self` in method parameter defaults (needs the class to exist before its methods,
+  e.g. write-once member slots)
 * $pbuf.from/to command that takes a protobuf definition and uses it to deserialize protobuf data
 * $avro.from/to command that deserializes avro data
 * $xml.from/to codec pair, alongside the existing json/yaml/toml/csv ones in src/builtins/io -- draft design with open questions in docs/superpowers/specs/2026-12-14-xml-codec-design.md

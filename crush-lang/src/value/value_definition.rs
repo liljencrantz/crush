@@ -57,6 +57,40 @@ pub enum ValueDefinition {
 }
 
 impl ValueDefinition {
+    /// Whether the variable `name` is referred to anywhere in this code, as a variable
+    /// (`$name`) or the root of a member access (`$name.member`), including inside
+    /// substitutions and closure literals (their parameter types and defaults too).
+    /// Purely syntactic: a nested closure parameter of the same name still counts.
+    pub fn refers_to(&self, name: &str) -> bool {
+        let in_jobs = |jobs: &[Job]| {
+            jobs.iter().any(|job| {
+                job.commands().iter().any(|c| {
+                    c.command().refers_to(name) || c.arguments().iter().any(|a| a.value.refers_to(name))
+                })
+            })
+        };
+        match self {
+            ValueDefinition::Value(_, _) => false,
+            ValueDefinition::Identifier(id, _) => id.text() == name,
+            ValueDefinition::GetAttr(parent, _) => parent.refers_to(name),
+            ValueDefinition::Bound { reference, .. } => reference.refers_to(name),
+            ValueDefinition::JobDefinition(job) => in_jobs(std::slice::from_ref(job.as_ref())),
+            ValueDefinition::JobListDefinition(jobs, _) => in_jobs(jobs),
+            ValueDefinition::ClosureDefinition { signature, jobs, .. } => {
+                signature.iter().flat_map(|s| s.iter()).any(|p| match p {
+                    ParameterDefinition::Normal(_, value_type, default, _) => {
+                        value_type.refers_to(name) || default.as_ref().is_some_and(|d| d.refers_to(name))
+                    }
+                    ParameterDefinition::Named { value_type, .. }
+                    | ParameterDefinition::Unnamed { value_type, .. } => value_type.refers_to(name),
+                    ParameterDefinition::Meta(_, _) => false,
+                }) || in_jobs(jobs)
+            }
+        }
+    }
+}
+
+impl ValueDefinition {
     pub fn location(&self) -> Location {
         match self {
             ValueDefinition::Value(_, source) => source.location(),

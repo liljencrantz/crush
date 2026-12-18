@@ -1458,6 +1458,11 @@ A class literal's block is a signature and member declarations only. A field's t
 can't be the class being defined, as the field types are evaluated before the class
 exists.
 
+For the same reason, a method's parameter defaults can't use `$self`: they are
+evaluated while the class (or mixin) is being created. Using `$self` in a default --
+`|$f = $self.same|`, `|$t = $(typeof $self)|` -- is an error when the class is created.
+A method's parameter *types* can use it (`|$o: $self|`), and so can its body.
+
 Every class also contains the members of the *root mixin*, `$types.root`: `new`,
 `__setattr__`, `__getitem__` and `__setitem__`. They are part of the class's type, which
 is why a plain data struct can never be passed as one. To accept anything with the

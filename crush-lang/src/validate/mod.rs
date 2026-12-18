@@ -1414,6 +1414,30 @@ fn handle_match_body(
         .collect()
 }
 
+/// A method's parameter defaults can't use `$self`, which `class`/`mixin` reject when
+/// the class or mixin is created (see `check_defaults_dont_use_self` in
+/// `src/builtins/types/class.rs`): flagged here first, on the same syntactic check.
+fn check_defaults_dont_use_self(
+    member: &CommandInvocation,
+    signature: &Option<Arc<[ParameterDefinition]>>,
+    errors: &mut Vec<ValidationError>,
+) {
+    for parameter in signature.iter().flat_map(|s| s.iter()) {
+        if let ParameterDefinition::Normal(name, _, Some(default), _) = parameter {
+            if default.refers_to("self") {
+                errors.push(ValidationError::new(
+                    format!(
+                        "`$self` can't be used in a parameter default (`${}` of method `{}`): defaults are evaluated before the class or mixin exists.",
+                        name.string,
+                        member.command()
+                    ),
+                    default.source(),
+                ));
+            }
+        }
+    }
+}
+
 /// The `class` carve-out: recurses into every argument of a `CommandInvocation` already
 /// identified as a real call to `global.types.class` or `global.types.mixin` (which
 /// reads its body the same way; its `requires=` closure literal has no body). `class` never runs its closure
@@ -1452,7 +1476,9 @@ fn handle_class_body(
                                     .arguments()
                                     .iter()
                                     .map(|member_arg| match &member_arg.value {
-                                        ValueDefinition::ClosureDefinition { .. } => walk_closure(
+                                        ValueDefinition::ClosureDefinition { signature, .. } => {
+                                            check_defaults_dont_use_self(member, signature, errors);
+                                            walk_closure(
                                             &member_arg.value,
                                             Caller::Unknown,
                                             WalkMode::NORMAL,
@@ -1464,7 +1490,8 @@ fn handle_class_body(
                                             inherited,
                                             *past_dynamic_scope_mutation,
                                             errors,
-                                        ),
+                                        )
+                                        }
                                         value => recurse_into_argument_value(
                                             value,
                                             Caller::Unknown,
