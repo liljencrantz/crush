@@ -1064,21 +1064,18 @@ fn closure_param_seeds(
         .filter_map(|p| match p {
             ParameterDefinition::Normal(name, value_type_def, _default, _doc) => {
                 let ty = match value_type_def.as_ref().and_then(|t| resolve_known_value(t, type_env, env)) {
-                    // `ValueType::Any` is never treated as a *known* type here, even
-                    // though it's a genuinely resolved `Value::Type`: it's what every
-                    // parameter with no `: $type` annotation at all gets as its own
-                    // `ValueDefinition` (`ParameterNode::generate`'s own fallback,
-                    // `crush-lang/src/ast/parameter_node.rs`), so treating it as "known"
-                    // would, for the overwhelmingly common unannotated-parameter case,
-                    // make `resolve_command`'s `GetAttr` branch see a parent type whose
+                    // An explicit `: $any` annotation is never treated as a *known*
+                    // type here, even though it's a genuinely resolved `Value::Type`,
+                    // just like no annotation at all (`None`, which `resolve_known_value`
+                    // is never asked about): treating it as "known" would make
+                    // `resolve_command`'s `GetAttr` branch see a parent type whose
                     // `fields()` is deliberately *empty* (`ValueTypeExt::fields`'s own
-                    // catch-all) -- flagging every single method call on an unannotated
-                    // parameter as "Missing field", a real false positive (confirmed:
-                    // `{|$whole| $whole.upper}` in `tests/re_replace_all_with.crush`).
-                    // An *explicit* `: $any` annotation collapses into this exact same,
-                    // intentionally-permissive case too -- correctly so, since `$any`
-                    // itself promises nothing about what methods the real value will
-                    // have either.
+                    // catch-all) -- flagging every single method call on such a
+                    // parameter as "Missing field", a false positive.
+                    // Unknown is also right for reassignment: a parameter annotated
+                    // `$any` is declared `$any`, which accepts anything, and an
+                    // unannotated one's declared type is its caller's value's, which
+                    // this pass doesn't know (the runtime checks it).
                     // A type, or a class or mixin standing for its instances (`as_type`).
                     Some(v) => match v.as_type() {
                         Ok(t) if !matches!(*t, ValueType::Any) => Some((*t).clone()),
