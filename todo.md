@@ -269,3 +269,15 @@
   class pattern requiring a `len` method), even when the value's type has those methods. One possible
   approach: make primitive types into object instances, i.e. have each primitive type behave as a
   class whose instances are the primitive values, so its methods are members a pattern can match.
+* Make lists and dicts round-trip through `repr`. Their display (`[1, 2]`, `{a: 1}`, built from each
+  element's repr) reads like a literal, but isn't one that gives back the identical value:
+  - `repr` itself refuses them ("A value of type `list $integer` has no literal representation"), so
+    only display produces this form.
+  - Empty containers: `[]` doesn't parse, and `{}` reads back as an empty closure, not a dict.
+  - The type is lost: a literal infers its element type from its contents, so a `list $any` holding
+    integers reads back as a `list $integer`, and an empty or `one_of`-typed list or dict can't say its
+    type at all. Possibly write a typed container as `$($($list $any).of 1 2)` or similar.
+  - Elements with no repr fall back to display, which isn't code: a stream shows as
+    `<table_input_stream value=$integer>`.
+  - A container that contains itself shows as `...`, and two references to one shared container read
+    back as two separate copies.
