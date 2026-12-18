@@ -1,0 +1,16 @@
+# A method called on a variable holding a type, whose value validation doesn't track,
+# is the method of whichever type it holds: validation must not reject it as a field
+# `type` itself lacks.
+$t := $list
+assert ($(convert $string $(typeof ($t.of(1)))) == "list $integer")
+$f := $float
+$nan := ($f.nan())
+assert ($nan != $nan)
+# A field no type has is still an error at run time...
+$msg := ""
+try { $t.no_such_method } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*no_such_method*"))
+# ...and statically on a type validation does know.
+$msg = ""
+try { eval '$list.no_such_method' } catch {|$e| $msg = $e.message}
+assert ($msg =~ $($glob.new "*Missing field `no_such_method`*"))

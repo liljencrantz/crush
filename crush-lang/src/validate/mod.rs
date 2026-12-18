@@ -939,7 +939,12 @@ fn resolve_command(
                         // positive.
                         _ => true,
                     };
-                if !matches!(parent_ty, ValueType::Struct(_) | ValueType::Any)
+                //
+                // `ValueType::Type` is excluded for the same reason as `Any`: a value
+                // known only to be some type (`$t := $list`, a variable whose value
+                // isn't resolved above) has the methods of whichever type it is
+                // (`$t.of`, `$t.nan`), which `type`'s own table doesn't list.
+                if !matches!(parent_ty, ValueType::Struct(_) | ValueType::Any | ValueType::Type)
                     && !parent_scope_not_yet_loaded
                     && parent_ty.fields().get(method_name.as_ref() as &str).is_none()
                 {
