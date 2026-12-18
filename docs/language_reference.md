@@ -1961,7 +1961,11 @@ Error: Unknown variable y
 
 **Reassignment can never change a variable's type.** A variable has the type it was
 declared with: the type of the value given to `:=` (or to a `for` loop variable, or a
-closure parameter without a type annotation), or a closure parameter's annotation.
+closure parameter without a type annotation), or a closure parameter's annotation. So
+`{|$v| ...}` declares `$v` with the type of whatever it is called with, while
+`{|$v: $any| ...}` declares it `$any`, which accepts any later reassignment. The
+annotation of a `@` or `@@` parameter is the type of its elements; the variable itself
+is declared as the list or dict it is bound to.
 `=` checks the *type* of the new value against that declared type, and refuses the
 assignment if it isn't compatible. It never looks at the new value itself, only at its
 type, and never at the type of the value the variable holds now:
@@ -1995,6 +1999,12 @@ $l = $($($list $any).new)
 $f := {|$v: $(one_of $integer $string)| $v = "text"}
 $f 1
 # Fine: `$v` is declared a `one_of $integer $string`.
+$g := {|$v: $any| $v = "text"; $v = $($list.of 1 2)}
+$g 1
+# Fine: `$v` is declared `$any`.
+$h := {|$v $w| $v = $w}
+$h 1 "text"
+# Error: `$v` is declared an `integer`, the type of the value it was bound to.
 ```
 
 The check is made before the code runs, by the static checker (see [Checking code

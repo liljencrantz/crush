@@ -212,9 +212,26 @@ trouble in practice, revisit it.
 > new declaration starts afresh. `$var.list` shows declared types. Pup carries a
 > variable's declared type in its scope `Member` element (`declared_type`, written only
 > where the scope has one); the reader checks that the value fits it, and a member
-> without one (also every file written before it existed) has its value's type. A
-> parameter annotated `$any` can't be told from an unannotated one at run time, so it
-> too is declared with its value's type.
+> without one (also every file written before it existed) has its value's type.
+>
+> **Implementation note: a parameter annotated `$any` (user decision).** "`{|$v: $any|
+> …}` should make `$v` accept any later reassignment." A parameter annotated `$any`
+> used to be declared with its value's type, like an unannotated one, since both
+> compiled to `Any`. Now `ParameterDefinition` holds an unannotated parameter's type as
+> `None`, and the compiled `Parameter` has an `annotated` flag, so an annotated `$any` is
+> declared `$any` (`redeclare_typed`), an unannotated parameter still with its value's
+> type. The flag only matters for `Any`: any other type is declared either way, and
+> every builtin, native and class-field parameter sets it `false`. A closure's
+> signature shows an annotated `$any` (`|$v: $any|`) and nothing for an unannotated
+> parameter. On `@`/`@@` the annotation is the element type and the variable is
+> declared as its list or dict, so the flag only changes how it is shown. The
+> validator already left both kinds of parameter typed unknown, so it accepts any
+> reassignment of either (the runtime refuses the unannotated one's). Pup: the compiled
+> `Parameter` carries `annotated` (field 11, false in older files: a parameter
+> annotated `$any` in one of them binds as before); the parameter as written still
+> writes an unannotated parameter's type as the literal value `any`, as before, which
+> an annotation never is (`$any` is a variable), and reads that literal back as no
+> annotation, so readers of either age read what they always did.
 
 > **Implementation note: storing vs. checking (user decision).** "`$i.l = $l` should
 > absolutely validate against the actual type of the list parametrization, never what
