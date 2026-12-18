@@ -241,6 +241,15 @@ impl List {
         }
     }
 
+    /// Every element as a type, read by `Value::as_type`: a type, a class or a mixin.
+    pub fn dump_type(&self, destination: &mut Vec<ValueType>) -> CrushResult<()> {
+        let cells = self.cells.lock();
+        for el in cells.iter() {
+            destination.push((*el.as_type()?).clone());
+        }
+        Ok(())
+    }
+
     pub fn dump_value(&self, destination: &mut Vec<Value>) -> CrushResult<()> {
         let cells = self.cells.lock();
         for el in cells.iter() {
@@ -312,7 +321,6 @@ impl List {
     dump_to!(dump_string, String, String, |e: &arcstr::ArcStr| e.to_string());
     dump_to!(dump_integer, i128, Integer, |v: &i128| *v);
     dump_to!(dump_bool, bool, Bool, |v: &bool| *v);
-    dump_to!(dump_type, ValueType, Type, |v: &ValueType| v.clone());
     dump_to!(dump_float, f64, Float, |v: &f64| *v);
     dump_to!(dump_command, Command, Command, |c: &Command| c.clone());
     dump_to!(dump_struct, Struct, Struct, ValueType::empty_struct(), |s: &Struct| s.clone());

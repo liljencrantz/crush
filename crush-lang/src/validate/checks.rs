@@ -166,11 +166,13 @@ pub(super) fn value_def_to_argument_value(
             None => ArgumentValue::Unknown,
         },
         // A name bound to a type value (`$integer`, or a type an earlier interactive
-        // statement declared) is that very value, as far as a `dynamic_output` needing
-        // a type argument (`convert`, `cast`) is concerned -- through the same
+        // statement declared) -- or to a class or mixin, which `Value::as_type` reads as
+        // the type of its instances -- is that very value, as far as a `dynamic_output`
+        // needing a type argument (`convert`, `cast`) is concerned -- through the same
         // trusted-binding lookup a closure parameter's annotation is resolved with.
         ValueDefinition::Identifier(_, _)
-            if matches!(super::resolve_known_value(value_def, type_env, env), Some(Value::Type(_))) =>
+            if super::resolve_known_value(value_def, type_env, env)
+                .is_some_and(|v| v.as_type().is_ok()) =>
         {
             ArgumentValue::Value(super::resolve_known_value(value_def, type_env, env).unwrap())
         }

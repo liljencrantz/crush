@@ -1,5 +1,5 @@
 $sample := $($struct.of x=1.0 y=2.0)
-$f := {|$p: $sample| $p.x}
+$f := {|$p: $(typeof $sample)| $p.x}
 assert ($($f $($struct.of x=3.0 y=4.0 z=5.0)) == 3.0)
 $msg := ""
 try { $f $($struct.of x=3.0) } catch { |$e| $msg = $e.message }

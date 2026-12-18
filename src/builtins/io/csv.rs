@@ -46,19 +46,19 @@ fn from_dynamic_output(
             continue;
         }
         match &arg.value {
-            ArgumentValue::Value(Value::Type(t)) => {
-                columns.push(ColumnType::new_from_string(
+            ArgumentValue::Value(v) => match v.as_type() {
+                Ok(t) => columns.push(ColumnType::new_from_string(
                     name.clone(),
-                    (**t).clone(),
+                    (*t).clone(),
                     "a column defined by the caller.".to_string(),
-                ));
-            }
-            ArgumentValue::Value(_) => {
-                return arg.error(format!(
-                    "Column `{}` must be given a type, e.g. `{}=$string`",
-                    name, name
-                ));
-            }
+                )),
+                Err(_) => {
+                    return arg.error(format!(
+                        "Column `{}` must be given a type, e.g. `{}=$string`",
+                        name, name
+                    ));
+                }
+            },
             ArgumentValue::Unknown | ArgumentValue::Type(_) => {
                 return Ok(OutputType::Unknown);
             }

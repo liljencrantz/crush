@@ -1,0 +1,38 @@
+# Only a type, a class or a mixin is accepted where a type is expected. A plain data
+# struct is a value, not a type; `$(typeof $s)` gives its type.
+$data := $($struct.of x=1 y=2)
+$numbers := $($list.of 1 2)
+$point := $(class {|$x: $integer|})
+$p := $($point.new 1)
+
+$msg := ""
+try { cast 1 $data } catch {|$e| $msg = $e.message}
+assert ($msg == "`cast`: `target`: Expected a type or a class, got a data struct. A data struct is a value, not a type; use `typeof` for its type.")
+
+$msg = ""
+try { cast 1 $numbers } catch {|$e| $msg = $e.message}
+assert ($msg == "`cast`: `target`: Expected a type or a class, got a value of type `list $integer`.")
+
+$msg = ""
+try { $f := {|$a: $data| $a} } catch {|$e| $msg = $e.message}
+assert ($msg == "Invalid type for argument `a`: Expected a type or a class, got a data struct. A data struct is a value, not a type; use `typeof` for its type.")
+
+$msg = ""
+try { $f := {|$a: $numbers| $a} } catch {|$e| $msg = $e.message}
+assert ($msg == "Invalid type for argument `a`: Expected a type or a class, got a value of type `list $integer`.")
+
+$msg = ""
+try { $f := {|$a: $p| $a} } catch {|$e| $msg = $e.message}
+assert ($msg == "Invalid type for argument `a`: Expected a type or a class, got an instance of a class. Use the class itself, or `typeof` for the instance's type.")
+
+$msg = ""
+try { one_of $integer $data } catch {|$e| $msg = $e.message}
+assert ($msg == "Expected a type or a class, got a data struct. A data struct is a value, not a type; use `typeof` for its type.")
+
+$msg = ""
+try { list $data } catch {|$e| $msg = $e.message}
+assert ($msg == "Expected a type or a class, got a data struct. A data struct is a value, not a type; use `typeof` for its type.")
+
+# The type of a data struct works.
+$g := {|$a: $(typeof $data)| $a.x}
+assert ($($g $($struct.of x=3 y=4)) == 3)

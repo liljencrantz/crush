@@ -11,7 +11,7 @@ use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::ValueType;
-use crate::lang::value::value_type::{ValueTypeExt, annotation_type};
+use crate::lang::value::value_type::ValueTypeExt;
 use ordered_map::OrderedMap;
 use crate::lang::value::Value;
 use signature::signature;
@@ -185,9 +185,11 @@ fn convert_dynamic_output(
             continue;
         }
         return match &arg.value {
-            ArgumentValue::Value(Value::Type(t)) => Ok(OutputType::Known((**t).clone())),
+            ArgumentValue::Value(v) => match v.as_type() {
+                Ok(t) => Ok(OutputType::Known((*t).clone())),
+                Err(e) => arg.error(format!("`target_type`: {}", e.message())),
+            },
             ArgumentValue::Unknown | ArgumentValue::Type(_) => Ok(OutputType::Unknown),
-            _ => arg.error("`target_type` must be given a type"),
         };
     }
     Ok(OutputType::Unknown)
@@ -204,7 +206,7 @@ pub fn convert(mut context: CommandContext) -> CrushResult<()> {
     can_block = false,
     dynamic_output = cast_dynamic_output,
     short = "Check that a value is of the specified type, and return it unchanged.",
-    long = "`target` is read exactly as a closure parameter's type annotation is: a type (`$integer`, `$($struct x=$float)`, ...), or a struct value, meaning \"compatible with this struct\" -- a class requires its members and its instance fields.",
+    long = "`target` is read exactly as a closure parameter's type annotation is: a type (`$integer`, `$($struct x=$float)`, ...), or a class, meaning the type of its instances -- its members and its instance fields. A mixin stands for the type of an instance of any class that includes it. A plain data struct is a value, not a type, and is rejected; use `typeof` to get its type.",
     long = "",
     long = "If `value` is of that type, `cast` returns `value` itself: the same value, not a copy or a conversion. Otherwise it fails, naming the first missing or mismatched field of a struct. Its only other effect is on what the static checker knows: the result's type is `target`'s, so code after it can rely on that, e.g. for the output of `$json.from`.",
     example = "# Fails unless $p has every member and field of the class $point",
@@ -214,7 +216,7 @@ pub fn convert(mut context: CommandContext) -> CrushResult<()> {
 struct Cast {
     #[description("the value to check.")]
     value: Value,
-    #[description("the type to check the value against: a type, or a struct.")]
+    #[description("the type to check the value against: a type, a class or a mixin.")]
     target: Value,
 }
 
@@ -235,7 +237,7 @@ fn cast_dynamic_output(
         };
         if is_target {
             return Ok(match &arg.value {
-                ArgumentValue::Value(v) => annotation_type(v).map(Known).unwrap_or(OutputType::Unknown),
+                ArgumentValue::Value(v) => v.as_type().map(|t| Known((*t).clone())).unwrap_or(OutputType::Unknown),
                 _ => OutputType::Unknown,
             });
         }
@@ -245,11 +247,9 @@ fn cast_dynamic_output(
 
 fn cast(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Cast = Cast::parse(context.remove_arguments(), &context.global_state.printer())?;
-    let Some(target) = annotation_type(&cfg.target) else {
-        return command_error(format!(
-            "`cast`: `target` must be a type or a struct, got a value of type `{}`.",
-            cfg.target.value_type().brief()
-        ));
+    let target = match cfg.target.as_type() {
+        Ok(t) => t,
+        Err(e) => return command_error(format!("`cast`: `target`: {}", e.message())),
     };
     match target.mismatch(&cfg.value) {
         None => context.output.send(cfg.value),

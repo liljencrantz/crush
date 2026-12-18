@@ -1,0 +1,59 @@
+# A class (or mixin) works wherever a type is expected: `Value::as_type` reads it as
+# the type of its instances. A plain data struct is a value, not a type, and is
+# rejected everywhere a type is expected.
+$point := $(class {|$x: $integer $y: $integer|})
+$p := $($point.new x=1 y=2)
+$nothing := $({||})
+$data := $($struct.of x=1 y=2)
+
+# `one_of` accepts a class, so an optional point is `$(one_of $point $empty)`.
+$f := {|$a: $(one_of $point $empty)| $(typeof $a)}
+assert ($($f $p) == $(typeof $p))
+assert ($($f $nothing) == $empty)
+$msg := ""
+try { $f $data } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*Wrong type*`a`*"))) "a data struct isn't a point"
+
+# `list`, `dict` and `$struct` accept a class as an element/field type.
+$points := $($(list $point).new)
+$points.push $p
+assert ($($points.len) == 1)
+$msg = ""
+try { $points.push $data } catch {|$e| $msg = $e.message}
+assert ($msg != "") "a data struct can't be pushed onto a list of points"
+$by_name := $($(dict $string $point).new)
+$by_name["p"] = $p
+assert ($by_name["p"].x == 1)
+$wrapper := $($($struct p=$point).of p=$p)
+assert ($wrapper.p.y == 2)
+
+# A field typed with a separately defined class, optionally empty.
+$tail := $(class {|$value: $integer|})
+$head := $(class {|$value: $integer $next: $(one_of $tail $empty)|})
+$h := $($head.new value=1 next=$($tail.new 2))
+assert ($h.next.value == 2)
+$h2 := $($head.new value=1 next=$nothing)
+assert ($(typeof $h2.next) == $empty)
+
+# A method's parameter can use `$self`.
+$node := $(class {
+    |$value: $integer|
+    pair {|$other: $(one_of $self $empty)| $(typeof $other)}
+})
+$n := $($node.new 1)
+assert ($($n.pair $($node.new 2)) == $(typeof $n))
+assert ($($n.pair $nothing) == $empty)
+$msg = ""
+try { $n.pair 3 } catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*Wrong type*`other`*"))) "an integer isn't a node"
+
+# A mixin stands for the instances of any class including it.
+$named := $(mixin {|$name: $string| })
+$person := $(class mixins=$($list.of $named) {|$age: $integer|})
+$bob := $($person.new name="bob" age=3)
+$g := {|$who: $(one_of $named $empty)| $who.name}
+assert ($($g $bob) == "bob")
+assert ($(cast $bob $named).age == 3)
+
+# `cast` accepts a class.
+assert ($(cast $p $point).x == 1)

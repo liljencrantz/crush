@@ -102,7 +102,10 @@ impl SimpleSignature {
             SimpleSignature::I64 => quote! {crate::lang::value::Value::Integer(_value)},
             SimpleSignature::U32 => quote! {crate::lang::value::Value::Integer(_value)},
             SimpleSignature::I32 => quote! {crate::lang::value::Value::Integer(_value)},
-            SimpleSignature::ValueType => quote! {crate::lang::value::Value::Type(_value)},
+            // A class or mixin is accepted wherever a type is (`Value::as_type`, in the
+            // mutator); a plain data struct is matched here too, so `as_type` rejects it
+            // with its own message rather than a generic type mismatch.
+            SimpleSignature::ValueType => quote! {_value @ (crate::lang::value::Value::Type(_) | crate::lang::value::Value::Struct(_))},
             SimpleSignature::F64 => quote! {crate::lang::value::Value::Float(_value)},
             SimpleSignature::Char => quote! {crate::lang::value::Value::String(_value)},
             SimpleSignature::Command => quote! {crate::lang::value::Value::Command(_value)},
@@ -234,10 +237,12 @@ impl SimpleSignature {
                 // command argument gets its own independent snapshot instead, since
                 // nothing here should let a command silently alias the caller's dict.
                 SimpleSignature::Dict => quote! { (*_value).copy() },
-                // Value::Type wraps an Arc<ValueType> now too (plain immutable data, no
-                // aliasing concern -- just avoiding a clone on every Value::clone()), but
-                // a command argument field is still declared as a plain ValueType.
-                SimpleSignature::ValueType => quote! { (*_value).clone() },
+                // `Value::as_type`: a type is itself, a class or mixin its pattern;
+                // anything else is an error. A command argument field is declared as a
+                // plain ValueType, so the shared `Arc` is cloned out.
+                SimpleSignature::ValueType => quote! {
+                    (*crate::lang::errors::with_source(_value.as_type(), &_source)?).clone()
+                },
                 _ => quote! {_value},
             },
             Some(allowed) => match self {

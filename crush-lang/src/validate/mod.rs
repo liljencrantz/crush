@@ -873,8 +873,12 @@ fn closure_param_seeds(
                     // intentionally-permissive case too -- correctly so, since `$any`
                     // itself promises nothing about what methods the real value will
                     // have either.
-                    Some(Value::Type(t)) if !matches!(*t, ValueType::Any) => Some((*t).clone()),
-                    _ => None,
+                    // A type, or a class or mixin standing for its instances (`as_type`).
+                    Some(v) => match v.as_type() {
+                        Ok(t) if !matches!(*t, ValueType::Any) => Some((*t).clone()),
+                        _ => None,
+                    },
+                    None => None,
                 };
                 Some((name.string.clone(), ty))
             }

@@ -13,7 +13,7 @@ use std::str::FromStr;
 use chrono::{DateTime, Local, TimeDelta};
 use regex::Regex;
 
-use crate::lang::data::r#struct::Struct;
+use crate::lang::data::r#struct::{Struct, StructKind};
 use crate::lang::data::r#struct::StructReader;
 use crate::lang::data::{
     binary::BinaryReader, dict::Dict, dict::DictReader, list::List, table::ColumnType,
@@ -656,6 +656,38 @@ impl Value {
         })
     }
 
+    /// The type this value stands for wherever a type is expected (a closure parameter's
+    /// annotation, `cast`, `one_of`, `list`/`dict`, any `#[signature]` field declared as a
+    /// `ValueType`): a type is itself; a class stands for the type of its instances (its
+    /// pattern: its members, then its declared fields); a mixin stands for the type of an
+    /// instance of any class that includes it (its members, then the fields it
+    /// contributes). Anything else, a plain data struct included, is an error -- a data
+    /// struct is a value, not a type; `typeof` gives its type.
+    ///
+    /// Returns an `Arc` because both cases that succeed already have one to share: a
+    /// `Value::Type` holds an `Arc<ValueType>`, and a class's or mixin's pattern is an
+    /// `Arc<StructType>` computed once when it was created, so neither clones a type.
+    pub fn as_type(&self) -> CrushResult<Arc<ValueType>> {
+        match self {
+            Value::Type(t) => Ok(t.clone()),
+            Value::Struct(s) => match s.kind() {
+                StructKind::Class | StructKind::Mixin => {
+                    Ok(Arc::new(ValueType::Struct(s.pattern_type())))
+                }
+                StructKind::Data => command_error(
+                    "Expected a type or a class, got a data struct. A data struct is a value, not a type; use `typeof` for its type.",
+                ),
+                StructKind::Instance => command_error(
+                    "Expected a type or a class, got an instance of a class. Use the class itself, or `typeof` for the instance's type.",
+                ),
+            },
+            v => command_error(format!(
+                "Expected a type or a class, got a value of type `{}`.",
+                v.value_type().brief()
+            )),
+        }
+    }
+
     pub fn value_type(&self) -> ValueType {
         match self {
             Value::String(_) => ValueType::String,
@@ -1287,6 +1319,36 @@ impl Help for Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn as_type_of_a_type_is_the_same_arc() {
+        let t = Arc::new(ValueType::Integer);
+        let value = Value::Type(t.clone());
+        assert!(Arc::ptr_eq(&value.as_type().unwrap(), &t));
+    }
+
+    #[test]
+    fn as_type_of_a_class_or_mixin_is_its_shared_pattern() {
+        let field = || vec![ColumnType::new("x", ValueType::Integer, "x")];
+        let class = Struct::new_class(vec![("len", Value::Integer(1))], field()).unwrap();
+        match &*Value::Struct(class.clone()).as_type().unwrap() {
+            ValueType::Struct(st) => assert!(Arc::ptr_eq(st, &class.pattern_type())),
+            other => panic!("expected a struct type, got {}", other),
+        }
+        let mixin = Struct::new_mixin(vec![("len", Value::Integer(1))], field(), vec![]).unwrap();
+        match &*Value::Struct(mixin.clone()).as_type().unwrap() {
+            ValueType::Struct(st) => assert!(Arc::ptr_eq(st, &mixin.pattern_type())),
+            other => panic!("expected a struct type, got {}", other),
+        }
+    }
+
+    #[test]
+    fn as_type_rejects_anything_else() {
+        let data = Value::Struct(Struct::new(vec![(AnyStr::from("x"), Value::Integer(1))], None));
+        assert!(data.as_type().unwrap_err().message().contains("got a data struct"));
+        assert!(Value::Integer(1).as_type().unwrap_err().message().contains("got a value of type `integer`"));
+        assert!(Value::Empty.as_type().is_err());
+    }
 
     #[test]
     fn empty_partial_cmp_is_consistent_with_eq() {

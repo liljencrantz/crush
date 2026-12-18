@@ -24,7 +24,7 @@ use crate::lang::state::contexts::{CommandContext, EvalContext, JobContext};
 use crate::lang::state::global_state::GlobalState;
 use crate::lang::state::handles::JobHandle;
 use crate::lang::state::scope::{Scope, ScopeType};
-use crate::lang::value::value_type::{ValueTypeExt, annotation_type};
+use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::value::{Value, ValueDefinition, ValueType};
 use crate::util::escape::unescape;
 use ordered_map::{Entry, OrderedMap};
@@ -804,7 +804,7 @@ impl CrushCommand for Closure {
 }
 
 /// The type a parameter's annotation (`value_type`, the `$float` in `|$x: $float|`)
-/// evaluates to, read by `annotation_type` -- the same reading `cast` gives its type
+/// evaluates to, read by `Value::as_type` -- the same reading `cast` gives its type
 /// argument.
 fn parameter_type(
     value_type: &ValueDefinition,
@@ -815,10 +815,10 @@ fn parameter_type(
     let value = value_type
         .eval(&mut EvalContext::new(env.clone(), state.clone(), None))?
         .1;
-    match annotation_type(&value) {
-        Some(t) => Ok(t),
-        None => argument_error(
-            format!("Invalid type for argument `{}`.", name),
+    match value.as_type() {
+        Ok(t) => Ok((*t).clone()),
+        Err(e) => argument_error(
+            format!("Invalid type for argument `{}`: {}", name, e.message()),
             value_type.source(),
         ),
     }
@@ -895,7 +895,7 @@ fn compile_signature(
 /// for the whole signature the moment any one of them doesn't resolve purely -- never
 /// partial, since a `Closure` with some parameters' types known and others not isn't a
 /// shape anything downstream (`param_seeds`, `return_type_of`) is built to represent.
-/// A bad type expression (something that evaluates purely but isn't a `Value::Type`)
+/// A bad type expression (something that evaluates purely but isn't a type or a class)
 /// is treated the same as "didn't resolve" here, not as `compile_signature`'s own
 /// `argument_error` -- this function only ever answers "do I know enough to type this
 /// closure statically", never "is this closure well-formed", which running it for
@@ -909,7 +909,7 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
                     None => None,
                     Some(definition) => Some(definition.eval_pure(env)?),
                 };
-                let value_type = annotation_type(&value_type.eval_pure(env)?)?;
+                let value_type = (*value_type.eval_pure(env)?.as_type().ok()?).clone();
                 result.push(Parameter {
                     name: name.string.clone().into(),
                     value_type,
@@ -923,7 +923,7 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
                 })
             }
             ParameterDefinition::Named { name, value_type, description } => {
-                let value_type = annotation_type(&value_type.eval_pure(env)?)?;
+                let value_type = (*value_type.eval_pure(env)?.as_type().ok()?).clone();
                 result.push(Parameter {
                     name: name.string.clone().into(),
                     value_type,
@@ -937,7 +937,7 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
                 })
             }
             ParameterDefinition::Unnamed { name, value_type, description } => {
-                let value_type = annotation_type(&value_type.eval_pure(env)?)?;
+                let value_type = (*value_type.eval_pure(env)?.as_type().ok()?).clone();
                 result.push(Parameter {
                     name: name.string.clone().into(),
                     value_type,
