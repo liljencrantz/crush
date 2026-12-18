@@ -87,11 +87,9 @@ fn a_list_argument_is_rejected() {
 
 /// A class with the given members and the one instance field `n`.
 fn class(members: Vec<(&'static str, Value)>) -> Struct {
-    // An empty pattern, without naming `StructType` (crush-lang doesn't re-export it).
     Struct::new_class(
         members,
         vec![crush_lang::data::table::ColumnType::new("n", crush_lang::value::ValueType::Any, "")],
-        Struct::empty().struct_type(),
     )
     .unwrap()
 }
