@@ -616,6 +616,13 @@ fn install_fields_resolver() {
     crate::lang::value::value_type::set_fields_resolver(resolve_fields);
 }
 
+/// Installs `class::class_instance_type` for the validator, for the same reasons (and
+/// in the same way) `install_fields_resolver` installs `resolve_fields`.
+#[ctor::ctor]
+fn install_class_instance_type_resolver() {
+    crate::lang::validate::set_class_instance_type_resolver(class::class_instance_type);
+}
+
 pub fn declare(root: &Scope) -> CrushResult<()> {
     let e = root.create_lazy_namespace(
         "types",

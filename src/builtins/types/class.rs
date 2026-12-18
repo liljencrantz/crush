@@ -656,6 +656,14 @@ fn declared_type(
     arguments: &[ValidationArgument],
     what: &str,
 ) -> Option<OrderedMap<AnyStr, ValueType>> {
+    declared_members_and_fields(arguments, what).map(|(types, _)| types)
+}
+
+/// `declared_type`, and the instance fields, from `mixins` and the body.
+fn declared_members_and_fields(
+    arguments: &[ValidationArgument],
+    what: &str,
+) -> Option<(OrderedMap<AnyStr, ValueType>, Vec<ColumnType>)> {
     let body = arguments.iter().find_map(|arg| match (&arg.argument_type, &arg.value) {
         (None, ArgumentValue::Value(Value::Command(c))) => Some(c),
         _ => None,
@@ -695,7 +703,7 @@ fn declared_type(
         };
         types.insert(member.name, value_type);
     }
-    Some(types)
+    Some((types, fields.fields))
 }
 
 fn struct_type_output(types: OrderedMap<AnyStr, ValueType>) -> OutputType {
@@ -722,6 +730,28 @@ fn class_dynamic_output(
         }
     }
     Ok(struct_type_output(types))
+}
+
+/// The type of the instances of the class a `class` invocation with these arguments
+/// creates, its pattern -- its members, the root mixin's included, then its instance
+/// fields -- when it is known statically, for the validator (see
+/// `validate::set_class_instance_type_resolver`). Not known if the class or one of its
+/// mixins defines its own `new`, which may return anything.
+pub fn class_instance_type(arguments: &[ValidationArgument]) -> Option<ValueType> {
+    let (mut types, fields) = declared_members_and_fields(arguments, "class")?;
+    if types.contains_key("new") {
+        return None;
+    }
+    for name in ROOT_MEMBERS {
+        if !types.contains_key(name) {
+            types.insert(AnyStr::Borrowed(name), ValueType::Command);
+        }
+    }
+    let members = types
+        .into_iter()
+        .map(|(name, value_type)| member_column(name, value_type))
+        .collect();
+    Some(ValueType::Struct(pattern(members, fields)))
 }
 
 /// `mixin`'s output: the type of the mixin its closure literal (and mixins) declare, when

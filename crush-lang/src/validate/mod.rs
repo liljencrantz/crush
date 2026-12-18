@@ -54,7 +54,7 @@ pub mod rewrite;
 
 use crate::lang::any_sequence::AnySequence;
 use crate::lang::any_str::AnyStr;
-use crate::lang::argument::ArgumentType;
+use crate::lang::argument::{ArgumentType, ValidationArgument};
 use crate::lang::ast::source::Source;
 use crate::lang::command::{Command, OutputType, ParameterDefinition, PipeInputType};
 use crate::lang::command_invocation::{
@@ -73,7 +73,7 @@ use crate::util::identity_arc::Identity;
 use declare::{DeclarationKind, as_declaration};
 use env::TypeEnv;
 use std::cell::Cell;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// The most errors `validate()` ever reports in full -- see `format_errors`.
 const MAX_REPORTED_ERRORS: usize = 20;
@@ -239,8 +239,16 @@ fn member_parent_type(
 /// `ValueType::Type`, throwing away exactly the information (which type it wraps)
 /// needed to resolve a constructor like `of` (see `Value::field()`'s own identical
 /// two-step lookup, which this mirrors) -- and a closure parameter's type annotation.
+/// A `$(list $integer)` or `$(dict $string $integer)` substitution, parametrizing a
+/// known list or dict type with known types, is known too (`known_parametrized_type`):
+/// it is pure, so it can be worked out without running it.
 fn resolve_known_value(value_def: &ValueDefinition, type_env: &TypeEnv, env: &Scope) -> Option<Value> {
     match value_def {
+        ValueDefinition::JobDefinition(job) => known_parametrized_type(job, type_env, env),
+        ValueDefinition::JobListDefinition(jobs, _) => match &jobs[..] {
+            [job] => known_parametrized_type(job, type_env, env),
+            _ => None,
+        },
         ValueDefinition::Value(v, _) | ValueDefinition::Bound { value: v, .. } => Some(v.clone()),
         ValueDefinition::Identifier(name, _) => {
             let name = name.text();
@@ -251,6 +259,104 @@ fn resolve_known_value(value_def: &ValueDefinition, type_env: &TypeEnv, env: &Sc
         }
         _ => None,
     }
+}
+
+/// The type value `job` evaluates to, if it is a known list or dict type called with
+/// known types as its only (unnamed) arguments: `list $integer` or `dict $string $any`.
+/// Mirrors what `list`'s and `dict`'s `__call__` return, for exactly the calls that
+/// succeed; anything else is not known.
+fn known_parametrized_type(job: &Job, type_env: &TypeEnv, env: &Scope) -> Option<Value> {
+    if job.is_background() {
+        return None;
+    }
+    let [invocation] = job.commands() else {
+        return None;
+    };
+    let Value::Type(base) = resolve_known_value(invocation.command(), type_env, env)? else {
+        return None;
+    };
+    let mut arguments = Vec::new();
+    for argument in invocation.arguments() {
+        if !matches!(argument.argument_type, ArgumentType::Unnamed) {
+            return None;
+        }
+        match resolve_known_value(&argument.value, type_env, env)? {
+            Value::Type(t) => arguments.push(t),
+            _ => return None,
+        }
+    }
+    let arguments: Vec<&ValueType> = arguments.iter().map(|t| &**t).collect();
+    let parametrized = match (&*base, &arguments[..]) {
+        (ValueType::List(element), [t]) if **element == ValueType::Any => {
+            ValueType::List(Box::new((*t).clone()))
+        }
+        (ValueType::Dict(key, value), [k, v])
+            if **key == ValueType::Empty && **value == ValueType::Empty && k.is_hashable() =>
+        {
+            ValueType::Dict(Box::new((*k).clone()), Box::new((*v).clone()))
+        }
+        (t @ (ValueType::List(_) | ValueType::Dict(_, _)), []) => t.clone(),
+        _ => return None,
+    };
+    Some(Value::Type(Arc::new(parametrized)))
+}
+
+/// The type of the instances of the class a `class` invocation creates, given that
+/// invocation's arguments, if it is known statically -- see
+/// `set_class_instance_type_resolver`.
+pub type ClassInstanceTypeFn = fn(&[ValidationArgument]) -> Option<ValueType>;
+
+static CLASS_INSTANCE_TYPE: OnceLock<ClassInstanceTypeFn> = OnceLock::new();
+
+/// Installs the function that works out, from a `class` invocation's arguments, the type
+/// of the instances of the class it creates. `class` is a builtin of `crush`, which this
+/// crate can't name (the same reason `ValueTypeExt::fields` goes through
+/// `set_fields_resolver`); `crush` installs it at startup. Without it, no class's
+/// instances have a statically known type.
+///
+/// A class's own static type (what `class`'s `dynamic_output` gives) lists only its
+/// members, not the fields its instances have, so this is what gives `$p := $($point.new
+/// ...)` a known type when `$point := $(class ...)` was declared by the same code being
+/// validated (see `TypeEnv::set_instance_type`), and so lets a later `$p = ...` be
+/// checked before anything runs.
+pub fn set_class_instance_type_resolver(resolver: ClassInstanceTypeFn) {
+    let _ = CLASS_INSTANCE_TYPE.set(resolver);
+}
+
+/// The type of the instances of the class `value_def` creates, if it is a `class`
+/// invocation (`$(class {...})`) and that type is known statically.
+fn class_instance_type_of(
+    value_def: &ValueDefinition,
+    type_env: &TypeEnv,
+    env: &Scope,
+    ctx: &ValidationContext,
+    access: &HelperAccess,
+) -> Option<ValueType> {
+    let job = match value_def {
+        ValueDefinition::JobDefinition(job) => job,
+        ValueDefinition::JobListDefinition(jobs, _) => match &jobs[..] {
+            [job] => job,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if job.is_background() {
+        return None;
+    }
+    let [invocation] = job.commands() else {
+        return None;
+    };
+    let class_cmd = ctx.class_cmd.as_ref()?;
+    let cmd = checks::resolve_command_value(invocation.command(), type_env, env, access)?;
+    if !Arc::ptr_eq(&cmd, class_cmd) || has_spread_argument(invocation) {
+        return None;
+    }
+    let arguments: Vec<ValidationArgument> = invocation
+        .arguments()
+        .iter()
+        .map(|a| checks::to_validation_argument(a, type_env, env, access))
+        .collect();
+    CLASS_INSTANCE_TYPE.get()?(&arguments)
 }
 
 /// Resolves `command` -- any invocation's own command position -- to a real, already-
@@ -818,6 +924,8 @@ struct ValidationContext {
     /// The helpers this pass started (see `HelperAccess::Validation`). Dropped, and so
     /// shut down, when `validate()` returns.
     helpers: HelperPool,
+    /// `global.types.class`, whose invocations `class_instance_type_of` recognizes.
+    class_cmd: Option<Command>,
 }
 
 /// Pushes a fresh child frame seeded with `seeds` -- `TypeEnv::enter_strict_child_with`
@@ -1966,7 +2074,11 @@ fn walk_jobs(
                             ));
                         }
                         let ty = static_type_of(value_def, type_env, env, access);
+                        let instance_type = class_instance_type_of(value_def, type_env, env, ctx, access);
                         type_env.declare(name.clone(), ty);
+                        if let Some(instance_type) = instance_type {
+                            type_env.set_instance_type(name.clone(), instance_type);
+                        }
                     }
                     for ((_, value_def), arg_idx) in pairs.iter().zip(named_argument_indices(invocation)) {
                         new_arguments[arg_idx] = recurse_into_argument_value(
@@ -1986,6 +2098,15 @@ fn walk_jobs(
                     new_command = bake_declaration_command(invocation, type_env, env, mode, *past_dynamic_scope_mutation);
                     // In a suppressed body, `name` may be one of the body's own
                     // invisible bindings rather than the outer variable `type_env` knows.
+                    //
+                    // Reassignment is checked here, by types alone, the same rule
+                    // `Scope::set` applies at runtime: the new value's type must be
+                    // compatible with the variable's type. `may_accept` rather than
+                    // `is_compatible_with`, since a static type has `any` wherever a
+                    // part of it isn't known (`$list.of`'s output is a `list $any`
+                    // whatever it holds): an `any` in the new value's type might fit,
+                    // so only a reassignment that can't succeed is rejected. Where
+                    // either type isn't known, the runtime check decides.
                     if !mode.suppress_resolution {
                         for (name, value_def) in &pairs {
                             if let Some(Some(existing_ty)) = type_env.lookup(name.as_ref()) {
@@ -2002,6 +2123,10 @@ fn walk_jobs(
                                 }
                             }
                         }
+                    }
+                    // A reassigned variable that held a class may hold another one now.
+                    for (name, _) in &pairs {
+                        type_env.forget_instance_type(name.as_ref());
                     }
                     for ((_, value_def), arg_idx) in pairs.iter().zip(named_argument_indices(invocation)) {
                         new_arguments[arg_idx] = recurse_into_argument_value(
@@ -2053,8 +2178,11 @@ fn walk_jobs(
                         new_arguments[arg_idx] = new_value;
                     }
                 }
-                Some(DeclarationKind::SetDestructure(_names, value)) => {
+                Some(DeclarationKind::SetDestructure(names, value)) => {
                     new_command = bake_declaration_command(invocation, type_env, env, mode, *past_dynamic_scope_mutation);
+                    for name in &names {
+                        type_env.forget_instance_type(name.as_ref());
+                    }
                     // Same reasoning as `LetDestructure` -- the shared value's type
                     // can't be attributed to any one name, so no type-lock check is
                     // possible here. Unlike `Set`, there's deliberately no presence
@@ -2383,6 +2511,7 @@ pub fn validate(
         carve_out_cmds: carve_out_commands(env),
         known_module_siblings: known_module_siblings.to_vec(),
         helpers: HelperPool::new(),
+        class_cmd: resolve_commands(env, &[&["global", "types", "class"]]).pop(),
     };
     // Once a top-level `source <file>` or `eval <string>` call is seen, an
     // *otherwise-unresolved* bareword/command name in every *later* invocation in this

@@ -169,8 +169,12 @@ pub(super) fn value_def_to_argument_value(
         // statement declared) -- or to a class or mixin, which `Value::as_type` reads as
         // the type of its instances -- is that very value, as far as a `dynamic_output`
         // needing a type argument (`convert`, `cast`) is concerned -- through the same
-        // trusted-binding lookup a closure parameter's annotation is resolved with.
+        // trusted-binding lookup a closure parameter's annotation is resolved with. So is a
+        // `$(list $integer)` substitution (see `super::known_parametrized_type`), the
+        // receiver of `$($(list $integer).new)`.
         ValueDefinition::Identifier(_, _)
+        | ValueDefinition::JobDefinition(_)
+        | ValueDefinition::JobListDefinition(_, _)
             if super::resolve_known_value(value_def, type_env, env)
                 .is_some_and(|v| v.as_type().is_ok()) =>
         {
@@ -600,6 +604,10 @@ pub(super) fn compute_pipe_inputs(
 
     for invocation in job.commands() {
         result.push(pipe_input.clone());
+        if let Some(instance_type) = new_instance_type(invocation.command(), type_env) {
+            pipe_input = PipeInputType::Known(instance_type.clone());
+            continue;
+        }
         let resolved = resolve_command_value(invocation.command(), type_env, env, access);
         pipe_input = match &resolved {
             // A spread's arguments can't be known statically (see
@@ -681,6 +689,21 @@ pub(super) fn compute_pipe_inputs(
     }
 
     (result, pipe_input)
+}
+
+/// The type of what `command` creates, if it is `$point.new` with `$point` a variable
+/// known to hold a class (see `TypeEnv::set_instance_type`): an instance of it.
+fn new_instance_type<'a>(command: &ValueDefinition, type_env: &'a TypeEnv) -> Option<&'a ValueType> {
+    let ValueDefinition::GetAttr(parent, entry) = command else {
+        return None;
+    };
+    if entry.text().as_ref() as &str != "new" {
+        return None;
+    }
+    let ValueDefinition::Identifier(name, _) = parent.as_ref() else {
+        return None;
+    };
+    type_env.instance_type(name.text().as_ref())
 }
 
 /// `job`'s own statically-known final output type, if any -- the type a

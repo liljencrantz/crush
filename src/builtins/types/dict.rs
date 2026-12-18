@@ -48,7 +48,7 @@ fn check_key_argument(
 ) -> CrushResult<()> {
     if let Some(key_arg) = find_argument(arguments, "key", 0) {
         if let Some(actual) = argument_value_type(&key_arg.value) {
-            if !key_type.is_compatible_with(&actual) {
+            if !key_type.may_accept(&actual) {
                 return key_arg.error(format!(
                     "Invalid key type, expected `{}`, got `{}`.",
                     key_type.brief(),
@@ -132,6 +132,7 @@ fn __call__(mut context: CommandContext) -> CrushResult<()> {
     types.dict.new,
     can_block = false,
     output = Known(ValueType::Dict(Box::from(ValueType::Any), Box::from(ValueType::Any))),
+    dynamic_output = new_dynamic_output,
     short = "Create an empty new dict.",
     long = "This method takes no arguments, but must not be called on a raw dict type. You must call it on a parametrized dict type, like $(dict $string $string).",
     example = "$my_dict := $($(dict $string $integer).new)",
@@ -155,6 +156,23 @@ fn new(mut context: CommandContext) -> CrushResult<()> {
     } else {
         command_error("Expected a dict type as this value.")
     }
+}
+
+/// `new`'s own `dynamic_output`: a dict of the receiver's key and value types, when the
+/// receiver is a known dict type with a hashable key type (`$($(dict $string $integer).new)`).
+fn new_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    _arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    Ok(match receiver {
+        Some(ArgumentValue::Value(Value::Type(t)))
+            if matches!(&*t, ValueType::Dict(k, _) if k.is_hashable()) =>
+        {
+            Known((*t).clone())
+        }
+        _ => OutputType::Unknown,
+    })
 }
 
 /// `of`'s own `dynamic_output`: mirrors `fn of`'s own runtime parsing and type-
@@ -330,7 +348,7 @@ fn setitem_dynamic_output(
         check_key_argument(&key_type, arguments)?;
         if let Some(value_arg) = find_argument(arguments, "value", 1) {
             if let Some(actual) = argument_value_type(&value_arg.value) {
-                if !value_type.is_compatible_with(&actual) {
+                if !value_type.may_accept(&actual) {
                     return value_arg.error(format!(
                         "Invalid value type, expected `{}`, got `{}`.",
                         value_type.brief(),

@@ -33,10 +33,16 @@ use std::collections::{HashMap, HashSet};
 /// legitimate, fresh local in its own real runtime scope, shadowing the outer one) must
 /// not be flagged as redeclaring something already there. Same reasoning for a `for`
 /// loop variable or a `where` column binding seeded via `enter_strict_child_with`.
+///
+/// `instance_types` holds, for a name in `bindings` known to hold a class, the type of
+/// that class's instances (its pattern), so that `$($point.new ...)` has a known type: a
+/// class's own type lists only its members, not the fields its instances have. See
+/// `TypeEnv::set_instance_type`.
 #[derive(Default)]
 struct Frame {
     bindings: HashMap<AnyStr, Option<ValueType>>,
     declared_here: HashSet<AnyStr>,
+    instance_types: HashMap<AnyStr, ValueType>,
 }
 
 /// A stack of lexical frames, each mapping a locally-declared name to its statically known
@@ -148,7 +154,37 @@ impl TypeEnv {
             .last_mut()
             .expect("TypeEnv always has at least one frame");
         frame.declared_here.insert(name.clone());
+        frame.instance_types.remove(&name);
         frame.bindings.insert(name, ty);
+    }
+
+    /// Records that `name`, which `declare` just declared in the current frame, holds a
+    /// class whose instances have the type `instance_type` (its pattern): see `Frame`.
+    pub fn set_instance_type(&mut self, name: impl Into<AnyStr>, instance_type: ValueType) {
+        self.frames
+            .last_mut()
+            .expect("TypeEnv always has at least one frame")
+            .instance_types
+            .insert(name.into(), instance_type);
+    }
+
+    /// The type of the instances of the class `name` holds, if `name` is known to hold
+    /// one: looked up in the innermost frame binding `name`, as `lookup` does.
+    pub fn instance_type(&self, name: &str) -> Option<&ValueType> {
+        self.frames
+            .iter()
+            .rev()
+            .find(|frame| frame.bindings.contains_key(name))?
+            .instance_types
+            .get(name)
+    }
+
+    /// Forgets the instance type of `name` in every frame: `name` is reassigned, so the
+    /// class it holds may be another one from then on.
+    pub fn forget_instance_type(&mut self, name: &str) {
+        for frame in self.frames.iter_mut() {
+            frame.instance_types.remove(name);
+        }
     }
 
     /// Searches frames top-down (innermost first) for `name`.
@@ -197,6 +233,7 @@ impl TypeEnv {
         for frame in self.frames.iter_mut().rev() {
             if frame.bindings.remove(name).is_some() {
                 frame.declared_here.remove(name);
+                frame.instance_types.remove(name);
                 return;
             }
         }
@@ -223,7 +260,7 @@ impl TypeEnv {
     ) {
         self.frames.push(Frame {
             bindings: extra.into_iter().collect(),
-            declared_here: HashSet::new(),
+            ..Frame::default()
         });
     }
 
@@ -241,7 +278,7 @@ impl TypeEnv {
     ) {
         self.frames.push(Frame {
             bindings: declared.into_iter().collect(),
-            declared_here: HashSet::new(),
+            ..Frame::default()
         });
     }
 
@@ -420,6 +457,43 @@ mod tests {
         env.undeclare("x");
         env.declare("x", Some(ValueType::Integer));
         assert_eq!(env.lookup("x"), Some(Some(&ValueType::Integer)));
+    }
+
+    #[test]
+    fn an_instance_type_is_seen_through_the_frame_binding_the_name() {
+        let mut env = TypeEnv::new();
+        env.declare("point", Some(ValueType::Command));
+        env.set_instance_type("point", ValueType::Integer);
+        env.enter_strict_child();
+        assert_eq!(env.instance_type("point"), Some(&ValueType::Integer));
+        // A name seeded or declared in an inner frame shadows the class.
+        env.enter_collected_child(vec![(AnyStr::from("point"), None)]);
+        assert_eq!(env.instance_type("point"), None);
+        env.exit_child();
+        env.declare("point", None);
+        assert_eq!(env.instance_type("point"), None);
+        env.exit_child();
+        assert_eq!(env.instance_type("point"), Some(&ValueType::Integer));
+    }
+
+    #[test]
+    fn an_instance_type_is_dropped_by_redeclaring_unsetting_or_reassigning() {
+        let mut env = TypeEnv::new();
+        env.declare("point", None);
+        env.set_instance_type("point", ValueType::Integer);
+        env.declare("point", None);
+        assert_eq!(env.instance_type("point"), None);
+
+        env.set_instance_type("point", ValueType::Integer);
+        env.undeclare("point");
+        env.declare("point", None);
+        assert_eq!(env.instance_type("point"), None);
+
+        env.set_instance_type("point", ValueType::Integer);
+        env.enter_strict_child();
+        env.forget_instance_type("point");
+        env.exit_child();
+        assert_eq!(env.instance_type("point"), None);
     }
 
     /// Pins the regression `declared_in_current_frame` originally caused: a closure

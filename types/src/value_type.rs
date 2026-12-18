@@ -73,7 +73,7 @@ impl ValueType {
     /// Whether a value of type `actual` is accepted where `self` is expected.
     ///
     /// Structural: `Any` accepts everything and `OneOf` accepts what any of its members
-    /// accepts. An expected struct accepts a struct that provides (in its `fields`) every
+    /// accepts; an actual `OneOf` is accepted if each of its members is. An expected struct accepts a struct that provides (in its `fields`) every
     /// field the expected one requires, by name, with a type the expected field's type
     /// accepts; extra fields are fine and order is irrelevant. `Table`,
     /// `TableInputStream` and `TableOutputStream` use the same rule over their columns.
@@ -95,6 +95,10 @@ impl ValueType {
         }
         match (self, actual) {
             (ValueType::Any, _) => true,
+            // A value of a `one_of` type may be of any of its types, so each of them has
+            // to be accepted (checked before an expected `one_of`, so that one `one_of`
+            // accepts another whose every type is one of its own).
+            (_, ValueType::OneOf(actuals)) => actuals.iter().all(|a| self.compatible(a, unknown_fits, memo)),
             (ValueType::OneOf(types), _) => types.iter().any(|t| t.compatible(actual, unknown_fits, memo)),
             (ValueType::List(expected), ValueType::List(actual)) => expected.compatible(actual, unknown_fits, memo),
             (ValueType::Dict(expected_key, expected_value), ValueType::Dict(actual_key, actual_value)) => {
@@ -622,6 +626,18 @@ mod tests {
         assert!(t.field("y").is_none());
         assert_eq!(StructType::empty(), StructType::default());
         assert_eq!(ValueType::struct_of(&columns(&[("x", Float)])), st(&[("x", Float)]));
+    }
+
+    #[test]
+    fn an_actual_one_of_is_accepted_if_each_of_its_types_is() {
+        let one_of = ValueType::one_of(vec![ValueType::Integer, ValueType::String]);
+        assert!(one_of.is_compatible_with(&one_of.clone()));
+        assert!(one_of.is_compatible_with(&ValueType::one_of(vec![ValueType::String])));
+        let wider = ValueType::one_of(vec![ValueType::Integer, ValueType::String, ValueType::Float]);
+        assert!(wider.is_compatible_with(&one_of));
+        assert!(!one_of.is_compatible_with(&wider));
+        assert!(!ValueType::Integer.is_compatible_with(&one_of));
+        assert!(ValueType::Any.is_compatible_with(&one_of));
     }
 
     #[test]

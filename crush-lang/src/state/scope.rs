@@ -7,7 +7,6 @@ use crate::lang::command::Command;
 use crate::lang::errors::{CrushError, CrushResult, command_error, error, invalid_jump, eof_error};
 use crate::lang::help::Help;
 use crate::lang::pipe::TableStreamReader;
-use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::{value::Value, value::ValueType};
 use crate::util::identity_arc::Identity;
 use crate::util::replace::Replace;
@@ -2131,58 +2130,19 @@ mod tests {
     }
 }
 
-/// Whether `new` may replace `old` as a variable's value: `new` must be compatible with
-/// `old`'s type. Struct values are compared member by member, iteratively and without
-/// deriving either one's full `StructType`, so a very deep struct neither costs a type
-/// derivation nor can overflow the stack here. A struct is trivially compatible with itself.
-/// A field `old`'s class declares is checked against its declared type, not against the
-/// value `old` currently holds there (as `Struct::struct_type` types it), by the rule a
-/// field is assigned by (`ValueTypeExt::stores`), and an instance
-/// of `old`'s own class is compatible as it is: it has the very same type.
+/// Whether `new` may replace `old` as a variable's value: the new value's *type* must be
+/// compatible with the old value's type (`ValueType::is_compatible_with`). Only the two
+/// types are compared, never the new value itself: a list or dict has the element types
+/// it declares, a data struct the type its members give it, an instance its class's
+/// pattern. Both are cheap to get (struct and table types are shared, an instance's type
+/// is its class's pattern, a struct's type derivation is depth-limited and memoized), and
+/// the comparison is memoized per pair of struct types.
+///
+/// This is the rule the static validator checks reassignment by, too
+/// (`DeclarationKind::Set` in `validate::walk_jobs`); this runtime check is the
+/// backstop for a reassignment whose types validation couldn't know. Validation compares
+/// with `may_accept`, which differs only in taking an `any` in the new type as "unknown,
+/// might fit"; for types without `any` both give the same answer.
 fn replacement_is_compatible(old: &Value, new: &Value) -> bool {
-    use crate::lang::util::identity_arc::Identity;
-    let mut work = vec![(old.clone(), new.clone())];
-    let mut seen = std::collections::HashSet::new();
-    while let Some((old, new)) = work.pop() {
-        match (&old, &new) {
-            (Value::Struct(o), Value::Struct(n)) => {
-                if o.id() == n.id() || !seen.insert((o.id(), n.id())) {
-                    continue;
-                }
-                // Two instances of one class have one type, the class's pattern: no
-                // member or field needs looking at, and neither instance's lock taking.
-                if o.is_instance_of_same_class(n) {
-                    continue;
-                }
-                for key in o.keys() {
-                    match (o.get(&key), n.get(&key)) {
-                        (Some(ov), Some(nv)) => {
-                            // One hash lookup in old's class, if it has one.
-                            match o.declared_field_type(&key) {
-                                // A field old's class declares keeps its declared type,
-                                // whatever old currently holds there.
-                                Some(cell_type) => {
-                                    if !cell_type.stores(&nv) {
-                                        return false;
-                                    }
-                                }
-                                None => work.push((ov, nv)),
-                            }
-                        }
-                        _ => return false,
-                    }
-                }
-            }
-            (Value::Struct(_), _) => return false,
-            // The new value is stored in the variable in the old one's place, so checked
-            // by `stores`: a list or dict by the element types it declares, not by what
-            // it holds right now, as when it was declared.
-            _ => {
-                if !old.value_type().stores(&new) {
-                    return false;
-                }
-            }
-        }
-    }
-    true
+    old.value_type().is_compatible_with(&new.value_type())
 }

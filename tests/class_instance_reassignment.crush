@@ -1,6 +1,7 @@
-# An instance's declared fields are typed by its class's declaration, not by the
-# values they currently hold, so a variable holding an instance can be reassigned to
-# another instance whose declared fields hold values of other (allowed) types.
+# An instance's type is its class's pattern: its declared fields are typed by the class's
+# declaration, not by the values they currently hold, so a variable holding an instance
+# can be reassigned to another instance whose declared fields hold values of other
+# (allowed) types.
 $node := $(class {|$val: $integer $next: $any = 0|})
 $n := $($node.new 1)
 $n = $($node.new 2 next=$n)
@@ -11,7 +12,23 @@ assert ($n.next.val == 1)
 $t := $(convert $string $(typeof $n))
 assert ($(like $t $($glob.new "* val=$integer next=$any")))
 
-# A replacement whose declared field doesn't match the declared type still fails.
+# A replacement whose type isn't compatible with the class's pattern fails: here a data
+# struct, which lacks the class's members and has a `val` of the wrong type. Through a
+# closure parameter, whose type isn't known before it runs, the runtime check refuses it.
 $msg := ""
-try { $n = $($struct.of val="hello" next=1) } catch {|$e| $msg = $e.message}
+$setter := {|$v| $n = $v}
+try { $setter $($struct.of val="hello" next=1) } catch {|$e| $msg = $e.message}
 assert ($(like $msg $($glob.new "*Type mismatch*")))
+assert ($n.val == 2)
+
+# Written directly, the static check refuses it before anything runs: `$ran` is never set.
+$ran := $false
+$msg = ""
+try {
+    eval '$ran = $true
+$m := $(class {|$val: $integer|})
+$i := $($m.new 1)
+$i = $($struct.of val="hello")'
+} catch {|$e| $msg = $e.message}
+assert ($(like $msg $($glob.new "*Type mismatch when reassigning variable i*")))
+assert ($ran == $false)

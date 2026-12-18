@@ -166,12 +166,34 @@ old one's fields (with accepted types), and an incompatible reassignment fails.
 `$list.push` uses the same rule against the list's element type. If this causes
 trouble in practice, revisit it.
 
-> **Implementation note.** The new value is checked against the type of the variable's
-> *current* value, not its original one, so a struct variable can only keep or grow its
-> shape: after `$s = {a b}`, assigning `{a}` fails, and walking a nested structure with
-> `$w = $w.a` is rejected when the nested shapes differ (hold the moving value in a
-> `list $any` instead). The static checker tracks the type of the variable's *first*
-> value, so static and runtime checks can differ.
+> **Implementation note: reassignment compares types, during validation (user
+> decision).** "When it comes to reassignment, the *type* of the new value should be
+> compatible with the type of the old value. Never look at the new value itself, only at
+> its type. Do this during the compilation validation step." This supersedes the earlier
+> note that compared the old and new values member by member. The rule is
+> `old_type.is_compatible_with(new_type)`: a data struct's type is derived from its
+> members, a list's or dict's type is its declared parametrization, an instance's type
+> is its class's pattern. The static validator (`DeclarationKind::Set` in
+> `validate::walk_jobs`) checks it whenever both static types are known, with
+> `may_accept`: a static type has `any` wherever part of it isn't known, so an `any` in
+> the new type "might fit" and only reassignments that can't succeed are rejected
+> (`is_compatible_with` would falsely reject `$l = $($list.of 1 2)` on a `list $integer`:
+> `$list.of`'s declared output is `list $any`, but the list it returns declares
+> `list $integer`, so the runtime accepts it). For types without `any`, both give the
+> same answer. To
+> know the types in the common cases, validation now also types `$($($list $integer).new)`
+> and `$($($dict $k $v).new)` (a `$(list $t)`/`$(dict $k $v)` substitution of known types
+> is a known type value, `known_parametrized_type`; `new` has a `dynamic_output`) and
+> `$($point.new ...)` for a `$point := $(class ...)` declared in the same code
+> (`TypeEnv::set_instance_type`, through a resolver `class` installs, since a class's own
+> static type lists only its members). `Scope::set` keeps a type-only runtime backstop,
+> `old.value_type().is_compatible_with(&new.value_type())`, for what validation couldn't
+> type (an untyped closure parameter, a command of unknown output type, code that isn't
+> validated). The runtime check uses the variable's *current* value's type, so a struct
+> variable only keeps or grows its shape; the static checker tracks the type of the
+> variable's *first* value, so it can accept what the runtime later refuses (never the
+> reverse). An actual `one_of` type is now compatible when each of its types is (an
+> instance with a `one_of` field, reassigned from a pup copy, compares two `one_of`s).
 
 > **Implementation note: storing vs. checking (user decision).** "`$i.l = $l` should
 > absolutely validate against the actual type of the list parametrization, never what

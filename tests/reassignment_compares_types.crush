@@ -1,0 +1,58 @@
+# Reassignment compares types, never values: the new value's type must be compatible
+# with the type of the variable's value. A data struct's type is given by its members, a
+# list's or dict's by the element types it declares, an instance's by its class.
+#
+# Each case is checked twice: through a closure parameter, whose type isn't known before
+# it runs, so the runtime check decides; and written out in an `eval`'d snippet, where
+# the static check refuses it before any of the snippet runs (`$ran` stays false).
+
+$runtime_error := {|$old $new|
+    $x := $old
+    $set := {|$v| $x = $v}
+    $msg := ""
+    try { $set $new } catch {|$e| $msg = $e.message}
+    $msg
+}
+$static_error := {|$code|
+    $ran := $false
+    $msg := ""
+    try { eval $("$ran = $true\n{}".format $code) } catch {|$e| $msg = $e.message}
+    assert ($ran == $false) $("ran: {}".format $code)
+    $msg
+}
+$mismatch := $($glob.new "*Type mismatch when reassigning variable*")
+
+# A struct type with more fields is compatible; one whose field has another type isn't.
+assert ($($runtime_error $($struct.of a=1) $($struct.of a=1 b=2)) == "")
+assert ($(like $($runtime_error $($struct.of a=1) $($struct.of a="s")) $mismatch))
+assert ($(like $($static_error '$x := $($struct.of a=1)
+$x = $($struct.of a="s")') $mismatch))
+
+# A `list $any` isn't a `list $integer`, even when it is empty or holds only integers.
+assert ($(like $($runtime_error $($($list $integer).new) $($($list $any).new)) $mismatch))
+$integers := $($($list $any).new)
+$integers.push 1
+assert ($(like $($runtime_error $($($list $integer).new) $integers) $mismatch))
+assert ($(like $($static_error '$l := $($($list $integer).new)
+$l = $($($list $string).new)') $mismatch))
+assert ($(like $($static_error '$d := $($($dict $string $integer).new)
+$d = $($($dict $string $string).new)') $mismatch))
+# The other way around is fine: a `list $any` accepts a list of any element type.
+assert ($($runtime_error $($($list $any).new) $($($list $integer).new)) == "")
+
+# An instance has its class's type: another instance of the class fits, whatever its
+# fields hold, and an instance of an unrelated class doesn't.
+$point := $(class {|$x: $any|})
+$other := $(class {|$y: $integer|})
+assert ($($runtime_error $($point.new x=1) $($point.new x="s")) == "")
+assert ($(like $($runtime_error $($point.new x=1) $($other.new y=1)) $mismatch))
+assert ($(like $($static_error '$c := $(class {|$x: $integer|})
+$o := $(class {|$y: $integer|})
+$p := $($c.new x=1)
+$p = $($o.new y=1)') $mismatch))
+
+# A command with a known output type, and a literal.
+assert ($(like $($static_error '$f := $(files)
+$f = 3') $mismatch))
+assert ($(like $($static_error '$i := 1
+$i = "s"') $mismatch))

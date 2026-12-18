@@ -1903,9 +1903,9 @@ crush# $y = 5
 Error: Unknown variable y
 ```
 
-**Reassignment can never change a variable's type.** `=` checks the new value against
-the type of the variable's current value and refuses the assignment if it isn't
-compatible:
+**Reassignment can never change a variable's type.** `=` checks the *type* of the new
+value against the type of the variable's current value, and refuses the assignment if
+it isn't compatible. It never looks at the new value itself, only at its type:
 
 ```shell script
 crush# $x := 5
@@ -1913,26 +1913,43 @@ crush# $x = "hello"
 Error: Type mismatch when reassigning variable x. Use `$var.unset "x"` to remove the old variable if you want to reassign it.
 ```
 
-Compatible is not the same as identical. A struct can be replaced by any struct that has
-all the fields of the current value's type, with compatible types; extra fields are
-fine. The check is made against the *current* value, though, so the variable only gets
-narrower or stays the same shape over time:
+Compatible is not the same as identical; the rules are those of
+[Compatibility](#compatibility). A data struct's type is given by its members, so a
+struct can be replaced by any struct that has all the fields of the current value's
+type, with compatible types; extra fields are fine. A list's or dict's type is the
+element types it declares, not what it holds, so a `list $integer` can't be replaced by
+a `list $any`, even an empty one or one holding only integers. An instance's type is its
+class's, so a variable holding an instance can be given another instance of the same
+class, whatever its fields hold.
 
 ```shell script
 $s := $($struct.of a=1 b=2)
 $s = $($struct.of a=1 b=2 c=3)
 # Fine, the new value has an extra field.
-$s = $($struct.of a=1)
+$s = $($struct.of a="x" b=2)
 # Error: Type mismatch when reassigning variable s.
+$l := $($($list $integer).new)
+$l = $($($list $any).new)
+# Error: Type mismatch when reassigning variable l.
 ```
 
-(After the first reassignment the variable's current value has the fields `a`, `b` and
-`c`, so every later value needs all three.) This also means that walking a nested
-structure with `$w = $w.a` is rejected as soon as the nested structs' shapes differ.
-Hold the moving value in a `list $any` instead. The static checker (see [Checking code
-before it runs](#checking-code-before-it-runs)) tracks the type of the variable's *first*
-value, so it can accept or reject an assignment that the runtime check later decides
-differently.
+The check is made before the code runs, by the static checker (see [Checking code
+before it runs](#checking-code-before-it-runs)), wherever it knows both types: the
+variable's from the value it was declared with -- a literal, a typed list or dict
+(`$($($list $integer).new)`), an instance of a class declared in the same code
+(`$($point.new ...)`), the output of a command that declares its output type -- and the
+new value's the same way. A part of a type it can't know counts as "might fit" there,
+so it only rejects a reassignment that can't succeed. Whatever it can't decide (a value
+passed in as an untyped closure parameter, the output of a command whose type isn't
+known) is checked when the assignment runs, by the same rule.
+
+The check at runtime is made against the *current* value, so a struct variable only gets
+narrower or stays the same shape over time: after the first reassignment above, `$s`
+holds a struct with the fields `a`, `b` and `c`, so every later value needs all three.
+This also means that walking a nested structure with `$w = $w.a` is rejected as soon as
+the nested structs' shapes differ. Hold the moving value in a `list $any` instead. The
+static checker tracks the type of the variable's *first* value, so it can accept an
+assignment that the runtime check later refuses.
 
 ### Dropping a variable
 

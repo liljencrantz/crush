@@ -47,7 +47,7 @@ fn check_value_argument(
     }
     if let Some(value_arg) = find_argument(arguments, "value", positional_index) {
         if let Some(actual) = argument_value_type(&value_arg.value) {
-            if !element_type.is_compatible_with(&actual) {
+            if !element_type.may_accept(&actual) {
                 return value_arg.error(format!(
                     "Invalid argument type, tried to use a value of type `{}` in a list of `{}`.",
                     actual.brief(),
@@ -228,6 +228,7 @@ fn collect(mut context: CommandContext) -> CrushResult<()> {
     types.list.new,
     can_block = false,
     output = Known(ValueType::List(Box::from(ValueType::Any))),
+    dynamic_output = new_dynamic_output,
     short = "Create a new list with the specified element type.",
     example = "$l := $($(list $string).new)",
 )]
@@ -239,6 +240,21 @@ fn new(mut context: CommandContext) -> CrushResult<()> {
         ValueType::List(t) => context.output.send(List::new(*t, []).into()),
         _ => command_error("Expected `this` to be a list type."),
     }
+}
+
+/// `new`'s own `dynamic_output`: a list of the receiver's element type, when the
+/// receiver is a known list type (`$($(list $integer).new)`).
+fn new_dynamic_output(
+    receiver: Option<ArgumentValue>,
+    _input: PipeInputType,
+    _arguments: &[ValidationArgument],
+) -> CrushResult<OutputType> {
+    Ok(match receiver {
+        Some(ArgumentValue::Value(Value::Type(t))) if matches!(*t, ValueType::List(_)) => {
+            Known((*t).clone())
+        }
+        _ => OutputType::Unknown,
+    })
 }
 
 #[signature(
@@ -288,7 +304,7 @@ fn push_dynamic_output(
         if *t != ValueType::Any {
             for arg in arguments {
                 if let Some(actual) = argument_value_type(&arg.value) {
-                    if !t.is_compatible_with(&actual) {
+                    if !t.may_accept(&actual) {
                         return arg.error(format!(
                             "Invalid element type, tried to push en element of type `{}` into a list of `{}`.",
                             actual.brief(),
