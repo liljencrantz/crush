@@ -1,0 +1,21 @@
+# In expression mode, a `-` directly before a digit is part of the number literal where
+# an operand may start, so the most negative integer, whose magnitude alone doesn't fit
+# in an integer, is a literal.
+$min := (-170141183460469231731687303715884105728)
+assert ($min == (-170141183460469231731687303715884105727) - 1)
+assert ($min + 1 == -170141183460469231731687303715884105727)
+assert ($(typeof $min) == $integer)
+assert (-1.5 == 0.0 - 1.5)
+assert (-3s == 0s - 3s)
+assert (2 * -3 == -6)
+# After an operand, the same `-` subtracts, spaced or not.
+$x := 10
+assert ($x-1 == 9)
+assert ($x -1 == 9)
+assert ((10)-1 == 9)
+assert (10 - -1 == 11)
+$f := {|| 4}
+assert ($f()-1 == 3)
+# Before anything but a digit, `-` is still the unary minus.
+assert (-$x == -10)
+assert (-(1) == -1)

@@ -1047,6 +1047,14 @@ custom type can overload them; see [Special methods](#special-methods) under [Cr
 types](#crush-types) for the full mapping and which operators (comparisons, `!`,
 `and`/`or`) can't be overloaded this way.
 
+A `-` directly followed by a digit, where an operand may start, is the sign of a number
+literal rather than an operator: `-5`, `-1.5` and `-3s` are literals, and so is the most
+negative integer, `-170141183460469231731687303715884105728`, whose magnitude alone
+wouldn't fit. Right after an operand, `-` subtracts, spaced or not: `$x-1`, `$x -1` and
+`(1)-2` are all subtractions. Before anything else (`-$x`, `-(1)`), it's the unary
+negation. In command mode, a bare `-5` is still a word (a flag), not a number; write
+`(-5)`.
+
 ### Evaluation order
 
 Arguments and operands are evaluated left to right. In `$a + $b`, `$a` is evaluated

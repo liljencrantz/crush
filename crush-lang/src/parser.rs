@@ -306,6 +306,31 @@ mod tests {
         locations.replace_all(&format!("{:?}", ast), "L").to_string()
     }
 
+    /// In expression mode, a `-` with a digit after it is a negative literal where an
+    /// operand may start, and the binary minus right after one.
+    #[test]
+    fn minus_before_a_digit_is_a_sign_only_where_an_operand_starts() {
+        for subtraction in ["($x-1)", "($x - 1)", "($x -1)", "(a - 1)", "(a -1)", "(10-1)", "((1)-2)", "($f()-1)", "([1]-1)"] {
+            let ast = shape(subtraction);
+            assert!(ast.contains("__sub__"), "`{}` doesn't subtract: {}", subtraction, ast);
+            assert!(!ast.contains("\"-1\"") && !ast.contains("\"-2\""), "`{}` has a negative literal: {}", subtraction, ast);
+        }
+        for literal in ["(-1)", "(2 * -1)", "(f(-1))", "([-1])", "(a = -1)", "(!-1)", "(1 - -1)"] {
+            let ast = shape(literal);
+            assert!(ast.contains("Integer(") && ast.contains("\"-1\""), "`{}` has no -1 literal: {}", literal, ast);
+            assert!(!ast.contains("__neg__"), "`{}` negates: {}", literal, ast);
+        }
+        assert!(shape("(-1.5)").contains("\"-1.5\""));
+        assert!(shape("(-3s)").contains("\"-3s\""));
+        // Not a digit: still the unary minus.
+        assert!(shape("(-$x)").contains("__neg__"));
+        assert!(shape("(-(1))").contains("__neg__"));
+        // Command mode is unchanged: a bare `-1` is a flag there.
+        assert!(!shape("echo -1").contains("Integer("));
+        // The most negative integer is a literal, whose magnitude alone wouldn't fit.
+        assert!(shape("(-170141183460469231731687303715884105728)").contains("\"-170141183460469231731687303715884105728\""));
+    }
+
     #[test]
     fn class_expr_desugars_to_the_command_mode_class_invocation() {
         assert_eq!(

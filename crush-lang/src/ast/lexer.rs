@@ -47,6 +47,11 @@ pub struct Lexer<'input> {
     /// swallow `bar.baz` as a single member name instead of stopping at the second
     /// `.` so it can chain.
     prev_was_member_operator: bool,
+    /// Whether the last token returned can end an expression-mode operand (see
+    /// `ends_operand`). In expression mode, a `-` directly followed by a digit is the
+    /// sign of a number literal unless it comes right after one, where it's the binary
+    /// minus: `(-5)` is the literal -5, but `(a -5)` and `($x-5)` subtract.
+    prev_ends_operand: bool,
 }
 
 pub type Spanned = Result<(usize, Token, usize), LexicalError>;
@@ -92,6 +97,7 @@ impl<'input> Lexer<'input> {
             prev_end: 0,
             prev_item_end: false,
             prev_was_member_operator: false,
+            prev_ends_operand: false,
         }
     }
 
@@ -335,7 +341,8 @@ impl<'input> Lexer<'input> {
     }
 
     /// Scans a numeric literal (integer, float, or duration), given that its first
-    /// digit has already been consumed from `self.chars` at byte offset `i`.
+    /// character -- a digit, or the `-` sign of a negative literal in expression mode,
+    /// with a digit next -- has already been consumed from `self.chars` at byte offset `i`.
     /// `duration_word_char` is the continuation-character predicate
     /// `match_duration_suffix` uses to confirm a recognized duration suffix (`5s`,
     /// `3h`, ...) isn't itself the start of a longer word -- `next_command` passes
@@ -614,6 +621,16 @@ impl<'input> Lexer<'input> {
                 },
                 Some((i, '@')) => return Some(self.scan_at(i)),
                 Some((i, '+')) => return Some(Token::Plus(Location::from(i)).into()),
+                // A sign is part of the literal, so the most negative integer
+                // (whose magnitude doesn't fit) is one, and `-5` reads as -5 rather
+                // than 5 negated. Only where an operand may start, though: after
+                // one, `-` is the binary minus. `-$x` and `-(1)` stay unary minus.
+                Some((i, '-'))
+                    if !self.prev_ends_operand
+                        && matches!(self.chars.peek(), Some((_, ch2)) if number_char(*ch2)) =>
+                {
+                    return Some(self.scan_number(i, identifier_char));
+                }
                 Some((i, '-')) => return Some(Token::Minus(Location::from(i)).into()),
                 Some((i, '*')) => return Some(Token::Star(Location::from(i)).into()),
                 Some((i, '/')) => return Some(Token::Slash(Location::from(i)).into()),
@@ -800,6 +817,7 @@ impl<'input> Iterator for Lexer<'input> {
         if let Some(Ok((_, ref token, end))) = result {
             self.prev_end = end;
             self.prev_was_member_operator = matches!(token, Token::MemberOperator(..));
+            self.prev_ends_operand = ends_operand(token);
             // A member name scanned right after a `MemberOperator` is itself eligible
             // to have a further `.member` chained onto it (see
             // `prev_was_member_operator`'s doc comment) -- but only when it's actually
@@ -813,6 +831,28 @@ impl<'input> Iterator for Lexer<'input> {
         }
         result
     }
+}
+
+/// Token kinds an expression-mode operand (`ExprItem` in the grammar) can end with, so a
+/// `-` after one is the binary minus -- see `Lexer::prev_ends_operand`.
+fn ends_operand(token: &Token) -> bool {
+    matches!(
+        token,
+        Token::Identifier(..)
+            | Token::String(..)
+            | Token::Regex(..)
+            | Token::QuotedFile(..)
+            | Token::QuotedString(..)
+            | Token::Integer(..)
+            | Token::Float(..)
+            | Token::Duration(..)
+            | Token::Return(..)
+            | Token::Break(..)
+            | Token::Continue(..)
+            | Token::SubEnd(..)
+            | Token::GetItemEnd(..)
+            | Token::BlockEnd(..)
+    )
 }
 
 /// Token kinds a member can be accessed on with an adjacent `.` -- see
@@ -932,6 +972,57 @@ mod tests {
                 Err(LexicalError::UnexpectedEOFWithSuggestion(')'))
             ));
         }
+    }
+
+    /// The tokens `source` lexes to in expression mode, as their text.
+    fn expr_tokens(source: &str) -> Vec<String> {
+        Lexer::new(source, LanguageMode::Expression, TokenizerMode::IncludeComments)
+            .map(|r| {
+                let (_, t, _) = r.unwrap();
+                match &t {
+                    Token::Integer(s, _) => format!("int {}", s),
+                    Token::Float(s, _) => format!("float {}", s),
+                    Token::Duration(s, _) => format!("duration {}", s),
+                    Token::Minus(_) => "minus".to_string(),
+                    other => format!("{}", other),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_minus_before_a_digit_is_a_sign_only_where_an_operand_may_start() {
+        assert_eq!(expr_tokens("-5"), ["int -5"]);
+        assert_eq!(expr_tokens("-1_000"), ["int -1_000"]);
+        assert_eq!(expr_tokens("-1.5"), ["float -1.5"]);
+        assert_eq!(expr_tokens("-3s"), ["duration -3s"]);
+        assert_eq!(expr_tokens("2 * -3")[2], "int -3");
+        assert_eq!(expr_tokens("1 - -3"), ["int 1", "minus", "int -3"]);
+        assert_eq!(expr_tokens("1-3"), ["int 1", "minus", "int 3"]);
+        assert_eq!(expr_tokens("1 -3"), ["int 1", "minus", "int 3"]);
+        assert_eq!(expr_tokens("$x-1")[1..], ["minus", "int 1"]);
+        assert_eq!(expr_tokens("a -1")[1..], ["minus", "int 1"]);
+        assert_eq!(expr_tokens("(1)-2")[3..], ["minus", "int 2"]);
+        assert_eq!(expr_tokens("f()-1")[3..], ["minus", "int 1"]);
+        assert_eq!(expr_tokens("[1]-1")[3..], ["minus", "int 1"]);
+        assert_eq!(expr_tokens("-$x")[0], "minus");
+        assert_eq!(expr_tokens("- 5"), ["minus", "int 5"]);
+        assert_eq!(
+            expr_tokens("-170141183460469231731687303715884105728"),
+            ["int -170141183460469231731687303715884105728"]
+        );
+        assert!(matches!(
+            Lexer::new("-5abc", LanguageMode::Expression, TokenizerMode::IncludeComments).next(),
+            Some(Err(LexicalError::InvalidNumericLiteral(s))) if s == "-5abc"
+        ));
+    }
+
+    #[test]
+    fn a_minus_before_a_digit_is_still_a_word_in_command_mode() {
+        let tokens: Vec<_> = Lexer::new("head -5", LanguageMode::Command, TokenizerMode::IncludeComments)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(!tokens.iter().any(|(_, t, _)| matches!(t, Token::Integer(..))));
     }
 
     #[test]
