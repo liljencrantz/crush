@@ -36,6 +36,7 @@ use crate::lang::value::{Value, ValueDefinition, ValueType};
 use bound::BoundCommand;
 use closure::Closure;
 pub use closure::bind_parameter_values;
+pub(crate) use closure::{DEFAULT_OF_PARAMETER, wrong_type_message};
 pub use native::NativeCommand;
 use std::fmt::{Display, Formatter};
 use std::path::PathBuf;

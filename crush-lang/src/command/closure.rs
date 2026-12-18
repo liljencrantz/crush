@@ -177,13 +177,18 @@ fn wrong_type(
     expected: &ValueType,
     value: &Value,
 ) -> String {
+    format!("`{}`: {}", closure_name, wrong_type_message(what, name, expected, value))
+}
+
+/// `wrong_type`'s message without the closure's name, for validation, which may not
+/// know it.
+pub(crate) fn wrong_type_message(what: &str, name: &str, expected: &ValueType, value: &Value) -> String {
     match (value, expected.store_mismatch(value)) {
         (Value::Struct(_), Some(reason)) => {
-            format!("`{}`: Wrong type for {} `{}`: {}.", closure_name, what, name, reason)
+            format!("Wrong type for {} `{}`: {}.", what, name, reason)
         }
         _ => format!(
-            "`{}`: Wrong type `{}` for {} `{}`, expected `{}`.",
-            closure_name,
+            "Wrong type `{}` for {} `{}`, expected `{}`.",
             value.value_type().brief(),
             what,
             name,
@@ -191,6 +196,9 @@ fn wrong_type(
         ),
     }
 }
+
+/// What `wrong_type` calls a parameter's default.
+pub(crate) const DEFAULT_OF_PARAMETER: &str = "default of parameter";
 
 /// Declares the parameter `name` bound to `value`. Its declared type, which a later
 /// reassignment must fit, is its annotation, or, unannotated (`any`), the value's type
@@ -378,7 +386,15 @@ pub(crate) fn bind_arguments(
                 bind_parameter(context, data.0, v, &data.1.value_type)?;
             }
             (None, Some(default)) => {
-                bind_parameter(context, data.0, default.clone(), &data.1.value_type)?;
+                // Checked here, not only by validation, which knows a default's value
+                // only when it is a literal or the like.
+                if !data.1.value_type.stores(&default) {
+                    return argument_error(
+                        wrong_type(closure_name, DEFAULT_OF_PARAMETER, &data.0, &data.1.value_type, &default),
+                        source,
+                    );
+                }
+                bind_parameter(context, data.0, default, &data.1.value_type)?;
             }
             (None, None) => {
                 if let Some(arg) = unnamed.pop_front() {

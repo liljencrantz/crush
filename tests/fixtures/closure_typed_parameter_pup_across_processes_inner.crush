@@ -1,0 +1,7 @@
+# Run by closure_typed_parameter_pup_across_processes.crush, in a process of its own.
+$back := $($pup.from ./.test_closure_typed_parameter_pup)
+assert ($($back "str") == "str")
+assert ($($back 2) == 2)
+$msg := ""
+try { $back 2.5 } catch {|$e| $msg = $e.message}
+assert ($msg != "") "reassigning the parameter to a float should be refused"

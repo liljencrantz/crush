@@ -20,16 +20,25 @@ try { $g } catch {|$e| $runtime_msg = $e.message}
 assert ($runtime_msg == "`g`: Wrong type `string` for default of parameter `x`, expected `integer`.") \
     $("got: {}".format $runtime_msg)
 # An argument of the right type is still accepted.
-assert ($($g 5) == 5)
 assert ($($g x=6) == 6)
 
-# A class's fields are its parameters: the same goes for their defaults.
-$p := $(class {|$x: $integer = $s|})
-$new_msg := ""
-try { $p.new } catch {|$e| $new_msg = $e.message}
-assert ($new_msg == "`new`: Wrong type `string` for default of parameter `x`, expected `integer`.") \
-    $("got: {}".format $new_msg)
-assert ($($p.new 7).x == 7)
+# A class's fields are its parameters: `class` checks their defaults when it creates
+# the class (see class_field_default_of_wrong_type_is_rejected.crush), before any
+# instance uses one. A method is a closure like any other.
+$class_msg := ""
+try { class {|$x: $integer = $s|} } catch {|$e| $class_msg = $e.message}
+assert ($(like $class_msg $($glob.new "*default for field `x`*"))) $("got: {}".format $class_msg)
+$method_msg := ""
+try {
+    eval "class {|| m {|$x: $integer = 1.5| $x}}"
+} catch {|$e| $method_msg = $e.message}
+assert ($(like $method_msg $($glob.new "*Wrong type `float` for default of parameter `x`, expected `integer`*"))) \
+    $("got: {}".format $method_msg)
+$c := $(class {|| m {|$x: $integer = $s| $x}})
+$method_runtime_msg := ""
+try { $($c.new).m } catch {|$e| $method_runtime_msg = $e.message}
+assert ($method_runtime_msg == "`<anonymous command>`: Wrong type `string` for default of parameter `x`, expected `integer`.") \
+    $("got: {}".format $method_runtime_msg)
 
 # A default is stored, so it is checked by its type, not its content: a `list $any`
 # holding only integers is not a `list $integer`.

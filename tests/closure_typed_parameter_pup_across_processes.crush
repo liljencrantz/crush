@@ -1,0 +1,21 @@
+# A closure parameter's declared type is its annotation, and pup carries it: a closure
+# whose captured scope holds such a parameter, written to pup in one process, is read
+# back in another one, which checks every variable against its declared type. A
+# default the annotation doesn't accept would make the two disagree, so it is refused
+# before it is ever bound (see closure_parameter_default_is_type_checked.crush).
+# An in-process round trip reuses what's already loaded, so only a second process shows
+# that what was written is valid.
+$make := {|$v: $(one_of $integer $string) = 1| $c := {|$n| $v = $n; $v}; val $c}
+$inner := $($make)
+assert ($($inner "a") == "a")
+val $inner | $pup.to ./.test_closure_typed_parameter_pup
+
+$bad := {|$v: $(one_of $integer $string) = 1.5| $c := {|$n| $v = $n; $v}; val $c}
+$bad_msg := ""
+try { $bad } catch {|$e| $bad_msg = $e.message}
+assert ($bad_msg == "`bad`: Wrong type `float` for default of parameter `v`, expected `one_of $integer $string`.") \
+    $("got: {}".format $bad_msg)
+
+$crush_bin := $($crush.env["CRUSH_BIN"])
+cmd $crush_bin "tests/fixtures/closure_typed_parameter_pup_across_processes_inner.crush"
+rm ./.test_closure_typed_parameter_pup

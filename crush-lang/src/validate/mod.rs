@@ -56,7 +56,9 @@ use crate::lang::any_sequence::AnySequence;
 use crate::lang::any_str::AnyStr;
 use crate::lang::argument::{ArgumentType, ValidationArgument};
 use crate::lang::ast::source::Source;
-use crate::lang::command::{Command, OutputType, ParameterDefinition, PipeInputType};
+use crate::lang::command::{
+    Command, DEFAULT_OF_PARAMETER, OutputType, ParameterDefinition, PipeInputType, wrong_type_message,
+};
 use crate::lang::command_invocation::{
     CommandInvocation, is_runnable_as_command, resolve_external_command, resolve_through_namespace,
     suggest_similar_commands,
@@ -1288,6 +1290,7 @@ fn walk_closure(
     let access = &HelperAccess::Validation(&ctx.helpers);
     let mut mode = base.with_inherited_suppression(inherited);
     let mut own_past_dynamic_scope_mutation = past_dynamic_scope_mutation;
+    check_parameter_defaults(signature, type_env, env, errors);
     match caller {
         Caller::Inline => {
             let mut seeds = closure_param_seeds(signature, type_env, env);
@@ -1571,6 +1574,42 @@ fn handle_match_body(
         .collect()
 }
 
+/// A parameter's default must be a value its annotation stores (`ValueTypeExt::stores`),
+/// as an argument for it must. Checked here when both are known before the closure
+/// runs: the annotation a known type other than `any` (`resolve_known_value`, as for
+/// `closure_param_seeds`) and the default a known value (a literal, say). Any other
+/// default is checked when it is bound (`bind_arguments`). Called with the enclosing
+/// frame current, where the annotations and defaults are evaluated. A class's or
+/// mixin's body is not a closure: `class` and `mixin` check its fields' defaults when
+/// they create it.
+fn check_parameter_defaults(
+    signature: &Option<Arc<[ParameterDefinition]>>,
+    type_env: &TypeEnv,
+    env: &Scope,
+    errors: &mut Vec<ValidationError>,
+) {
+    for parameter in signature.iter().flat_map(|s| s.iter()) {
+        let ParameterDefinition::Normal(name, value_type_def, Some(default), _) = parameter else {
+            continue;
+        };
+        let Some(Ok(annotation)) = resolve_known_value(value_type_def, type_env, env).map(|v| v.as_type()) else {
+            continue;
+        };
+        if *annotation == ValueType::Any {
+            continue;
+        }
+        let Some(value) = resolve_known_value(default, type_env, env) else {
+            continue;
+        };
+        if !annotation.stores(&value) {
+            errors.push(ValidationError::new(
+                wrong_type_message(DEFAULT_OF_PARAMETER, &name.string, &annotation, &value),
+                default.source(),
+            ));
+        }
+    }
+}
+
 /// A method's parameter defaults can't use `$self`, which `class`/`mixin` reject when
 /// the class or mixin is created (see `check_defaults_dont_use_self` in
 /// `src/builtins/types/class.rs`): flagged here first, on the same syntactic check.
@@ -1622,6 +1661,9 @@ fn handle_class_body(
         .iter()
         .map(|arg| match &arg.value {
             ValueDefinition::ClosureDefinition { jobs, .. } => {
+                // The body's own parameters are the instance fields: `class` and `mixin`
+                // check their defaults themselves, when created, so they aren't checked
+                // here (`check_parameter_defaults`) as a closure's are.
                 let new_jobs = jobs
                     .iter()
                     .map(|job| {
