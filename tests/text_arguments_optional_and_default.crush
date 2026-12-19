@@ -38,6 +38,11 @@ assert ($tokens2 == [a, b])
 assert ($($percent.to $($b "a b/c")) == "a%20b%2Fc")
 assert ($($percent.to $($f "a/b")) == "a%2Fb")
 assert ($($percent.to $($hex.from "ff" | materialize)) == "%FF")
+# Piped in, a binary is encoded byte by byte too, and a file or binary can be decoded.
+assert ($($hex.from "ff" | materialize | $percent.to) == "%FF")
+assert ($($b "a b" | $percent.to) == "a%20b")
+assert ($($b "a%20b" | $percent.from) == "a b")
+assert ($($f "a%2Fb" | $percent.from) == "a/b")
 assert ($($percent.from $($b "a%20b")) == "a b")
 assert ($($percent.from $($f "a%2Fb")) == "a/b")
 

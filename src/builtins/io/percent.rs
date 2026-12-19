@@ -1,5 +1,5 @@
 use crate::lang::command::OutputType::Known;
-use crate::lang::errors::{CrushResult, command_error};
+use crate::lang::errors::CrushResult;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::ScopeLoader;
@@ -18,13 +18,12 @@ const PERCENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 
-fn read_string(context: &mut CommandContext) -> CrushResult<String> {
-    match context.input.recv()? {
-        Value::String(s) => Ok(s.to_string()),
-        v => command_error(format!(
-            "Expected a string, encountered `{}`.",
-            v.value_type().brief().to_string()
-        )),
+/// The `input` argument if given, or else the value piped in. Either may be any textual
+/// value (`one_of $string $file $binary`).
+fn input_text(input: Option<Text>, context: &mut CommandContext) -> CrushResult<Text> {
+    match input {
+        Some(t) => Ok(t),
+        None => Text::from_argument(context.input.recv()?, "input"),
     }
 }
 
@@ -44,19 +43,17 @@ fn read_string(context: &mut CommandContext) -> CrushResult<String> {
 struct To {
     #[unnamed()]
     #[description(
-        "the text to percent-encode. A binary is encoded byte by byte, and need not be valid UTF-8. Reads a string from input if unspecified."
+        "the text to percent-encode. A binary is encoded byte by byte, and need not be valid UTF-8. Reads the text from input if unspecified."
     )]
     input: Option<Text>,
 }
 
 pub fn to(mut context: CommandContext) -> CrushResult<()> {
     let cfg = To::parse(context.remove_arguments(), &context.global_state.printer())?;
-    let encoded = match cfg.input {
-        Some(t) => match t.value() {
-            TextValue::Binary(b) => percent_encode(b, PERCENT_ENCODE_SET).to_string(),
-            _ => utf8_percent_encode(&t.as_string()?, PERCENT_ENCODE_SET).to_string(),
-        },
-        None => utf8_percent_encode(&read_string(&mut context)?, PERCENT_ENCODE_SET).to_string(),
+    let input = input_text(cfg.input, &mut context)?;
+    let encoded = match input.value() {
+        TextValue::Binary(b) => percent_encode(b, PERCENT_ENCODE_SET).to_string(),
+        _ => utf8_percent_encode(&input.as_string()?, PERCENT_ENCODE_SET).to_string(),
     };
     context.output.send(Value::from(encoded))
 }
@@ -73,16 +70,13 @@ pub fn to(mut context: CommandContext) -> CrushResult<()> {
 )]
 struct From {
     #[unnamed()]
-    #[description("the percent-encoded string to decode. Reads a string from input if unspecified.")]
+    #[description("the percent-encoded text to decode. Reads the text from input if unspecified.")]
     input: Option<Text>,
 }
 
 pub fn from(mut context: CommandContext) -> CrushResult<()> {
     let cfg = From::parse(context.remove_arguments(), &context.global_state.printer())?;
-    let input = match cfg.input {
-        Some(t) => t.as_string()?,
-        None => read_string(&mut context)?,
-    };
+    let input = input_text(cfg.input, &mut context)?.as_string()?;
     let decoded = percent_decode_str(&input).decode_utf8()?.into_owned();
     context.output.send(Value::from(decoded))
 }
