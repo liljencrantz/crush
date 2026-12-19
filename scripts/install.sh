@@ -237,9 +237,13 @@ build_native_command() {
     bin_lines=$(grep '"reason":"compiler-artifact"' "$json_file" | grep '"kind":\[[^]]*"bin"[^]]*\]' || true)
     rm -f "$json_file"
     # Prints the executable path of the bin target named $1, or nothing.
+    # `|| true`: no match is a normal answer (e.g. a crate with no helper),
+    # not an error -- without it, pipefail makes the assignment calling this
+    # fail, which exits the whole script silently under --build-only, where
+    # this function runs at top level with set -e in effect.
     executable_of() {
-        printf '%s\n' "$bin_lines" | grep -F "\"name\":\"$1\"," \
-            | grep -o '"executable":"[^"]*"' | sed -E 's/^"executable":"//; s/"$//' | head -n1
+        { printf '%s\n' "$bin_lines" | grep -F "\"name\":\"$1\"," \
+            | grep -o '"executable":"[^"]*"' | sed -E 's/^"executable":"//; s/"$//' | head -n1; } || true
     }
 
     local command bin_name bin_path signature_path output=""
