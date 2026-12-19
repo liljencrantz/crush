@@ -445,7 +445,7 @@ make_system_dirs() {
     done
     d="$dir"
     while :; do
-        if [ -d "$d" ] && [ -z "$(find "$d" -maxdepth 0 -perm -005)" ]; then
+        if [ -d "$d" ] && [ -z "$(find -H "$d" -maxdepth 0 -perm -005)" ]; then
             info "warning: $d is not world-readable/searchable (o+rx) -- crush run by anyone but root won't see the commands installed under it; fix with: chmod o+rx $(printf '%q' "$d")"
         fi
         [ "$d" != / ] && [ "$d" != . ] || break
