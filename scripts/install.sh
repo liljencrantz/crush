@@ -415,6 +415,31 @@ install_user() {
     install_build_output "$build_output" "$module_dir" user "$namespace" ""
 }
 
+# Creates directory $1 and any missing ancestors, root-owned (as root) and
+# mode 755 whatever the umask, for a system-wide install. Directories that
+# already exist keep their mode -- an admin may have chosen it deliberately
+# -- but one that isn't world-readable and searchable (o+rx) gets a warning,
+# since crush run by anyone but root then can't see the commands in it.
+make_system_dirs() {
+    local dir="$1" missing=() d
+    d="$dir"
+    while [ ! -e "$d" ]; do
+        missing=("$d" "${missing[@]+"${missing[@]}"}")
+        d=$(dirname "$d")
+    done
+    for d in "${missing[@]+"${missing[@]}"}"; do
+        mkdir -m 755 "$d" || die "could not create $d"
+    done
+    d="$dir"
+    while :; do
+        if [ -d "$d" ] && [ -z "$(find "$d" -maxdepth 0 -perm -005)" ]; then
+            info "warning: $d is not world-readable/searchable (o+rx) -- crush run by anyone but root won't see the commands installed under it; fix with: chmod o+rx $(printf '%q' "$d")"
+        fi
+        [ "$d" != / ] && [ "$d" != . ] || break
+        d=$(dirname "$d")
+    done
+}
+
 # Builds (as an unprivileged user, NEVER as root -- see build_native_command)
 # and installs one native-command crate system-wide, root-owned: in the
 # setuid tier if its own [package.metadata.native-command] table says
@@ -422,6 +447,12 @@ install_user() {
 # running as root itself (for the final chown/chmod/placement only).
 install_system() {
     local crate_path="$1" namespace="$2" root="$3"
+    # sudo passes the caller's umask through; a restrictive one (e.g. 077)
+    # would otherwise make every directory created below root-only (700),
+    # hiding every command from everyone but root. 022 keeps whatever this
+    # creates world-readable; the files themselves get explicit modes anyway
+    # (install_root_copy).
+    umask 022
     [ -n "$root" ] || root="/etc/crush"
     [ "$(basename "$root")" != "modules" ] \
         || die "--root ($root) looks like a modules/ directory -- pass the directory that contains modules/ instead"
@@ -467,7 +498,7 @@ install_system() {
     build_output=$(sudo -u "$build_user" env "${env_args[@]}" "$script_path" --build-only "$crate_path") \
         || die "unprivileged build (as $build_user) failed -- see its own output above"
 
-    mkdir -p "$module_dir" || die "could not create $module_dir"
+    make_system_dirs "$module_dir"
     install_build_output "$build_output" "$module_dir" "$tier" "$namespace" "$note"
 }
 
