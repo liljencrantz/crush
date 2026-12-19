@@ -174,12 +174,12 @@ struct Throw {
     #[description("the error's type, e.g. \"NotFound\". Visible to a catch block as `$e.type`.")]
     error_type: String,
     #[description("the error's message. Visible to a catch block as `$e.message`.")]
-    message: String,
+    message: Text,
 }
 
 fn throw(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Throw = Throw::parse(context.remove_arguments(), &context.global_state.printer())?;
-    throw_error(cfg.error_type, cfg.message)
+    throw_error(cfg.error_type, cfg.message.as_string()?)
 }
 
 #[signature(
@@ -870,14 +870,15 @@ fn eval(mut context: CommandContext) -> CrushResult<()> {
 )]
 struct Which {
     #[description("the name of the command to find.")]
-    command: String,
+    command: Text,
 }
 
 fn which(mut context: CommandContext) -> CrushResult<()> {
     let cfg = Which::parse(context.remove_arguments(), &context.global_state.printer())?;
+    let command = cfg.command.as_string()?;
     context.output.send(Value::from(
-        resolve_external_command(&cfg.command)?
-            .ok_or_else(|| format!("Could not find the command `{}` on your path", &cfg.command))?,
+        resolve_external_command(&command)?
+            .ok_or_else(|| format!("Could not find the command `{}` on your path", &command))?,
     ))
 }
 

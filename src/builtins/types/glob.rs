@@ -68,12 +68,12 @@ pub fn filter(mut context: CommandContext) -> CrushResult<()> {
 )]
 struct New {
     #[description("the string representation of the glob.")]
-    glob: String,
+    glob: Text,
 }
 
 fn new(mut context: CommandContext) -> CrushResult<()> {
     let cfg: New = New::parse(context.remove_arguments(), &context.global_state.printer())?;
-    context.output.send(Value::Glob(Glob::new(&cfg.glob).into()))
+    context.output.send(Value::Glob(Glob::new(&cfg.glob.as_string()?).into()))
 }
 
 #[signature(

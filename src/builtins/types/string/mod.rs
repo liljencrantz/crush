@@ -125,7 +125,7 @@ fn lower(mut context: CommandContext) -> CrushResult<()> {
 )]
 struct Split {
     #[description("the separator to split on.")]
-    separator: String,
+    separator: Text,
 }
 
 fn split(mut context: CommandContext) -> CrushResult<()> {
@@ -135,7 +135,7 @@ fn split(mut context: CommandContext) -> CrushResult<()> {
     context.output.send(
         List::new(
             ValueType::String,
-            this.split(&cfg.separator)
+            this.split(&cfg.separator.as_string()?)
                 .map(|s| Value::from(s))
                 .collect::<Vec<_>>(),
         )
@@ -304,14 +304,14 @@ fn repeat(mut context: CommandContext) -> CrushResult<()> {
 )]
 struct EndsWith {
     #[description("suffix to check for.")]
-    suffix: String,
+    suffix: Text,
 }
 
 fn ends_with(mut context: CommandContext) -> CrushResult<()> {
     let cfg: EndsWith =
         EndsWith::parse(context.remove_arguments(), &context.global_state.printer())?;
     let s = context.this.string()?;
-    context.output.send(Value::Bool(s.ends_with(&cfg.suffix)))
+    context.output.send(Value::Bool(s.ends_with(&cfg.suffix.as_string()?)))
 }
 
 #[signature(
@@ -321,14 +321,14 @@ fn ends_with(mut context: CommandContext) -> CrushResult<()> {
 )]
 struct StartsWith {
     #[description("prefix to check for.")]
-    prefix: String,
+    prefix: Text,
 }
 
 fn starts_with(mut context: CommandContext) -> CrushResult<()> {
     let cfg: StartsWith =
         StartsWith::parse(context.remove_arguments(), &context.global_state.printer())?;
     let s = context.this.string()?;
-    context.output.send(Value::Bool(s.starts_with(&cfg.prefix)))
+    context.output.send(Value::Bool(s.starts_with(&cfg.prefix.as_string()?)))
 }
 
 macro_rules! per_char_method {

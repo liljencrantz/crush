@@ -2,6 +2,7 @@ use crate::builtins::external_error::ToCrushError;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::signature::binary_input;
 use crate::lang::signature::binary_input::BinaryInput;
+use crate::lang::signature::text::Text;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::{
     data::binary::binary_channel, data::r#struct::Struct, data::table::ColumnType,
@@ -45,7 +46,7 @@ can_block = true
 )]
 pub struct Http {
     #[description("URI to request.")]
-    uri: String,
+    uri: Text,
     #[description("the HTTP method to use in this request.")]
     #[values(
         "GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "CONNECT", "PATCH", "TRACE"
@@ -70,8 +71,9 @@ fn http(mut context: CommandContext) -> CrushResult<()> {
         .num_nanoseconds()
         .map(|us| core::time::Duration::from_nanos(us as u64))
         .ok_or("Out of bounds timeout")?;
+    let uri = cfg.uri.as_string()?;
     let mut request = client
-        .request(parse_method(&cfg.method)?, cfg.uri.as_str())
+        .request(parse_method(&cfg.method)?, uri.as_str())
         .timeout(t);
 
     for t in cfg.header.iter() {

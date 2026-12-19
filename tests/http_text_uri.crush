@@ -1,0 +1,11 @@
+# $io.http's `uri` accepts any textual value (`one_of $string $file $binary`). Nothing
+# listens on port 1, so the request itself fails -- but only after the binary or file
+# value was accepted and converted to the URL the error names.
+
+$err := ""
+try { http $($bin.from "http://127.0.0.1:1/" | materialize) } catch {|$e| $err = $e.message}
+assert ($err.ends_with("(http://127.0.0.1:1/)")) $("unexpected error: {}".format $err)
+
+$err2 := ""
+try { http $(convert $file "http://127.0.0.1:1/x") } catch {|$e| $err2 = $e.message}
+assert ($err2.ends_with("(http://127.0.0.1:1/x)")) $("unexpected error: {}".format $err2)

@@ -3,6 +3,7 @@ use crate::lang::errors::CrushResult;
 use crate::lang::pipe::TableOutputStream;
 use crate::lang::signature::binary_input::BinaryInput;
 use crate::lang::signature::binary_input::ToReader;
+use crate::lang::signature::text::Text;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::ScopeLoader;
@@ -24,7 +25,7 @@ struct From {
     #[description("the files to read from (read from input if no file is specified).")]
     files: Vec<BinaryInput>,
     #[description("characters to split on.")]
-    separator: String,
+    separator: Text,
     #[description("characters to trim from start and end of each token.")]
     trim: Option<String>,
     #[default(false)]
@@ -52,6 +53,7 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
     let output = context.initialize_output(&OUTPUT_TYPE)?;
     let cfg: From = From::parse(context.remove_arguments(), &context.global_state.printer())?;
 
+    let separator = cfg.separator.as_string()?;
     let command_handle = context.command_handle().clone();
     let mut reader = BufReader::new(cfg.files.to_reader(context.input, &command_handle)?);
 
@@ -62,7 +64,7 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
         // there is no allocation
         let s = String::from_utf8(buf)?;
         for c in s.chars() {
-            if cfg.separator.contains(c) {
+            if separator.contains(c) {
                 send(&output, &cfg.trim, cfg.allow_empty, token.as_str())?;
                 token.clear();
             } else {

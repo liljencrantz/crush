@@ -1,0 +1,72 @@
+# Builtin arguments that take free-form text accept any textual value -- a string, a
+# file or a binary (`one_of $string $file $binary`) -- and convert it to a string.
+# Each converted command is called below with a file value and a binary value.
+
+$b := {|$s| $bin.from $s | materialize}
+$f := {|$s| convert $file $s}
+
+assert ($(typeof $($b "x")) == $binary)
+assert ($(typeof $($f "x")) == $file)
+
+# types.string: split, starts_with, ends_with
+assert ($("a,b".split $($b ",")) == [a, b])
+assert ($("axb".split $($f "x")) == [a, b])
+assert $("abc".starts_with $($b "ab"))
+assert $("a/bc".starts_with $($f "a/b"))
+assert $("abc".ends_with $($b "bc"))
+assert $("x/abc".ends_with $($f "abc"))
+
+# types.re: new, replace, replace_all, replace_all_with
+$from_binary := $($re.new $($b "[0-9]+"))
+assert ($(typeof $from_binary) == $re)
+assert $($from_binary.__is__ "123")
+assert $($($re.new $($f "a.c")).__is__ "abc")
+assert ($(^([0-9]+).replace $($b "a1b2") $($f "X")) == "aXb2")
+assert ($(^([0-9]+).replace_all $($f "a1b2") $($b "X")) == "aXbX")
+assert ($(^([a-z]+).replace_all_with $($b "ab12cd") {|$w| $w.upper}) == "AB12CD")
+assert ($(^([a-z]+).replace_all_with $($f "ab12cd") {|$w| $w.upper}) == "AB12CD")
+
+# types.glob: new
+assert $($($glob.new $($b "*.txt")).__is__ "a.txt")
+assert $($($glob.new $($f "*.txt")).__is__ "a.txt")
+
+# types.time: parse, format
+$t := $($time.parse format=$($b "%s %z") time=$($f "1234567890 +0000"))
+assert ($($t.format $($b "%s")) == "1234567890")
+assert ($($t.format $($f "%s")) == "1234567890")
+
+# io.split
+$tokens := $("a,b;c" | $split.from separator=$($b ",;") | select token | $list.collect token)
+assert ($tokens == [a, b, c])
+$tokens2 := $("axbxc" | $split.from separator=$($f "x") | select token | $list.collect token)
+assert ($tokens2 == [a, b, c])
+
+# control: throw, which
+$msg := ""
+try { throw "Custom" $($b "from binary") } catch {|$e| $msg = $e.message}
+assert ($msg == "from binary")
+$msg2 := ""
+try { throw "Custom" $($f "from/file") } catch {|$e| $msg2 = $e.message}
+assert ($msg2 == "from/file")
+assert ($(typeof $(which $($b "sh"))) == $file)
+assert ($(typeof $(which $($f "sh"))) == $file)
+
+# crush.env: an environment variable's value
+$crush.env["TEXT_ARGUMENTS_TEST"] = $($b "from binary")
+assert ($($crush.env["TEXT_ARGUMENTS_TEST"]) == "from binary")
+$crush.env["TEXT_ARGUMENTS_TEST"] = $($f "from/file")
+assert ($($crush.env["TEXT_ARGUMENTS_TEST"]) == "from/file")
+
+# crush.warn.new
+$crush.warn.new $($b "binary warning")
+$crush.warn.new $($f "file/warning")
+$messages := $($crush.warn.list | select message | $list.collect)
+assert ($messages == ["binary warning", "file/warning"])
+
+# A binary that isn't valid UTF-8 can't be used as text; that's an error, not a lossy
+# conversion.
+$invalid := $($hex.from "ff" | materialize)
+assert ($(typeof $invalid) == $binary)
+$err := ""
+try { "a,b".split $invalid } catch {|$e| $err = $e.message}
+assert ($err.starts_with("invalid utf-8")) $("unexpected error: {}".format $err)

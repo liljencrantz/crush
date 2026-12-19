@@ -41,13 +41,14 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
 )]
 struct New {
     #[description("the new regular expression as a string.")]
-    pattern: String,
+    pattern: Text,
 }
 
 fn new(mut context: CommandContext) -> CrushResult<()> {
     let cfg: New = New::parse(context.remove_arguments(), &context.global_state.printer())?;
-    let res = match Regex::new(&cfg.pattern) {
-        Ok(r) => Value::Regex(std::sync::Arc::from((cfg.pattern, r))),
+    let pattern = cfg.pattern.as_string()?;
+    let res = match Regex::new(&pattern) {
+        Ok(r) => Value::Regex(std::sync::Arc::from((pattern, r))),
         Err(e) => return command_error(e.to_string()),
     };
     context.output.send(res)
@@ -108,9 +109,9 @@ fn __is_not__(mut context: CommandContext) -> CrushResult<()> {
 )]
 struct ReplaceSignature {
     #[description("the text to perform replacement on.")]
-    text: String,
+    text: Text,
     #[description("the replacement text; may reference capture groups, see above.")]
-    replacement: String,
+    replacement: Text,
 }
 
 fn replace(mut context: CommandContext) -> CrushResult<()> {
@@ -118,7 +119,7 @@ fn replace(mut context: CommandContext) -> CrushResult<()> {
     let args: ReplaceSignature =
         ReplaceSignature::parse(context.remove_arguments(), &context.global_state.printer())?;
     context.output.send(Value::from(
-        re.replace(&args.text, args.replacement.as_str()).as_ref(),
+        re.replace(&args.text.as_string()?, args.replacement.as_string()?.as_str()).as_ref(),
     ))
 }
 
@@ -139,9 +140,9 @@ fn replace(mut context: CommandContext) -> CrushResult<()> {
 )]
 struct ReplaceAllSignature {
     #[description("the text to perform replacement on.")]
-    text: String,
+    text: Text,
     #[description("the replacement text; may reference capture groups, see above.")]
-    replacement: String,
+    replacement: Text,
 }
 
 fn replace_all(mut context: CommandContext) -> CrushResult<()> {
@@ -149,7 +150,7 @@ fn replace_all(mut context: CommandContext) -> CrushResult<()> {
     let args: ReplaceAllSignature =
         ReplaceAllSignature::parse(context.remove_arguments(), &context.global_state.printer())?;
     context.output.send(Value::from(
-        re.replace_all(&args.text, args.replacement.as_str())
+        re.replace_all(&args.text.as_string()?, args.replacement.as_string()?.as_str())
             .as_ref(),
     ))
 }
@@ -174,7 +175,7 @@ fn replace_all(mut context: CommandContext) -> CrushResult<()> {
 )]
 struct ReplaceAllWithSignature {
     #[description("the text to perform replacement on.")]
-    text: String,
+    text: Text,
     #[description(
         "called once per match with the whole match and its capture groups as positional arguments; its return value is that match's replacement."
     )]
@@ -219,9 +220,10 @@ fn replace_all_with(mut context: CommandContext) -> CrushResult<()> {
     let args: ReplaceAllWithSignature =
         ReplaceAllWithSignature::parse(context.remove_arguments(), &context.global_state.printer())?;
     let base_context = context.empty();
+    let text = args.text.as_string()?;
 
     let mut error: Option<crate::lang::errors::CrushError> = None;
-    let replaced = re.replace_all(&args.text, |caps: &regex::Captures| -> String {
+    let replaced = re.replace_all(&text, |caps: &regex::Captures| -> String {
         if error.is_some() {
             return String::new();
         }

@@ -8,6 +8,7 @@ use crate::lang::command::{CrushCommand, Parameter};
 use crate::lang::data::r#struct::Struct;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::signature::patterns::Patterns;
+use crate::lang::signature::text::Text;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::value::{Value, ValueType};
 use chrono::Duration;
@@ -46,7 +47,7 @@ use crate::lang::state::this::This;
 )]
 pub struct Connect {
     #[description("the host to connect to.")]
-    host: String,
+    host: Text,
 
     #[description(
         "the service to connect to on this host. This can be a string, a glob or a regular expression, in order to allow you to easily specify multiple services, e.g. use `*` to connect to all available services."
@@ -79,7 +80,7 @@ async fn connect_async(mut context: CommandContext) -> CrushResult<()> {
         );
     }
 
-    let id = GrpcClient::create(&cfg.host, cfg.plaintext, cfg.timeout, cfg.port).await?;
+    let id = GrpcClient::create(&cfg.host.as_string()?, cfg.plaintext, cfg.timeout, cfg.port).await?;
     let grpc_client = GrpcClient::get_from_id(id)?;
     let grpc_struct = Struct::from_vec(vec![], vec![]);
     let all = grpc_client.list_services().await?;

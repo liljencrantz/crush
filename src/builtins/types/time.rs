@@ -6,6 +6,7 @@ use crate::lang::command::OutputType::Known;
 use crate::lang::command::{OutputType, PipeInputType};
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::signature::duration_or_time::DurationOrTime;
+use crate::lang::signature::text::Text;
 use crate::lang::state::argument_vector::ArgumentVector;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::this::This;
@@ -168,14 +169,14 @@ fn now(context: CommandContext) -> CrushResult<()> {
 )]
 struct Parse {
     #[description("the format of the time.")]
-    format: String,
+    format: Text,
     #[description("the time string to parse.")]
-    time: String,
+    time: Text,
 }
 
 fn parse(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Parse = Parse::parse(context.remove_arguments(), &context.global_state.printer())?;
-    let tm = DateTime::parse_from_str(&cfg.time, &cfg.format)?;
+    let tm = DateTime::parse_from_str(&cfg.time.as_string()?, &cfg.format.as_string()?)?;
     let dt = tm.with_timezone(&Local);
     context.output.send(Value::Time(dt))
 }
@@ -238,7 +239,7 @@ fn parse(mut context: CommandContext) -> CrushResult<()> {
 )]
 struct Format {
     #[description("the format of the time.")]
-    format: String,
+    format: Text,
 }
 
 fn format(mut context: CommandContext) -> CrushResult<()> {
@@ -246,5 +247,5 @@ fn format(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Format = Format::parse(context.remove_arguments(), &context.global_state.printer())?;
     context
         .output
-        .send(Value::from(time.format(&cfg.format).to_string()))
+        .send(Value::from(time.format(&cfg.format.as_string()?).to_string()))
 }

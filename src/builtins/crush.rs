@@ -10,6 +10,7 @@ use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::global_state::RunMode;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::Scope;
+use crate::lang::signature::text::Text;
 use crate::lang::value::{Value, ValueType};
 use nix::unistd::Pid;
 use signature::signature;
@@ -21,6 +22,7 @@ mod env {
     use crate::lang::state::contexts::CommandContext;
     use crate::lang::value::Value;
     use crate::lang::value::ValueType;
+    use crate::lang::signature::text::Text;
     use signature::signature;
     use crate::util::env;
 
@@ -51,13 +53,13 @@ mod env {
         #[description("the name of the environment variable to set.")]
         name: String,
         #[description("the value to set the environment variable to.")]
-        value: String,
+        value: Text,
     }
 
     fn __setitem__(mut context: CommandContext) -> CrushResult<()> {
         let cfg: SetItem =
             SetItem::parse(context.remove_arguments(), &context.global_state.printer())?;
-        env::set(&cfg.name, &cfg.value)?;
+        env::set(&cfg.name, &cfg.value.as_string()?)?;
         context.output.send(Value::Empty)
     }
 
@@ -365,14 +367,14 @@ mod warn {
     )]
     pub struct New {
         #[description("the warning message to report.")]
-        message: String,
+        message: Text,
     }
 
     fn new(mut context: CommandContext) -> CrushResult<()> {
         let cfg: New = New::parse(context.remove_arguments(), &context.global_state.printer())?;
         context
             .global_state
-            .warn(&error::<()>(cfg.message).unwrap_err());
+            .warn(&error::<()>(cfg.message.as_string()?).unwrap_err());
         context.output.send(Value::Empty)
     }
 
