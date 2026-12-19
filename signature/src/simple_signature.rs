@@ -167,11 +167,7 @@ impl SimpleSignature {
                 ValueType::Glob,
                 ValueType::Regex,
             ])),
-            SimpleSignature::Text => ValueType::OneOf(std::borrow::Cow::Owned(vec![
-                ValueType::String,
-                ValueType::File,
-                ValueType::Binary,
-            ])),
+            SimpleSignature::Text => ValueType::text(),
         }
     }
 

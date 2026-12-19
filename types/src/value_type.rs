@@ -96,6 +96,31 @@ impl ValueType {
         ValueType::OneOf(std::borrow::Cow::Owned(res))
     }
 
+    /// `one_of $string $file $binary`: the type of a free-form text argument, the
+    /// `Text` type of the `#[signature(...)]` macro.
+    pub fn text() -> ValueType {
+        ValueType::OneOf(std::borrow::Cow::Owned(vec![
+            ValueType::String,
+            ValueType::File,
+            ValueType::Binary,
+        ]))
+    }
+
+    /// Whether this is the free-form text type, `ValueType::text()` (in any order). Such
+    /// an argument accepts a file, but doesn't expect one, so it isn't completed with file
+    /// names unless one is already being typed.
+    pub fn is_text(&self) -> bool {
+        match self {
+            ValueType::OneOf(types) => {
+                types.len() == 3
+                    && [ValueType::String, ValueType::File, ValueType::Binary]
+                        .iter()
+                        .all(|t| types.contains(t))
+            }
+            _ => false,
+        }
+    }
+
     /// The struct type with no fields, i.e. the type of `$struct`.
     pub fn empty_struct() -> ValueType {
         ValueType::Struct(Arc::new(StructType::empty()))
@@ -528,6 +553,19 @@ impl Display for ValueType {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_is_recognized_in_any_order_and_nothing_else_is() {
+        assert!(ValueType::text().is_text());
+        assert!(ValueType::one_of(vec![ValueType::Binary, ValueType::String, ValueType::File]).is_text());
+        assert!(!ValueType::File.is_text());
+        assert!(!ValueType::one_of(vec![ValueType::String, ValueType::File]).is_text());
+        assert!(
+            !ValueType::one_of(vec![ValueType::String, ValueType::File, ValueType::Glob, ValueType::Regex])
+                .is_text()
+        );
+        assert!(ValueType::text().is_compatible_with(&ValueType::File));
+    }
     use crate::struct_type::StructType;
     use ValueType::{Any, Float, Integer, String};
 

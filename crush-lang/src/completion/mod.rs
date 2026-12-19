@@ -573,9 +573,13 @@ fn complete_partial_argument(
     if let Some(candidates) = &helper_candidates {
         complete_candidate_values(candidates, &parse_result, cursor, res);
     }
-    let complete_files = helper_candidates.is_none();
-
     let argument_type = parse_result.last_argument_type();
+    // File names are offered for a word that isn't yet anything in particular only when
+    // the argument expects a file. A free-form text argument (`ValueType::is_text`, the
+    // `Text` signature type) accepts a file value too, but offering every file in the
+    // current directory for a separator or a host name would only be noise; a file name
+    // the user starts typing as a path (`LastArgument::File`) is still completed.
+    let complete_files = helper_candidates.is_none() && !argument_type.is_text();
     let dirs_only = parse_result.last_argument_dirs_only();
     // Checked by reference, and before the match below moves pieces of
     // `parse_result` out into its arms' bindings -- `complete_via_external_command_hook`
@@ -749,6 +753,7 @@ mod tests {
     use crate::lang::value::Value;
     use crate::util::directory_lister::directory_lister;
     use crate::util::directory_lister::tests::FakeDirectoryLister;
+    use crate::lang::signature::text::Text;
     use signature::signature;
     use std::os::unix::fs::PermissionsExt;
     use parking_lot::Mutex;
@@ -845,6 +850,26 @@ mod tests {
         Ok(())
     }
 
+    fn text_cmd(_context: CommandContext) -> CrushResult<()> {
+        Ok(())
+    }
+
+    fn file_cmd(_context: CommandContext) -> CrushResult<()> {
+        Ok(())
+    }
+
+    #[signature(text_cmd)]
+    #[allow(dead_code)]
+    struct TextCmdSignature {
+        needle: Text,
+    }
+
+    #[signature(file_cmd)]
+    #[allow(dead_code)]
+    struct FileCmdSignature {
+        target: PathBuf,
+    }
+
     // Every field below only exists for `#[signature(...)]`'s own argument-binding/
     // completion machinery to exercise; these tests never read one back afterward.
     #[signature(my_cmd)]
@@ -900,6 +925,8 @@ mod tests {
                     AllowedCmdSignature::declare(env)?;
                     MultiArgumentCmdSignature::declare(env)?;
                     DirsOnlyCmdSignature::declare(env)?;
+                    TextCmdSignature::declare(env)?;
+                    FileCmdSignature::declare(env)?;
                     Ok(())
                 }),
             )
@@ -1280,6 +1307,40 @@ mod tests {
         assert_eq!(
             &completions[0].complete(line),
             "$other_namespace.dirs_only_cmd destination=./burrow/table/"
+        );
+    }
+
+    /// A free-form text argument (`Text`) accepts a file but doesn't expect one, so the
+    /// current directory's files aren't offered for it -- unlike for an argument that
+    /// expects a file. A path the user starts typing is still completed.
+    #[test]
+    fn text_argument_gets_no_automatic_file_completion() {
+        let s = scope_with_function();
+
+        let line = "$other_namespace.text_cmd ";
+        let completions = complete(line, line.len(), &s, &parser(), &lister()).unwrap();
+        assert!(
+            completions.iter().all(|c| !c.complete(line).contains("burrow")),
+            "a Text argument shouldn't be offered files"
+        );
+
+        let line = "$other_namespace.text_cmd bur";
+        let completions = complete(line, line.len(), &s, &parser(), &lister()).unwrap();
+        assert!(completions.iter().all(|c| !c.complete(line).contains("burrow")));
+
+        let line = "$other_namespace.file_cmd ";
+        let completions = complete(line, line.len(), &s, &parser(), &lister()).unwrap();
+        assert!(
+            completions.iter().any(|c| c.complete(line) == "$other_namespace.file_cmd burrow/"),
+            "a file argument should still be offered files"
+        );
+
+        let line = "$other_namespace.text_cmd ./bur";
+        let completions = complete(line, line.len(), &s, &parser(), &lister()).unwrap();
+        assert_eq!(completions.len(), 1);
+        assert_eq!(
+            &completions[0].complete(line),
+            "$other_namespace.text_cmd ./burrow/"
         );
     }
 
