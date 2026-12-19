@@ -27,6 +27,7 @@ use signature::signature;
 )]
 pub struct Create {
     #[description("the program to run, e.g. `crush`.")]
+    #[file_completion]
     command: Text,
     #[unnamed()]
     #[description("arguments to pass to the program.")]

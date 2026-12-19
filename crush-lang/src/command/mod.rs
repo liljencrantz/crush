@@ -716,6 +716,12 @@ pub struct Parameter {
     /// actually accepts at runtime, the same way `#[values(...)]` guides completion
     /// without validating against it.
     pub dirs_only: bool,
+    /// If true, tab completion offers file names for this parameter even though its
+    /// type is free-form text (`ValueType::is_text`), which otherwise only gets them once
+    /// the user starts typing a path -- set via `#[file_completion]` in a
+    /// `#[signature(...)]` struct, for a `Text` argument that really names a file (e.g.
+    /// `$pty.create`'s `command`). Like `dirs_only`, a completion-time hint only.
+    pub file_completion: bool,
     /// Whether a closure parameter's type was written in its source (`|$v: $any|`), as
     /// opposed to left out (`|$v|`, whose `value_type` is `Any` too). It only tells the
     /// two `Any`s apart: a parameter whose type isn't `Any` is typed either way. Binding

@@ -52,6 +52,7 @@ pub fn exists(mut context: CommandContext) -> CrushResult<()> {
 )]
 struct GetItem {
     #[description("the name of the file or subdirectory.")]
+    #[file_completion]
     name: Text,
 }
 

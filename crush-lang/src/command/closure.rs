@@ -931,6 +931,7 @@ fn compile_signature(
                     unnamed: false,
                     default,
                     dirs_only: false,
+                    file_completion: false,
                     annotated,
                 })
             }
@@ -946,6 +947,7 @@ fn compile_signature(
                     unnamed: false,
                     default: None,
                     dirs_only: false,
+                    file_completion: false,
                     annotated,
                 })
             }
@@ -961,6 +963,7 @@ fn compile_signature(
                     unnamed: true,
                     default: None,
                     dirs_only: false,
+                    file_completion: false,
                     annotated,
                 })
             }
@@ -1002,6 +1005,7 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
                     unnamed: false,
                     default,
                     dirs_only: false,
+                    file_completion: false,
                     annotated,
                 })
             }
@@ -1017,6 +1021,7 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
                     unnamed: false,
                     default: None,
                     dirs_only: false,
+                    file_completion: false,
                     annotated,
                 })
             }
@@ -1032,6 +1037,7 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
                     unnamed: true,
                     default: None,
                     dirs_only: false,
+                    file_completion: false,
                     annotated,
                 })
             }
@@ -2085,6 +2091,7 @@ impl<'a> ClosureDeserializer<'a> {
             // completion-time-only hint, never serialized, same treatment as `complete`
             // just above.
             dirs_only: false,
+            file_completion: false,
         })
     }
 
@@ -2427,6 +2434,7 @@ mod tests {
             named: false,
             unnamed: false,
             dirs_only: false,
+            file_completion: false,
             annotated: false,
         }
     }

@@ -205,6 +205,7 @@ fn generate_parameters(signature: &MethodDescriptor) -> Vec<Parameter> {
             named: false,
             unnamed: false,
             dirs_only: false,
+            file_completion: false,
             annotated: false,
         })
         .collect()

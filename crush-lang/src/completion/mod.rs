@@ -578,8 +578,10 @@ fn complete_partial_argument(
     // the argument expects a file. A free-form text argument (`ValueType::is_text`, the
     // `Text` signature type) accepts a file value too, but offering every file in the
     // current directory for a separator or a host name would only be noise; a file name
-    // the user starts typing as a path (`LastArgument::File`) is still completed.
-    let complete_files = helper_candidates.is_none() && !argument_type.is_text();
+    // the user starts typing as a path (`LastArgument::File`) is still completed. A
+    // `Text` argument that really names a file opts back in with `#[file_completion]`.
+    let complete_files = helper_candidates.is_none()
+        && (!argument_type.is_text() || parse_result.last_argument_file_completion());
     let dirs_only = parse_result.last_argument_dirs_only();
     // Checked by reference, and before the match below moves pieces of
     // `parse_result` out into its arms' bindings -- `complete_via_external_command_hook`
@@ -864,6 +866,17 @@ mod tests {
         needle: Text,
     }
 
+    fn text_file_cmd(_context: CommandContext) -> CrushResult<()> {
+        Ok(())
+    }
+
+    #[signature(text_file_cmd)]
+    #[allow(dead_code)]
+    struct TextFileCmdSignature {
+        #[file_completion]
+        program: Text,
+    }
+
     #[signature(file_cmd)]
     #[allow(dead_code)]
     struct FileCmdSignature {
@@ -927,6 +940,7 @@ mod tests {
                     DirsOnlyCmdSignature::declare(env)?;
                     TextCmdSignature::declare(env)?;
                     FileCmdSignature::declare(env)?;
+                    TextFileCmdSignature::declare(env)?;
                     Ok(())
                 }),
             )
@@ -1341,6 +1355,19 @@ mod tests {
         assert_eq!(
             &completions[0].complete(line),
             "$other_namespace.text_cmd ./burrow/"
+        );
+    }
+
+    /// A `Text` argument marked `#[file_completion]` (one that really names a file,
+    /// like `$pty.create`'s `command`) is offered files like a file argument is.
+    #[test]
+    fn text_argument_with_file_completion_is_offered_files() {
+        let s = scope_with_function();
+        let line = "$other_namespace.text_file_cmd ";
+        let completions = complete(line, line.len(), &s, &parser(), &lister()).unwrap();
+        assert!(
+            completions.iter().any(|c| c.complete(line) == "$other_namespace.text_file_cmd burrow/"),
+            "a #[file_completion] Text argument should be offered files"
         );
     }
 

@@ -107,6 +107,7 @@ fn select_command() -> Value {
             named: true,
             unnamed: true,
             dirs_only: false,
+            file_completion: false,
             annotated: false,
         }]),
         Some(select::select_dynamic_output),

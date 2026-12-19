@@ -427,6 +427,7 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                 let mut description = None;
                 let mut completion_command = quote! {None};
                 let mut is_dirs_only = false;
+                let mut is_file_completion = false;
 
                 if !field.attrs.is_empty() {
                     for attr in &field.attrs {
@@ -459,6 +460,8 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                             description = Some(unescape(&(call_literal(attr)?.to_string())));
                         } else if call_is_named(attr, "directories_only") {
                             is_dirs_only = true;
+                        } else if call_is_named(attr, "file_completion") {
+                            is_file_completion = true;
                         }
                     }
                 }
@@ -577,6 +580,7 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                         unnamed: #is_unnamed_target,
                         default: #default_value_node,
                         dirs_only: #is_dirs_only,
+                        file_completion: #is_file_completion,
                         annotated: false,
                     },
                 };
@@ -976,5 +980,25 @@ mod tests {
         let tokens = data.unnamed_mutate.unwrap().to_string();
         assert!(tokens.contains("Text :: from"), "{}", tokens);
         assert!(tokens.contains("_field_allowed_values . contains (& _string . as_str ())"), "{}", tokens);
+    }
+
+    #[test]
+    fn file_completion_attribute_sets_the_parameter_flag() {
+        let with = expand(
+            "dummy",
+            "struct Foo {
+                #[file_completion]
+                program: Text,
+            }",
+        )
+        .ok()
+        .unwrap()
+        .to_string();
+        assert!(with.contains("file_completion : true"), "{}", with);
+        let without = expand("dummy", "struct Foo { program: Text, }")
+            .ok()
+            .unwrap()
+            .to_string();
+        assert!(without.contains("file_completion : false"), "{}", without);
     }
 }

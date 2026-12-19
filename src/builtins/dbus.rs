@@ -1049,6 +1049,7 @@ fn method_value(
             named: false,
             unnamed: false,
             dirs_only: false,
+            file_completion: false,
             annotated: false,
         })
         .collect::<Vec<_>>();
