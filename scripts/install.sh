@@ -453,6 +453,19 @@ make_system_dirs() {
     done
 }
 
+# Prints a command line, ready to paste into a shell, that runs --system
+# for crate $1, namespace $2, root $3 under sudo. The environment the build
+# needs to find cargo is passed by reference ("PATH=$PATH", and RUSTUP_HOME/
+# CARGO_HOME when set) for the pasting shell to expand; everything else is
+# quoted with printf %q.
+system_install_command() {
+    local cmd='sudo env "PATH=$PATH"'
+    [ -z "${RUSTUP_HOME:-}" ] || cmd+=' "RUSTUP_HOME=$RUSTUP_HOME"'
+    [ -z "${CARGO_HOME:-}" ] || cmd+=' "CARGO_HOME=$CARGO_HOME"'
+    cmd+=$(printf ' %q' "$script_path" --system "$1" --namespace "$2" --root "$3")
+    printf '%s' "$cmd"
+}
+
 # Builds (as an unprivileged user, NEVER as root -- see build_native_command)
 # and installs one native-command crate system-wide, root-owned: in the
 # setuid tier if its own [package.metadata.native-command] table says
@@ -474,7 +487,7 @@ install_system() {
     # install fails immediately with a clear reason instead of a
     # confusing "permission denied" partway through.
     [ "$(id -u)" -eq 0 ] \
-        || die "a system-wide install requires running this script as root, e.g.: sudo env \"PATH=\$PATH\" $script_path --system $crate_path --namespace $namespace --root $root"
+        || die "a system-wide install requires running this script as root, e.g.: $(system_install_command "$crate_path" "$namespace" "$root")"
     local manifest="$crate_path/Cargo.toml"
     [ -f "$manifest" ] || die "no Cargo.toml in $crate_path"
     local tier=system note=" (root-owned)"
@@ -630,7 +643,7 @@ while IFS= read -r member; do
     [ "$setuid" != true ] || note=", setuid-root"
     info "installing $names system-wide into $system_root/modules/$namespace (root-owned$note) -- may prompt for your password via sudo..."
     sudo env "${sudo_env[@]}" "$script_path" --system "$member_dir" --namespace "$namespace" --root "$system_root" \
-        || die "could not install $names system-wide (see the output above) -- nothing was installed into your home directory. Retry with: sudo env \"PATH=\$PATH\" $script_path --system '$member_dir' --namespace '$namespace'"
+        || die "could not install $names system-wide (see the output above) -- nothing was installed into your home directory. Retry with: $(system_install_command "$member_dir" "$namespace" "$system_root")"
     installed=$((installed + ${#commands[@]}))
 
     # A per-user copy of any of these (e.g. from an earlier version of this
