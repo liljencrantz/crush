@@ -965,3 +965,46 @@ mod run_with_request_tests {
         assert!(e.message.contains("Empty native command request"), "message was: {}", e.message);
     }
 }
+
+/// `host` and `source` are `#[text]` fields: any of `one_of $string $file $binary`
+/// binds, converted to a string, and a binary that isn't valid UTF-8 is an error.
+#[cfg(test)]
+mod text_argument_tests {
+    use super::*;
+    use crush_restricted_lang::value::RestrictedValue;
+    use std::path::PathBuf;
+
+    fn arguments(host: RestrictedValue, source: RestrictedValue) -> Vec<(String, RestrictedValue)> {
+        vec![
+            ("host".to_string(), host),
+            ("count".to_string(), RestrictedValue::Integer(1)),
+            ("interval".to_string(), RestrictedValue::Duration(chrono::Duration::seconds(1))),
+            ("timeout".to_string(), RestrictedValue::Duration(chrono::Duration::seconds(1))),
+            ("deadline".to_string(), RestrictedValue::Duration(chrono::Duration::seconds(0))),
+            ("ttl".to_string(), RestrictedValue::Integer(0)),
+            ("size".to_string(), RestrictedValue::Integer(56)),
+            ("dont_fragment".to_string(), RestrictedValue::Bool(false)),
+            ("source".to_string(), source),
+        ]
+    }
+
+    #[test]
+    fn source_accepts_string_file_and_binary() {
+        for source in [
+            RestrictedValue::String("10.0.0.1".to_string()),
+            RestrictedValue::File(PathBuf::from("10.0.0.1")),
+            RestrictedValue::Binary(b"10.0.0.1".to_vec()),
+        ] {
+            let args = PingArgs::parse(&arguments(RestrictedValue::Binary(b"example.com".to_vec()), source)).ok().unwrap();
+            assert_eq!(args.source, "10.0.0.1");
+            assert_eq!(args.host, "example.com");
+        }
+    }
+
+    #[test]
+    fn source_rejects_invalid_utf8_binary_and_non_text() {
+        let host = || RestrictedValue::String("example.com".to_string());
+        assert!(PingArgs::parse(&arguments(host(), RestrictedValue::Binary(vec![0xff]))).is_err());
+        assert!(PingArgs::parse(&arguments(host(), RestrictedValue::Integer(1))).is_err());
+    }
+}

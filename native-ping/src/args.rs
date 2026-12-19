@@ -112,6 +112,8 @@ struct PingArgs {
     dont_fragment: bool,
 
     /// Empty string means "not set, let the OS choose the source address".
+    /// `#[text]` for the same reason as `host` above.
+    #[text]
     #[description("source address to send requests from. Empty means let the OS choose.")]
     #[default("")]
     source: String,

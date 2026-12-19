@@ -38,7 +38,13 @@
   "parameters": [
     {
       "name": "name",
-      "type": "string",
+      "type": {
+        "one_of": [
+          "string",
+          "file",
+          "binary"
+        ]
+      },
       "description": "DNS record to look up."
     },
     {
@@ -69,6 +75,8 @@
       "type": {
         "one_of": [
           "string",
+          "file",
+          "binary",
           "empty"
         ]
       },

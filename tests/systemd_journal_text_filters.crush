@@ -1,0 +1,18 @@
+# `$systemd.journal`'s filter values accept any textual value (`one_of $string $file
+# $binary`), e.g. `_EXE=/usr/bin/sshd` written as a bare file literal. Linux only, like
+# tests/systemd_journal_is_a_native_command.crush.
+if ($($host.os.name) != "linux") {
+    exit
+}
+
+$b := {|$s| $bin.from $s | materialize}
+
+# A container may have no journal entries at all, so this only checks that the
+# filters bind and the stream has its declared columns.
+$columns := $($systemd.journal seek=$($time.now) local_only=$true _EXE=/usr/bin/sshd _PID=$($b "1") | members | select name | $list.collect name)
+assert ($($columns | any_match {($value == "time")})) "the journal should have a time column"
+
+# A binary filter value that isn't valid UTF-8 is an error rather than a lossy conversion.
+$err := ""
+try { $systemd.journal seek=$($time.now) _PID=$($hex.from "ff" | materialize) | materialize } catch {|$e| $err = $e.message}
+assert ($err.starts_with("invalid utf-8")) $("unexpected error: {}".format $err)

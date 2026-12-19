@@ -1,0 +1,24 @@
+# $dns.query's `name` and `nameserver`, and $dns.query_reverse's `address` and
+# `nameserver`, accept any textual value (`one_of $string $file $binary`), not only a
+# string. Runs against the dns-service test server, like tests/dns_query.crush.
+
+$port := $(convert $integer $($crush.env["DNS_PORT"]))
+$b := {|$s| $bin.from $s | materialize}
+$f := {|$s| convert $file $s}
+
+$from_binary := $($dns.query $($b "a.test") A nameserver=$($b "127.0.0.1") port=$port | materialize)
+assert ($($from_binary[0]).target == "1.2.3.4")
+
+$from_file := $($dns.query $($f "a.test") A nameserver=$($f "127.0.0.1") port=$port | materialize)
+assert ($($from_file[0]).target == "1.2.3.4")
+
+$ptr_binary := $($dns.query_reverse $($b "1.2.3.4") nameserver=$($b "127.0.0.1") port=$port)
+$ptr_file := $($dns.query_reverse $($f "1.2.3.4") nameserver=$($f "127.0.0.1") port=$port)
+$ptr_string := $($dns.query_reverse "1.2.3.4" nameserver="127.0.0.1" port=$port)
+assert ($ptr_binary == $ptr_string)
+assert ($ptr_file == $ptr_string)
+
+# A binary that isn't valid UTF-8 is an error rather than a lossy conversion.
+$err := ""
+try { $dns.query $($hex.from "ff" | materialize) nameserver="127.0.0.1" port=$port } catch {|$e| $err = $e.message}
+assert ($err.starts_with("invalid utf-8")) $("unexpected error: {}".format $err)

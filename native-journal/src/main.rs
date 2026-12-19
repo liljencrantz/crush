@@ -36,6 +36,7 @@ use crush_lang::serialization::{
     PUP_SUPPORTED_LIVE_VERSIONS, negotiate_as_responder, read_native_request,
     serialize_native_response_value, write_native_response,
 };
+use crush_lang::signature::text::Text;
 use crush_lang::state::scope::Scope;
 use crush_lang::value::{Value, ValueType};
 use std::io::Write;
@@ -82,7 +83,12 @@ fn config(arguments: Value) -> CrushResult<Config> {
             .into_iter()
             .map(|(k, v)| match (k, v) {
                 (Value::String(k), Value::String(v)) => Ok((k.to_string(), v.to_string())),
-                _ => command_error("Journal filters must be strings"),
+                // A filter's value is any textual value (`one_of $string $file $binary`),
+                // e.g. `_EXE=/usr/bin/sshd`, converted the same way crush's own
+                // `Text::as_string` does it.
+                (Value::String(k), Value::File(v)) => Ok((k.to_string(), Text::File(v).as_string()?)),
+                (Value::String(k), Value::Binary(v)) => Ok((k.to_string(), Text::Binary(v).as_string()?)),
+                _ => command_error("Journal filter values must be textual"),
             })
             .collect::<CrushResult<Vec<_>>>()?,
         None => Vec::new(),

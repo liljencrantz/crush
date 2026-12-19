@@ -15,6 +15,7 @@ use crush_lang::data::table::{ColumnType, Row};
 use crush_lang::errors::{CrushResult, command_error, data_error, to_crush_error};
 use crush_lang::helper::protocol::{HelperArgument, Knowledge};
 use crush_lang::pipe::streams;
+use crush_lang::signature::text::Text;
 use crush_lang::serialization::{
     PUP_SUPPORTED_LIVE_VERSIONS, negotiate_as_responder, read_native_request,
     serialize_native_response_value, write_native_response,
@@ -208,11 +209,22 @@ impl Arguments {
         }
     }
 
-    fn optional_string(&self, name: &str) -> CrushResult<Option<String>> {
+    /// A textual argument: any of `one_of $string $file $binary`, converted to a string the
+    /// same way crush's own `Text::as_string` does it -- a file's path and a binary's bytes
+    /// must be valid UTF-8.
+    fn text(&self, name: &str) -> CrushResult<String> {
         match self.0.get(name) {
-            Some(Value::String(s)) => Ok(Some(s.to_string())),
+            Some(Value::String(s)) => Ok(s.to_string()),
+            Some(Value::File(f)) => Text::File(f).as_string(),
+            Some(Value::Binary(b)) => Text::Binary(b).as_string(),
+            _ => command_error(format!("Expected a textual `{}` argument", name)),
+        }
+    }
+
+    fn optional_text(&self, name: &str) -> CrushResult<Option<String>> {
+        match self.0.get(name) {
             Some(Value::Empty) | None => Ok(None),
-            _ => command_error(format!("Expected a string `{}` argument", name)),
+            Some(_) => Ok(Some(self.text(name)?)),
         }
     }
 
@@ -242,10 +254,10 @@ impl Query {
     pub fn from_arguments(arguments: Value) -> CrushResult<Query> {
         let args = Arguments::new(arguments)?;
         Ok(Query {
-            name: args.string("name")?,
+            name: args.text("name")?,
             record_type: args.string("record_type")?,
             tcp: args.bool("tcp")?,
-            nameserver: args.optional_string("nameserver")?,
+            nameserver: args.optional_text("nameserver")?,
             port: args.integer("port")?,
             no_follow_cname: args.bool("no_follow_cname")?,
             timeout: args.duration("timeout")?,
@@ -261,9 +273,9 @@ impl QueryReverse {
     pub fn from_arguments(arguments: Value) -> CrushResult<QueryReverse> {
         let args = Arguments::new(arguments)?;
         Ok(QueryReverse {
-            address: args.string("address")?,
+            address: args.text("address")?,
             tcp: args.bool("tcp")?,
-            nameserver: args.optional_string("nameserver")?,
+            nameserver: args.optional_text("nameserver")?,
             port: args.integer("port")?,
             timeout: args.duration("timeout")?,
         })

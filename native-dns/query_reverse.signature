@@ -19,7 +19,13 @@
   "parameters": [
     {
       "name": "address",
-      "type": "string",
+      "type": {
+        "one_of": [
+          "string",
+          "file",
+          "binary"
+        ]
+      },
       "description": "IP address to look up. Can be either IPv4 or IPv6."
     },
     {
@@ -33,6 +39,8 @@
       "type": {
         "one_of": [
           "string",
+          "file",
+          "binary",
           "empty"
         ]
       },
