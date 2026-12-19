@@ -15,6 +15,7 @@ use crate::lang::serialization::{
 };
 use crate::lang::signature::files::Files;
 use crate::lang::signature::patterns::Patterns;
+use crate::lang::signature::text::{Text, optional_string};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::handles::CommandHandle;
 use crate::lang::state::handles::JobType;
@@ -857,11 +858,11 @@ struct Exec {
     #[description("host to execute the command on.")]
     host: String,
     #[description("username on remote machines.")]
-    username: Option<String>,
+    username: Option<Text>,
     #[description(
         "password on remote machines. If no password is provided, agent authentication will be used."
     )]
-    password: Option<String>,
+    password: Option<Text>,
     #[description("(~/.ssh/known_hosts) known hosts file.")]
     host_file: Option<Files>,
     #[description("skip checking the know hosts file.")]
@@ -893,8 +894,8 @@ fn exec(mut context: CommandContext) -> CrushResult<()> {
         &response_context,
         "exec",
         cfg.host,
-        &cfg.username,
-        &cfg.password,
+        &optional_string(&cfg.username)?,
+        &optional_string(&cfg.password)?,
         &host_file,
         cfg.ignore_host_file,
         cfg.allow_not_found,
@@ -934,11 +935,11 @@ struct Pexec {
     #[default(32)]
     parallel: i128,
     #[description("username on remote machines.")]
-    username: Option<String>,
+    username: Option<Text>,
     #[description(
         "password on remote machines. If no password is provided, agent authentication will be used."
     )]
-    password: Option<String>,
+    password: Option<Text>,
     #[description("(~/.ssh/known_hosts) known hosts file.")]
     host_file: Option<Files>,
     #[description("skip checking the know hosts file.")]
@@ -968,6 +969,8 @@ fn pexec(mut context: CommandContext) -> CrushResult<()> {
 
     write_pup_command(Value::Command(cfg.command), false, &mut in_buf)?;
 
+    let username = optional_string(&cfg.username)?;
+    let password = optional_string(&cfg.password)?;
     for host in &cfg.host {
         host_send.send(host.clone())?;
     }
@@ -980,8 +983,8 @@ fn pexec(mut context: CommandContext) -> CrushResult<()> {
         let my_send = result_send.clone();
         let my_buf = in_buf.clone();
         let my_env = context.scope.clone();
-        let my_username = cfg.username.clone();
-        let my_password = cfg.password.clone();
+        let my_username = username.clone();
+        let my_password = password.clone();
         let my_host_file = host_file.clone();
         let my_ignore_host_file = cfg.ignore_host_file;
         let my_allow_not_found = cfg.allow_not_found;

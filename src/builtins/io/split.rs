@@ -3,7 +3,7 @@ use crate::lang::errors::CrushResult;
 use crate::lang::pipe::TableOutputStream;
 use crate::lang::signature::binary_input::BinaryInput;
 use crate::lang::signature::binary_input::ToReader;
-use crate::lang::signature::text::Text;
+use crate::lang::signature::text::{Text, optional_string};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::ScopeLoader;
@@ -27,7 +27,7 @@ struct From {
     #[description("characters to split on.")]
     separator: Text,
     #[description("characters to trim from start and end of each token.")]
-    trim: Option<String>,
+    trim: Option<Text>,
     #[default(false)]
     #[description("allow empty tokens.")]
     allow_empty: bool,
@@ -54,6 +54,7 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
     let cfg: From = From::parse(context.remove_arguments(), &context.global_state.printer())?;
 
     let separator = cfg.separator.as_string()?;
+    let trim = optional_string(&cfg.trim)?;
     let command_handle = context.command_handle().clone();
     let mut reader = BufReader::new(cfg.files.to_reader(context.input, &command_handle)?);
 
@@ -65,7 +66,7 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
         let s = String::from_utf8(buf)?;
         for c in s.chars() {
             if separator.contains(c) {
-                send(&output, &cfg.trim, cfg.allow_empty, token.as_str())?;
+                send(&output, &trim, cfg.allow_empty, token.as_str())?;
                 token.clear();
             } else {
                 token.push(c);
@@ -76,7 +77,7 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
         buf = s.into_bytes();
         buf.clear();
     }
-    send(&output, &cfg.trim, cfg.allow_empty, token.as_str())?;
+    send(&output, &trim, cfg.allow_empty, token.as_str())?;
     Ok(())
 }
 

@@ -147,7 +147,7 @@ struct Assert {
     condition: bool,
     #[description("the message to show if the condition is false.")]
     #[default("Assertion failed")]
-    message: String,
+    message: Text,
 }
 
 fn assert(mut context: CommandContext) -> CrushResult<()> {
@@ -155,7 +155,7 @@ fn assert(mut context: CommandContext) -> CrushResult<()> {
     if cfg.condition {
         context.output.empty()
     } else {
-        assertion_error(cfg.message)
+        assertion_error(cfg.message.as_string()?)
     }
 }
 

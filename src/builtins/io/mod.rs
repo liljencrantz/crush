@@ -5,6 +5,7 @@ use crate::lang::data::table::{ColumnType, Row, Table};
 use crate::lang::errors::{CrushResult, command_error, error};
 use crate::util::config_dirs::config_dir;
 use crate::lang::pretty::PrettyPrinter;
+use crate::lang::signature::text::{Text, optional_string};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::Value;
@@ -130,10 +131,10 @@ fn history_file(name: &str) -> CrushResult<PathBuf> {
 struct Readline {
     #[description("the prompt to show the user.")]
     #[default("crush# ")]
-    prompt: String,
+    prompt: Text,
 
     #[description("load and save history under specified name.")]
-    history: Option<String>,
+    history: Option<Text>,
 }
 
 /// Minimal `reedline::Prompt` for a one-shot `$io.readline` call -- unlike the main
@@ -167,7 +168,8 @@ fn readline(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Readline =
         Readline::parse(context.remove_arguments(), &context.global_state.printer())?;
 
-    let history: Box<dyn reedline::History> = match &cfg.history {
+    let history_name = optional_string(&cfg.history)?;
+    let history: Box<dyn reedline::History> = match &history_name {
         Some(name) => {
             let file = history_file(name)?;
             if let Some(dir) = file.parent() {
@@ -182,13 +184,13 @@ fn readline(mut context: CommandContext) -> CrushResult<()> {
     };
     let mut rl = Reedline::create().with_history(history);
 
-    let signal = rl.read_line(&SimplePrompt(cfg.prompt))?;
+    let signal = rl.read_line(&SimplePrompt(cfg.prompt.as_string()?))?;
     let line = match signal {
         Signal::Success(line) => line,
         _ => return command_error("Input aborted"),
     };
 
-    if cfg.history.is_some() {
+    if history_name.is_some() {
         // `read_line` already saved `line` into the in-memory history above on
         // `Signal::Success` -- this just flushes that to the backing file, the
         // equivalent of rustyline's separate, explicit `save_history` call.

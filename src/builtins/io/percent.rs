@@ -4,7 +4,8 @@ use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::ScopeLoader;
 use crate::lang::value::{Value, ValueType};
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use crate::lang::signature::text::{Text, TextValue};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, percent_encode, utf8_percent_encode};
 use signature::signature;
 
 /// The RFC 3986 `unreserved` set (ASCII letters, digits, and `-_.~`) is the only set of
@@ -42,17 +43,21 @@ fn read_string(context: &mut CommandContext) -> CrushResult<String> {
 )]
 struct To {
     #[unnamed()]
-    #[description("the string to percent-encode. Reads a string from input if unspecified.")]
-    input: Option<String>,
+    #[description(
+        "the text to percent-encode. A binary is encoded byte by byte, and need not be valid UTF-8. Reads a string from input if unspecified."
+    )]
+    input: Option<Text>,
 }
 
 pub fn to(mut context: CommandContext) -> CrushResult<()> {
     let cfg = To::parse(context.remove_arguments(), &context.global_state.printer())?;
-    let input = match cfg.input {
-        Some(s) => s,
-        None => read_string(&mut context)?,
+    let encoded = match cfg.input {
+        Some(t) => match t.value() {
+            TextValue::Binary(b) => percent_encode(b, PERCENT_ENCODE_SET).to_string(),
+            _ => utf8_percent_encode(&t.as_string()?, PERCENT_ENCODE_SET).to_string(),
+        },
+        None => utf8_percent_encode(&read_string(&mut context)?, PERCENT_ENCODE_SET).to_string(),
     };
-    let encoded = utf8_percent_encode(&input, PERCENT_ENCODE_SET).to_string();
     context.output.send(Value::from(encoded))
 }
 
@@ -69,13 +74,13 @@ pub fn to(mut context: CommandContext) -> CrushResult<()> {
 struct From {
     #[unnamed()]
     #[description("the percent-encoded string to decode. Reads a string from input if unspecified.")]
-    input: Option<String>,
+    input: Option<Text>,
 }
 
 pub fn from(mut context: CommandContext) -> CrushResult<()> {
     let cfg = From::parse(context.remove_arguments(), &context.global_state.printer())?;
     let input = match cfg.input {
-        Some(s) => s,
+        Some(t) => t.as_string()?,
         None => read_string(&mut context)?,
     };
     let decoded = percent_decode_str(&input).decode_utf8()?.into_owned();

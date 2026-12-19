@@ -4,7 +4,7 @@ use crate::lang::command::OutputType::Known;
 use crate::lang::data::r#struct::Struct;
 use crate::lang::data::table::ColumnType;
 use crate::lang::errors::{CrushResult, command_error};
-use crate::lang::signature::text::Text;
+use crate::lang::signature::text::{Text, strings};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::value::{Value, ValueType};
 use signature::signature;
@@ -30,7 +30,7 @@ pub struct Create {
     command: Text,
     #[unnamed()]
     #[description("arguments to pass to the program.")]
-    arguments: Vec<String>,
+    arguments: Vec<Text>,
     #[default(24)]
     #[description("the number of rows of the virtual terminal.")]
     rows: i128,
@@ -62,7 +62,7 @@ fn create(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Create = Create::parse(context.remove_arguments(), &context.global_state.printer())?;
     let rows = terminal_dimension("rows", cfg.rows)?;
     let cols = terminal_dimension("cols", cfg.cols)?;
-    let id = PtySession::create(&cfg.command.as_path(), &cfg.arguments, rows, cols)?;
+    let id = PtySession::create(&cfg.command.as_path(), &strings(&cfg.arguments)?, rows, cols)?;
 
     let mut fields = vec![];
     for name in METHODS {

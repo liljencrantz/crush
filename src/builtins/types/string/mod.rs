@@ -204,7 +204,7 @@ struct LPad {
     length: i128,
     #[description("the character to pad with.")]
     #[default(" ")]
-    padding: String,
+    padding: Text,
 }
 
 fn lpad(mut context: CommandContext) -> CrushResult<()> {
@@ -219,7 +219,8 @@ fn lpad(mut context: CommandContext) -> CrushResult<()> {
         Ok(len) => len,
         Err(_) => return command_error("The length can't be negative."),
     };
-    if cfg.padding.chars().count() != 1 {
+    let padding = cfg.padding.as_string()?;
+    if padding.chars().count() != 1 {
         command_error("Padding string must be exactly one character long.")
     } else {
         let char_count = s.chars().count();
@@ -228,7 +229,7 @@ fn lpad(mut context: CommandContext) -> CrushResult<()> {
                 .output
                 .send(Value::from(s.chars().take(len).collect::<String>()))
         } else {
-            let mut res = cfg.padding.repeat(len - char_count);
+            let mut res = padding.repeat(len - char_count);
             res += s.as_ref();
             context.output.send(Value::from(res))
         }
@@ -250,7 +251,7 @@ struct RPad {
     length: i128,
     #[description("the character to pad with.")]
     #[default(" ")]
-    padding: String,
+    padding: Text,
 }
 
 fn rpad(mut context: CommandContext) -> CrushResult<()> {
@@ -261,7 +262,8 @@ fn rpad(mut context: CommandContext) -> CrushResult<()> {
         Ok(len) => len,
         Err(_) => return command_error("The length can't be negative."),
     };
-    if cfg.padding.chars().count() != 1 {
+    let padding = cfg.padding.as_string()?;
+    if padding.chars().count() != 1 {
         command_error("Padding string must be exactly one character long.")
     } else {
         let char_count = s.chars().count();
@@ -271,7 +273,7 @@ fn rpad(mut context: CommandContext) -> CrushResult<()> {
                 .send(Value::from(s.chars().take(len).collect::<String>()))
         } else {
             let mut res = s.to_string();
-            res += cfg.padding.repeat(len - char_count).as_str();
+            res += padding.repeat(len - char_count).as_str();
             context.output.send(Value::from(res))
         }
     }

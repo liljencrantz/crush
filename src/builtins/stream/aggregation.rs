@@ -2,6 +2,7 @@ use crate::lang::argument::{ArgumentValue, ValidationArgument};
 use crate::lang::command::{OutputType, PipeInputType};
 use crate::lang::data::table::ColumnType;
 use crate::lang::data::table::ColumnVec;
+use crate::lang::signature::text::Text;
 use crate::lang::errors::{CrushResult, command_error, error};
 use crate::lang::pipe::Stream;
 use crate::lang::state::contexts::CommandContext;
@@ -695,13 +696,14 @@ pub struct Concat {
     field: Option<String>,
     #[description("the separator to insert between each element.")]
     #[default(", ")]
-    separator: String,
+    separator: Text,
 }
 
 fn concat(mut context: CommandContext) -> CrushResult<()> {
     let mut input = context.input_stream()?;
     let cfg: Concat = Concat::parse(context.remove_arguments(), &context.global_state.printer())?;
     let column = parse(input.types(), cfg.field)?;
+    let separator = cfg.separator.as_string()?;
     let mut res = String::new();
 
     if let Some(row) = input.next_row()? {
@@ -713,7 +715,7 @@ fn concat(mut context: CommandContext) -> CrushResult<()> {
             _ => return error("Invalid cell value, expected number or text"),
         };
         while let Some(row) = input.next_row()? {
-            res.push_str(&cfg.separator);
+            res.push_str(&separator);
             match row.into_cells().replace(column, Value::Empty) {
                 Value::String(i) => res.push_str(i.deref()),
                 Value::File(i) => res.push_str(i.to_str().unwrap_or("<Invalid>")),

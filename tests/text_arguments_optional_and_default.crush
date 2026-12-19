@@ -1,0 +1,53 @@
+# Optional, defaulted and list-valued builtin arguments that take free-form text accept
+# any textual value -- a string, a file or a binary (`one_of $string $file $binary`).
+# Each converted command is called below with a file value and a binary value.
+
+$b := {|$s| $bin.from $s | materialize}
+$f := {|$s| convert $file $s}
+
+# types.string: lpad, rpad (a defaulted padding)
+assert ($("ab".lpad 4 $($b "x")) == "xxab")
+assert ($("ab".lpad 4 padding=$($f "y")) == "yyab")
+assert ($("ab".rpad 4 $($b "x")) == "abxx")
+assert ($("ab".rpad 4 padding=$($f "y")) == "abyy")
+assert ($("ab".lpad 4) == "  ab") "the default padding is still a space"
+
+# stream.concat (a defaulted separator)
+$names := $(seq 3 | select v={convert $string $value} | materialize)
+assert ($($names | concat v $($b "-")) == "0-1-2")
+assert ($($names | concat v separator=$($f "/")) == "0/1/2")
+assert ($($names | concat v) == "0, 1, 2") "the default separator is still \", \""
+
+# control.assert (a defaulted message)
+$msg := ""
+try { assert $false $($b "binary message") } catch {|$e| $msg = $e.message}
+assert ($msg == "binary message")
+try { assert $false $($f "file/message") } catch {|$e| $msg = $e.message}
+assert ($msg == "file/message")
+try { assert $false } catch {|$e| $msg = $e.message}
+assert ($msg == "Assertion failed") "the default message is still used"
+
+# io.split.from (an optional trim)
+$tokens := $(" a ,_b_" | $split.from separator="," trim=$($b " _") | select token | $list.collect token)
+assert ($tokens == [a, b])
+$tokens2 := $("xax,xbx" | $split.from separator="," trim=$($f "x") | select token | $list.collect token)
+assert ($tokens2 == [a, b])
+
+# io.percent.to / io.percent.from (an optional input). A binary is encoded byte by byte,
+# so it needn't be valid UTF-8.
+assert ($($percent.to $($b "a b/c")) == "a%20b%2Fc")
+assert ($($percent.to $($f "a/b")) == "a%2Fb")
+assert ($($percent.to $($hex.from "ff" | materialize)) == "%FF")
+assert ($($percent.from $($b "a%20b")) == "a b")
+assert ($($percent.from $($f "a%2Fb")) == "a/b")
+
+# io.http (a list of headers). Nothing listens on port 1, so a well-formed header list
+# gets as far as the request; a malformed one is rejected before that, which shows each
+# file or binary element was read as text.
+$err := ""
+$headers := $($list.of $($b "X-A: 1") $($f "X-B:2"))
+try { http "http://127.0.0.1:1/" header=$headers } catch {|$e| $err = $e.message}
+assert ($err.ends_with("(http://127.0.0.1:1/)")) $("unexpected error: {}".format $err)
+$bad_headers := $($list.of $($b "no colon"))
+try { http "http://127.0.0.1:1/" header=$bad_headers } catch {|$e| $err = $e.message}
+assert ($err == "Bad header format. Expected `key:value`.") $("unexpected error: {}".format $err)

@@ -2,7 +2,7 @@ use crate::builtins::external_error::ToCrushError;
 use crate::lang::errors::{CrushResult, command_error};
 use crate::lang::signature::binary_input;
 use crate::lang::signature::binary_input::BinaryInput;
-use crate::lang::signature::text::Text;
+use crate::lang::signature::text::{Text, strings};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::{
     data::binary::binary_channel, data::r#struct::Struct, data::table::ColumnType,
@@ -56,7 +56,7 @@ pub struct Http {
     #[description("form content, if any.")]
     form: Option<BinaryInput>,
     #[description("HTTP headers, must be on the form \"key:value\".")]
-    header: Vec<String>,
+    header: Vec<Text>,
     #[description("connection timeout.")]
     #[default(Duration::seconds(5))]
     timeout: Duration,
@@ -76,7 +76,7 @@ fn http(mut context: CommandContext) -> CrushResult<()> {
         .request(parse_method(&cfg.method)?, uri.as_str())
         .timeout(t);
 
-    for t in cfg.header.iter() {
+    for t in strings(&cfg.header)?.iter() {
         let h = t.splitn(2, ':').collect::<Vec<&str>>();
         match h.len() {
             2 => request = request.header(h[0], h[1].to_string()),
