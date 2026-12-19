@@ -13,25 +13,36 @@ use crate::util::env;
 use crate::util::file::home;
 use std::path::PathBuf;
 
+/// `<$name>/crush` if environment variable `$name` is set to a non-empty value,
+/// else `<home>/<fallback>`. Per the XDG Base Directory spec, an empty
+/// `XDG_*_HOME` counts as unset -- not as a relative path, which would resolve
+/// against whatever directory crush happens to be started in.
+/// (`scripts/install.sh`'s `${XDG_CONFIG_HOME:-$HOME/.config}` agrees.)
+fn xdg_dir(name: &str, fallback: &str) -> CrushResult<PathBuf> {
+    xdg_dir_from(env::get(name).ok(), fallback, home)
+}
+
+fn xdg_dir_from(
+    value: Option<String>,
+    fallback: &str,
+    home: impl FnOnce() -> CrushResult<PathBuf>,
+) -> CrushResult<PathBuf> {
+    match value.filter(|s| !s.is_empty()) {
+        Some(s) => Ok(PathBuf::from(s).join("crush")),
+        None => Ok(home()?.join(fallback)),
+    }
+}
+
+/// `$XDG_CONFIG_HOME/crush`, falling back to `~/.config/crush`.
 pub fn config_dir() -> CrushResult<PathBuf> {
-    env::get("XDG_CONFIG_HOME")
-        .map(|s| PathBuf::from(s).join("crush"))
-        .or_else(|_| match home() {
-            Ok(home) => Ok(home.join(".config/crush")),
-            Err(e) => Err(e),
-        })
+    xdg_dir("XDG_CONFIG_HOME", ".config/crush")
 }
 
 /// Same convention as `config_dir`, but for data that's fine to lose/rebuild
 /// (currently just `util::whatis`'s own cached whatis database on macOS) --
 /// `$XDG_CACHE_HOME`, falling back to `~/.cache/crush`.
 pub fn cache_dir() -> CrushResult<PathBuf> {
-    env::get("XDG_CACHE_HOME")
-        .map(|s| PathBuf::from(s).join("crush"))
-        .or_else(|_| match home() {
-            Ok(home) => Ok(home.join(".cache/crush")),
-            Err(e) => Err(e),
-        })
+    xdg_dir("XDG_CACHE_HOME", ".cache/crush")
 }
 
 /// `CRUSH_SYSCONFDIR` is baked in at compile time by crush-lang's own
@@ -45,4 +56,46 @@ pub fn cache_dir() -> CrushResult<PathBuf> {
 /// it would resolve to nothing meaningful from a different crate.
 pub fn sys_conf_dir() -> PathBuf {
     PathBuf::from(env!("CRUSH_SYSCONFDIR"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::errors::data_error;
+
+    fn home() -> CrushResult<PathBuf> {
+        Ok(PathBuf::from("/home/someone"))
+    }
+
+    #[test]
+    fn set_xdg_value_is_used() {
+        assert_eq!(
+            xdg_dir_from(Some("/xdg".to_string()), ".config/crush", home).unwrap(),
+            PathBuf::from("/xdg/crush")
+        );
+    }
+
+    #[test]
+    fn unset_xdg_value_falls_back_to_home() {
+        assert_eq!(
+            xdg_dir_from(None, ".config/crush", home).unwrap(),
+            PathBuf::from("/home/someone/.config/crush")
+        );
+    }
+
+    #[test]
+    fn empty_xdg_value_counts_as_unset() {
+        assert_eq!(
+            xdg_dir_from(Some(String::new()), ".config/crush", home).unwrap(),
+            PathBuf::from("/home/someone/.config/crush")
+        );
+    }
+
+    #[test]
+    fn set_xdg_value_does_not_need_home() {
+        assert_eq!(
+            xdg_dir_from(Some("/xdg".to_string()), ".cache/crush", || data_error("no home")).unwrap(),
+            PathBuf::from("/xdg/crush")
+        );
+    }
 }
