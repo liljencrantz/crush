@@ -15,7 +15,7 @@ use crate::lang::serialization::{
 };
 use crate::lang::signature::files::Files;
 use crate::lang::signature::patterns::Patterns;
-use crate::lang::signature::text::{Text, optional_string};
+use crate::lang::signature::text::{Text, optional_string, strings};
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::handles::CommandHandle;
 use crate::lang::state::handles::JobType;
@@ -856,7 +856,7 @@ struct Exec {
     command: Command,
     #[custom_completion(ssh_host_complete)]
     #[description("host to execute the command on.")]
-    host: String,
+    host: Text,
     #[description("username on remote machines.")]
     username: Option<Text>,
     #[description(
@@ -893,7 +893,7 @@ fn exec(mut context: CommandContext) -> CrushResult<()> {
         &context.scope,
         &response_context,
         "exec",
-        cfg.host,
+        cfg.host.as_string()?,
         &optional_string(&cfg.username)?,
         &optional_string(&cfg.password)?,
         &host_file,
@@ -930,7 +930,7 @@ struct Pexec {
     #[unnamed()]
     #[custom_completion(ssh_host_complete)]
     #[description("hosts to execute the command on.")]
-    host: Vec<String>,
+    host: Vec<Text>,
     #[description("maximum number of hosts to run on in parallel.")]
     #[default(32)]
     parallel: i128,
@@ -971,8 +971,8 @@ fn pexec(mut context: CommandContext) -> CrushResult<()> {
 
     let username = optional_string(&cfg.username)?;
     let password = optional_string(&cfg.password)?;
-    for host in &cfg.host {
-        host_send.send(host.clone())?;
+    for host in strings(&cfg.host)? {
+        host_send.send(host)?;
     }
 
     drop(host_send);
