@@ -1,0 +1,29 @@
+# Regression test: `scripts/install.sh --build-only <crate>` -- the unprivileged
+# build a root-run `--system` install de-escalates to -- must print one
+# tab-separated line per file to install, both for a crate without a helper
+# (native-procs) and for one with a helper (native-dns). It used to exit
+# silently, with no output, for any crate without a helper: under
+# --build-only, build_native_command runs at top level with set -e and
+# pipefail on, and the lookup of a <package>-helper bin that doesn't exist
+# failed the whole script. --install never hit that, because it runs the
+# same function inside $(...).
+
+$procs := $(cmd "scripts/install.sh" "--build-only" "native-procs" | $lines.from | materialize)
+assert ($($procs | count) == 1) $("expected exactly one line for native-procs, got {}".format $($procs | count))
+$fields := $($procs[0].line.split "\t")
+assert ($fields[0] == "command") "native-procs's line should describe a command"
+assert ($fields[1] == "procs") "native-procs's command should be named procs"
+assert ($(convert $file $fields[2]).exists()) "native-procs's reported binary should exist"
+assert ($fields[3] == "native-procs/procs.signature") "native-procs's reported signature should be its checked-in procs.signature"
+
+$dns := $(cmd "scripts/install.sh" "--build-only" "native-dns" | $lines.from | materialize)
+assert ($($dns | count) == 3) $("expected three lines for native-dns (two commands and a helper), got {}".format $($dns | count))
+$expected := $($list.of $($list.of command query) $($list.of command query_reverse) $($list.of helper dns.helper))
+$idx := 0
+for line=$dns {
+    $fields := $($line.split "\t")
+    assert ($fields[0] == $expected[$idx][0]) $("native-dns line {} should be a {}".format $idx $expected[$idx][0])
+    assert ($fields[1] == $expected[$idx][1]) $("native-dns line {} should name {}".format $idx $expected[$idx][1])
+    assert ($(convert $file $fields[2]).exists()) $("native-dns line {}'s reported binary should exist".format $idx)
+    $idx = ($idx + 1)
+}
