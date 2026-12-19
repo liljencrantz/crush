@@ -24,6 +24,8 @@ pub enum SimpleSignature {
     Scope,
     BinaryInput,
     Files,
+    /// `crate::lang::signature::text::Text`: any of `one_of $string $file $binary`.
+    Text,
 }
 
 impl TryFrom<&Ident> for SimpleSignature {
@@ -52,6 +54,7 @@ impl TryFrom<&Ident> for SimpleSignature {
             "Scope" => Ok(SimpleSignature::Scope),
             "BinaryInput" => Ok(SimpleSignature::BinaryInput),
             "Files" => Ok(SimpleSignature::Files),
+            "Text" => Ok(SimpleSignature::Text),
             _ => Err("Unknown type".to_string()),
         }
     }
@@ -89,6 +92,7 @@ impl SimpleSignature {
             SimpleSignature::Scope => "Scope",
             SimpleSignature::BinaryInput => "BinaryInput",
             SimpleSignature::Files => "Files",
+            SimpleSignature::Text => "Text",
         }
     }
 
@@ -118,6 +122,7 @@ impl SimpleSignature {
             SimpleSignature::Scope => quote! {crate::lang::value::Value::Scope(_value)},
             SimpleSignature::BinaryInput => quote! {_value},
             SimpleSignature::Files => quote! {_value},
+            SimpleSignature::Text => quote! {_value},
         }
     }
 
@@ -162,6 +167,11 @@ impl SimpleSignature {
                 ValueType::Glob,
                 ValueType::Regex,
             ])),
+            SimpleSignature::Text => ValueType::OneOf(std::borrow::Cow::Owned(vec![
+                ValueType::String,
+                ValueType::File,
+                ValueType::Binary,
+            ])),
         }
     }
 
@@ -189,10 +199,14 @@ impl SimpleSignature {
                 "one_of $file $string $binary $binary_input_stream $glob $re"
             }
             SimpleSignature::Files => "one_of $string $file $glob $re",
+            SimpleSignature::Text => "$(one_of $string $file $binary)",
         }
     }
 
-    pub fn mutator(&self, allowed_values: &Option<Ident>) -> TokenStream {
+    /// The expression converting the matched `_value` to this type. `argument` is the
+    /// argument's name, as a string literal; a `Text` value remembers it, so that a
+    /// later failed conversion can say which argument it was.
+    pub fn mutator(&self, allowed_values: &Option<Ident>, argument: &Literal) -> TokenStream {
         match allowed_values {
             None => match self {
                 SimpleSignature::Char => {
@@ -232,6 +246,9 @@ impl SimpleSignature {
                 }
                 SimpleSignature::Files => {
                     quote! { crate::lang::errors::with_source(crate::lang::signature::files::Files::try_from(_value), &_source)? }
+                }
+                SimpleSignature::Text => {
+                    quote! { crate::lang::errors::with_source(crate::lang::signature::text::Text::from_argument(_value, #argument), &_source)? }
                 }
                 // Value::Dict wraps an Arc<Dict> (a shared, mutable handle) -- a
                 // command argument gets its own independent snapshot instead, since
@@ -274,6 +291,25 @@ impl SimpleSignature {
                         )
                     }
                 },
+                // The allowed values are string literals, compared against the
+                // value's text; a value that isn't valid text is an error.
+                SimpleSignature::Text => quote! {
+                    {
+                        let _text = crate::lang::errors::with_source(
+                            crate::lang::signature::text::Text::from_argument(_value, #argument),
+                            &_source,
+                        )?;
+                        let _string = crate::lang::errors::with_source(_text.as_string(), &_source)?;
+                        if #allowed.contains(&_string.as_str()) {
+                            _text
+                        } else {
+                            return crate::lang::errors::argument_error(
+                                format!("Only the following values are allowed: {:?}", #allowed),
+                                &_source,
+                            )
+                        }
+                    }
+                },
                 _ => quote! {
                     if #allowed.contains(&_value) {
                         _value
@@ -285,6 +321,26 @@ impl SimpleSignature {
                     }
                 },
             },
+        }
+    }
+
+    /// The call that appends every element of the list `list` (an `Arc<List>`) to the
+    /// vector `destination`, for a named `Vec<T>` argument given a list.
+    pub fn dump_call(
+        &self,
+        span: Span,
+        list: TokenStream,
+        destination: TokenStream,
+        argument: &Literal,
+    ) -> TokenStream {
+        match self {
+            SimpleSignature::Text => quote! {
+                crate::lang::signature::text::dump_text(&#list, #destination, #argument)
+            },
+            _ => {
+                let dump_all = Ident::new(self.dump_list(), span);
+                quote! { #list.#dump_all(#destination) }
+            }
         }
     }
 

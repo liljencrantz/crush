@@ -392,3 +392,121 @@ fn named_collector_can_be_empty() {
     assert_eq!(parsed.body, "only-body");
     assert!(parsed.extra.into_iter().collect::<Vec<_>>().is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// `Text` fields: any of `one_of $string $file $binary`, as a plain field, with a
+// `#[default(...)]`, with `#[values(...)]`, as an `Option<Text>`, as a named
+// `Vec<Text>` list and as an `#[unnamed()]` `Vec<Text>` collector.
+// ---------------------------------------------------------------------------
+
+use crate::lang::data::list::List;
+use crate::lang::signature::text::{Text, strings};
+use crate::lang::value::ValueType;
+use std::path::Path;
+
+#[signature(dummy)]
+struct TextFields {
+    plain: Text,
+    #[default("dflt")]
+    defaulted: Text,
+    #[values("a", "b")]
+    #[default("a")]
+    choice: Text,
+    optional: Option<Text>,
+    named_list: Vec<Text>,
+    #[unnamed()]
+    rest: Vec<Text>,
+}
+
+fn file_value(p: &str) -> Value {
+    Value::File(Arc::from(Path::new(p)))
+}
+
+fn binary_value(b: &[u8]) -> Value {
+    Value::Binary(Arc::from(b))
+}
+
+#[test]
+fn text_fields_accept_string_file_and_binary_values() {
+    let (printer, _) = crate::lang::printer::init(None);
+    let parsed = TextFields::parse(
+        vec![
+            named("optional", binary_value(b"bin")),
+            named("choice", file_value("b")),
+            named(
+                "named_list",
+                List::new(
+                    ValueType::Any,
+                    vec![file_value("a/b"), Value::from("s"), binary_value(b"c")],
+                )
+                .into(),
+            ),
+            unnamed(file_value("first")),
+            unnamed(binary_value(b"second")),
+            unnamed(file_value("x")),
+            unnamed(Value::from("y")),
+        ],
+        &printer,
+    )
+    .unwrap();
+    assert_eq!(parsed.plain.as_string().unwrap(), "first");
+    assert_eq!(parsed.defaulted.as_string().unwrap(), "second");
+    assert_eq!(parsed.choice.as_string().unwrap(), "b");
+    assert_eq!(parsed.optional.unwrap().as_string().unwrap(), "bin");
+    assert_eq!(strings(&parsed.named_list).unwrap(), vec!["a/b", "s", "c"]);
+    assert_eq!(strings(&parsed.rest).unwrap(), vec!["x", "y"]);
+    assert_eq!(parsed.named_list[0].argument(), Some("named_list"));
+    assert_eq!(parsed.rest[0].argument(), Some("rest"));
+}
+
+#[test]
+fn text_field_defaults_and_missing_optional() {
+    let (printer, _) = crate::lang::printer::init(None);
+    let parsed = TextFields::parse(vec![unnamed(Value::from("p"))], &printer).unwrap();
+    assert_eq!(parsed.plain.as_string().unwrap(), "p");
+    assert_eq!(parsed.plain.argument(), Some("plain"));
+    assert_eq!(parsed.defaulted.as_string().unwrap(), "dflt");
+    assert_eq!(parsed.choice.as_string().unwrap(), "a");
+    assert!(parsed.optional.is_none());
+    assert!(parsed.named_list.is_empty());
+    assert!(parsed.rest.is_empty());
+}
+
+#[test]
+fn text_fields_reject_non_textual_and_disallowed_values() {
+    let (printer, _) = crate::lang::printer::init(None);
+    let err = TextFields::parse(vec![unnamed(Value::Integer(1))], &printer).err().unwrap();
+    assert!(err.message().starts_with("Argument `plain`"), "{}", err.message());
+    assert!(
+        TextFields::parse(
+            vec![unnamed(Value::from("p")), named("optional", Value::Bool(true))],
+            &printer
+        )
+        .is_err()
+    );
+    let err = TextFields::parse(
+        vec![
+            unnamed(Value::from("p")),
+            named("named_list", List::new(ValueType::Any, vec![Value::Integer(1)]).into()),
+        ],
+        &printer,
+    )
+    .err()
+    .unwrap();
+    assert!(err.message().contains("named_list"), "{}", err.message());
+    assert!(
+        TextFields::parse(
+            vec![unnamed(Value::from("p")), named("choice", binary_value(b"c"))],
+            &printer
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn text_field_conversion_error_names_the_argument() {
+    let (printer, _) = crate::lang::printer::init(None);
+    let parsed = TextFields::parse(vec![unnamed(binary_value(&[0xff]))], &printer).unwrap();
+    let err = parsed.plain.as_string().unwrap_err();
+    assert!(err.message().starts_with("Argument `plain`: invalid utf-8"), "{}", err.message());
+}

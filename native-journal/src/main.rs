@@ -86,8 +86,8 @@ fn config(arguments: Value) -> CrushResult<Config> {
                 // A filter's value is any textual value (`one_of $string $file $binary`),
                 // e.g. `_EXE=/usr/bin/sshd`, converted the same way crush's own
                 // `Text::as_string` does it.
-                (Value::String(k), Value::File(v)) => Ok((k.to_string(), Text::File(v).as_string()?)),
-                (Value::String(k), Value::Binary(v)) => Ok((k.to_string(), Text::Binary(v).as_string()?)),
+                (Value::String(k), v @ Value::File(_)) => Ok((k.to_string(), Text::try_from(v)?.as_string()?)),
+                (Value::String(k), v @ Value::Binary(_)) => Ok((k.to_string(), Text::try_from(v)?.as_string()?)),
                 _ => command_error("Journal filter values must be textual"),
             })
             .collect::<CrushResult<Vec<_>>>()?,

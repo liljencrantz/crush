@@ -212,16 +212,15 @@ impl Arguments {
     /// A textual argument: any of `one_of $string $file $binary`, converted to a string the
     /// same way crush's own `Text::as_string` does it -- a file's path and a binary's bytes
     /// must be valid UTF-8.
-    fn text(&self, name: &str) -> CrushResult<String> {
+    fn text(&self, name: &'static str) -> CrushResult<String> {
         match self.0.get(name) {
             Some(Value::String(s)) => Ok(s.to_string()),
-            Some(Value::File(f)) => Text::File(f).as_string(),
-            Some(Value::Binary(b)) => Text::Binary(b).as_string(),
+            Some(v @ (Value::File(_) | Value::Binary(_))) => Text::from_argument(v, name)?.as_string(),
             _ => command_error(format!("Expected a textual `{}` argument", name)),
         }
     }
 
-    fn optional_text(&self, name: &str) -> CrushResult<Option<String>> {
+    fn optional_text(&self, name: &'static str) -> CrushResult<Option<String>> {
         match self.0.get(name) {
             Some(Value::Empty) | None => Ok(None),
             Some(_) => Ok(Some(self.text(name)?)),

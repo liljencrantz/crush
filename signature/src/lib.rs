@@ -845,4 +845,136 @@ mod tests {
             "one #[unnamed()] field and one #[named()] field together should be fine"
         );
     }
+
+    #[test]
+    fn text_fields_in_every_shape_are_accepted() {
+        let result = expand(
+            "dummy",
+            "struct Foo {
+                plain: Text,
+                #[default(\"x\")]
+                defaulted: Text,
+                #[values(\"a\", \"b\")]
+                #[default(\"a\")]
+                choice: Text,
+                optional: Option<Text>,
+                named_list: Vec<Text>,
+                #[unnamed()]
+                rest: Vec<Text>,
+            }",
+        );
+        assert!(
+            result.is_ok(),
+            "Text, defaulted Text, Text with values, Option<Text> and Vec<Text> fields should all be accepted"
+        );
+    }
+
+    #[test]
+    fn text_list_with_allowed_values_is_rejected_like_any_list() {
+        let result = expand(
+            "dummy",
+            "struct Foo {
+                #[values(\"a\")]
+                choices: Vec<Text>,
+            }",
+        );
+        assert!(result.is_err());
+    }
+
+    fn text_type() -> types::ValueType {
+        types::ValueType::OneOf(std::borrow::Cow::Owned(vec![
+            types::ValueType::String,
+            types::ValueType::File,
+            types::ValueType::Binary,
+        ]))
+    }
+
+    fn field(
+        ty: &str,
+        unnamed: bool,
+        default: Option<&str>,
+        values: Option<&str>,
+    ) -> crate::signature::TypeData {
+        let ty: syn::Type = syn::parse_str(ty).unwrap();
+        let name = proc_macro2::Ident::new("field", proc_macro2::Span::call_site());
+        let tree = |s: &str| {
+            TokenStream::from_str(s)
+                .unwrap()
+                .into_iter()
+                .collect::<Vec<proc_macro2::TokenTree>>()
+        };
+        crate::signature::Signature::new(
+            &ty,
+            &name,
+            default.map(|d| tree(d).remove(0)),
+            unnamed,
+            values.map(tree),
+        )
+        .ok()
+        .unwrap()
+        .type_data()
+        .ok()
+        .unwrap()
+    }
+
+    #[test]
+    fn text_fields_have_a_textual_static_type() {
+        assert_eq!(field("Text", false, None, None).crush_internal_type, text_type());
+        assert_eq!(
+            field("Option<Text>", false, None, None).crush_internal_type,
+            text_type()
+        );
+        // A named list argument takes one list of textual values...
+        assert_eq!(
+            field("Vec<Text>", false, None, None).crush_internal_type,
+            types::ValueType::list(text_type())
+        );
+        // ...while an unnamed collector takes each textual value as its own argument.
+        assert_eq!(
+            field("Vec<Text>", true, None, None).crush_internal_type,
+            text_type()
+        );
+    }
+
+    #[test]
+    fn text_fields_describe_their_type_in_the_signature_line() {
+        assert_eq!(
+            field("Text", false, None, None).signature,
+            "field=$(one_of $string $file $binary)"
+        );
+        // A default makes the argument optional, the same as for a String.
+        assert_eq!(
+            field("Text", false, Some("(\"x\")"), None).signature,
+            "[field=$(one_of $string $file $binary)]"
+        );
+        assert_eq!(
+            field("String", false, Some("(\"x\")"), None).signature,
+            "[field=string]"
+        );
+        assert_eq!(
+            field("Option<Text>", false, None, None).signature,
+            "[field=$(one_of $string $file $binary)]"
+        );
+        assert_eq!(
+            field("Vec<Text>", false, None, None).signature,
+            "[field=$(one_of $string $file $binary)...]"
+        );
+    }
+
+    #[test]
+    fn text_conversion_remembers_the_argument_name() {
+        let tokens = field("Text", false, None, None).mappings.to_string();
+        assert!(tokens.contains("Text :: from_argument (_value , \"field\")"), "{}", tokens);
+        let tokens = field("Vec<Text>", false, None, None).mappings.to_string();
+        assert!(tokens.contains("dump_text (& value , & mut field , \"field\")"), "{}", tokens);
+    }
+
+    #[test]
+    fn text_default_and_allowed_values_are_honored() {
+        let data = field("Text", false, Some("(\"x\")"), Some("(\"x\", \"y\")"));
+        assert!(data.allowed_values.is_some());
+        let tokens = data.unnamed_mutate.unwrap().to_string();
+        assert!(tokens.contains("Text :: from"), "{}", tokens);
+        assert!(tokens.contains("_field_allowed_values . contains (& _string . as_str ())"), "{}", tokens);
+    }
 }

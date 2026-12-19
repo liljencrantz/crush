@@ -39,7 +39,6 @@ pub enum SignatureType {
     Patterns,
     OrderedStringMap(SimpleSignature),
     Number,
-    Text,
     DurationOrTime,
 }
 
@@ -90,7 +89,6 @@ impl Signature {
             SignatureType::Patterns => self.patterns_type_data(),
             SignatureType::OrderedStringMap(sub) => self.ordered_string_map_type_data(sub),
             SignatureType::Number => self.number_type_data(),
-            SignatureType::Text => self.text_type_data(),
             SignatureType::DurationOrTime => self.duration_or_time_type_data(),
         }
     }
@@ -99,9 +97,9 @@ impl Signature {
         let native_type = simple_type.ident(self.span);
         let allowed_values_name =
             allowed_values_name(&self.allowed_values, &self.name_str(), self.span);
-        let mutator = simple_type.mutator(&allowed_values_name);
-        let value_type = simple_type.value();
         let name_literal = Literal::string(&self.name_str());
+        let mutator = simple_type.mutator(&allowed_values_name, &name_literal);
+        let value_type = simple_type.value();
         let type_name = simple_type.name();
         let name = &self.name;
 
@@ -249,78 +247,6 @@ impl Signature {
         })
     }
 
-    fn text_type_data(&self) -> SignatureResult<TypeData> {
-        let name_literal = Literal::string(&self.name_str());
-        let name = &self.name;
-        Ok(TypeData {
-            bullet_name: None,
-            allowed_values: None,
-            crush_internal_type: types::ValueType::OneOf(std::borrow::Cow::Owned(vec![
-                types::ValueType::String,
-                types::ValueType::File,
-                types::ValueType::Binary,
-            ])),
-            signature: format!("{}=$(one_of $string $file $binary)", self.name_str()),
-            initialize: quote! { let mut #name = None; },
-            mappings: quote! {
-                (Some(#name_literal), crate::lang::value::Value::String(_value)) => #name = Some(Text::String(_value)),
-                (Some(#name_literal), crate::lang::value::Value::File(_value)) => #name = Some(Text::File(_value)),
-                (Some(#name_literal), crate::lang::value::Value::Binary(_value)) => #name = Some(Text::Binary(_value)),
-            },
-            unnamed_mutate: if self.default.is_none() {
-                Some(quote! {
-                    if # name.is_none() {
-                        match _unnamed.pop_front() {
-                            Some(( crate::lang::value::Value::String(_value), _source)) => # name = Some(Text::String(_value)),
-                            Some(( crate::lang::value::Value::File(_value), _source)) => # name = Some(Text::File(_value)),
-                            Some(( crate::lang::value::Value::Binary(_value), _source)) => # name = Some(Text::Binary(_value)),
-                            Some((value, _source)) =>
-                                return crate::lang::errors::argument_error(format ! (
-                                    "Expected argument `{}` to be textual, was of type `{}`",
-                                    #name_literal,
-                                    value.value_type().brief().to_string()),
-                                    &_source),
-                            _ =>
-                                return crate::lang::errors::command_error(format ! (
-                                    "No value provided for parameter `{}`",
-                                    # name_literal)),
-                        }
-                    }
-                })
-            } else {
-                Some(quote! {
-                    if # name.is_none() {
-                        match _unnamed.pop_front() {
-                            Some(( crate::lang::value::Value::String(_value), _source)) => # name = Some(Text::String(_value)),
-                            Some(( crate::lang::value::Value::File(_value), _source)) => # name = Some(Text::File(_value)),
-                            Some(( crate::lang::value::Value::Binary(_value), _source)) => # name = Some(Text::Binary(_value)),
-                            Some((value, _source)) =>
-                                return crate::lang::errors::argument_error(format ! (
-                                    "Expected argument `{}` to be textual, was of type `{}`",
-                                    #name_literal,
-                                    value.value_type().brief().to_string()),
-                                    &_source),
-                            _ => {}
-                        }
-                    }
-                })
-            },
-            assign: self
-                .default
-                .as_ref()
-                .map(|default| {
-                    quote! {
-                        # name: # name.unwrap_or( # default),
-                    }
-                })
-                .unwrap_or(quote! {
-                #name: #name.ok_or_else(|| format!(
-                            "Missing value for parameter `{}`",
-                            #name_literal))?,
-                }),
-        })
-    }
-
     fn duration_or_time_type_data(&self) -> SignatureResult<TypeData> {
         let name_literal = Literal::string(&self.name_str());
         let name = &self.name;
@@ -446,7 +372,7 @@ impl Signature {
         let name_literal = Literal::string(&self.name_str());
         let name = &self.name;
         let sub_type = simple_type.literal();
-        let mutator = simple_type.mutator(&None);
+        let mutator = simple_type.mutator(&None, &name_literal);
         let value_type = simple_type.value();
         let span = self.span;
         Ok(TypeData {
@@ -492,7 +418,7 @@ impl Signature {
         if self.allowed_values.is_some() {
             return fail!(self.span, "Options can't have restricted values");
         }
-        let mutator = simple_type.mutator(&None);
+        let mutator = simple_type.mutator(&None, &Literal::string(&self.name_str()));
         let value_type = simple_type.value();
         let sub_type = simple_type.value_type_real();
 
@@ -516,11 +442,12 @@ impl Signature {
             return fail!(self.span, "Vectors can't have restricted values");
         }
         let name = &self.name;
-        let mutator = simple_type.mutator(&None);
-        let dump_all = Ident::new(simple_type.dump_list(), self.span.clone());
+        let name_literal = proc_macro2::Literal::string(&self.name_str());
+        let mutator = simple_type.mutator(&None, &name_literal);
+        let dump_call =
+            simple_type.dump_call(self.span, quote! {value}, quote! {&mut #name}, &name_literal);
         let value_type = simple_type.value();
         let sub_type = simple_type.value_type_real();
-        let name_literal = proc_macro2::Literal::string(&self.name_str());
         let type_name = simple_type.name();
 
         Ok(TypeData {
@@ -546,15 +473,27 @@ impl Signature {
                 simple_type.description().to_string().to_lowercase()
             ),
             initialize: quote! { let mut #name = Vec::new(); },
-            mappings: quote! {
-                (Some(#name_literal), #value_type) => #name.push(#mutator),
-                (Some(#name_literal), crate::lang::value::Value::List(value)) => {
-                    if let Err(e) = value.#dump_all(&mut #name) {
-                        return crate::lang::errors::argument_error(
-                            format!("`{}`: {}", #name_literal, e.message()),
-                            &_source,
-                        );
+            mappings: {
+                let single = quote! {
+                    (Some(#name_literal), #value_type) => #name.push(#mutator),
+                };
+                let list = quote! {
+                    (Some(#name_literal), crate::lang::value::Value::List(value)) => {
+                        if let Err(e) = #dump_call {
+                            return crate::lang::errors::argument_error(
+                                format!("`{}`: {}", #name_literal, e.message()),
+                                &_source,
+                            );
+                        }
                     }
+                };
+                // A `Text` element matches any value (its conversion rejects what isn't
+                // textual), so a list given to a `Vec<Text>` must be matched first, or
+                // it would be taken for a single, non-textual, element.
+                if matches!(simple_type, SimpleSignature::Text) {
+                    quote! { #list #single }
+                } else {
+                    quote! { #single #list }
                 }
             },
             unnamed_mutate: if self.is_unnamed_target {
@@ -637,13 +576,6 @@ impl TryFrom<&Type> for SignatureType {
                                         fail!(ty.span(), "Unexopected generic argument")
                                     } else {
                                         Ok(SignatureType::Number)
-                                    }
-                                }
-                                "Text" => {
-                                    if arguments.len() != 0 {
-                                        fail!(ty.span(), "Unexopected generic argument")
-                                    } else {
-                                        Ok(SignatureType::Text)
                                     }
                                 }
                                 "DurationOrTime" => {
