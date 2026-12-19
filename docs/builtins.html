@@ -5128,7 +5128,7 @@ decoded bytes aren&#39;t valid UTF-8.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>input</code> (one_of $string $file $binary) the percent-encoded string to decode. Reads a string from input if unspecified.</p>
+<li><p><code>input</code> (one_of $string $file $binary) the percent-encoded text to decode. Reads the text from input if unspecified.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -5150,7 +5150,7 @@ to one component of one.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>input</code> (one_of $string $file $binary) the text to percent-encode. A binary is encoded byte by byte, and need not be valid UTF-8. Reads a string from input if unspecified.</p>
+<li><p><code>input</code> (one_of $string $file $binary) the text to percent-encode. A binary is encoded byte by byte, and need not be valid UTF-8. Reads the text from input if unspecified.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -5755,9 +5755,10 @@ underlying process. For control characters (e.g. Ctrl-Z), use the module-level
 <nav class="ns-index"><ul><li class="idx-ns"><a href="#remote-host"><code>$remote.host</code></a> <span class="idx-tag">namespace</span></li><li class="idx-cmd"><a href="#remote-exec"><code>$remote.exec</code></a></li><li class="idx-cmd"><a href="#remote-identity"><code>$remote.identity</code></a></li><li class="idx-cmd"><a href="#remote-pexec"><code>$remote.pexec</code></a></li></ul></nav>
 <article class="cmd" id="remote-exec">
 <h3 class="cmd-title"><code>$remote.exec</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$remote.exec</span> <span class="tok-string_literal">command</span><span class="tok-operator">=</span><span class="tok-string_literal">command</span> <span class="tok-string_literal">host</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span> <span class="tok-operator">[</span><span class="tok-string_literal">username</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> \
-  <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">password</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">host_file</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> \
-  <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--ignore_host_file</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--allow_not_found</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$remote.exec</span> <span class="tok-string_literal">command</span><span class="tok-operator">=</span><span class="tok-string_literal">command</span> <span class="tok-string_literal">host</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span> \
+  <span class="tok-operator">[</span><span class="tok-string_literal">username</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">password</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> \
+  <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">host_file</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--ignore_host_file</span><span class="tok-operator">]</span> \
+  <span class="tok-operator">[</span><span class="tok-named_argument">--allow_not_found</span><span class="tok-operator">]</span></code></pre>
 <p>Execute a command on a remote host.</p>
 <p>Serializes <code>command</code> (a closure), sends it over SSH to <code>host</code>, runs it there in a
 fresh crush process, and returns its result. The remote host&#39;s key is checked
@@ -5773,7 +5774,7 @@ weaken protection against a machine-in-the-middle impersonating the remote host.
 <ul>
 <li><p><code>command</code> (command) the command to execute.</p>
 </li>
-<li><p><code>host</code> (string) host to execute the command on.</p>
+<li><p><code>host</code> (one_of $string $file $binary) host to execute the command on.</p>
 </li>
 <li><p><code>username</code> (one_of $string $file $binary) username on remote machines.</p>
 </li>
@@ -5804,10 +5805,10 @@ weaken protection against a machine-in-the-middle impersonating the remote host.
 </article>
 <article class="cmd" id="remote-pexec">
 <h3 class="cmd-title"><code>$remote.pexec</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$remote.pexec</span> <span class="tok-string_literal">command</span><span class="tok-operator">=</span><span class="tok-string_literal">command</span> <span class="tok-operator">[</span><span class="tok-string_literal">host</span><span class="tok-operator">=</span><span class="tok-file_literal">string...</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">parallel</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span> \
-  <span class="tok-operator">[</span><span class="tok-string_literal">username</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">password</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> \
-  <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">host_file</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--ignore_host_file</span><span class="tok-operator">]</span> \
-  <span class="tok-operator">[</span><span class="tok-named_argument">--allow_not_found</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$remote.pexec</span> <span class="tok-string_literal">command</span><span class="tok-operator">=</span><span class="tok-string_literal">command</span> <span class="tok-operator">[</span><span class="tok-string_literal">host</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> \
+  <span class="tok-operator">[</span><span class="tok-string_literal">parallel</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">username</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span> \
+  <span class="tok-operator">[</span><span class="tok-string_literal">password</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">host_file</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> \
+  <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--ignore_host_file</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--allow_not_found</span><span class="tok-operator">]</span></code></pre>
 <p>Execute a command on a set of hosts.</p>
 <p>Like <code>exec</code>, but runs <code>command</code> on every host listed in <code>host</code> (up to <code>parallel</code>
 of them at a time). pexec always attempts every host in the list, regardless of
@@ -5828,7 +5829,7 @@ for what <code>ignore_host_file</code>/<code>allow_not_found</code> mean for sec
 <ul>
 <li><p><code>command</code> (command) the command to execute.</p>
 </li>
-<li><p><code>host</code> (string) hosts to execute the command on.</p>
+<li><p><code>host</code> (one_of $string $file $binary) hosts to execute the command on.</p>
 </li>
 <li><p><code>parallel</code> (default: <code>32</code>) maximum number of hosts to run on in parallel.</p>
 </li>
