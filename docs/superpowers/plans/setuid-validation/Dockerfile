@@ -8,9 +8,9 @@
 #      ("bob"'s) process without the setuid bit, and SHOULD see it with it.
 #   2. The build-privilege fix actually holds: a malicious rustc-wrapper
 #      named by a project-local .cargo/config.toml, planted in the source
-#      tree scripts/install.sh --setuid-upgrade builds from, fires only as
+#      tree scripts/install.sh --system builds from, fires only as
 #      the unprivileged build user -- never as root -- even though
-#      --setuid-upgrade itself runs as root throughout.
+#      --system itself runs as root throughout.
 #
 # See docs/superpowers/plans/native-command-setuid-validation-report.md for the
 # full writeup of why a container needs extra configuration at all to make
@@ -33,7 +33,7 @@ FROM rust:latest
 # Matches README.md's own documented Ubuntu/Debian dependency list exactly,
 # plus a handful of tools run-validation.sh itself needs (procps for `ps`,
 # util-linux for a modern `mount` that understands hidepid=invisible, sudo so
-# alice can actually invoke scripts/install.sh --setuid-upgrade the real way).
+# alice can actually invoke scripts/install.sh --system the real way).
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential git curl pkg-config libssl-dev libdbus-1-dev libsystemd-dev \
         protobuf-compiler-grpc procps util-linux sudo \

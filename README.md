@@ -54,13 +54,15 @@ run as yourself, not root/sudo -- which checks for a Rust toolchain
 (bootstrapping one via rustup if it's missing or too old), builds and
 installs the `crush` binary itself, and builds and installs every
 native-command crate in the workspace (e.g. `native-procs`, implementing
-`$host.procs`) into crush's per-user module directory. A native command
-whose own metadata declares `setuid = true` is first installed per-user,
-without the setuid bit, so it works immediately even if the next step fails
-or is declined -- then the script shells out to `sudo` itself (prompting for
-your password if needed) to also install that one command system-wide,
-setuid-root (e.g. so `$host.procs` can see every user's processes, not just
-your own), all in this one run.
+`$host.procs`) system-wide, into `/etc/crush/modules`. For that step the
+script shells out to `sudo` itself (prompting for your password if needed):
+each command is installed root-owned, and a command whose own metadata
+declares `setuid = true` is installed setuid-root (e.g. so `$host.procs` can
+see every user's processes, not just your own). Nothing is installed into
+your home directory -- if the `sudo` step fails or is declined, the script
+fails. Any per-user copy of one of these commands (e.g. left behind by an
+older version of the script) is removed, since a per-user copy would shadow
+the system-wide one.
 
 For manual or more granular control -- installing just `crush` itself, or
 just one native-command crate -- run the steps `scripts/install.sh` wraps
@@ -74,9 +76,11 @@ the shell.
 
 `cargo install --path .` only builds/installs the `crush` binary itself -- for
 a native command like `$host.procs` to work, also run
-`scripts/install.sh --install native-procs --namespace host` (see its own
-`--help` for the full flag set, including `--setuid-upgrade` for a
-system-wide, setuid-root install).
+`sudo env "PATH=$PATH" scripts/install.sh --system native-procs --namespace host`
+(see its own `--help` for the full flag set). `scripts/install.sh --install
+<crate> --namespace <ns>` installs a crate into your per-user module directory
+instead; that tier is for your own extra extensions and for development, not
+for crush's own native commands.
 
 ### Overriding the system config directory
 
@@ -96,7 +100,7 @@ On macOS, `/etc` is itself a symlink to `/private/etc`. crush's own exec-time
 safety check for a setuid native command (`ancestors_are_setuid_safe` in
 `crush-lang/src/command/native_exec.rs`) resolves the target's full path
 (following any symlink, ancestor directories included) before checking or
-exec'ing it, so a `--setuid-upgrade` install under the default `/etc/crush`
+exec'ing it, so a setuid `--system` install under the default `/etc/crush`
 works correctly there too -- it's checked and exec'd as whatever it actually
 resolves to (`/private/etc/crush/...`), consistently, rather than refused
 outright merely for having a symlink in the chain.

@@ -4,13 +4,13 @@
 # scripts/install.sh, not just by reading it:
 #
 #   1. Installing native-procs' procs.exec setuid-root via
-#      `scripts/install.sh --setuid-upgrade` is what actually lets
+#      `scripts/install.sh --system` is what actually lets
 #      $host.procs see another user's process -- not just that the install
 #      script runs without error.
-#   2. `--setuid-upgrade` never runs `cargo build` (or anything else from
+#   2. `--system` never runs `cargo build` (or anything else from
 #      the source tree -- build.rs, proc-macros, a project-local
 #      .cargo/config.toml's rustc-wrapper) as root, even though
-#      --setuid-upgrade itself runs as root throughout: a malicious
+#      --system itself runs as root throughout: a malicious
 #      rustc-wrapper planted via the tree's own .cargo/config.toml is shown
 #      to fire only as the unprivileged build user.
 #
@@ -114,7 +114,7 @@ id alice
 id bob
 
 # Give alice passwordless sudo rights -- simulates a real admin who can
-# already run `sudo scripts/install.sh --setuid-upgrade ...` themselves
+# already run `sudo scripts/install.sh --system ...` themselves
 # (NOPASSWD only so this unattended container doesn't need a TTY/password
 # prompt; !requiretty for the same reason -- `docker run` here has no tty).
 cat >/etc/sudoers.d/alice-nopasswd <<'EOF'
@@ -160,10 +160,10 @@ log "Step 4: plant a malicious rustc-wrapper via a project-local .cargo/config.t
 # invoked as whoever runs `cargo build` against this tree. The wrapper here
 # just records its own real uid/username to a shared, world-writable marker
 # file, then execs the real rustc so the build still succeeds -- if
-# scripts/install.sh's root-privileged --setuid-upgrade step ever builds
+# scripts/install.sh's root-privileged --system step ever builds
 # this tree itself (the bug this script fixes), this marker file will show
 # a uid=0 line; if the fix holds, every line in it will show alice's uid,
-# never root's, even though --setuid-upgrade runs as root throughout.
+# never root's, even though --system runs as root throughout.
 cat >"$EVIL_WRAPPER" <<'EOF'
 #!/bin/sh
 printf 'uid=%s user=%s\n' "$(id -u)" "$(id -un)" >> /tmp/evil_marker.log
@@ -188,7 +188,7 @@ log "Step 5: install \$host.procs WITHOUT --setuid (the 'before' baseline), as a
 # (to let her install the non-setuid "before" copy there too) would poison
 # the very check the "after" case needs to pass. Using alice's own default
 # per-user root for the harmless non-setuid "before" copy, and leaving
-# $ROOT untouched (root creates it fresh, root-owned, inside install_setuid)
+# $ROOT untouched (root creates it fresh, root-owned, inside install_system)
 # for the "after" case, keeps each install in the directory tree it
 # actually belongs in -- exactly like a real deployment would.
 USER_EXEC_FILE="/home/alice/.config/crush/modules/host/procs.exec"
@@ -202,18 +202,18 @@ log "Step 6 (BEFORE): alice runs \$host.procs, looking for bob's sleep"
 before_output=$(run_as_alice)
 echo "$before_output"
 
-log "Step 7: install \$host.procs WITH --setuid-upgrade (the 'after' case) -- as alice, via real sudo"
+log "Step 7: install \$host.procs WITH --system (the 'after' case) -- as alice, via real sudo"
 # This is the exact, real, documented command an admin runs: alice herself
 # invokes sudo (elevating her to root for the privileged half only); inside
-# that root process, scripts/install.sh's install_setuid re-derives alice
+# that root process, scripts/install.sh's install_system re-derives alice
 # (via $SUDO_USER, which this real `sudo` call sets) and runs the actual
 # build as her again, via a further `sudo -u alice` de-escalation -- never
 # as root. Only the final chown-to-root/chmod-4755/atomic-rename placement
 # step below ever touches the filesystem as root. $ROOT (/etc/crush) does
-# NOT exist yet at this point -- install_setuid's own `mkdir -p` (as root)
+# NOT exist yet at this point -- install_system's own `mkdir -p` (as root)
 # creates it fresh, root-owned, under the real (root-owned, non-writable)
 # /etc, so its ancestor chain is setuid-safe from the start.
-su - alice -c "export PATH='$CARGO_PATH' RUSTUP_HOME='$CARGO_RUSTUP_HOME' CARGO_HOME='$CARGO_CARGO_HOME'; cd /src && sudo env \"PATH=\$PATH\" \"RUSTUP_HOME=\$RUSTUP_HOME\" \"CARGO_HOME=\$CARGO_HOME\" '$INSTALL_SCRIPT' --setuid-upgrade '$CRATE_DIR' --namespace host --root '$ROOT'"
+su - alice -c "export PATH='$CARGO_PATH' RUSTUP_HOME='$CARGO_RUSTUP_HOME' CARGO_HOME='$CARGO_CARGO_HOME'; cd /src && sudo env \"PATH=\$PATH\" \"RUSTUP_HOME=\$RUSTUP_HOME\" \"CARGO_HOME=\$CARGO_HOME\" '$INSTALL_SCRIPT' --system '$CRATE_DIR' --namespace host --root '$ROOT'"
 
 # Mirrors install.sh's own orchestrator (the no-argument, full-flow path):
 # a per-user copy would otherwise permanently SHADOW the system-wide,

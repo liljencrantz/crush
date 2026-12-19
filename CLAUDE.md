@@ -20,56 +20,69 @@ cargo test                                         # run all tests (see below)
 `cargo install --path .` only builds/installs the `crush` binary itself — it has no
 way to also place a native-command crate's binary (e.g. `native-procs`) into a
 module directory crush's own discovery looks at. For `$host.procs` (or any other
-native command) to actually work after installing crush, also run
-`scripts/install.sh --install native-procs --namespace host` (defaults to
-installing into `$XDG_CONFIG_HOME/crush/modules/host`, or
-`~/.config/crush/modules/host` if that's unset, matching crush's own `config_dir()`).
-See the script's own `--help` for the full flag set, including `--setuid-upgrade`
-(`--path ... --root /etc/crush`, run as root) for a system-wide, setuid install.
+native command) to actually work, run `scripts/install.sh` instead (it does the
+`cargo install` too), or, for just one crate, `sudo env "PATH=$PATH"
+scripts/install.sh --system native-procs --namespace host` (installs into
+`/etc/crush/modules/host`; `--root` overrides `/etc/crush`). crush's own native
+commands always belong in that shared, system-wide directory, never in a home
+directory: a per-user entry wins over a system-wide one of the same name
+(`crush-lang/src/modules.rs`), so a stray per-user copy shadows — and, for a setuid
+command, silently de-privileges — the system install. `scripts/install.sh --install
+<crate> --namespace <ns>` is the per-user tier (into `$XDG_CONFIG_HOME/crush/modules/<ns>`,
+or `~/.config/crush/modules/<ns>` if that's unset, matching crush's own
+`config_dir()`), only for a user's own extra extensions or for development. See the
+script's own `--help` for the full flag set.
 
 `scripts/install.sh`, run with no arguments, is the one-command orchestrator: run as
 yourself (never as root), it checks/bootstraps a Rust toolchain against this
 project's own `rust-version`, builds+installs `crush` itself, then discovers every
 `[workspace]` member whose own `Cargo.toml` has a `[package.metadata.native-command]`
 table (`namespace`, and optionally `setuid` and `os` -- the latter, e.g. `"linux"`,
-skips the command on any other platform) and installs each one, per-user, without
-the setuid bit even if one declares `setuid = true` (so it works immediately even if
-the next step fails or is declined). For any such command it then shells out to
-`sudo` itself (prompting for a password if needed) to also install that one command
-system-wide, setuid-root, in the same run — `--install`/`--setuid-upgrade` are both
-just this same script, dispatching on their first argument to one of two functions,
-`install_user`/`install_setuid`, that share a `build_native_command` build step and
-differ only in which of `install_user_copy`/`install_setuid_copy` places the result;
-there is no separate script. Adding a new native-command crate to the workspace only
-requires adding that metadata table — no change to `scripts/install.sh` itself.
+skips the command on any other platform) and, for each one, shells out to `sudo`
+itself (prompting for a password if needed) to run `--system` on it: a system-wide,
+root-owned install into `/etc/crush/modules/<namespace>`, setuid-root if the crate
+declares `setuid = true`, a plain root-owned `755` `.exec` otherwise. Nothing goes
+into the home directory; if a `sudo` step fails or is declined, the script fails with
+an error (there is no per-user fallback). After each crate's system install succeeds,
+it removes any per-user copies of exactly that crate's files (`<cmd>.exec`,
+`<cmd>.signature`, its helper) from the per-user module directory, logging each, plus
+that namespace directory if it's left empty — nothing else there is touched.
+`--install`/`--system` are both just this same script, dispatching on their first
+argument to one of two functions, `install_user`/`install_system`, that share a
+`build_native_command` build step and differ only in which of
+`install_user_copy`/`install_root_copy` places the result (`mode_of` gives each
+tier's modes: `user`, `system`, `setuid`); there is no separate script. Adding a new
+native-command crate to the workspace only requires adding that metadata table — no
+change to `scripts/install.sh` itself.
 
 A crate installs one command named after itself (`native-procs` -> `procs`), unless its
 table lists `commands` (e.g. `native-dns`'s `["query", "query_reverse"]`): then each
 command is its own `<package>-<command>` bin with its own `<command>.signature`. A
 crate may also have a helper, a `<package>-helper` bin, installed under the file name
 its signatures' `"helper"` key gives (all must agree; `dns.helper` for `native-dns`).
-A helper is never setuid in either tier — in the setuid tier it's root-owned, mode 755.
+A helper is never setuid in any tier — in both root-owned tiers it's root-owned, mode 755.
 
 This script is deliberately simple (a few hundred lines, in one file): a one-time
 admin tool installing a shell onto a machine does not need the same defense-in-depth
 as the shell's own runtime (which does — see `crush-lang/src/command/native_exec.rs`'s
 TOCTOU-safe exec and `crush-lang/src/native_hardening.rs`'s resource-limit clamping).
 It does still hold one hard invariant throughout, though: **`cargo build` is never
-run as root, for either installation tier.** Building a Rust project isn't inert —
+run as root, for any installation tier.** Building a Rust project isn't inert —
 it executes `build.rs` scripts, proc-macros, and anything a project-local
 `.cargo/config.toml` names (`rustc-wrapper`, a custom linker) as whoever runs the
 build — so `build_native_command` (the only place in the script that ever invokes
-`cargo build`) refuses outright to run as root, and `install_setuid` (what
-`--setuid-upgrade` dispatches to) — despite requiring root itself, for the final
+`cargo build`) refuses outright to run as root, and `install_system` (what
+`--system` dispatches to) — despite requiring root itself, for the final
 placement — re-derives an unprivileged user to actually build as (preferring
 `$SUDO_USER`, set by a real `sudo` invocation; falling back to the target crate
 directory's own owner for a literal root login with no `$SUDO_USER`, e.g. a
 container's default root user) and runs the build de-escalated via
 `sudo -u <that user> ... --build-only <crate-dir>` (an internal, undocumented
 sub-command) before touching anything as root. The ONLY thing that ever runs as
-root is `install_setuid_copy`: given one already-built file at a time (an `.exec`,
+root is `install_root_copy`: given one already-built file at a time (an `.exec`,
 `.signature` or helper), it copies it into a temp file in the destination's own
-directory, `chown root` + `chmod 4755`/`644`/`755`s that temp file, then atomically
+directory, `chown root` + `chmod`s that temp file (`.exec` `4755` in the setuid tier,
+`755` in the plain system tier; `.signature` `644`, helper `755` in both), then atomically
 renames it into place — never
 `chmod`/`chown`s the destination path in place, which could hand a torn or
 momentarily world-writable/setuid binary to a concurrent reader. None of this

@@ -129,9 +129,13 @@ unprivileged user could rewrite a setuid binary's own argument schema client-sid
 `scripts/install.sh` finds every workspace crate declaring a
 `[package.metadata.native-command]` table (`namespace`, and optionally `setuid`) in
 its own `Cargo.toml`, builds it, and copies the resulting `.exec`/`.signature` pair
-into the right module directory — `--install <crate> --namespace <ns>` for a
-per-user install, `--setuid-upgrade` (run as root) to additionally install it
-setuid, system-wide. See this project's own `CLAUDE.md` for the full flag set.
+into the system-wide module directory (`/etc/crush/modules/<ns>`), root-owned, via
+`sudo` — setuid-root if the crate declares `setuid = true`. `--system <crate>
+--namespace <ns>` (run as root) does that for one crate; `--install <crate>
+--namespace <ns>` instead installs it per-user, never setuid, which is for your own
+extra extensions and for development (a per-user copy of a command shadows a
+system-wide one of the same name). See this project's own `CLAUDE.md` for the full
+flag set.
 
 ### When this is the right choice
 

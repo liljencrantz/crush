@@ -5,38 +5,45 @@
 # --path .), then builds and installs every native-command crate in the
 # workspace (any [workspace] member whose Cargo.toml has a
 # [package.metadata.native-command] table, e.g. { namespace = "host",
-# setuid = true }) into crush's per-user module directory. A crate installs
-# one command named after itself (native-procs -> procs), or every command
-# its table's `commands` array lists (native-dns: query, query_reverse), plus
-# its helper binary if it has one -- never setuid, in either tier.
+# setuid = true }) system-wide, into /etc/crush/modules/<namespace>. A crate
+# installs one command named after itself (native-procs -> procs), or every
+# command its table's `commands` array lists (native-dns: query,
+# query_reverse), plus its helper binary if it has one -- never setuid, in
+# any tier.
 #
-# Run as yourself, not root/sudo. Every native command is installed
-# per-user first, without the setuid bit, so it works immediately even if
-# the next step below fails or is declined. For any native command that
-# also wants a system-wide, setuid-root install (e.g. so $host.procs can
-# see every user's processes, not just yours), this script then shells
-# out to `sudo` itself for that one step -- prompting for your password
-# if needed -- so the whole install happens in this one run.
+# Run as yourself, not root/sudo. crush's own native commands always go to
+# the shared, system-wide module directory, root-owned: a crate declaring
+# setuid = true gets a setuid-root .exec (e.g. so $host.procs can see every
+# user's processes, not just yours), every other crate a plain root-owned
+# one. This script shells out to `sudo` itself for that step -- prompting
+# for your password if needed -- so the whole install happens in this one
+# run. Nothing is installed into your home directory; if the sudo step fails
+# or is declined, the script fails. Any per-user copy of one of these
+# commands left in your home module directory (e.g. by an earlier version
+# of this script) is removed once its system-wide install succeeds, since a
+# per-user entry shadows a system-wide one of the same name
+# (crush-lang/src/modules.rs). The home module directory is only for a
+# user's own extra extensions: --install puts one crate there.
 #
 # Security model: `cargo build` is never run as root, for ANY installation
-# tier, including the setuid one. Building a Rust project isn't inert -- it
-# executes build.rs scripts, proc-macros, and anything a project-local
-# .cargo/config.toml names (rustc-wrapper, custom linker) as whoever runs
-# the build -- so the build always happens as an unprivileged user (see
-# build_native_command below). The ONLY action this script ever performs as
-# root is install_setuid_copy: taking an already-built binary, signature or
-# helper file and atomically installing it (chown root, chmod 4755/644/755
-# respectively, then rename into place) -- no compilation, no script execution, nothing Turing-complete
-# runs as root. A --setuid-upgrade invoked as root (whether via `sudo` or a
-# literal root login) re-derives an unprivileged user to build as --
-# preferring $SUDO_USER when set, otherwise falling back to the target
-# crate directory's own owner -- and runs the actual build as that user via
-# `sudo -u`/de-escalation, before ever touching anything as root itself.
+# tier. Building a Rust project isn't inert -- it executes build.rs scripts,
+# proc-macros, and anything a project-local .cargo/config.toml names
+# (rustc-wrapper, custom linker) as whoever runs the build -- so the build
+# always happens as an unprivileged user (see build_native_command below).
+# The ONLY action this script ever performs as root is install_root_copy:
+# taking an already-built binary, signature or helper file and atomically
+# installing it (chown root, chmod per mode_of, then rename into place) --
+# no compilation, no script execution, nothing Turing-complete runs as root.
+# A --system invoked as root (whether via `sudo` or a literal root login)
+# re-derives an unprivileged user to build as -- preferring $SUDO_USER when
+# set, otherwise falling back to the target crate directory's own owner --
+# and runs the actual build as that user via `sudo -u`/de-escalation, before
+# ever touching anything as root itself.
 #
 # Usage:
 #   scripts/install.sh [--help]
 #   scripts/install.sh --install <crate-dir> --namespace <ns> [--root <dir>]
-#   scripts/install.sh --setuid-upgrade <crate-dir> --namespace <ns> [--root <dir>]
+#   scripts/install.sh --system <crate-dir> --namespace <ns> [--root <dir>]
 set -euo pipefail
 
 script_name=$(basename "$0")
@@ -48,24 +55,33 @@ usage() {
     cat <<EOF
 Usage: $script_name [--help]
    or: $script_name --install <crate-dir> --namespace <ns> [--root <dir>]
-   or: $script_name --setuid-upgrade <crate-dir> --namespace <ns> [--root <dir>]
+   or: $script_name --system <crate-dir> --namespace <ns> [--root <dir>]
 
 With no arguments: checks for a Rust toolchain (bootstrapping one via
 rustup if missing or too old), builds and installs crush itself, then
-builds and installs every native-command crate in the workspace,
-per-user. Run as yourself, not root/sudo.
+builds every native-command crate in the workspace and installs it
+system-wide, root-owned, into /etc/crush/modules/<namespace> (setuid-root
+for a crate that declares setuid = true), via sudo (which may prompt for
+your password). Nothing is installed into your home directory, and any
+per-user copy of one of these commands that would shadow the system-wide
+one is removed. Run as yourself, not root/sudo.
 
 --install <crate-dir> --namespace <ns> [--root <dir>]
-    Builds and installs just one native-command crate, per-user
+    Builds and installs one native-command crate per-user, never setuid
     (--root defaults to \$XDG_CONFIG_HOME/crush or \$HOME/.config/crush).
+    For your own extra extensions, or for development -- crush's own
+    native commands belong in the system-wide directory (see above), and
+    a per-user copy of one shadows the system-wide one.
 
---setuid-upgrade <crate-dir> --namespace <ns> [--root <dir>]
-    Builds and installs one native-command crate system-wide,
-    setuid-root (--root defaults to /etc/crush). Requires running as
-    root -- this is the exact command the plain run above prints for you.
-    The build itself still happens as an unprivileged user (preferring
-    \$SUDO_USER, else the crate directory's own owner) -- only the final
-    chown/chmod/placement of the already-built binary runs as root.
+--system <crate-dir> --namespace <ns> [--root <dir>]
+    Builds and installs one native-command crate system-wide, root-owned
+    (--root defaults to /etc/crush): its .exec setuid-root (4755) if the
+    crate's [package.metadata.native-command] table says setuid = true,
+    else 755. Requires running as root -- the plain run above invokes this
+    under sudo for each crate. The build itself still happens as an
+    unprivileged user (preferring \$SUDO_USER, else the crate directory's
+    own owner) -- only the final chown/chmod/placement of the already-built
+    files runs as root.
 EOF
 }
 
@@ -278,23 +294,26 @@ build_native_command() {
     printf '%s' "$output"
 }
 
-# The mode each kind of installed file gets in the per-user ($1 = user) or
-# system-wide ($1 = setuid) tier. A helper is 755 in BOTH tiers: it is never
-# setuid or setgid, whatever its command is (crush refuses to run one that
-# is). Only a setuid-tier .exec gets 4755.
+# The mode each kind of installed file gets in each tier: per-user ($1 =
+# user, owned by the invoking user), system-wide ($1 = system, root-owned,
+# for a crate without setuid = true) or system-wide setuid ($1 = setuid,
+# root-owned). A helper is 755 in EVERY tier: it is never setuid or setgid,
+# whatever its command is (crush refuses to run one that is). Only a
+# setuid-tier .exec gets 4755.
 mode_of() {
     case "$1:$2" in
-        user:exec|user:helper|setuid:helper) echo 755 ;;
+        user:exec|system:exec) echo 755 ;;
         setuid:exec) echo 4755 ;;
-        user:signature|setuid:signature) echo 644 ;;
+        user:helper|system:helper|setuid:helper) echo 755 ;;
+        user:signature|system:signature|setuid:signature) echo 644 ;;
         *) die "internal error: no mode for a $2 file in the $1 tier" ;;
     esac
 }
 
 # Copies one already-built file ($1, of kind $4: exec, signature or helper)
 # to <module_dir>/<dest_name>, as the invoking user -- no privilege change,
-# no chown. Used for the per-user (non-setuid) tier, where there is no
-# privilege boundary to cross at all.
+# no chown. Used for the per-user tier, where there is no privilege boundary
+# to cross at all.
 install_user_copy() {
     local src="$1" module_dir="$2" dest_name="$3" kind="$4"
     check_file_name "$dest_name"
@@ -306,8 +325,9 @@ install_user_copy() {
 # privileged step at all: takes one already-built file ($1, of kind $4:
 # exec, signature or helper -- built unprivileged, see build_native_command
 # above) and installs it as <module_dir>/<dest_name>, root-owned, with the
-# setuid-tier mode for its kind (mode_of: 4755 for an .exec, 644 for a
-# .signature, 755 -- never setuid -- for a helper), atomically. Never
+# mode its root-owned tier ($5: system or setuid) gives its kind (mode_of:
+# an .exec is 4755 in the setuid tier, 755 in the system one; a .signature
+# 644 and a helper 755 -- never setuid -- in both), atomically. Never
 # chmod/chown/overwrite the destination path in place -- that could hand a
 # torn, partially-written, or momentarily world-writable/setuid binary to
 # a concurrent reader (e.g. a process that already opened the old file via
@@ -318,11 +338,15 @@ install_user_copy() {
 # against a concurrent attacker racing the install itself beyond that (see
 # crush-lang/src/command/native_exec.rs for the shell's own, much more
 # careful exec-time checks).
-install_setuid_copy() {
-    local src="$1" module_dir="$2" dest_name="$3" kind="$4"
+install_root_copy() {
+    local src="$1" module_dir="$2" dest_name="$3" kind="$4" tier="$5"
     check_file_name "$dest_name"
+    case "$tier" in
+        system|setuid) ;;
+        *) die "internal error: install_root_copy called for the $tier tier" ;;
+    esac
     local mode tmp
-    mode=$(mode_of setuid "$kind")
+    mode=$(mode_of "$tier" "$kind")
     tmp=$(mktemp "$module_dir/.$dest_name.XXXXXX")
     cp "$src" "$tmp"
     # Owner only, not "root:root" -- not every platform has a group named
@@ -333,11 +357,21 @@ install_setuid_copy() {
     mv -f "$tmp" "$module_dir/$dest_name"
 }
 
+# Installs one file in tier $5 (user, system or setuid): install_user_copy
+# for the per-user tier, install_root_copy for both root-owned ones.
+install_copy() {
+    if [ "$5" = user ]; then
+        install_user_copy "$1" "$2" "$3" "$4"
+    else
+        install_root_copy "$1" "$2" "$3" "$4" "$5"
+    fi
+}
+
 # Installs everything build_native_command's output ($1) lists into
-# $module_dir ($2) with the $3 tier's copy function (install_user_copy or
-# install_setuid_copy): each command's <name>.exec and <name>.signature, then
-# the helper, if any, under its own file name. Exec before signature, as
-# always. $4 is the namespace, $5 a suffix for the log lines.
+# $module_dir ($2) in tier $3 (user, system or setuid; see install_copy):
+# each command's <name>.exec and <name>.signature, then the helper, if any,
+# under its own file name. Exec before signature, as always. $4 is the
+# namespace, $5 a suffix for the log lines.
 install_build_output() {
     local build_output="$1" module_dir="$2" tier="$3" namespace="$4" note="$5"
     local kind name bin_path signature_path count=0
@@ -349,13 +383,13 @@ install_build_output() {
             command)
                 [ -n "$signature_path" ] && [ -f "$signature_path" ] \
                     || die "internal error: the build did not report a usable signature path for $name"
-                "install_${tier}_copy" "$bin_path" "$module_dir" "$name.exec" exec
-                "install_${tier}_copy" "$signature_path" "$module_dir" "$name.signature" signature
+                install_copy "$bin_path" "$module_dir" "$name.exec" exec "$tier"
+                install_copy "$signature_path" "$module_dir" "$name.signature" signature "$tier"
                 info "installed \$$namespace.$name -> $module_dir/$name.exec$note"
                 count=$((count + 1))
                 ;;
             helper)
-                "install_${tier}_copy" "$bin_path" "$module_dir" "$name" helper
+                install_copy "$bin_path" "$module_dir" "$name" helper "$tier"
                 info "installed helper -> $module_dir/$name (never setuid)"
                 ;;
             *) die "internal error: unexpected build output line kind '$kind'" ;;
@@ -382,18 +416,26 @@ install_user() {
 }
 
 # Builds (as an unprivileged user, NEVER as root -- see build_native_command)
-# and installs one native-command crate system-wide, setuid-root. Requires
+# and installs one native-command crate system-wide, root-owned: in the
+# setuid tier if its own [package.metadata.native-command] table says
+# setuid = true, else in the plain system tier (see mode_of). Requires
 # running as root itself (for the final chown/chmod/placement only).
-install_setuid() {
+install_system() {
     local crate_path="$1" namespace="$2" root="$3"
     [ -n "$root" ] || root="/etc/crush"
     [ "$(basename "$root")" != "modules" ] \
         || die "--root ($root) looks like a modules/ directory -- pass the directory that contains modules/ instead"
-    # Checked first, before any build/mkdir work, so a doomed --setuid
+    # Checked first, before any build/mkdir work, so a doomed system
     # install fails immediately with a clear reason instead of a
     # confusing "permission denied" partway through.
     [ "$(id -u)" -eq 0 ] \
-        || die "a setuid install requires running this script as root, e.g.: sudo env \"PATH=\$PATH\" $script_path --setuid-upgrade $crate_path --namespace $namespace --root $root"
+        || die "a system-wide install requires running this script as root, e.g.: sudo env \"PATH=\$PATH\" $script_path --system $crate_path --namespace $namespace --root $root"
+    local manifest="$crate_path/Cargo.toml"
+    [ -f "$manifest" ] || die "no Cargo.toml in $crate_path"
+    local tier=system note=" (root-owned)"
+    if [ "$(toml_get "$manifest" "package.metadata.native-command" "setuid")" = true ]; then
+        tier=setuid note=" (setuid-root)"
+    fi
 
     # The build itself must never run as root (see build_native_command's
     # own doc comment) -- so re-derive an unprivileged user to run it as,
@@ -426,18 +468,18 @@ install_setuid() {
         || die "unprivileged build (as $build_user) failed -- see its own output above"
 
     mkdir -p "$module_dir" || die "could not create $module_dir"
-    install_build_output "$build_output" "$module_dir" setuid "$namespace" " (setuid-root)"
+    install_build_output "$build_output" "$module_dir" "$tier" "$namespace" "$note"
 }
 
-# --install / --setuid-upgrade <crate-dir> --namespace <ns> [--root <dir>]:
-# the direct, single-command path to install (or re-install) just one
+# --install / --system <crate-dir> --namespace <ns> [--root <dir>]: the
+# direct, single-crate path to install (or re-install) just one
 # native-command crate, rather than the full toolchain-check-and-build-
-# everything flow below. --setuid-upgrade is what a plain run prints as a
-# follow-up for anyone who wants one native command installed system-wide
-# and setuid-root; --install is the plain, per-user equivalent.
+# everything flow below. --system is what that flow runs under sudo for each
+# of crush's own native commands; --install is the per-user equivalent, for
+# a user's own extra extensions or development.
 #
 # --build-only <crate-dir> is internal, not meant to be run directly: it's
-# how install_setuid (above) gets a crate built as an unprivileged user
+# how install_system (above) gets a crate built as an unprivileged user
 # (via `sudo -u <user> ... "$script_path" --build-only ...`) while it itself
 # keeps running as root -- see build_native_command's own doc comment for
 # why that split exists at all.
@@ -449,7 +491,7 @@ case "${1:-}" in
         build_native_command "$crate_path"
         exit 0
         ;;
-    --install|--setuid-upgrade)
+    --install|--system)
         mode="$1"; shift
         crate_path="" namespace="" root=""
         while [ $# -gt 0 ]; do
@@ -460,8 +502,8 @@ case "${1:-}" in
             esac
         done
         [ -n "$crate_path" ] && [ -n "$namespace" ] || { usage >&2; die "$mode requires a crate directory and --namespace"; }
-        if [ "$mode" = "--setuid-upgrade" ]; then
-            install_setuid "$crate_path" "$namespace" "$root"
+        if [ "$mode" = "--system" ]; then
+            install_system "$crate_path" "$namespace" "$root"
         else
             install_user "$crate_path" "$namespace" "$root"
         fi
@@ -476,7 +518,7 @@ for arg in "$@"; do
     esac
 done
 
-[ "$(id -u)" -ne 0 ] || die "run this as yourself, not as root/sudo -- for a system-wide setuid install of one native command, use --setuid-upgrade under sudo (see --help)"
+[ "$(id -u)" -ne 0 ] || die "run this as yourself, not as root/sudo -- this script runs sudo itself for the system-wide step (to install one crate system-wide, use --system under sudo; see --help)"
 
 required_rust_version=$(toml_get "$root_manifest" "package" "rust-version")
 [ -n "$required_rust_version" ] || die "could not read package.rust-version from $root_manifest"
@@ -499,6 +541,12 @@ fi
 info "building and installing crush itself (cargo build --release && cargo install --path .)..."
 (cd "$repo_root" && cargo build --release && cargo install --path .) \
     || die "cargo build --release / cargo install --path . failed -- see its own output above"
+
+# What the sudo'd --system step needs to find cargo again for its own
+# de-escalated build (see install_system's matching comment).
+sudo_env=("PATH=$PATH")
+[ -z "${RUSTUP_HOME:-}" ] || sudo_env+=("RUSTUP_HOME=$RUSTUP_HOME")
+[ -z "${CARGO_HOME:-}" ] || sudo_env+=("CARGO_HOME=$CARGO_HOME")
 
 installed=0
 while IFS= read -r member; do
@@ -526,34 +574,38 @@ while IFS= read -r member; do
         continue
     fi
 
-    install_user "$member_dir" "$namespace" ""
+    note=""
+    [ "$setuid" != true ] || note=", setuid-root"
+    info "installing $names system-wide (root-owned$note) -- may prompt for your password via sudo..."
+    sudo env "${sudo_env[@]}" "$script_path" --system "$member_dir" --namespace "$namespace" \
+        || die "could not install $names system-wide (see the output above) -- nothing was installed into your home directory. Retry with: sudo env \"PATH=\$PATH\" $script_path --system '$member_dir' --namespace '$namespace'"
     installed=$((installed + ${#commands[@]}))
 
-    if [ "$setuid" = true ]; then
-        info "  $names can also run setuid-root, so it can see every user's processes, not just yours -- installing that now (may prompt for your password via sudo)..."
-        if sudo env "PATH=$PATH" "$script_path" --setuid-upgrade "$member_dir" --namespace "$namespace"; then
-            # The per-user copy just installed above would otherwise
-            # permanently SHADOW the system-wide, setuid copy that sudo call
-            # just installed: crush's own module-merge rule makes a
-            # per-user entry win over a system-wide one on a name collision
-            # (crush-lang/src/modules.rs), so leaving it in place would mean
-            # this user's own crush never sees the elevated behavior they
-            # just asked for, despite every step above reporting success.
-            # Only removed AFTER the privileged install is confirmed to have
-            # succeeded -- never before, so a failed upgrade never costs the
-            # user their only working (non-setuid) copy.
-            # The per-user helper (if any) goes too: the system-wide
-            # signatures name the system-wide copy next to them.
-            user_dir="${XDG_CONFIG_HOME:-$HOME/.config}/crush/modules/$namespace"
-            for command in "${commands[@]}"; do
-                rm -f "$user_dir/$command.exec" "$user_dir/$command.signature"
-            done
-            helper=$(helper_name_of "$member_dir")
-            [ -z "$helper" ] || rm -f "$user_dir/$helper"
-        else
-            info "  could not install $names setuid-root (see sudo's own output above) -- it's still installed and working for you without that upgrade. Retry later with: sudo env \"PATH=\$PATH\" $script_path --setuid-upgrade '$member_dir' --namespace '$namespace'"
+    # A per-user copy of any of these (e.g. from an earlier version of this
+    # script, or a development --install) would permanently SHADOW the
+    # system-wide copy just installed: crush's own module-merge rule makes a
+    # per-user entry win over a system-wide one on a name collision
+    # (crush-lang/src/modules.rs). Remove exactly this crate's files -- its
+    # commands' .exec/.signature and its helper -- and the namespace
+    # directory only if that leaves it empty; nothing else there is touched.
+    user_dir="${XDG_CONFIG_HOME:-$HOME/.config}/crush/modules/$namespace"
+    if [ -d "$user_dir" ]; then
+        stale=()
+        for command in "${commands[@]}"; do
+            stale+=("$user_dir/$command.exec" "$user_dir/$command.signature")
+        done
+        helper=$(helper_name_of "$member_dir") || exit 1
+        [ -z "$helper" ] || stale+=("$user_dir/$helper")
+        for file in "${stale[@]}"; do
+            if [ -e "$file" ] || [ -L "$file" ]; then
+                rm -f "$file" || die "could not remove $file, a per-user copy that would shadow the system-wide install"
+                info "removed per-user copy $file (it would shadow the system-wide install)"
+            fi
+        done
+        if [ -z "$(ls -A "$user_dir")" ]; then
+            rmdir "$user_dir" && info "removed empty per-user module directory $user_dir"
         fi
     fi
 done < <(toml_get_array "$root_manifest" "workspace" "members")
 
-info "done -- $installed native command(s) installed"
+info "done -- $installed native command(s) installed system-wide"
