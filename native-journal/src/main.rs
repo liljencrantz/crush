@@ -64,6 +64,23 @@ struct Config {
     filters: Vec<(String, String)>,
 }
 
+/// One journal filter, a named argument: its name and its value. The value is any
+/// textual value (`one_of $string $file $binary`), e.g. `_EXE=/usr/bin/sshd`, converted
+/// to a string the way crush's own `Text::as_string` does it. A conversion error names
+/// the filter.
+fn filter(key: Value, value: Value) -> CrushResult<(String, String)> {
+    let Value::String(key) = key else {
+        return command_error(format!(
+            "Journal filter names must be strings, got {}",
+            key.value_type().brief()
+        ));
+    };
+    let text = Text::try_from(value)
+        .and_then(|t| t.as_string())
+        .or_else(|e| command_error(format!("Journal filter `{}`: {}", key, e.message())))?;
+    Ok((key.to_string(), text))
+}
+
 fn config(arguments: Value) -> CrushResult<Config> {
     let Value::Struct(args) = arguments else {
         return command_error("Expected the bound arguments as a struct");
@@ -81,15 +98,7 @@ fn config(arguments: Value) -> CrushResult<Config> {
         Some(Value::Dict(d)) => d
             .elements()
             .into_iter()
-            .map(|(k, v)| match (k, v) {
-                (Value::String(k), Value::String(v)) => Ok((k.to_string(), v.to_string())),
-                // A filter's value is any textual value (`one_of $string $file $binary`),
-                // e.g. `_EXE=/usr/bin/sshd`, converted the same way crush's own
-                // `Text::as_string` does it.
-                (Value::String(k), v @ Value::File(_)) => Ok((k.to_string(), Text::try_from(v)?.as_string()?)),
-                (Value::String(k), v @ Value::Binary(_)) => Ok((k.to_string(), Text::try_from(v)?.as_string()?)),
-                _ => command_error("Journal filter values must be textual"),
-            })
+            .map(|(k, v)| filter(k, v))
             .collect::<CrushResult<Vec<_>>>()?,
         None => Vec::new(),
         Some(v) => return command_error(format!("Expected the filters as a dict, got {}", v.value_type())),
@@ -264,6 +273,23 @@ mod tests {
     use crush_lang::command::parse_signature;
     use crush_lang::data::dict::Dict;
     use crush_lang::data::r#struct::Struct;
+
+    #[test]
+    fn filter_values_may_be_any_text_and_errors_name_the_filter() {
+        let key = || Value::from("_EXE");
+        assert_eq!(filter(key(), Value::from("x")).unwrap().1, "x");
+        assert_eq!(
+            filter(key(), Value::File(std::sync::Arc::from(std::path::Path::new("/usr/bin/sshd")))).unwrap().1,
+            "/usr/bin/sshd"
+        );
+        assert_eq!(filter(key(), Value::from(b"bin".to_vec())).unwrap().1, "bin");
+        let err = filter(key(), Value::from(vec![0xffu8])).unwrap_err();
+        assert!(err.message().starts_with("Journal filter `_EXE`: invalid utf-8"), "{}", err.message());
+        let err = filter(key(), Value::Integer(1)).unwrap_err();
+        assert!(err.message().starts_with("Journal filter `_EXE`: expected a textual value"), "{}", err.message());
+        let err = filter(Value::Integer(1), Value::from("x")).unwrap_err();
+        assert!(err.message().starts_with("Journal filter names must be strings"), "{}", err.message());
+    }
 
     /// `column_types` has to stay in step with the signature crush validates against.
     #[test]

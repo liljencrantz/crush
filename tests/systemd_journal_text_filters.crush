@@ -12,7 +12,8 @@ $b := {|$s| $bin.from $s | materialize}
 $columns := $($systemd.journal seek=$($time.now) local_only=$true _EXE=/usr/bin/sshd _PID=$($b "1") | members | select name | $list.collect name)
 assert ($($columns | any_match {($value == "time")})) "the journal should have a time column"
 
-# A binary filter value that isn't valid UTF-8 is an error rather than a lossy conversion.
+# A binary filter value that isn't valid UTF-8 is an error naming the filter, rather
+# than a lossy conversion.
 $err := ""
 try { $systemd.journal seek=$($time.now) _PID=$($hex.from "ff" | materialize) | materialize } catch {|$e| $err = $e.message}
-assert ($err.starts_with("invalid utf-8")) $("unexpected error: {}".format $err)
+assert ($err.starts_with("Journal filter `_PID`: invalid utf-8")) $("unexpected error: {}".format $err)
