@@ -294,6 +294,15 @@ to the specified directory. The signature of the `cd` builtin is:
 This signature means that the only argument `cd` accepts is `destination`, and the type of
 `destination` must be one of four different types: `string`, `file`, `glob` and `re`.
 
+Many arguments that take free-form text -- separators, prefixes and suffixes, regular
+expression and glob source text, time format strings, URLs and host names, error and
+warning messages, environment variable values -- are declared
+`one_of $string $file $binary`. A file or binary value passed to such an argument is
+converted to a string: a file's path is used as its text, and a binary's bytes must be
+valid UTF-8 (anything else is an error, not a lossy conversion). So
+`"a/b/c".split $(convert $file "/")` and `"a,b".split $($bin.from "," | materialize)`
+work the same as passing a plain string.
+
 Boolean arguments are very common, so Crush has a shorthand for them: Adding one or
 two leading dashes to an argument name sets that boolean argument to true. So the
 following invocations are all equivalent: `files --recursive`, `files -recursive`, and 

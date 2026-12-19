@@ -3315,7 +3315,7 @@ last argument given.</p>
 </article>
 <article class="cmd" id="control-throw">
 <h3 class="cmd-title"><code>$control.throw</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$control.throw</span> <span class="tok-string_literal">error_type</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span> <span class="tok-string_literal">message</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$control.throw</span> <span class="tok-string_literal">error_type</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span> <span class="tok-string_literal">message</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span></code></pre>
 <p>Raise a custom error, catchable and discriminable by its own error type.</p>
 <p>Unlike every other error in Crush, a thrown error&#39;s <a href="#types-type"><code>type</code></a> (as seen via
 <code>catch {|$e| ...}</code>&#39;s <code>$e.type</code>) is <code>error_type</code> itself, not a fixed name tied
@@ -3328,7 +3328,7 @@ catch its own error categories.</p>
 <ul>
 <li><p><code>error_type</code> (string) the error&#39;s type, e.g. &quot;NotFound&quot;. Visible to a catch block as <code>$e.type</code>.</p>
 </li>
-<li><p><code>message</code> (string) the error&#39;s message. Visible to a catch block as <code>$e.message</code>.</p>
+<li><p><code>message</code> (one_of $string $file $binary) the error&#39;s message. Visible to a catch block as <code>$e.message</code>.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -3464,7 +3464,7 @@ caught too. A stream nested inside a value <code>body</code> returns is not read
 </article>
 <article class="cmd" id="control-which">
 <h3 class="cmd-title"><code>$control.which</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$control.which</span> <span class="tok-string_literal">command</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$control.which</span> <span class="tok-string_literal">command</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span></code></pre>
 <p>Find the path of an executable.</p>
 <p><a href="#control-which"><code>which</code></a> searches the directories of the <code>$crush.end[PATH]</code> enivornment variable list for the specified command and returns the path to the first match.</p>
 <h1>Examples</h1>
@@ -3473,7 +3473,7 @@ caught too. A stream nested inside a value <code>body</code> returns is not read
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>command</code> (string) the name of the command to find.</p>
+<li><p><code>command</code> (one_of $string $file $binary) the name of the command to find.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -3802,7 +3802,7 @@ mode, they are also printed as soon as they happen, unless disabled (see
 </article>
 <article class="cmd" id="crush-warn-new">
 <h4 class="cmd-title"><code>$crush.warn.new</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$crush.warn.new</span> <span class="tok-string_literal">message</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$crush.warn.new</span> <span class="tok-string_literal">message</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span></code></pre>
 <p>Report a warning to the bounded log $crush.warn.list keeps.</p>
 <p>Every builtin that presses on past a partial failure (each/where/group/files,
 and others) reports it through this exact same mechanism instead of aborting;
@@ -3813,7 +3813,7 @@ wants to flag something without stopping.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>message</code> (string) the warning message to report.</p>
+<li><p><code>message</code> (one_of $string $file $binary) the warning message to report.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -3916,9 +3916,10 @@ first one listed).</p>
 </article>
 <article class="cmd" id="dns-query">
 <h3 class="cmd-title"><code>$dns.query</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$dns.query</span> <span class="tok-identifier">$name</span><span class="tok-operator">:</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <span class="tok-identifier">$record_type</span><span class="tok-operator">:</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <span class="tok-operator">=</span> <span class="tok-string_literal">&quot;A&quot;</span> <span class="tok-identifier">$tcp</span><span class="tok-operator">:</span> <a href="#types-bool"><span class="tok-identifier">$bool</span></a> <span class="tok-operator">=</span> <span class="tok-identifier">$false</span> \
-  <span class="tok-identifier">$nameserver</span><span class="tok-operator">:</span> <span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-empty"><span class="tok-identifier">$empty</span></a><span class="tok-operator">)</span> <span class="tok-operator">=</span> <a href="#types-empty"><span class="tok-identifier">$empty</span></a> <span class="tok-identifier">$port</span><span class="tok-operator">:</span> <a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-operator">=</span> <span class="tok-numeric_literal">53</span> \
-  <span class="tok-identifier">$no_follow_cname</span><span class="tok-operator">:</span> <a href="#types-bool"><span class="tok-identifier">$bool</span></a> <span class="tok-operator">=</span> <span class="tok-identifier">$false</span> <a href="#control-timeout"><span class="tok-identifier">$timeout</span></a><span class="tok-operator">:</span> <a href="#types-duration"><span class="tok-identifier">$duration</span></a> <span class="tok-operator">=</span> <span class="tok-numeric_literal">5s</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$dns.query</span> <span class="tok-identifier">$name</span><span class="tok-operator">:</span> <span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span> <span class="tok-identifier">$record_type</span><span class="tok-operator">:</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <span class="tok-operator">=</span> <span class="tok-string_literal">A</span> \
+  <span class="tok-identifier">$tcp</span><span class="tok-operator">:</span> <a href="#types-bool"><span class="tok-identifier">$bool</span></a> <span class="tok-operator">=</span> <span class="tok-identifier">$false</span> <span class="tok-identifier">$nameserver</span><span class="tok-operator">:</span> <span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> \
+  <a href="#types-empty"><span class="tok-identifier">$empty</span></a><span class="tok-operator">)</span> <span class="tok-operator">=</span><span class="tok-error"> &lt;empty&gt; $port: $integer = 53 $no_follow_cname: $bool = $false \
+  $timeout: $duration = 5s</span></code></pre>
 <p>Look up a DNS record.</p>
 <p>The columns of the returned table depend on <code>record_type</code>:</p>
 <ul>
@@ -3954,13 +3955,13 @@ unqualified name.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>name</code> (string) DNS record to look up.</p>
+<li><p><code>name</code> (one_of $string $file $binary) DNS record to look up.</p>
 </li>
-<li><p><code>record_type</code> (default: <code>&quot;A&quot;</code>, allowed: <code>&quot;A&quot;</code>, <code>&quot;AAAA&quot;</code>, <code>&quot;CNAME&quot;</code>, <code>&quot;MX&quot;</code>, <code>&quot;NS&quot;</code>, <code>&quot;PTR&quot;</code>, <code>&quot;SOA&quot;</code>, <code>&quot;SRV&quot;</code>, <code>&quot;TXT&quot;</code>) DNS record type.</p>
+<li><p><code>record_type</code> (default: <code>A</code>, allowed: <code>A</code>, <code>AAAA</code>, <code>CNAME</code>, <code>MX</code>, <code>NS</code>, <code>PTR</code>, <code>SOA</code>, <code>SRV</code>, <code>TXT</code>) DNS record type.</p>
 </li>
 <li><p><code>tcp</code> (default: <code>$false</code>) use TCP as the transport instead of UDP.</p>
 </li>
-<li><p><code>nameserver</code> (default: <code>$empty</code>) the nameserver to talk to. If none is given, use the nameservers configured in <code>/etc/resolv.conf</code>.</p>
+<li><p><code>nameserver</code> (default: <code>&lt;empty&gt;</code>) the nameserver to talk to. If none is given, use the nameservers configured in <code>/etc/resolv.conf</code>.</p>
 </li>
 <li><p><code>port</code> (default: <code>53</code>) port to talk to the nameserver on.</p>
 </li>
@@ -3973,9 +3974,9 @@ unqualified name.</p>
 </article>
 <article class="cmd" id="dns-query_reverse">
 <h3 class="cmd-title"><code>$dns.query_reverse</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$dns.query_reverse</span> <span class="tok-identifier">$address</span><span class="tok-operator">:</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <span class="tok-identifier">$tcp</span><span class="tok-operator">:</span> <a href="#types-bool"><span class="tok-identifier">$bool</span></a> <span class="tok-operator">=</span> <span class="tok-identifier">$false</span> \
-  <span class="tok-identifier">$nameserver</span><span class="tok-operator">:</span> <span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-empty"><span class="tok-identifier">$empty</span></a><span class="tok-operator">)</span> <span class="tok-operator">=</span> <a href="#types-empty"><span class="tok-identifier">$empty</span></a> <span class="tok-identifier">$port</span><span class="tok-operator">:</span> <a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-operator">=</span> <span class="tok-numeric_literal">53</span> \
-  <a href="#control-timeout"><span class="tok-identifier">$timeout</span></a><span class="tok-operator">:</span> <a href="#types-duration"><span class="tok-identifier">$duration</span></a> <span class="tok-operator">=</span> <span class="tok-numeric_literal">5s</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$dns.query_reverse</span> <span class="tok-identifier">$address</span><span class="tok-operator">:</span> <span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span> \
+  <span class="tok-identifier">$tcp</span><span class="tok-operator">:</span> <a href="#types-bool"><span class="tok-identifier">$bool</span></a> <span class="tok-operator">=</span> <span class="tok-identifier">$false</span> <span class="tok-identifier">$nameserver</span><span class="tok-operator">:</span> <span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> \
+  <a href="#types-empty"><span class="tok-identifier">$empty</span></a><span class="tok-operator">)</span> <span class="tok-operator">=</span><span class="tok-error"> &lt;empty&gt; $port: $integer = 53 $timeout: $duration = 5s</span></code></pre>
 <p>Perform a reverse DNS lookup on a given IP address.</p>
 <p>Looks up the hostname associated with <code>address</code> via a <code>PTR</code> record,
 automatically building the reverse-lookup name DNS uses for this (e.g. under
@@ -3989,11 +3990,11 @@ contain one.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>address</code> (string) IP address to look up. Can be either IPv4 or IPv6.</p>
+<li><p><code>address</code> (one_of $string $file $binary) IP address to look up. Can be either IPv4 or IPv6.</p>
 </li>
 <li><p><code>tcp</code> (default: <code>$false</code>) use TCP connection instead of UDP.</p>
 </li>
-<li><p><code>nameserver</code> (default: <code>$empty</code>) override the nameserver to talk to.</p>
+<li><p><code>nameserver</code> (default: <code>&lt;empty&gt;</code>) override the nameserver to talk to.</p>
 </li>
 <li><p><code>port</code> (default: <code>53</code>) DNS port.</p>
 </li>
@@ -4411,8 +4412,8 @@ granularity differs by platform.</p>
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#grpc-connect"><code>$grpc.connect</code></a></li></ul></nav>
 <article class="cmd" id="grpc-connect">
 <h3 class="cmd-title"><code>$grpc.connect</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$grpc.connect</span> <span class="tok-string_literal">host</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span> <span class="tok-operator">@</span> <span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">)</span> <span class="tok-operator">[</span><span class="tok-named_argument">--plaintext</span><span class="tok-operator">]</span> \
-  <span class="tok-operator">[</span><span class="tok-string_literal">timeout</span><span class="tok-operator">=</span><span class="tok-string_literal">duration</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">port</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$grpc.connect</span> <span class="tok-string_literal">host</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span> <span class="tok-operator">@</span> <span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> \
+  <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">)</span> <span class="tok-operator">[</span><span class="tok-named_argument">--plaintext</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">timeout</span><span class="tok-operator">=</span><span class="tok-string_literal">duration</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">port</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span></code></pre>
 <p>Create a connection to a gRPC service.</p>
 <p>gRPC (https://grpc.io) is Google&#39;s open-source, high-performance RPC
 framework, built on HTTP/2 and Protocol Buffers.</p>
@@ -4434,7 +4435,7 @@ The grpc methods support tab completion of argument names. They also come with h
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>host</code> (string) the host to connect to.</p>
+<li><p><code>host</code> (one_of $string $file $binary) the host to connect to.</p>
 </li>
 <li><p><code>service</code> (one_of $string $glob $re) the service to connect to on this host. This can be a string, a glob or a regular expression, in order to allow you to easily specify multiple services, e.g. use <code>*</code> to connect to all available services.</p>
 </li>
@@ -4691,8 +4692,9 @@ priority and a user/kernel CPU-time split.</p>
 </article>
 <article class="cmd" id="io-http">
 <h3 class="cmd-title"><code>$io.http</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$io.http</span> <span class="tok-string_literal">uri</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span> <span class="tok-operator">[</span><span class="tok-string_literal">method</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">form</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> \
-  <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">header</span><span class="tok-operator">=</span><span class="tok-file_literal">string...</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">timeout</span><span class="tok-operator">=</span><span class="tok-string_literal">duration</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$io.http</span> <span class="tok-string_literal">uri</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span> <span class="tok-operator">[</span><span class="tok-string_literal">method</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">form</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> \
+  <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">header</span><span class="tok-operator">=</span><span class="tok-file_literal">string...</span><span class="tok-operator">]</span> \
+  <span class="tok-operator">[</span><span class="tok-string_literal">timeout</span><span class="tok-operator">=</span><span class="tok-string_literal">duration</span><span class="tok-operator">]</span></code></pre>
 <p>Make a http request.</p>
 <p>Returns a struct with the following fields:</p>
 <ul>
@@ -4712,7 +4714,7 @@ https://www.iana.org/assignments/http-status-codes/http-status-codes.xhtml.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>uri</code> (string) URI to request.</p>
+<li><p><code>uri</code> (one_of $string $file $binary) URI to request.</p>
 </li>
 <li><p><code>method</code> (default: <code>GET</code>, allowed: <code>GET</code>, <code>POST</code>, <code>PUT</code>, <code>DELETE</code>, <code>HEAD</code>, <code>OPTIONS</code>, <code>CONNECT</code>, <code>PATCH</code>, <code>TRACE</code>) the HTTP method to use in this request.</p>
 </li>
@@ -4730,7 +4732,7 @@ https://www.iana.org/assignments/http-status-codes/http-status-codes.xhtml.</p>
 <div class="cmd-doc"><pre><code><span class="tok-command">$io.ping</span> <a href="#host"><span class="tok-identifier">$host</span></a><span class="tok-operator">:</span> <span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span> <a href="#stream-count"><span class="tok-identifier">$count</span></a><span class="tok-operator">:</span> <a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-operator">=</span> <span class="tok-numeric_literal">0</span> \
   <span class="tok-identifier">$interval</span><span class="tok-operator">:</span> <a href="#types-duration"><span class="tok-identifier">$duration</span></a> <span class="tok-operator">=</span> <span class="tok-numeric_literal">1s</span> <a href="#control-timeout"><span class="tok-identifier">$timeout</span></a><span class="tok-operator">:</span> <a href="#types-duration"><span class="tok-identifier">$duration</span></a> <span class="tok-operator">=</span> <span class="tok-numeric_literal">1s</span> <span class="tok-identifier">$deadline</span><span class="tok-operator">:</span> <a href="#types-duration"><span class="tok-identifier">$duration</span></a> <span class="tok-operator">=</span> <span class="tok-numeric_literal">0h</span> \
   <span class="tok-identifier">$ttl</span><span class="tok-operator">:</span> <a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-operator">=</span> <span class="tok-numeric_literal">0</span> <span class="tok-identifier">$size</span><span class="tok-operator">:</span> <a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-operator">=</span> <span class="tok-numeric_literal">56</span> <span class="tok-identifier">$dont_fragment</span><span class="tok-operator">:</span> <a href="#types-bool"><span class="tok-identifier">$bool</span></a> <span class="tok-operator">=</span> <span class="tok-identifier">$false</span> \
-  <a href="#control-source"><span class="tok-identifier">$source</span></a><span class="tok-operator">:</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <span class="tok-operator">=</span> <span class="tok-string_literal">&quot;&quot;</span></code></pre>
+  <a href="#control-source"><span class="tok-identifier">$source</span></a><span class="tok-operator">:</span> <span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span> <span class="tok-operator">=</span> <span class="tok-string_literal">&quot;&quot;</span></code></pre>
 <p>Sends ICMP echo requests to a host.</p>
 <p>Sends ICMP echo request packets to the given host and reports one row
 per request: whether it was answered, the round-trip time, and the
@@ -4753,7 +4755,8 @@ value is rejected rather than silently clamped.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-command">$io.ping</span> <span class="tok-file_literal">example.com</span> <span class="tok-string_literal">count</span><span class="tok-operator">=</span><span class="tok-numeric_literal">10</span> <span class="tok-string_literal">interval</span><span class="tok-operator">=</span><span class="tok-numeric_literal">500ms</span>
 <span class="tok-command">$io.ping</span> <span class="tok-file_literal">example.com</span> <span class="tok-operator">|</span> <a href="#stream-head"><span class="tok-command">head</span></a> <span class="tok-numeric_literal">5</span>
-<span class="tok-command">$io.ping</span> <span class="tok-file_literal">example.com</span> <span class="tok-string_literal">count</span><span class="tok-operator">=</span><span class="tok-numeric_literal">20</span> <span class="tok-operator">|</span> <span class="tok-command">aggregate</span> <span class="tok-string_literal">avg</span><span class="tok-operator">=</span><span class="tok-string_literal">avg</span><span class="tok-operator">(</span><a href="#types-time"><span class="tok-identifier">$time</span></a><span class="tok-operator">)</span></code></pre>
+<span class="tok-comment"># Count the lost packets</span>
+<span class="tok-command">$io.ping</span> <span class="tok-file_literal">example.com</span> <span class="tok-string_literal">count</span><span class="tok-operator">=</span><span class="tok-numeric_literal">20</span> <span class="tok-operator">|</span> <a href="#stream-where"><span class="tok-command">where</span></a> <span class="tok-operator">{</span><span class="tok-operator">(</span><a href="#types-time"><span class="tok-identifier">$time</span></a> <span class="tok-operator">==</span> <a href="#types-empty"><span class="tok-identifier">$empty</span></a><span class="tok-operator">)</span><span class="tok-operator">}</span> <span class="tok-operator">|</span> <a href="#stream-count"><span class="tok-command">count</span></a></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -5212,14 +5215,15 @@ itself) shouldn&#39;t rely on <code>$pup.to</code> delivering bytes promptly.</p
 <article class="cmd" id="io-split-from">
 <h4 class="cmd-title"><code>$io.split.from</code></h4>
 <div class="cmd-doc"><pre><code><span class="tok-command">$io.split.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> \
-  <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-string_literal">separator</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span> <span class="tok-operator">[</span><span class="tok-string_literal">trim</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--allow_empty</span><span class="tok-operator">]</span></code></pre>
+  <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-string_literal">separator</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span> <span class="tok-operator">[</span><span class="tok-string_literal">trim</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> \
+  <span class="tok-operator">[</span><span class="tok-named_argument">--allow_empty</span><span class="tok-operator">]</span></code></pre>
 <p>Read specified files (or input) as a table, split on the specified separator characters.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
 <li><p><code>files</code> (one_of $file $glob $re $string $binary $binary_stream) the files to read from (read from input if no file is specified).</p>
 </li>
-<li><p><code>separator</code> (string) characters to split on.</p>
+<li><p><code>separator</code> (one_of $string $file $binary) characters to split on.</p>
 </li>
 <li><p><code>trim</code> (string) characters to trim from start and end of each token.</p>
 </li>
@@ -7364,12 +7368,12 @@ patterns at the cost of more complex syntax.</p>
 </article>
 <article class="cmd" id="types-glob-new">
 <h4 class="cmd-title"><code>$types.glob.new</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.glob.new</span> <span class="tok-string_literal">glob</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.glob.new</span> <span class="tok-string_literal">glob</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span></code></pre>
 <p>Create a glob from a string.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>glob</code> (string) the string representation of the glob.</p>
+<li><p><code>glob</code> (one_of $string $file $binary) the string representation of the glob.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -7598,12 +7602,12 @@ simple wildcard patterns but with much simpler syntax.</p>
 </article>
 <article class="cmd" id="types-re-new">
 <h4 class="cmd-title"><code>$types.re.new</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.re.new</span> <span class="tok-string_literal">pattern</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.re.new</span> <span class="tok-string_literal">pattern</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span></code></pre>
 <p>Compile a string into a new regular expression instance.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>pattern</code> (string) the new regular expression as a string.</p>
+<li><p><code>pattern</code> (one_of $string $file $binary) the new regular expression as a string.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -7612,7 +7616,8 @@ simple wildcard patterns but with much simpler syntax.</p>
 </article>
 <article class="cmd" id="types-re-replace">
 <h4 class="cmd-title"><code>$types.re.replace</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.re.replace</span> <span class="tok-string_literal">text</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span> <span class="tok-string_literal">replacement</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.re.replace</span> <span class="tok-string_literal">text</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span> <span class="tok-string_literal">replacement</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> \
+  <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span></code></pre>
 <p>Replace the first match of the regex in text with the replacement.</p>
 <p>The replacement string may reference capture groups from the match: <code>$0</code> for
 the whole match, <code>$1</code>, <code>$2</code>, ... for positional groups, or <code>$name</code> for a named group
@@ -7627,9 +7632,9 @@ group number or name.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>text</code> (string) the text to perform replacement on.</p>
+<li><p><code>text</code> (one_of $string $file $binary) the text to perform replacement on.</p>
 </li>
-<li><p><code>replacement</code> (string) the replacement text; may reference capture groups, see above.</p>
+<li><p><code>replacement</code> (one_of $string $file $binary) the replacement text; may reference capture groups, see above.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -7638,7 +7643,8 @@ group number or name.</p>
 </article>
 <article class="cmd" id="types-re-replace_all">
 <h4 class="cmd-title"><code>$types.re.replace_all</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.re.replace_all</span> <span class="tok-string_literal">text</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span> <span class="tok-string_literal">replacement</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.re.replace_all</span> <span class="tok-string_literal">text</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span> \
+  <span class="tok-string_literal">replacement</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span></code></pre>
 <p>Replace all matches of the regex in text with the replacement.</p>
 <p>The replacement string may reference capture groups from each match: <code>$0</code> for
 the whole match, <code>$1</code>, <code>$2</code>, ... for positional groups, or <code>$name</code> for a named group
@@ -7653,9 +7659,9 @@ group number or name.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>text</code> (string) the text to perform replacement on.</p>
+<li><p><code>text</code> (one_of $string $file $binary) the text to perform replacement on.</p>
 </li>
-<li><p><code>replacement</code> (string) the replacement text; may reference capture groups, see above.</p>
+<li><p><code>replacement</code> (one_of $string $file $binary) the replacement text; may reference capture groups, see above.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -7664,7 +7670,7 @@ group number or name.</p>
 </article>
 <article class="cmd" id="types-re-replace_all_with">
 <h4 class="cmd-title"><code>$types.re.replace_all_with</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.re.replace_all_with</span> <span class="tok-string_literal">text</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span> <span class="tok-string_literal">body</span><span class="tok-operator">=</span><span class="tok-string_literal">command</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.re.replace_all_with</span> <span class="tok-string_literal">text</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span> <span class="tok-string_literal">body</span><span class="tok-operator">=</span><span class="tok-string_literal">command</span></code></pre>
 <p>Replace all matches of the regex in text, computing each match&#39;s replacement with a closure.</p>
 <p><code>body</code> is called once per match, with the whole match and each of its capture
 groups (in order) as positional arguments; a capture group that didn&#39;t participate in
@@ -7682,7 +7688,7 @@ other match exactly as it was, which <code>replace_all</code> has no way to expr
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>text</code> (string) the text to perform replacement on.</p>
+<li><p><code>text</code> (one_of $string $file $binary) the text to perform replacement on.</p>
 </li>
 <li><p><code>body</code> (command) called once per match with the whole match and its capture groups as positional arguments; its return value is that match&#39;s replacement.</p>
 </li>
@@ -7883,12 +7889,12 @@ erroring, crush falls back to displaying it as the placeholder text
 </article>
 <article class="cmd" id="types-string-ends_with">
 <h4 class="cmd-title"><code>$types.string.ends_with</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.string.ends_with</span> <span class="tok-string_literal">suffix</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.string.ends_with</span> <span class="tok-string_literal">suffix</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span></code></pre>
 <p>True if this string ends with the specified suffix.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>suffix</code> (string) suffix to check for.</p>
+<li><p><code>suffix</code> (one_of $string $file $binary) suffix to check for.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -8084,7 +8090,7 @@ erroring, crush falls back to displaying it as the placeholder text
 </article>
 <article class="cmd" id="types-string-split">
 <h4 class="cmd-title"><code>$types.string.split</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.string.split</span> <span class="tok-string_literal">separator</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.string.split</span> <span class="tok-string_literal">separator</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span></code></pre>
 <p>Splits a string using the specified separator.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Returns [&quot;Hello&quot;, &quot;World&quot;]</span>
@@ -8092,7 +8098,7 @@ erroring, crush falls back to displaying it as the placeholder text
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>separator</code> (string) the separator to split on.</p>
+<li><p><code>separator</code> (one_of $string $file $binary) the separator to split on.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -8101,12 +8107,12 @@ erroring, crush falls back to displaying it as the placeholder text
 </article>
 <article class="cmd" id="types-string-starts_with">
 <h4 class="cmd-title"><code>$types.string.starts_with</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.string.starts_with</span> <span class="tok-string_literal">prefix</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.string.starts_with</span> <span class="tok-string_literal">prefix</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span></code></pre>
 <p>True if this string starts with the specified prefix.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>prefix</code> (string) prefix to check for.</p>
+<li><p><code>prefix</code> (one_of $string $file $binary) prefix to check for.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -8443,7 +8449,7 @@ points in time.</p>
 </article>
 <article class="cmd" id="types-time-format">
 <h4 class="cmd-title"><code>$types.time.format</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.time.format</span> <span class="tok-string_literal">format</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.time.format</span> <span class="tok-string_literal">format</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span></code></pre>
 <p>Format this time using a strftime-style pattern string.</p>
 <p>Date specifiers:</p>
 <ul>
@@ -8546,7 +8552,7 @@ Special characters:</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>format</code> (string) the format of the time.</p>
+<li><p><code>format</code> (one_of $string $file $binary) the format of the time.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -8565,7 +8571,8 @@ Special characters:</p>
 </article>
 <article class="cmd" id="types-time-parse">
 <h4 class="cmd-title"><code>$types.time.parse</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.time.parse</span> <span class="tok-string_literal">format</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span> <span class="tok-string_literal">time</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.time.parse</span> <span class="tok-string_literal">format</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span> <span class="tok-string_literal">time</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> \
+  <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span></code></pre>
 <p>Parse a time string using a strptime-style pattern string.</p>
 <p>After parsing the date, it will be converted to the local time zone.
 Date specifiers:</p>
@@ -8669,9 +8676,9 @@ Special characters:</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>format</code> (string) the format of the time.</p>
+<li><p><code>format</code> (one_of $string $file $binary) the format of the time.</p>
 </li>
-<li><p><code>time</code> (string) the time string to parse.</p>
+<li><p><code>time</code> (one_of $string $file $binary) the time string to parse.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
