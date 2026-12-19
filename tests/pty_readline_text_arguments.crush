@@ -1,15 +1,24 @@
 # $io.readline's `prompt` and `history`, and $pty.create's `arguments`, accept any
 # textual value (`one_of $string $file $binary`). A nested crush runs a script (passed
-# to $pty.create as a file value) that reads a line using a binary prompt and history
-# name, then echoes it back.
+# to $pty.create as a file value, then as a binary) that reads a line using a binary
+# prompt and a file history name, then echoes it back.
+#
+# Everything this test writes -- the script and the nested sessions' config directory
+# (history files) -- lives in one directory private to this run, under $TMPDIR (or
+# /tmp), named after this process's pid. It's removed both before (in case an earlier,
+# crashed run with the same pid left it behind) and after use.
+
+$tmp := $(try { $crush.env["TMPDIR"] } catch {|$e| "/tmp"})
+$dir := $(convert $file $("{}/crush_pty_readline_text_{}".format $tmp $($crush.pid)))
+cmd rm "-rf" $dir
+mkdir $dir
+$script := $dir["readline.crush"]
+$config := $dir["config"]
+
+$bin.from $("$line := $(readline prompt=$($bin.from \"TEXT-PROMPT> \" | materialize) history=$(convert $file \"text_test\"))\necho $(\"GOT {}\".format $line)\n") | $bin.to $script
+$crush.env["XDG_CONFIG_HOME"] = $(convert $string $config)
 
 $crush_bin := $($crush.env["CRUSH_BIN"])
-$id := $($random.integer 1000000000)
-$script := $(convert $file $("/tmp/pty_readline_text_{}.crush".format $id))
-$config := $("/tmp/pty_readline_text_config_{}".format $id)
-$bin.from $("$line := $(readline prompt=$($bin.from \"TEXT-PROMPT> \" | materialize) history=$(convert $file \"text_test\"))\necho $(\"GOT {}\".format $line)\n") | $bin.to $script
-$crush.env["XDG_CONFIG_HOME"] = $config
-
 $t := $($pty.create $crush_bin $script)
 $t.wait_for "TEXT-PROMPT> "
 $t.write "hello\n"
@@ -17,14 +26,12 @@ $t.wait_for "GOT hello"
 $t.close
 
 # The history was saved under the name given as a file value.
-assert $($(convert $file $("{}/crush/text_test_history".format $config)).exists)
+assert $($config["crush"]["text_test_history"].exists)
 
-# A binary argument to $pty.create works too.
 $t2 := $($pty.create $crush_bin $($bin.from $(convert $string $script) | materialize))
 $t2.wait_for "TEXT-PROMPT> "
 $t2.write "again\n"
 $t2.wait_for "GOT again"
 $t2.close
 
-rm $script
-cmd rm "-rf" $config
+cmd rm "-rf" $dir

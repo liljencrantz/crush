@@ -54,10 +54,11 @@ assert ($($percent.from $($f "a%2Fb")) == "a/b")
 # io.http (a list of headers). Nothing listens on port 1, so a well-formed header list
 # gets as far as the request; a malformed one is rejected before that, which shows each
 # file or binary element was read as text.
-$err := ""
+$type := ""
 $headers := $($list.of $($b "X-A: 1") $($f "X-B:2"))
-try { http "http://127.0.0.1:1/" header=$headers } catch {|$e| $err = $e.message}
-assert ($err.ends_with("(http://127.0.0.1:1/)")) $("unexpected error: {}".format $err)
+try { http "http://127.0.0.1:1/" header=$headers } catch {|$e| $type = $e.type}
+assert ($type == "ReqwestError") $("unexpected error type: {}".format $type)
+$err := ""
 $bad_headers := $($list.of $($b "no colon"))
 try { http "http://127.0.0.1:1/" header=$bad_headers } catch {|$e| $err = $e.message}
 assert ($err == "Bad header format. Expected `key:value`.") $("unexpected error: {}".format $err)

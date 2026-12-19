@@ -1,0 +1,19 @@
+# List-valued text arguments (`Vec<Text>`): an unnamed collector ($pty.create's
+# `arguments`) takes each textual value as its own argument, so a list is spread into
+# it with `@`; a named list argument ($io.http's `header`) takes one list. A non-text
+# element is rejected, naming the argument and the element's index.
+
+$args := $($list.of $($bin.from "hello" | materialize) $(convert $file "world"))
+$t := $($pty.create echo @$args)
+$t.wait_for "hello world"
+$t.close
+
+$mixed := $($list.of "a" 1)
+
+$err := ""
+try { $pty.create echo @$mixed } catch {|$e| $err = $e.message}
+assert ($err.starts_with("Argument `arguments`: expected a textual value")) $("unexpected error: {}".format $err)
+
+$err2 := ""
+try { http "http://127.0.0.1:1/" header=$mixed } catch {|$e| $err2 = $e.message}
+assert ($err2.starts_with("`header`: the element at index 1: expected a textual value")) $("unexpected error: {}".format $err2)

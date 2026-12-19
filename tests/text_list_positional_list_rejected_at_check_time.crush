@@ -1,0 +1,7 @@
+# An unnamed `Vec<Text>` collector ($pty.create's `arguments`) takes each textual value
+# as its own argument; a list passed as one positional argument is not textual, so the
+# script is rejected when it is checked, before anything runs ("before" is never
+# printed). Spread it with `@$args` instead, see tests/text_list_arguments.crush.
+$args := $($list.of "hello" "world")
+echo "before"
+$pty.create echo $args
