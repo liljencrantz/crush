@@ -26,6 +26,11 @@ try { assert $false $($f "file/message") } catch {|$e| $msg = $e.message}
 assert ($msg == "file/message")
 try { assert $false } catch {|$e| $msg = $e.message}
 assert ($msg == "Assertion failed") "the default message is still used"
+# A message that isn't valid UTF-8 still raises an AssertionError, with the invalid
+# bytes replaced.
+$msg = ""
+try { assert $false $($hex.from "61ff" | materialize) } catch AssertionError {|$e| $msg = $e.message}
+assert ($msg == "a\ufffd") $("unexpected message: {}".format $msg)
 
 # io.split.from (an optional trim)
 $tokens := $(" a ,_b_" | $split.from separator="," trim=$($b " _") | select token | $list.collect token)

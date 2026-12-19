@@ -155,7 +155,9 @@ fn assert(mut context: CommandContext) -> CrushResult<()> {
     if cfg.condition {
         context.output.empty()
     } else {
-        assertion_error(cfg.message.as_string()?)
+        // Lossy: a failed assertion must raise an `AssertionError`, even if its
+        // message isn't valid UTF-8.
+        assertion_error(cfg.message.as_string_lossy())
     }
 }
 

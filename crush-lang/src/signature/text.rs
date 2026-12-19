@@ -90,6 +90,16 @@ impl Text {
         }
     }
 
+    /// The text as a string, replacing anything that isn't valid UTF-8 with U+FFFD, for
+    /// when some text is better than an error (e.g. the message of an error being raised).
+    pub fn as_string_lossy(&self) -> String {
+        match &self.value {
+            TextValue::File(p) => p.to_string_lossy().into_owned(),
+            TextValue::Binary(b) => String::from_utf8_lossy(b).into_owned(),
+            TextValue::String(s) => s.to_string(),
+        }
+    }
+
     pub fn as_path(&self) -> PathBuf {
         match &self.value {
             TextValue::File(p) => p.to_path_buf(),
@@ -191,6 +201,13 @@ mod tests {
         // Without an argument name, the message is just the conversion failure.
         let err = Text::try_from(binary(&[0xff])).unwrap().as_string().unwrap_err();
         assert!(err.message().starts_with("invalid utf-8"), "{}", err.message());
+    }
+
+    #[test]
+    fn lossy_conversion_never_fails() {
+        let t = Text::from_argument(binary(&[b'a', 0xff]), "message").unwrap();
+        assert_eq!(t.as_string_lossy(), "a\u{fffd}");
+        assert_eq!(Text::from("x").as_string_lossy(), "x");
     }
 
     #[test]
