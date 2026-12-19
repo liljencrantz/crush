@@ -92,6 +92,10 @@ would for an autoconf-based project:
 
     CRUSH_SYSCONFDIR=/usr/local/etc cargo install --path .
 
+`scripts/install.sh` honors it too: run as `CRUSH_SYSCONFDIR=/usr/local/etc
+scripts/install.sh`, it builds crush with that value and installs the native
+commands into `/usr/local/etc/crush/modules` to match.
+
 This is baked into the resulting binary at compile time, not read from the
 environment at runtime -- rebuilding (even just `touch build.rs && cargo build`) is
 required to pick up a changed value.

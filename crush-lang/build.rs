@@ -22,8 +22,14 @@ fn main() {
     // the Cargo analog of autoconf's `--sysconfdir`: a packager building for a
     // nonstandard prefix sets `CRUSH_SYSCONFDIR=/usr/local/etc cargo build
     // --release` instead of passing a configure flag. Defaults to `/etc`, matching
-    // every major Linux distribution and macOS.
-    let sysconfdir = env::var("CRUSH_SYSCONFDIR").unwrap_or_else(|_| "/etc".to_string());
+    // every major Linux distribution and macOS. An empty value counts as unset (a
+    // relative, empty sysconfdir would make crush look for its system config
+    // relative to whatever directory it's started in) -- scripts/install.sh's
+    // `${CRUSH_SYSCONFDIR:-/etc}` resolves it the same way.
+    let sysconfdir = env::var("CRUSH_SYSCONFDIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/etc".to_string());
     println!("cargo:rustc-env=CRUSH_SYSCONFDIR={}", sysconfdir);
     println!("cargo:rerun-if-env-changed=CRUSH_SYSCONFDIR");
 }

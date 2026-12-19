@@ -5,7 +5,9 @@
 # --path .), then builds and installs every native-command crate in the
 # workspace (any [workspace] member whose Cargo.toml has a
 # [package.metadata.native-command] table, e.g. { namespace = "host",
-# setuid = true }) system-wide, into /etc/crush/modules/<namespace>. A crate
+# setuid = true }) system-wide, into /etc/crush/modules/<namespace> (or
+# $CRUSH_SYSCONFDIR/crush/modules/<namespace>, matching the crush binary it
+# just built, if that's set). A crate
 # installs one command named after itself (native-procs -> procs), or every
 # command its table's `commands` array lists (native-dns: query,
 # query_reverse), plus its helper binary if it has one -- never setuid, in
@@ -61,7 +63,8 @@ With no arguments: checks for a Rust toolchain (bootstrapping one via
 rustup if missing or too old), builds and installs crush itself, then
 builds every native-command crate in the workspace and installs it
 system-wide, root-owned, into /etc/crush/modules/<namespace> (setuid-root
-for a crate that declares setuid = true), via sudo (which may prompt for
+for a crate that declares setuid = true; \$CRUSH_SYSCONFDIR replaces /etc
+if set, as it does for the crush binary this builds), via sudo (which may prompt for
 your password). Nothing is installed into your home directory, and any
 per-user copy of one of these commands that would shadow the system-wide
 one is removed. Run as yourself, not root/sudo.
@@ -579,6 +582,12 @@ sudo_env=("PATH=$PATH")
 [ -z "${RUSTUP_HOME:-}" ] || sudo_env+=("RUSTUP_HOME=$RUSTUP_HOME")
 [ -z "${CARGO_HOME:-}" ] || sudo_env+=("CARGO_HOME=$CARGO_HOME")
 
+# Where the crush just installed looks for its system-wide modules: its
+# build baked in $CRUSH_SYSCONFDIR (an empty value counting as unset,
+# defaulting to /etc -- crush-lang/build.rs) plus /crush, so install there,
+# not always /etc/crush.
+system_root="${CRUSH_SYSCONFDIR:-/etc}/crush"
+
 installed=0
 while IFS= read -r member; do
     [ -n "$member" ] || continue
@@ -607,8 +616,8 @@ while IFS= read -r member; do
 
     note=""
     [ "$setuid" != true ] || note=", setuid-root"
-    info "installing $names system-wide (root-owned$note) -- may prompt for your password via sudo..."
-    sudo env "${sudo_env[@]}" "$script_path" --system "$member_dir" --namespace "$namespace" \
+    info "installing $names system-wide into $system_root/modules/$namespace (root-owned$note) -- may prompt for your password via sudo..."
+    sudo env "${sudo_env[@]}" "$script_path" --system "$member_dir" --namespace "$namespace" --root "$system_root" \
         || die "could not install $names system-wide (see the output above) -- nothing was installed into your home directory. Retry with: sudo env \"PATH=\$PATH\" $script_path --system '$member_dir' --namespace '$namespace'"
     installed=$((installed + ${#commands[@]}))
 
