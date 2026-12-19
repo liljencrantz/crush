@@ -24,7 +24,28 @@ binary or a file name that isn't valid UTF-8) can say which argument it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Text {
     value: TextValue,
-    argument: Option<&'static str>,
+    origin: Option<Origin>,
+}
+
+/// Where a `Text` came from, named in a failed conversion's error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// The argument of this name.
+    Argument(&'static str),
+    /// The command's piped-in input.
+    Input,
+}
+
+impl Origin {
+    fn error<T>(origin: Option<Origin>, message: String) -> CrushResult<T> {
+        match origin {
+            Some(Origin::Argument(argument)) => {
+                command_error(format!("Argument `{}`: {}", argument, message))
+            }
+            Some(Origin::Input) => command_error(format!("Input: {}", message)),
+            None => command_error(message),
+        }
+    }
 }
 
 /// The value a `Text` holds.
@@ -39,19 +60,38 @@ impl Text {
     pub fn new(value: TextValue) -> Text {
         Text {
             value,
-            argument: None,
+            origin: None,
         }
     }
 
     /// Convert `value`, the value of the argument named `argument`, to a `Text`. Fails if
     /// the value isn't textual.
     pub fn from_argument(value: Value, argument: &'static str) -> CrushResult<Text> {
+        Text::with_origin(value, Origin::Argument(argument))
+    }
+
+    /// Convert `value`, piped into a command as its input, to a `Text`. A binary stream
+    /// is read to its end, as a binary. Fails if the value isn't textual; a failure here or
+    /// in a later conversion is reported as the input's, not an argument's.
+    pub fn from_input(value: Value) -> CrushResult<Text> {
+        let value = match value {
+            Value::BinaryInputStream(mut reader) => {
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut reader, &mut bytes)?;
+                Value::Binary(Arc::from(bytes))
+            }
+            v => v,
+        };
+        Text::with_origin(value, Origin::Input)
+    }
+
+    fn with_origin(value: Value, origin: Origin) -> CrushResult<Text> {
         match Text::try_from(value) {
             Ok(t) => Ok(Text {
-                argument: Some(argument),
+                origin: Some(origin),
                 ..t
             }),
-            Err(e) => command_error(format!("Argument `{}`: {}", argument, e.message())),
+            Err(e) => Origin::error(Some(origin), e.message()),
         }
     }
 
@@ -61,14 +101,14 @@ impl Text {
 
     /// The name of the argument this value was bound to, if any.
     pub fn argument(&self) -> Option<&'static str> {
-        self.argument
+        match self.origin {
+            Some(Origin::Argument(argument)) => Some(argument),
+            _ => None,
+        }
     }
 
     fn conversion_error<T>(&self, message: String) -> CrushResult<T> {
-        match self.argument {
-            Some(argument) => command_error(format!("Argument `{}`: {}", argument, message)),
-            None => command_error(message),
-        }
+        Origin::error(self.origin, message)
     }
 
     /// The text as a string. A file's path and a binary's bytes must be valid UTF-8;
@@ -144,7 +184,7 @@ pub fn dump_text(list: &List, destination: &mut Vec<Text>, argument: &'static st
     for (idx, el) in list.iter().enumerate() {
         match Text::try_from(el) {
             Ok(t) => destination.push(Text {
-                argument: Some(argument),
+                origin: Some(Origin::Argument(argument)),
                 ..t
             }),
             Err(e) => {
@@ -201,6 +241,15 @@ mod tests {
         // Without an argument name, the message is just the conversion failure.
         let err = Text::try_from(binary(&[0xff])).unwrap().as_string().unwrap_err();
         assert!(err.message().starts_with("invalid utf-8"), "{}", err.message());
+    }
+
+    #[test]
+    fn input_errors_say_input_not_argument() {
+        let err = Text::from_input(binary(&[0xff])).unwrap().as_string().unwrap_err();
+        assert!(err.message().starts_with("Input: invalid utf-8"), "{}", err.message());
+        let err = Text::from_input(Value::Integer(1)).unwrap_err();
+        assert!(err.message().starts_with("Input: expected a textual value"), "{}", err.message());
+        assert_eq!(Text::from_input(Value::from("x")).unwrap().argument(), None);
     }
 
     #[test]

@@ -19,11 +19,12 @@ const PERCENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'~');
 
 /// The `input` argument if given, or else the value piped in. Either may be any textual
-/// value (`one_of $string $file $binary`).
+/// value (`one_of $string $file $binary`); a piped binary stream is read to its end, as a
+/// binary.
 fn input_text(input: Option<Text>, context: &mut CommandContext) -> CrushResult<Text> {
     match input {
         Some(t) => Ok(t),
-        None => Text::from_argument(context.input.recv()?, "input"),
+        None => Text::from_input(context.input.recv()?),
     }
 }
 

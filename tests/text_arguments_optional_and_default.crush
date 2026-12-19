@@ -48,6 +48,16 @@ assert ($($hex.from "ff" | materialize | $percent.to) == "%FF")
 assert ($($b "a b" | $percent.to) == "a%20b")
 assert ($($b "a%20b" | $percent.from) == "a b")
 assert ($($f "a%2Fb" | $percent.from) == "a/b")
+# A piped binary stream (not materialized) is read to its end, as a binary.
+assert ($($bin.from "a b" | $percent.to) == "a%20b")
+assert ($($hex.from "ff" | $percent.to) == "%FF")
+assert ($($bin.from "a%20b" | $percent.from) == "a b")
+# A piped error names the input, not an argument.
+$piped_err := ""
+try { $hex.from "ff" | $percent.from } catch {|$e| $piped_err = $e.message}
+assert ($piped_err.starts_with("Input: invalid utf-8")) $("unexpected error: {}".format $piped_err)
+try { seq 2 | $percent.to } catch {|$e| $piped_err = $e.message}
+assert ($piped_err.starts_with("Input: expected a textual value")) $("unexpected error: {}".format $piped_err)
 assert ($($percent.from $($b "a%20b")) == "a b")
 assert ($($percent.from $($f "a%2Fb")) == "a/b")
 
