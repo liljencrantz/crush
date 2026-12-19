@@ -294,12 +294,14 @@ to the specified directory. The signature of the `cd` builtin is:
 This signature means that the only argument `cd` accepts is `destination`, and the type of
 `destination` must be one of four different types: `string`, `file`, `glob` and `re`.
 
-Many arguments that take free-form text -- separators, prefixes and suffixes, regular
-expression and glob source text, time format strings, URLs and host names, error and
-warning messages, environment variable values -- are declared
-`one_of $string $file $binary`. A file or binary value passed to such an argument is
-converted to a string: a file's path is used as its text, and a binary's bytes must be
-valid UTF-8 (anything else is an error, not a lossy conversion). So
+Many arguments that take free-form text -- separators, prefixes and suffixes, padding,
+regular expression and glob source text, time format strings, URLs, host names and
+HTTP headers, prompts, error and warning messages, environment variable values,
+user names and passwords -- are declared `one_of $string $file $binary` (or a list of
+it). A file or binary value passed to such an argument is converted to a string: a
+file's path is used as its text, and a binary's bytes must be valid UTF-8. Anything
+else is an error naming the argument (e.g. ``Argument `separator`: invalid utf-8
+sequence of 1 bytes from index 0``), not a lossy conversion. So
 `"a/b/c".split $(convert $file "/")` and `"a,b".split $($bin.from "," | materialize)`
 work the same as passing a plain string.
 

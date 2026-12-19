@@ -2810,7 +2810,7 @@ effectively the language&#39;s own keywords.</p>
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#control-assert"><code>$control.assert</code></a></li><li class="idx-cmd"><a href="#control-bg"><code>$control.bg</code></a></li><li class="idx-cmd"><a href="#control-break"><code>$control.break</code></a></li><li class="idx-cmd"><a href="#control-cmd"><code>$control.cmd</code></a></li><li class="idx-cmd"><a href="#control-commands"><code>$control.commands</code></a></li><li class="idx-cmd"><a href="#control-continue"><code>$control.continue</code></a></li><li class="idx-cmd"><a href="#control-eval"><code>$control.eval</code></a></li><li class="idx-cmd"><a href="#control-exit"><code>$control.exit</code></a></li><li class="idx-cmd"><a href="#control-fg"><code>$control.fg</code></a></li><li class="idx-cmd"><a href="#control-for"><code>$control.for</code></a></li><li class="idx-cmd"><a href="#control-help"><code>$control.help</code></a></li><li class="idx-cmd"><a href="#control-if"><code>$control.if</code></a></li><li class="idx-cmd"><a href="#control-jobs"><code>$control.jobs</code></a></li><li class="idx-cmd"><a href="#control-loop"><code>$control.loop</code></a></li><li class="idx-cmd"><a href="#control-match"><code>$control.match</code></a></li><li class="idx-cmd"><a href="#control-pause"><code>$control.pause</code></a></li><li class="idx-cmd"><a href="#control-resume"><code>$control.resume</code></a></li><li class="idx-cmd"><a href="#control-return"><code>$control.return</code></a></li><li class="idx-cmd"><a href="#control-schedule"><code>$control.schedule</code></a></li><li class="idx-cmd"><a href="#control-sleep"><code>$control.sleep</code></a></li><li class="idx-cmd"><a href="#control-source"><code>$control.source</code></a></li><li class="idx-cmd"><a href="#control-terminate"><code>$control.terminate</code></a></li><li class="idx-cmd"><a href="#control-throw"><code>$control.throw</code></a></li><li class="idx-cmd"><a href="#control-timeit"><code>$control.timeit</code></a></li><li class="idx-cmd"><a href="#control-timeout"><code>$control.timeout</code></a></li><li class="idx-cmd"><a href="#control-timer"><code>$control.timer</code></a></li><li class="idx-cmd"><a href="#control-try"><code>$control.try</code></a></li><li class="idx-cmd"><a href="#control-which"><code>$control.which</code></a></li><li class="idx-cmd"><a href="#control-while"><code>$control.while</code></a></li></ul></nav>
 <article class="cmd" id="control-assert">
 <h3 class="cmd-title"><code>$control.assert</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$control.assert</span> <span class="tok-string_literal">condition</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span> <span class="tok-operator">[</span><span class="tok-string_literal">message</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$control.assert</span> <span class="tok-string_literal">condition</span><span class="tok-operator">=</span><span class="tok-string_literal">bool</span> <span class="tok-operator">[</span><span class="tok-string_literal">message</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span></code></pre>
 <p>Error out if the condition is false.</p>
 <p>Unlike assertions in some other languages, crush assert simply stops execution through
 by erroring out. This can be caught using a <a href="#control-try"><code>try</code></a>-command; the error&#39;s <a href="#types-type"><code>type</code></a> (as
@@ -4693,8 +4693,8 @@ priority and a user/kernel CPU-time split.</p>
 <article class="cmd" id="io-http">
 <h3 class="cmd-title"><code>$io.http</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$io.http</span> <span class="tok-string_literal">uri</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span> <span class="tok-operator">[</span><span class="tok-string_literal">method</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">form</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> \
-  <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">header</span><span class="tok-operator">=</span><span class="tok-file_literal">string...</span><span class="tok-operator">]</span> \
-  <span class="tok-operator">[</span><span class="tok-string_literal">timeout</span><span class="tok-operator">=</span><span class="tok-string_literal">duration</span><span class="tok-operator">]</span></code></pre>
+  <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">header</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> \
+  <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">timeout</span><span class="tok-operator">=</span><span class="tok-string_literal">duration</span><span class="tok-operator">]</span></code></pre>
 <p>Make a http request.</p>
 <p>Returns a struct with the following fields:</p>
 <ul>
@@ -4720,7 +4720,7 @@ https://www.iana.org/assignments/http-status-codes/http-status-codes.xhtml.</p>
 </li>
 <li><p><code>form</code> (one_of $file $glob $re $string $binary $binary_stream) form content, if any.</p>
 </li>
-<li><p><code>header</code> (list $string) HTTP headers, must be on the form &quot;key:value&quot;.</p>
+<li><p><code>header</code> (list $(one_of $string $file $binary)) HTTP headers, must be on the form &quot;key:value&quot;.</p>
 </li>
 <li><p><code>timeout</code> (default: <code>5s</code>) connection timeout.</p>
 </li>
@@ -4799,7 +4799,8 @@ value is rejected rather than silently clamped.</p>
 </article>
 <article class="cmd" id="io-readline">
 <h3 class="cmd-title"><code>$io.readline</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$io.readline</span> <span class="tok-operator">[</span><span class="tok-string_literal">prompt</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">history</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$io.readline</span> <span class="tok-operator">[</span><span class="tok-string_literal">prompt</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">history</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> \
+  <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span></code></pre>
 <p>Read a string of input from the user.</p>
 <p>The readline command uses the same keyboard shortcuts as crush itself uses internally.</p>
 <h1>Examples</h1>
@@ -4812,7 +4813,7 @@ value is rejected rather than silently clamped.</p>
 <ul>
 <li><p><code>prompt</code> (default: <code>&quot;crush# &quot;</code>) the prompt to show the user.</p>
 </li>
-<li><p><code>history</code> (string) load and save history under specified name.</p>
+<li><p><code>history</code> (one_of $string $file $binary) load and save history under specified name.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -5117,7 +5118,7 @@ value is rejected rather than silently clamped.</p>
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#io-percent-from"><code>$io.percent.from</code></a></li><li class="idx-cmd"><a href="#io-percent-to"><code>$io.percent.to</code></a></li></ul></nav>
 <article class="cmd" id="io-percent-from">
 <h4 class="cmd-title"><code>$io.percent.from</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$io.percent.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">input</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$io.percent.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">input</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span></code></pre>
 <p>Decode a percent-encoded string.</p>
 <p>Replaces every <code>%XX</code> escape with the byte it represents. Errors if the
 decoded bytes aren&#39;t valid UTF-8.</p>
@@ -5127,7 +5128,7 @@ decoded bytes aren&#39;t valid UTF-8.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>input</code> (string) the percent-encoded string to decode. Reads a string from input if unspecified.</p>
+<li><p><code>input</code> (one_of $string $file $binary) the percent-encoded string to decode. Reads a string from input if unspecified.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -5136,7 +5137,7 @@ decoded bytes aren&#39;t valid UTF-8.</p>
 </article>
 <article class="cmd" id="io-percent-to">
 <h4 class="cmd-title"><code>$io.percent.to</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$io.percent.to</span> <span class="tok-operator">[</span><span class="tok-string_literal">input</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$io.percent.to</span> <span class="tok-operator">[</span><span class="tok-string_literal">input</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span></code></pre>
 <p>Percent-encode a string for safe use in a URL.</p>
 <p>Escapes every byte except the RFC 3986 <code>unreserved</code> set -- ASCII letters,
 digits, and <code>-_.~</code> -- as <code>%XX</code>. This is the strictest common encoding, safe to
@@ -5149,7 +5150,7 @@ to one component of one.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>input</code> (string) the string to percent-encode. Reads a string from input if unspecified.</p>
+<li><p><code>input</code> (one_of $string $file $binary) the text to percent-encode. A binary is encoded byte by byte, and need not be valid UTF-8. Reads a string from input if unspecified.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -5215,8 +5216,8 @@ itself) shouldn&#39;t rely on <code>$pup.to</code> delivering bytes promptly.</p
 <article class="cmd" id="io-split-from">
 <h4 class="cmd-title"><code>$io.split.from</code></h4>
 <div class="cmd-doc"><pre><code><span class="tok-command">$io.split.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> \
-  <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-string_literal">separator</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span> <span class="tok-operator">[</span><span class="tok-string_literal">trim</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> \
-  <span class="tok-operator">[</span><span class="tok-named_argument">--allow_empty</span><span class="tok-operator">]</span></code></pre>
+  <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-string_literal">separator</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span> <span class="tok-operator">[</span><span class="tok-string_literal">trim</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> \
+  <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--allow_empty</span><span class="tok-operator">]</span></code></pre>
 <p>Read specified files (or input) as a table, split on the specified separator characters.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
@@ -5225,7 +5226,7 @@ itself) shouldn&#39;t rely on <code>$pup.to</code> delivering bytes promptly.</p
 </li>
 <li><p><code>separator</code> (one_of $string $file $binary) characters to split on.</p>
 </li>
-<li><p><code>trim</code> (string) characters to trim from start and end of each token.</p>
+<li><p><code>trim</code> (one_of $string $file $binary) characters to trim from start and end of each token.</p>
 </li>
 <li><p><code>allow_empty</code> (default: <code>$false</code>) allow empty tokens.</p>
 </li>
@@ -5637,8 +5638,8 @@ more numerically precise than going through a general-purpose <code>pow</code>.<
 <nav class="ns-index"><ul><li class="idx-cmd"><a href="#pty-create"><code>$pty.create</code></a></li></ul></nav>
 <article class="cmd" id="pty-create">
 <h3 class="cmd-title"><code>$pty.create</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$pty.create</span> <span class="tok-string_literal">command</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span> <span class="tok-operator">[</span><span class="tok-string_literal">arguments</span><span class="tok-operator">=</span><span class="tok-file_literal">string...</span><span class="tok-operator">]</span> \
-  <span class="tok-operator">[</span><span class="tok-string_literal">rows</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">cols</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$pty.create</span> <span class="tok-string_literal">command</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span> <span class="tok-operator">[</span><span class="tok-string_literal">arguments</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> \
+  <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">rows</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">cols</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span></code></pre>
 <p>Spawn a command attached to a fresh virtual terminal, for driving and inspecting a real interactive session from a script.</p>
 <p>Returns a struct with one method per operation (<code>write</code>, <code>wait_for</code>, <code>contents</code>,
 <code>close</code>, plus <code>pid</code>/<code>alive</code>). Always call <code>close</code> once done, to release the
@@ -5655,7 +5656,7 @@ underlying process. For control characters (e.g. Ctrl-Z), use the module-level
 <ul>
 <li><p><code>command</code> (one_of $string $file $binary) the program to run, e.g. <a href="#crush"><code>crush</code></a>.</p>
 </li>
-<li><p><code>arguments</code> (string) arguments to pass to the program.</p>
+<li><p><code>arguments</code> (one_of $string $file $binary) arguments to pass to the program.</p>
 </li>
 <li><p><code>rows</code> (default: <code>24</code>) the number of rows of the virtual terminal.</p>
 </li>
@@ -5754,9 +5755,9 @@ underlying process. For control characters (e.g. Ctrl-Z), use the module-level
 <nav class="ns-index"><ul><li class="idx-ns"><a href="#remote-host"><code>$remote.host</code></a> <span class="idx-tag">namespace</span></li><li class="idx-cmd"><a href="#remote-exec"><code>$remote.exec</code></a></li><li class="idx-cmd"><a href="#remote-identity"><code>$remote.identity</code></a></li><li class="idx-cmd"><a href="#remote-pexec"><code>$remote.pexec</code></a></li></ul></nav>
 <article class="cmd" id="remote-exec">
 <h3 class="cmd-title"><code>$remote.exec</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$remote.exec</span> <span class="tok-string_literal">command</span><span class="tok-operator">=</span><span class="tok-string_literal">command</span> <span class="tok-string_literal">host</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span> <span class="tok-operator">[</span><span class="tok-string_literal">username</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">password</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> \
-  <span class="tok-operator">[</span><span class="tok-string_literal">host_file</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--ignore_host_file</span><span class="tok-operator">]</span> \
-  <span class="tok-operator">[</span><span class="tok-named_argument">--allow_not_found</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$remote.exec</span> <span class="tok-string_literal">command</span><span class="tok-operator">=</span><span class="tok-string_literal">command</span> <span class="tok-string_literal">host</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span> <span class="tok-operator">[</span><span class="tok-string_literal">username</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> \
+  <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">password</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">host_file</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> \
+  <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--ignore_host_file</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--allow_not_found</span><span class="tok-operator">]</span></code></pre>
 <p>Execute a command on a remote host.</p>
 <p>Serializes <code>command</code> (a closure), sends it over SSH to <code>host</code>, runs it there in a
 fresh crush process, and returns its result. The remote host&#39;s key is checked
@@ -5774,9 +5775,9 @@ weaken protection against a machine-in-the-middle impersonating the remote host.
 </li>
 <li><p><code>host</code> (string) host to execute the command on.</p>
 </li>
-<li><p><code>username</code> (string) username on remote machines.</p>
+<li><p><code>username</code> (one_of $string $file $binary) username on remote machines.</p>
 </li>
-<li><p><code>password</code> (string) password on remote machines. If no password is provided, agent authentication will be used.</p>
+<li><p><code>password</code> (one_of $string $file $binary) password on remote machines. If no password is provided, agent authentication will be used.</p>
 </li>
 <li><p><code>host_file</code> (one_of $string $file $glob $re) (~/.ssh/known_hosts) known hosts file.</p>
 </li>
@@ -5804,8 +5805,9 @@ weaken protection against a machine-in-the-middle impersonating the remote host.
 <article class="cmd" id="remote-pexec">
 <h3 class="cmd-title"><code>$remote.pexec</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$remote.pexec</span> <span class="tok-string_literal">command</span><span class="tok-operator">=</span><span class="tok-string_literal">command</span> <span class="tok-operator">[</span><span class="tok-string_literal">host</span><span class="tok-operator">=</span><span class="tok-file_literal">string...</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">parallel</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span> \
-  <span class="tok-operator">[</span><span class="tok-string_literal">username</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">password</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">host_file</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">]</span> \
-  <span class="tok-operator">[</span><span class="tok-named_argument">--ignore_host_file</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--allow_not_found</span><span class="tok-operator">]</span></code></pre>
+  <span class="tok-operator">[</span><span class="tok-string_literal">username</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">password</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> \
+  <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">host_file</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-named_argument">--ignore_host_file</span><span class="tok-operator">]</span> \
+  <span class="tok-operator">[</span><span class="tok-named_argument">--allow_not_found</span><span class="tok-operator">]</span></code></pre>
 <p>Execute a command on a set of hosts.</p>
 <p>Like <code>exec</code>, but runs <code>command</code> on every host listed in <code>host</code> (up to <code>parallel</code>
 of them at a time). pexec always attempts every host in the list, regardless of
@@ -5830,9 +5832,9 @@ for what <code>ignore_host_file</code>/<code>allow_not_found</code> mean for sec
 </li>
 <li><p><code>parallel</code> (default: <code>32</code>) maximum number of hosts to run on in parallel.</p>
 </li>
-<li><p><code>username</code> (string) username on remote machines.</p>
+<li><p><code>username</code> (one_of $string $file $binary) username on remote machines.</p>
 </li>
-<li><p><code>password</code> (string) password on remote machines. If no password is provided, agent authentication will be used.</p>
+<li><p><code>password</code> (one_of $string $file $binary) password on remote machines. If no password is provided, agent authentication will be used.</p>
 </li>
 <li><p><code>host_file</code> (one_of $string $file $glob $re) (~/.ssh/known_hosts) known hosts file.</p>
 </li>
@@ -6013,7 +6015,7 @@ The column type must be numeric or a duration.</p>
 </article>
 <article class="cmd" id="stream-concat">
 <h3 class="cmd-title"><code>$stream.concat</code></h3>
-<div class="cmd-doc"><pre><code><span class="tok-command">$stream.concat</span> <span class="tok-operator">[</span><span class="tok-string_literal">field</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">separator</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$stream.concat</span> <span class="tok-operator">[</span><span class="tok-string_literal">field</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span> <span class="tok-operator">[</span><span class="tok-string_literal">separator</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span></code></pre>
 <p>Concatenate all values of the specified column across all rows.</p>
 <p>If the input only has one column, the column name is optional.
 The column can be numeric, or textual.</p>
@@ -8032,7 +8034,7 @@ erroring, crush falls back to displaying it as the placeholder text
 </article>
 <article class="cmd" id="types-string-lpad">
 <h4 class="cmd-title"><code>$types.string.lpad</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.string.lpad</span> <span class="tok-string_literal">length</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span> <span class="tok-operator">[</span><span class="tok-string_literal">padding</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.string.lpad</span> <span class="tok-string_literal">length</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span> <span class="tok-operator">[</span><span class="tok-string_literal">padding</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span></code></pre>
 <p>Returns a string truncated or left-padded to be the exact specified length.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Returns &quot;     Hello&quot;</span>
@@ -8069,11 +8071,11 @@ erroring, crush falls back to displaying it as the placeholder text
 </article>
 <article class="cmd" id="types-string-rpad">
 <h4 class="cmd-title"><code>$types.string.rpad</code></h4>
-<div class="cmd-doc"><pre><code><span class="tok-command">$types.string.rpad</span> <span class="tok-string_literal">length</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span> <span class="tok-operator">[</span><span class="tok-string_literal">padding</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span><span class="tok-operator">]</span></code></pre>
+<div class="cmd-doc"><pre><code><span class="tok-command">$types.string.rpad</span> <span class="tok-string_literal">length</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span> <span class="tok-operator">[</span><span class="tok-string_literal">padding</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span></code></pre>
 <p>Returns a string truncated or right-padded to be the exact specified length.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Returns &quot;Helloooooo&quot;</span>
-<span class="tok-string_literal">&quot;Hello&quot;</span><span class="tok-operator">.</span><span class="tok-command">rpad</span> <span class="tok-named_argument">length</span><span class="tok-operator">=</span><span class="tok-numeric_literal">10</span> <span class="tok-named_argument">padding</span><span class="tok-operator">=</span><span class="tok-string_literal">o</span>
+<span class="tok-string_literal">&quot;Hello&quot;</span><span class="tok-operator">.</span><span class="tok-command">rpad</span> <span class="tok-named_argument">length</span><span class="tok-operator">=</span><span class="tok-numeric_literal">10</span> <span class="tok-named_argument">padding</span><span class="tok-operator">=</span><span class="tok-error">o</span>
 <span class="tok-comment"># Returns &quot;He&quot;</span>
 <span class="tok-string_literal">&quot;Hello&quot;</span><span class="tok-operator">.</span><span class="tok-command">rpad</span> <span class="tok-numeric_literal">2</span></code></pre>
 <h2>Input signature</h2>
