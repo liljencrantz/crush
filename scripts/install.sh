@@ -186,6 +186,15 @@ check_file_name() {
     esac
 }
 
+# Dies unless $1 is a namespace an install may create a module directory
+# for: the same rules as check_file_name (so no "", ".", "..", or "/"), since
+# it becomes one path component under <root>/modules.
+check_namespace() {
+    case "$1" in
+        ""|.*|*/*|*[!A-Za-z0-9._-]*) die "refusing to install into namespace '$1' -- not a plain name (letters, digits, '.', '_', '-'; no '/', not starting with '.')" ;;
+    esac
+}
+
 # The file name a crate's helper is installed as: the "helper" key of its
 # commands' signature files (e.g. native-dns's query.signature names
 # "dns.helper"). Prints nothing if no signature names one; dies if two name
@@ -405,6 +414,7 @@ install_build_output() {
 # per-user, no privilege change involved anywhere.
 install_user() {
     local crate_path="$1" namespace="$2" root="$3"
+    check_namespace "$namespace"
     # Mirrors crush's own per-user config-dir resolution (config_dir() in
     # crush-lang/src/interactive/mod.rs).
     [ -n "$root" ] || root="${XDG_CONFIG_HOME:-$HOME/.config}/crush"
@@ -456,6 +466,7 @@ install_system() {
     # creates world-readable; the files themselves get explicit modes anyway
     # (install_root_copy).
     umask 022
+    check_namespace "$namespace"
     [ -n "$root" ] || root="/etc/crush"
     [ "$(basename "$root")" != "modules" ] \
         || die "--root ($root) looks like a modules/ directory -- pass the directory that contains modules/ instead"
@@ -598,6 +609,7 @@ while IFS= read -r member; do
 
     namespace=$(toml_get "$manifest" "package.metadata.native-command" "namespace")
     [ -n "$namespace" ] || die "$manifest: package.metadata.native-command.namespace is missing"
+    check_namespace "$namespace"
     setuid=$(toml_get "$manifest" "package.metadata.native-command" "setuid")
     # Every command this crate provides (see commands_of), for log lines,
     # e.g. "$dns.query $dns.query_reverse".
