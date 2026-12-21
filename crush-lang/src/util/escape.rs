@@ -144,7 +144,7 @@ pub fn unescape_raw(s: &str) -> CrushResult<String> {
                 } else {
                     let bytes = from_hex(&v)?;
                     let cc = char::try_from((bytes[0] as u32) << 8 | (bytes[1] as u32))?;
-                    res.push(cc);
+                    res.push(not_reserved(cc)?);
                     state = Normal
                 }
             }
@@ -161,7 +161,7 @@ pub fn unescape_raw(s: &str) -> CrushResult<String> {
                             | (bytes[2] as u32) << 8
                             | (bytes[3] as u32) << 0,
                     )?;
-                    res.push(cc);
+                    res.push(not_reserved(cc)?);
                     state = Normal
                 }
             }
@@ -173,9 +173,28 @@ pub fn unescape_raw(s: &str) -> CrushResult<String> {
     Ok(res)
 }
 
+/// `c`, unless it is one of the reserved characters that stand for raw bytes
+/// (U+10FF80..U+10FFFF): those are written `\yHH`, never as a code point, so a
+/// `\u`/`\U` escape can't produce a raw byte by accident.
+fn not_reserved(c: char) -> CrushResult<char> {
+    match pua_escape::raw_byte(c) {
+        Some(b) => data_error(format!(
+            "U+{:X} is reserved for the raw byte {:02x}: write the raw byte as `\\y{:02x}`",
+            c as u32, b, b
+        )),
+        None => Ok(c),
+    }
+}
+
 /// The byte a `\yHH` escape's two hex digits `hex` name: a raw byte, 80..ff. Bytes
 /// below 0x80 are ordinary characters, so `\y00`..`\y7f` is an error.
 pub fn raw_byte_escape(hex: &str) -> CrushResult<u8> {
+    if hex.chars().count() != 2 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return data_error(format!(
+            "`\\y{}` is not a raw byte: `\\y` takes exactly two hex digits, 80..ff",
+            hex
+        ));
+    }
     let b = from_hex(hex)?[0];
     if b < 0x80 {
         return data_error(format!(
@@ -321,6 +340,10 @@ mod tests {
         assert!(unescape(r#""\y00""#).is_err());
         assert!(unescape(r#""\yg0""#).is_err());
         assert!(unescape(r#""\yf""#).is_err());
+        assert!(unescape(r#""\yzz""#).unwrap_err().message().contains("exactly two hex digits"));
+        assert!(unescape(r#""\U0010FFFF""#).unwrap_err().message().contains("\\yff"));
+        assert!(unescape(r#""\U0010FF80""#).is_err());
+        assert_eq!(unescape(r#""\U0010FF7F""#).unwrap(), "\u{10FF7F}");
         assert_eq!(unescape(r#""\\yff""#).unwrap(), "\\yff");
         assert_eq!(unescape_raw(r"a\yff*").unwrap(), "a\u{10FFFF}*");
         assert_eq!(escape("a\u{10FFFF}\u{10FF80}"), r#""a\yff\y80""#);

@@ -12,7 +12,7 @@ fn val(c: u8) -> CrushResult<u8> {
         b'A'..=b'F' => Ok(c - b'A' + 10),
         b'a'..=b'f' => Ok(c - b'a' + 10),
         b'0'..=b'9' => Ok(c - b'0'),
-        _ => data_error(format!("Invalid character in hew sttring character {}", c)),
+        _ => data_error(format!("Invalid character {:?} in hex string", c as char)),
     }
 }
 

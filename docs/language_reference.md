@@ -123,6 +123,8 @@ crush# $(convert $binary $name) | $hex.to
 
 A raw byte counts as one character, for length, indexing and slicing, and as one byte
 for `$string.bytes`. It is never equal to a Unicode character: `"\yff"` is not `"\u00ff"`.
+A raw byte can only be written `\yHH`: `\U` (or `\u`) of one of the reserved code points
+below is an error, so no escape produces a raw byte by accident.
 `repr` writes raw bytes as `\yHH`, so the result pastes back as an equal string, and a
 string with a raw byte is never written bare. Printing a string writes its raw bytes to
 the terminal as the bytes they stand for, the way `ls` prints a broken file name; a
@@ -1322,7 +1324,9 @@ The regex syntax is that of Rust's `regex` crate, plus one escape: `\yHH` matche
 [raw byte](#raw-bytes) `HH` (`80`..`ff`), anywhere in the pattern, character classes
 included, so `[\y80-\yff]` matches any raw byte and `.` matches one as a single
 character. `\\y` is still a backslash followed by `y`, and `\xHH` keeps meaning the
-Unicode character U+00HH. The same goes for `$re.new`, whose string can also simply
+Unicode character U+00HH. Any other `\y` (not followed by two hex digits `80`..`ff`) is
+passed to the regex engine unchanged, which rejects it, except inside an `(?x)`
+comment, where it is just text. A regex's `repr` writes raw bytes as `\yHH` too. The same goes for `$re.new`, whose string can also simply
 hold the raw byte itself (`$re.new "a\yff"`, where the string literal already turned
 `\yff` into the raw byte).
 

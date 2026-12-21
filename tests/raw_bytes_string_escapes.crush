@@ -38,7 +38,13 @@ try { eval "echo \"\\y7f\"" } catch {|$e| $err = $e.message}
 assert ($err.starts_with("`\\y7f` is not a raw byte")) $("unexpected error: {}".format $err)
 $err = ""
 try { eval "echo \"\\yzz\"" } catch {|$e| $err = $e.message}
-assert ($err != "") "a `\\y` escape needs two hex digits"
+assert ($err.starts_with("`\\yzz` is not a raw byte: `\\y` takes exactly two hex digits")) $("unexpected error: {}".format $err)
 $err = ""
 try { eval "echo \"\\xff\"" } catch {|$e| $err = $e.message}
 assert ($err.starts_with("`\\xff` is not a character")) $("unexpected error: {}".format $err)
+
+# The reserved code points raw bytes are stored as can't be written with `\U`, so a
+# raw byte is only ever written `\yXX`.
+$err = ""
+try { eval "echo \"\\U0010FFFF\"" } catch {|$e| $err = $e.message}
+assert ($err.starts_with("U+10FFFF is reserved for the raw byte ff")) $("unexpected error: {}".format $err)
