@@ -8,7 +8,6 @@ use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
 use crate::util::escape::{unescape, unescape_raw};
 use crate::util::glob::Glob;
-use regex::Regex;
 use std::cmp::min;
 use std::collections::HashSet;
 use std::fmt::{Display, Formatter};
@@ -300,7 +299,7 @@ fn fetch_value(node: &Node, scope: &Scope, is_command: bool) -> CrushResult<Opti
 
         Node::Regex(r) => Ok(Some(Value::Regex(std::sync::Arc::from((
             r.string.to_string(),
-            Regex::new(&r.string)?,
+            crate::util::regex::new_regex(&r.string)?,
         ))))),
 
         // A parenthesized expression used as a `GetAttr`'s own receiver (`(1h).seconds`)

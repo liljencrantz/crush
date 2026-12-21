@@ -46,7 +46,7 @@ use crate::lang::vec_reader::VecReader;
 use crate::state::global_state::FormatData;
 use crate::state::scope::ScopeReader;
 use crate::util::display_non_recursive::DisplayNonRecursive;
-use crate::util::escape::{escape, escape_without_quotes};
+use crate::util::escape::{escape, escape_raw_bytes, escape_without_quotes};
 use crate::util::identity_arc::Identity;
 use crate::util::integer_formater::format_integer;
 use crate::util::repr::Repr;
@@ -123,9 +123,7 @@ impl DisplayNonRecursive for Value {
             Value::Time(val) => f.write_str(&val.format("%Y-%m-%d %H:%M:%S %z").to_string()),
             Value::Glob(val) => std::fmt::Display::fmt(val, f),
             Value::Regex(val) => write_regex_literal(f, &val.0),
-            Value::File(val) => {
-                std::fmt::Display::fmt(val.to_str().unwrap_or("<invalid filename>"), f)
-            }
+            Value::File(val) => f.write_str(&pua_escape::from_path(val)),
             Value::List(l) => l.fmt_non_recursive(f, seen),
             Value::Duration(d) => f.write_str(&duration_format(d)),
             Value::Scope(env) => env.fmt(f),
@@ -171,10 +169,7 @@ impl Repr for Value {
             Value::String(val) => Ok(repr_string(val)),
             Value::Integer(val) => Ok(negative_in_parens(val.to_string())),
             Value::Float(val) => repr_float(*val),
-            Value::File(val) => match val.to_str() {
-                Some(path) => Ok(format!("'{}'", escape_without_quotes(path))),
-                None => data_error("A file name that isn't valid unicode has no literal"),
-            },
+            Value::File(val) => Ok(format!("'{}'", escape_without_quotes(&pua_escape::from_path(val)))),
             Value::Duration(d) => Ok(negative_in_parens(repr_duration(d)?)),
             Value::Bool(v) => Ok(if *v { "$true" } else { "$false" }.to_string()),
             Value::Glob(val) => Ok(repr_glob(&val.to_string())),
@@ -222,7 +217,7 @@ fn repr_string(s: &str) -> String {
 fn is_bare_word(s: &str) -> bool {
     use crate::lang::ast::lexer::{LanguageMode, Lexer, TokenizerMode, is_keyword};
     use crate::lang::ast::token::Token;
-    if s.contains('\\') || is_keyword(s) {
+    if s.contains('\\') || is_keyword(s) || pua_escape::has_raw_bytes(s) {
         return false;
     }
     let code = format!("echo {}", s);
@@ -1033,22 +1028,25 @@ impl Value {
         }
 
         let str_val = match self {
+            // Bytes become a string losslessly: bytes that aren't valid UTF-8 become
+            // reserved characters (see the `pua-escape` crate).
             Value::BinaryInputStream(mut reader) => {
-                let mut res = String::new();
-                reader.read_to_string(&mut res)?;
-                res
+                let mut res = Vec::new();
+                reader.read_to_end(&mut res)?;
+                pua_escape::decode_vec(res)
             }
+            Value::Binary(b) => pua_escape::decode(&b).into_owned(),
             v => v.to_string(),
         };
 
         match new_type {
-            ValueType::File => Ok(Value::from(PathBuf::from(str_val.as_str()))),
+            ValueType::File => Ok(Value::from(pua_escape::to_path_buf(&str_val))),
             ValueType::Glob => Ok(Value::Glob(Arc::from(Glob::new(str_val.as_str())))),
             ValueType::Integer => Ok(str_val.parse::<i128>().map(Value::Integer)?),
             ValueType::Regex => {
-                Ok(Regex::new(str_val.as_str()).map(|v| Value::Regex(Arc::from((str_val, v))))?)
+                Ok(crate::util::regex::new_regex(str_val.as_str()).map(|v| Value::Regex(Arc::from((str_val, v))))?)
             }
-            ValueType::Binary => Ok(Value::Binary(str_val.bytes().collect())),
+            ValueType::Binary => Ok(Value::Binary(pua_escape::encode(&str_val).into())),
             ValueType::Float => Ok(Value::Float(f64::from_str(&str_val)?)),
             ValueType::Bool => Ok(Value::Bool(match str_val.as_str() {
                 "true" => true,
@@ -1095,13 +1093,21 @@ impl Value {
         table: bool,
     ) -> String {
         match self {
+            // A string's raw bytes (reserved characters, see the `pua-escape` crate)
+            // print as the bytes they stand for, like `ls` printing a file name that
+            // isn't valid UTF-8 -- except in a table, where they're written as `\yXX`,
+            // as `repr` does: a terminal shows an invalid byte as some replacement
+            // glyph, or merges it with its neighbours into one character, either way
+            // breaking the column widths, which count one character per raw byte.
             Value::String(val) => {
-                if has_non_printable(val) {
+                if has_non_printable(val) || (table && pua_escape::has_raw_bytes(val)) {
                     escape(val)
                 } else {
                     val.to_string()
                 }
             }
+
+            Value::File(val) if table => escape_raw_bytes(&pua_escape::from_path(val)).into_owned(),
 
             Value::Float(f) => match format {
                 ColumnFormat::ByteUnit | ColumnFormat::None => {
@@ -1242,9 +1248,9 @@ impl Value {
                     match mode {
                         ComparisonMode::Regular => Some(val1.cmp(val2)),
                         ComparisonMode::CaseInsensitive => Some(
-                            val1.to_string_lossy()
+                            pua_escape::from_path(val1)
                                 .to_lowercase()
-                                .cmp(&val2.to_string_lossy().to_lowercase()),
+                                .cmp(&pua_escape::from_path(val2).to_lowercase()),
                         ),
                     }
                 } else {
@@ -1468,7 +1474,7 @@ impl PartialEq for Value {
             (Value::Glob(val1), Value::Glob(val2)) => val1 == val2,
             (Value::Regex(val1), Value::Regex(val2)) => val1.0 == val2.0,
             (Value::File(val1), Value::String(val2)) | (Value::String(val2), Value::File(val1)) => {
-                file_result_compare(&Path::new(&val2.to_string()), val1.as_ref())
+                file_result_compare(&pua_escape::to_path_buf(val2), val1.as_ref())
             }
             (Value::File(val1), Value::File(val2)) => file_result_compare(val1, val2),
             (Value::Empty, Value::Empty) => true,

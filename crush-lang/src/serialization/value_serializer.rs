@@ -13,7 +13,6 @@ use crate::lang::value::{Value, ValueType};
 use crate::util::glob::Glob;
 use chrono::offset::TimeZone;
 use chrono::{Duration, Local};
-use regex::Regex;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
@@ -88,7 +87,7 @@ impl Serializable<Value> for Value {
                 element::Element::Binary(v) => Ok(Value::from(v)),
                 element::Element::Glob(v) => Ok(Value::Glob(Glob::new(v).into())),
                 element::Element::Regex(v) => {
-                    Ok(Value::Regex(std::sync::Arc::from((v.clone(), Regex::new(v)?))))
+                    Ok(Value::Regex(std::sync::Arc::from((v.clone(), crate::util::regex::new_regex(v)?))))
                 }
                 element::Element::Bool(v) => Ok(Value::Bool(*v)),
                 element::Element::Empty(_) => Ok(Value::Empty),

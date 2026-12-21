@@ -13,6 +13,7 @@ use crossbeam::channel::Sender;
 use crossbeam::channel::bounded;
 use parking_lot::Mutex;
 use std::cmp::max;
+use std::io::Write;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::SyncSender;
@@ -106,10 +107,16 @@ pub fn init(scope: Option<Scope>) -> (Printer, JoinHandle<()>) {
                         .as_ref()
                         .map(|s| s.send(text.to_string()).is_ok());
                     if sent != Some(true) {
+                        // Written as bytes, not with `println!`: a string's raw bytes
+                        // (reserved characters, see the `pua-escape` crate) go to the
+                        // terminal as the bytes they stand for, the same as `ls`
+                        // printing a file name that isn't valid UTF-8.
+                        let mut bytes = pua_escape::encode_vec(text);
+                        bytes.push(b'\n');
                         if is_err {
-                            eprintln!("{}", text);
+                            let _ = std::io::stderr().lock().write_all(&bytes);
                         } else {
-                            println!("{}", text);
+                            let _ = std::io::stdout().lock().write_all(&bytes);
                         }
                     }
                 };

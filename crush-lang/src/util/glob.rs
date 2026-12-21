@@ -214,7 +214,7 @@ impl Glob {
         self.glob_internal(cwd, &mut res, GlobMode::Complete)?;
         let mut strs: Vec<_> = res
             .iter()
-            .flat_map(|p| p.to_str().map(|pp| pp.to_string()))
+            .map(|p| pua_escape::from_path(p).into_owned())
             .collect();
 
         out.append(&mut strs);
@@ -229,7 +229,9 @@ struct GlobState<'s> {
 
 fn insert_home(glob: &[Tile], home: &Path) -> CrushResult<Vec<Tile>> {
     let mut res = Vec::new();
-    for c in home.to_str().ok_or("Invalid home directory")?[1..].chars() {
+    // A home directory that isn't valid UTF-8 still globs: its raw bytes are
+    // reserved characters, matched against the listed names' own.
+    for c in pua_escape::from_path(home).chars().skip(1) {
         match c {
             '/' => res.push(Tile::Separator),
             cc => res.push(Tile::Char(cc)),
@@ -328,7 +330,7 @@ fn glob_file_match<'a>(
                 if entry.is_directory {
                     str.push('/');
                 }
-                out.insert(PathBuf::from(str));
+                out.insert(pua_escape::to_path_buf(&str));
             }
         },
 
@@ -384,17 +386,18 @@ fn glob_files(
             });
         } else {
             for entry in lister.list(&state.directory)? {
-                if let Some(path) = entry.name.to_str() {
-                    let path_vec: Vec<char> = path.chars().collect();
-                    glob_file_match(
-                        state.pattern,
-                        &path_vec,
-                        &entry,
-                        &mut dedup,
-                        &mut queue,
-                        mode,
-                    )?;
-                }
+                // A name that isn't valid UTF-8 is matched too: each of its raw
+                // bytes is one reserved character (see the `pua-escape` crate), so
+                // `?` matches it and `\yXX` in the pattern spells it.
+                let path_vec: Vec<char> = pua_escape::from_os_str(entry.name.as_os_str()).chars().collect();
+                glob_file_match(
+                    state.pattern,
+                    &path_vec,
+                    &entry,
+                    &mut dedup,
+                    &mut queue,
+                    mode,
+                )?;
             }
         }
     }
@@ -403,6 +406,14 @@ fn glob_files(
         out.push(e);
     }
     Ok(())
+}
+
+/// `value` without its first character, which may be more than one byte long (any
+/// non-ASCII character, a raw byte's reserved character included).
+fn skip_char(value: &str) -> &str {
+    let mut chars = value.chars();
+    chars.next();
+    chars.as_str()
 }
 
 /// Match a glob against a given static string.
@@ -421,7 +432,7 @@ fn glob_match(pattern: &[Tile], value: &str) -> GlobResult {
                         prefix: true,
                     }
                 } else {
-                    glob_match(pattern, &value[1..])
+                    glob_match(pattern, skip_char(value))
                 }
             }
             None => GlobResult {
@@ -437,7 +448,7 @@ fn glob_match(pattern: &[Tile], value: &str) -> GlobResult {
                 if r.matches {
                     r
                 } else {
-                    glob_match(pattern, &value[1..])
+                    glob_match(pattern, skip_char(value))
                 }
             }
             None => GlobResult {
@@ -462,7 +473,7 @@ fn glob_match(pattern: &[Tile], value: &str) -> GlobResult {
                 matches: false,
                 prefix: false,
             },
-            Some(_) => glob_match(&pattern[1..], &value[1..]),
+            Some(_) => glob_match(&pattern[1..], skip_char(value)),
             None => GlobResult {
                 matches: false,
                 prefix: false,
@@ -472,7 +483,7 @@ fn glob_match(pattern: &[Tile], value: &str) -> GlobResult {
         Some(Tile::Char(g)) => match value.chars().next() {
             Some(v) => {
                 if *g == v {
-                    glob_match(&pattern[1..], &value[1..])
+                    glob_match(&pattern[1..], skip_char(value))
                 } else {
                     GlobResult {
                         matches: false,
@@ -488,7 +499,7 @@ fn glob_match(pattern: &[Tile], value: &str) -> GlobResult {
         },
 
         Some(Tile::Separator) => match value.chars().next() {
-            Some('/') => glob_match(&pattern[1..], &value[1..]),
+            Some('/') => glob_match(&pattern[1..], skip_char(value)),
             Some(_) => GlobResult {
                 matches: false,
                 prefix: false,
@@ -539,7 +550,7 @@ fn glob_match(pattern: &[Tile], value: &str) -> GlobResult {
             }
         }
         Some(Tile::Home) => match value.chars().next() {
-            Some('~') => glob_match(&pattern[1..], &value[1..]),
+            Some('~') => glob_match(&pattern[1..], skip_char(value)),
             Some(_) => GlobResult {
                 matches: false,
                 prefix: false,

@@ -17,7 +17,6 @@ use crate::lang::value::{Value, ValueDefinition};
 use crate::util::escape::{unescape, unescape_file, unescape_file_raw, unescape_raw};
 use crate::util::glob::Glob;
 use chrono::Duration as ChronoDuration;
-use regex::Regex;
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -314,7 +313,7 @@ impl Node {
             Node::Regex(l) => ValueDefinition::Value(
                 Value::Regex(std::sync::Arc::from((
                     l.string.to_string(),
-                    Regex::new(&l.string)?,
+                    crate::util::regex::new_regex(&l.string)?,
                 ))),
                 ctx.source.subtrackedstring(l),
             ),

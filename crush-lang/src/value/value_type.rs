@@ -16,7 +16,6 @@ use crate::util::glob::Glob;
 use const_format::formatcp;
 use itertools::Itertools;
 use ordered_map::OrderedMap;
-use regex::Regex;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 pub use ::types::ValueType;
@@ -563,9 +562,9 @@ impl ValueTypeExt for ValueType {
             ValueType::Glob => Ok(Value::Glob(Glob::new(s).into())),
             ValueType::Regex => Ok(Value::Regex(std::sync::Arc::from((
                 s.to_string(),
-                Regex::new(s)?,
+                crate::util::regex::new_regex(s)?,
             )))),
-            ValueType::File => Ok(Value::from(s)),
+            ValueType::File => Ok(Value::from(pua_escape::to_path_buf(s))),
             ValueType::Float => Ok(Value::Float(s.parse::<f64>()?)),
             ValueType::Bool => Ok(Value::Bool(s.parse::<bool>()?)),
             ValueType::Empty => {

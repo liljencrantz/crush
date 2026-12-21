@@ -13,7 +13,6 @@ use crate::lang::state::this::This;
 use crate::lang::value::Value;
 use crate::lang::value::ValueType;
 use ordered_map::OrderedMap;
-use regex::Regex;
 use signature::signature;
 use std::sync::OnceLock;
 
@@ -47,9 +46,9 @@ struct New {
 fn new(mut context: CommandContext) -> CrushResult<()> {
     let cfg: New = New::parse(context.remove_arguments(), &context.global_state.printer())?;
     let pattern = cfg.pattern.as_string()?;
-    let res = match Regex::new(&pattern) {
+    let res = match crate::util::regex::new_regex(&pattern) {
         Ok(r) => Value::Regex(std::sync::Arc::from((pattern, r))),
-        Err(e) => return command_error(e.to_string()),
+        Err(e) => return command_error(e.message()),
     };
     context.output.send(res)
 }

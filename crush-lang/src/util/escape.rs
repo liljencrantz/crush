@@ -19,7 +19,9 @@ pub fn escape_without_quotes(s: &str) -> String {
             '\0' => res += "\\0",
             '\x1b' => res += "\\e",
             _ => {
-                if c < '\x20' {
+                if let Some(b) = pua_escape::raw_byte(c) {
+                    res.push_str(&format!("\\y{:02x}", b));
+                } else if c < '\x20' {
                     res.push_str(&format!("\\x{:02x}", u32::from(c)));
                 } else {
                     res.push(c);
@@ -28,6 +30,23 @@ pub fn escape_without_quotes(s: &str) -> String {
         }
     }
     res
+}
+
+/// `s` with only its raw bytes (reserved characters, see the `pua-escape` crate)
+/// written as `\yXX` escapes: text to put into a line of crush source, e.g. a
+/// completed file name, where a reserved character can't appear bare.
+pub fn escape_raw_bytes(s: &str) -> std::borrow::Cow<'_, str> {
+    if !pua_escape::has_raw_bytes(s) {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut res = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        match pua_escape::raw_byte(c) {
+            Some(b) => res.push_str(&format!("\\y{:02x}", b)),
+            None => res.push(c),
+        }
+    }
+    std::borrow::Cow::Owned(res)
 }
 
 pub fn escape(s: &str) -> String {
@@ -43,6 +62,7 @@ enum State {
     Normal,
     Backslash,
     Hex(String),
+    RawByte(String),
     Unicode2(String),
     Unicode4(String),
 }
@@ -75,6 +95,7 @@ pub fn unescape_raw(s: &str) -> CrushResult<String> {
                     't' => res += "\t",
                     'e' => res += "\x1b",
                     'x' => state = Hex(String::with_capacity(2)),
+                    'y' => state = RawByte(String::with_capacity(2)),
                     'u' => state = Unicode2(String::with_capacity(4)),
                     'U' => state = Unicode4(String::with_capacity(8)),
                     _ => res.push(c),
@@ -95,8 +116,23 @@ pub fn unescape_raw(s: &str) -> CrushResult<String> {
                     state = Hex(v)
                 } else {
                     let bytes = from_hex(&v)?;
-                    let chunk = String::from_utf8(bytes)?;
-                    res += &chunk;
+                    if bytes[0] >= 0x80 {
+                        return data_error(format!(
+                            "`\\x{}` is not a character: `\\x` takes 00..7f. Write the character U+00{} as `\\u00{}`, or the raw byte {} as `\\y{}`",
+                            v, v, v, v, v
+                        ));
+                    }
+                    res.push(bytes[0] as char);
+                    state = Normal
+                }
+            }
+
+            RawByte(mut v) => {
+                v.push(c);
+                if v.len() < 2 {
+                    state = RawByte(v)
+                } else {
+                    res.push(pua_escape::raw_char(raw_byte_escape(&v)?).unwrap());
                     state = Normal
                 }
             }
@@ -137,6 +173,19 @@ pub fn unescape_raw(s: &str) -> CrushResult<String> {
     Ok(res)
 }
 
+/// The byte a `\yHH` escape's two hex digits `hex` name: a raw byte, 80..ff. Bytes
+/// below 0x80 are ordinary characters, so `\y00`..`\y7f` is an error.
+pub fn raw_byte_escape(hex: &str) -> CrushResult<u8> {
+    let b = from_hex(hex)?[0];
+    if b < 0x80 {
+        return data_error(format!(
+            "`\\y{}` is not a raw byte: `\\y` takes 80..ff, since bytes 00..7f are ordinary characters. Write it as `\\x{}`",
+            hex, hex
+        ));
+    }
+    Ok(b)
+}
+
 /// Unescapes a *quoted* file literal, e.g. `'\n'` (with the surrounding quotes
 /// still in `s`, stripped here before processing). See `unescape_file_raw` for the
 /// same escape rules applied to text with no quotes to strip.
@@ -164,19 +213,18 @@ pub fn unescape_file_raw(s: &str) -> CrushResult<PathBuf> {
                     't' => res.push('\t' as u8),
                     'e' => res.push('\x1b' as u8),
                     'x' => state = Hex(String::with_capacity(2)),
+                    'y' => state = RawByte(String::with_capacity(2)),
                     'u' => state = Unicode2(String::with_capacity(4)),
                     'U' => state = Unicode4(String::with_capacity(8)),
-                    _ => {
-                        let mut b = [0; 4];
-                        let len = c.encode_utf8(&mut b).len();
-                        res.extend_from_slice(&b[0..len]);
-                    }
+                    _ => res.extend_from_slice(&pua_escape::encode(c.encode_utf8(&mut [0; 4]))),
                 }
             }
 
             Normal => {
                 if c == '\\' {
                     state = Backslash;
+                } else if let Some(b) = pua_escape::raw_byte(c) {
+                    res.push(b);
                 } else {
                     let mut b = [0; 4];
                     let len = c.encode_utf8(&mut b).len();
@@ -191,6 +239,16 @@ pub fn unescape_file_raw(s: &str) -> CrushResult<PathBuf> {
                 } else {
                     let bytes = from_hex(&v)?;
                     res.extend_from_slice(&bytes);
+                    state = Normal
+                }
+            }
+
+            RawByte(mut v) => {
+                v.push(c);
+                if v.len() < 2 {
+                    state = RawByte(v)
+                } else {
+                    res.push(raw_byte_escape(&v)?);
                     state = Normal
                 }
             }
@@ -251,5 +309,32 @@ mod tests {
         assert_eq!(unescape(r#""\x0""#).is_err(), true);
         assert_eq!(unescape(r#""\u72D0""#).unwrap(), "狐");
         assert_eq!(unescape(r#""\U0001F98A""#).unwrap(), "🦊");
+        assert!(unescape(r#""\xff""#).is_err());
+    }
+
+    #[test]
+    fn raw_byte_escapes() {
+        assert_eq!(unescape(r#""a\yffb""#).unwrap(), "a\u{10FFFF}b");
+        assert_eq!(unescape(r#""\y80\yAB""#).unwrap(), "\u{10FF80}\u{10FFAB}");
+        assert_eq!(unescape(r#""\y80""#).unwrap().chars().count(), 1);
+        assert!(unescape(r#""\y7f""#).is_err());
+        assert!(unescape(r#""\y00""#).is_err());
+        assert!(unescape(r#""\yg0""#).is_err());
+        assert!(unescape(r#""\yf""#).is_err());
+        assert_eq!(unescape(r#""\\yff""#).unwrap(), "\\yff");
+        assert_eq!(unescape_raw(r"a\yff*").unwrap(), "a\u{10FFFF}*");
+        assert_eq!(escape("a\u{10FFFF}\u{10FF80}"), r#""a\yff\y80""#);
+        let s = "x\u{10FFC3}\n";
+        assert_eq!(unescape(&escape(s)).unwrap(), s);
+    }
+
+    #[test]
+    fn raw_byte_escapes_in_files() {
+        use std::os::unix::ffi::OsStrExt;
+        let p = unescape_file_raw(r"a\yffb").unwrap();
+        assert_eq!(p.as_os_str().as_bytes(), b"a\xffb");
+        let p = unescape_file_raw("a\u{10FFFE}").unwrap();
+        assert_eq!(p.as_os_str().as_bytes(), b"a\xfe");
+        assert!(unescape_file_raw(r"\y41").is_err());
     }
 }

@@ -71,7 +71,6 @@ use crate::lang::errors::{CrushResult, data_error};
 use crate::lang::value::{Value, ValueType};
 use crate::util::escape::{unescape_file_raw, unescape_raw};
 use crate::util::glob::Glob;
-use regex::Regex;
 use serde_json::Value as Json;
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -531,7 +530,7 @@ fn value_literal_from_json(value_type: &ValueType, v: &Json) -> CrushResult<Valu
             ValueType::File => return Ok(Value::from(unescape_file_raw(&expand_user(s)?)?)),
             ValueType::Glob => return Ok(Value::Glob(Glob::new(&unescape_raw(s)?).into())),
             ValueType::Regex => {
-                let compiled = Regex::new(s)?;
+                let compiled = crate::util::regex::new_regex(s)?;
                 return Ok(Value::Regex(Arc::from((s.clone(), compiled))));
             }
             ValueType::Duration => return Ok(Value::Duration(Node::parse_duration_literal(s)?)),
