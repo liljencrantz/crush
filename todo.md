@@ -291,3 +291,6 @@
 - Glob completion ignores escaped wildcards: `completion/parse.rs` builds `LastArgument::Glob(unescape_partial(...))`
   instead of using `unescape_glob_literal`, so completing `./a\**` offers `aXb1` too. The `LastArgument::Glob`
   arm also reports completions at position 0 and inserts suffixes (e.g. a `*` from a file name) unescaped.
+* `#[content]` (signature macro) should only be allowed on a `BinaryInput` (alone, `Vec` or `Option`) and
+  always be rejected next to `#[file_completion]`/`#[directories_only]`/`#[executable]`; today the guard is
+  skipped for every path-typed field, so those combinations compile silently.
