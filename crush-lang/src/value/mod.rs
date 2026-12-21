@@ -310,7 +310,12 @@ fn repr_glob(pattern: &str) -> String {
 /// `\`, but knows nothing of character classes: `[(]` is a fine regex, but its `(` would
 /// be counted, so it has no literal (`[\(]` means the same and has one). Neither has a
 /// pattern ending in a lone `\`, which would escape the closing `)`.
+///
+/// A raw byte (a reserved character, see the `pua-escape` crate) is written as `\yXX`,
+/// which the literal reads back as the same byte. (A regex value already stores its
+/// pattern that way, see `util::regex::regex_value`; this keeps `repr` right regardless.)
 fn repr_regex(pattern: &str) -> CrushResult<String> {
+    let pattern = &*escape_raw_bytes(pattern);
     let literal = format!("^({})", pattern);
     if regex_literal_end(&literal[2..]) == Some(pattern.len()) {
         Ok(literal)
@@ -1044,7 +1049,7 @@ impl Value {
             ValueType::Glob => Ok(Value::Glob(Arc::from(Glob::new(str_val.as_str())))),
             ValueType::Integer => Ok(str_val.parse::<i128>().map(Value::Integer)?),
             ValueType::Regex => {
-                Ok(crate::util::regex::new_regex(str_val.as_str()).map(|v| Value::Regex(Arc::from((str_val, v))))?)
+                crate::util::regex::regex_value(&str_val)
             }
             ValueType::Binary => Ok(Value::Binary(pua_escape::encode(&str_val).into())),
             ValueType::Float => Ok(Value::Float(f64::from_str(&str_val)?)),

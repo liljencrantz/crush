@@ -47,8 +47,8 @@ struct New {
 fn new(mut context: CommandContext) -> CrushResult<()> {
     let cfg: New = New::parse(context.remove_arguments(), &context.global_state.printer())?;
     let pattern = cfg.pattern.as_string()?;
-    let res = match crate::util::regex::new_regex(&pattern) {
-        Ok(r) => Value::Regex(std::sync::Arc::from((pattern, r))),
+    let res = match crate::util::regex::regex_value(&pattern) {
+        Ok(r) => r,
         Err(e) => return command_error(e.message()),
     };
     context.output.send(res)

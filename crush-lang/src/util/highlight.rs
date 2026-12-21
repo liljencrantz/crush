@@ -1345,9 +1345,7 @@ fn literal_token_value(token: &Token) -> Option<Value> {
         Token::Glob(s, _) => unescape_raw(s)
             .ok()
             .map(|g| Value::Glob(Glob::new(&g).into())),
-        Token::Regex(s, _) => crate::util::regex::new_regex(s)
-            .ok()
-            .map(|r| Value::Regex(Arc::from((s.to_string(), r)))),
+        Token::Regex(s, _) => crate::util::regex::regex_value(s).ok(),
         Token::QuotedFile(s, _) => unescape_file(s).ok().map(Value::from),
         Token::File(s, _) => expand_user(s)
             .ok()

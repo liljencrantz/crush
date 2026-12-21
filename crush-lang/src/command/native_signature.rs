@@ -73,7 +73,6 @@ use crate::util::escape::{unescape_file_raw, unescape_raw};
 use crate::util::glob::Glob;
 use serde_json::Value as Json;
 use std::borrow::Cow;
-use std::sync::Arc;
 
 /// Encodes a `ValueType` into the JSON grammar described in this module's own doc comment.
 pub fn value_type_to_json(t: &ValueType) -> Json {
@@ -530,8 +529,7 @@ fn value_literal_from_json(value_type: &ValueType, v: &Json) -> CrushResult<Valu
             ValueType::File => return Ok(Value::from(unescape_file_raw(&expand_user(s)?)?)),
             ValueType::Glob => return Ok(Value::Glob(Glob::new(&unescape_raw(s)?).into())),
             ValueType::Regex => {
-                let compiled = crate::util::regex::new_regex(s)?;
-                return Ok(Value::Regex(Arc::from((s.clone(), compiled))));
+                return crate::util::regex::regex_value(s);
             }
             ValueType::Duration => return Ok(Value::Duration(Node::parse_duration_literal(s)?)),
             ValueType::Time => {

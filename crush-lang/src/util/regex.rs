@@ -1,6 +1,7 @@
-use crate::lang::errors::{CrushError, CrushResult, data_error};
-use crate::util::escape::raw_byte_escape;
+use crate::lang::errors::{CrushError, CrushResult};
+use crate::lang::value::Value;
 use regex::Regex;
+use std::sync::Arc;
 use std::fs::read_dir;
 use std::path::{Path, PathBuf};
 
@@ -27,43 +28,69 @@ impl RegexFileMatcher for Regex {
 /// (80..ff), which matches the reserved character that stands for that byte in a
 /// string (see the `pua-escape` crate). `\yXX` works anywhere, character classes
 /// included (`[\y80-\yff]`). An escaped backslash stays one (`\\y` is a backslash
-/// followed by `y`), and `\xXX` keeps meaning the Unicode character. The regex crate
-/// rejects `\y`, so this changes the meaning of no pattern it accepts.
+/// followed by `y`), and `\xXX` keeps meaning the Unicode character. Any other `\y`
+/// (not followed by two hex digits 80..ff) is left to the regex crate, which rejects
+/// it, except inside an `(?x)` comment, where it is just comment text.
 pub fn new_regex(pattern: &str) -> CrushResult<Regex> {
-    Ok(Regex::new(&translate_raw_bytes(pattern)?)?)
+    Ok(Regex::new(&translate_raw_bytes(pattern))?)
 }
 
-/// `pattern` with every `\yXX` escape replaced by `\x{...}` of its reserved
-/// character, which the regex crate understands, inside a character class or out.
-pub fn translate_raw_bytes(pattern: &str) -> CrushResult<String> {
-    if !pattern.contains("\\y") {
-        return Ok(pattern.to_string());
+/// A regex value for `pattern`. The pattern is stored with its raw bytes (reserved
+/// characters) written as `\yXX` escapes, so that a regex built from a string holding
+/// a raw byte and one written as a literal with `\yXX` are equal, and `repr` (which
+/// writes the stored pattern) pastes back as an equal regex.
+pub fn regex_value(pattern: &str) -> CrushResult<Value> {
+    let compiled = new_regex(pattern)?;
+    Ok(Value::Regex(Arc::from((
+        crate::util::escape::escape_raw_bytes(pattern).into_owned(),
+        compiled,
+    ))))
+}
+
+/// The raw byte a well-formed `\yXX` escape names: `XX` two hex digits, 80..ff.
+fn well_formed_raw_byte(hex: &[char]) -> Option<u8> {
+    match hex {
+        [a, b] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit() => {
+            let byte = u8::from_str_radix(&format!("{}{}", a, b), 16).ok()?;
+            (byte >= 0x80).then_some(byte)
+        }
+        _ => None,
     }
+}
+
+/// `pattern` with every well-formed `\yXX` escape replaced by `\x{...}` of its
+/// reserved character, which the regex crate understands, inside a character class or
+/// out. Every other escape, a malformed `\y` included, is passed on unchanged.
+pub fn translate_raw_bytes(pattern: &str) -> String {
+    if !pattern.contains("\\y") {
+        return pattern.to_string();
+    }
+    let chars: Vec<char> = pattern.chars().collect();
     let mut res = String::with_capacity(pattern.len() + 16);
-    let mut chars = pattern.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            res.push(c);
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '\\' {
+            res.push(chars[i]);
+            i += 1;
             continue;
         }
-        match chars.next() {
-            Some('y') => {
-                let hex: String = chars.by_ref().take(2).collect();
-                if hex.chars().count() != 2 {
-                    return data_error("A `\\y` escape in a regex needs two hex digits, 80..ff");
-                }
-                let b = raw_byte_escape(&hex)?;
+        if chars.get(i + 1) == Some(&'y') {
+            if let Some(b) = chars.get(i + 2..i + 4).and_then(well_formed_raw_byte) {
                 let c = pua_escape::raw_char(b).unwrap();
                 res.push_str(&format!("\\x{{{:X}}}", c as u32));
+                i += 4;
+                continue;
             }
-            Some(other) => {
-                res.push('\\');
-                res.push(other);
-            }
-            None => res.push('\\'),
         }
+        // Any other escape, kept as the pair it is, so `\\y` stays a backslash
+        // followed by `y`.
+        res.push('\\');
+        if let Some(next) = chars.get(i + 1) {
+            res.push(*next);
+        }
+        i += 2;
     }
-    Ok(res)
+    res
 }
 
 #[cfg(test)]
@@ -84,11 +111,27 @@ mod tests {
         // `\x` keeps meaning the Unicode character.
         let re = new_regex(r"^\xff$").unwrap();
         assert!(re.is_match("\u{ff}"));
+        // A malformed `\y` is left to the regex crate: an error in a normal position,
+        // just text inside an `(?x)` comment.
         assert!(new_regex(r"\y41").is_err());
         assert!(new_regex(r"\y8").is_err());
         assert!(new_regex(r"\yzz").is_err());
+        assert_eq!(translate_raw_bytes(r"\y41"), r"\y41");
+        assert!(new_regex("(?x) a # see \\y here\n").is_ok());
+        assert!(new_regex("(?x) a # see \\yff here\n").is_ok());
         // A string already holding a reserved character just works.
         let re = new_regex("^\u{10FF90}$").unwrap();
         assert!(re.is_match("\u{10FF90}"));
+    }
+
+    #[test]
+    fn regex_values_store_raw_bytes_escaped() {
+        let from_string = regex_value("a\u{10FFFF}").unwrap();
+        let from_literal = regex_value(r"a\yff").unwrap();
+        assert!(from_string == from_literal);
+        match from_string {
+            Value::Regex(r) => assert_eq!(r.0, r"a\yff"),
+            _ => panic!(),
+        }
     }
 }

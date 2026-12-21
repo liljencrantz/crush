@@ -29,10 +29,22 @@ assert ($($re_ff.replace_all "a\yffb\yffc" "-") == "a-b-c")
 # Replacing and capturing keep raw bytes.
 assert ($(^(\y80+).replace_all "a\y80\y80b" "-") == "a-b")
 
-# A `\y` escape below 80, or without two hex digits, is an error.
+# A `\y` escape below 80, or without two hex digits, is left to the regex crate,
+# which rejects it.
 $err := ""
 try { $re.new "\\y41" } catch {|$e| $err = $e.message}
-assert ($err.starts_with("`\\y41` is not a raw byte")) $("unexpected error: {}".format $err)
+assert ($err =~ ^(unrecognized escape)) $("unexpected error: {}".format $err)
 $err = ""
 try { $re.new "\\y8" } catch {|$e| $err = $e.message}
 assert ($err != "")
+
+# A regex holding a raw byte pastes back from its repr as an equal regex, whether the
+# raw byte was written as `\yXX` or was already in the string given to `$re.new`.
+$from_string := $($re.new "a\yf9b")
+assert ($(repr $from_string) == "^(a\\yf9b)") $("unexpected repr: {}".format $(repr $from_string))
+assert ($(eval $(repr $from_string)) == $from_string)
+assert ($from_string == ^(a\yf9b))
+assert ("a\yf9b" =~ $(eval $(repr $from_string)))
+
+# A malformed `\y` is left to the regex crate: inside an `(?x)` comment it's just text.
+assert ("a" =~ ^((?x) a  # see \y here))

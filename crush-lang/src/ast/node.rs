@@ -311,10 +311,7 @@ impl Node {
                 ValueDefinition::Identifier(ctx.source.subtrackedstring(l), true)
             }
             Node::Regex(l) => ValueDefinition::Value(
-                Value::Regex(std::sync::Arc::from((
-                    l.string.to_string(),
-                    crate::util::regex::new_regex(&l.string)?,
-                ))),
+                crate::util::regex::regex_value(&l.string)?,
                 ctx.source.subtrackedstring(l),
             ),
             Node::String(t, TextLiteralStyle::Quoted) => ValueDefinition::Value(

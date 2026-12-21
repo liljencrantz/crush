@@ -295,12 +295,10 @@ fn fetch_value(node: &Node, scope: &Scope, is_command: bool) -> CrushResult<Opti
             &s.string,
         )?))),
 
-        Node::Glob(f) => Ok(Some(Value::Glob(Glob::new(&f.string).into()))),
+        // Unescaped like `Node::compile` does, so `\yXX` in a typed glob is its raw byte.
+        Node::Glob(f) => Ok(Some(Value::Glob(Glob::new(&unescape_raw(&f.string)?).into()))),
 
-        Node::Regex(r) => Ok(Some(Value::Regex(std::sync::Arc::from((
-            r.string.to_string(),
-            crate::util::regex::new_regex(&r.string)?,
-        ))))),
+        Node::Regex(r) => Ok(Some(crate::util::regex::regex_value(&r.string)?)),
 
         // A parenthesized expression used as a `GetAttr`'s own receiver (`(1h).seconds`)
         // desugars to exactly the same synthetic `$global.types.val` wrapper

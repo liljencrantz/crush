@@ -560,10 +560,7 @@ impl ValueTypeExt for ValueType {
                 Err(e) => error(e.to_string().as_str()),
             },
             ValueType::Glob => Ok(Value::Glob(Glob::new(s).into())),
-            ValueType::Regex => Ok(Value::Regex(std::sync::Arc::from((
-                s.to_string(),
-                crate::util::regex::new_regex(s)?,
-            )))),
+            ValueType::Regex => crate::util::regex::regex_value(s),
             ValueType::File => Ok(Value::from(pua_escape::to_path_buf(s))),
             ValueType::Float => Ok(Value::Float(s.parse::<f64>()?)),
             ValueType::Bool => Ok(Value::Bool(s.parse::<bool>()?)),
