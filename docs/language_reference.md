@@ -1481,7 +1481,9 @@ regex reads every file it matches, and a binary is the data itself. With no argu
 a decoder reads its input pipe, and there a string *is* the data itself (`"[1, 2]" |
 $json.from`), as is a binary or a binary stream. To parse a string in a variable, pipe
 it in, or pass it as a binary: `$json.from $(convert $binary $text)`. A file that
-can't be read is an error naming it.
+can't be read is an error naming it. Two arguments that send data rather than decode it take a
+string as the data itself: a `$pty` session's `write` (`$t.write "ls\n"`) and `http`'s
+`form`. Send a file through them with `$path.read`.
 
 ### Hashing and comparison
 

@@ -314,3 +314,40 @@ fn a_named_path_argument_value_completes_files() {
         .collect::<Vec<_>>();
     assert_eq!(got, vec!["$csv.from files=zzdata.csv "]);
 }
+
+/// A decoder's string argument is a path, so it completes file names, given
+/// positionally or by name; `http`'s `form` is sent as-is (`#[content]`), so it doesn't.
+/// (`$pty`'s session `write`, also `#[content]`, is checked next to its own signature in
+/// `builtins/pty/methods.rs`.)
+#[test]
+fn decoders_complete_files_but_content_arguments_do_not() {
+    let s = Scope::create_root();
+    crate::builtins::declare(&s, &test_global_state()).unwrap();
+    let mut lister = FakeDirectoryLister::new("/home/rabbit");
+    lister.add("/home/rabbit", &vec!["zzdata.json"]);
+    let completed = |line: &str| {
+        complete(line, line.len(), &s, &parser(), &lister)
+            .unwrap()
+            .iter()
+            .map(|c| c.complete(line))
+            .collect::<Vec<_>>()
+    };
+    for line in [
+        "$json.from zzda",
+        "$lines.from zzda",
+        "$json.from \"zzda",
+        "$csv.from zzda",
+        "$csv.from files=zzda",
+        "$csv.from files=\"zzda",
+    ] {
+        let got = completed(line);
+        assert!(got.iter().any(|c| c.contains("zzdata.json")), "`{}` completed to {:?}", line, got);
+    }
+    for line in [
+        "$io.http \"https://example.com\" form=zzda",
+        "$io.http \"https://example.com\" form=\"zzda",
+    ] {
+        let got = completed(line);
+        assert!(!got.iter().any(|c| c.contains("zzdata.json")), "`{}` completed to {:?}", line, got);
+    }
+}

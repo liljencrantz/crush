@@ -429,6 +429,7 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                 let mut is_dirs_only = false;
                 let mut is_file_completion = false;
                 let mut is_executable = false;
+                let mut is_content = false;
 
                 if !field.attrs.is_empty() {
                     for attr in &field.attrs {
@@ -465,6 +466,8 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                             is_file_completion = true;
                         } else if call_is_named(attr, "executable") {
                             is_executable = true;
+                        } else if call_is_named(attr, "content") {
+                            is_content = true;
                         }
                     }
                 }
@@ -483,6 +486,17 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                 // A path parameter is completed with file names, as is a directory
                 // one and a `Text` marked `#[file_completion]`.
                 is_file_completion |= field_signature.is_path() || is_dirs_only || is_executable;
+                // `#[content]`: a `BinaryInput` whose string is the data itself, not a
+                // path (`$pty` `write "ls\n"`), so its strings aren't file names.
+                if is_content {
+                    if is_file_completion && !field_signature.is_path() {
+                        return fail!(
+                            field.span(),
+                            "#[content] can't be combined with #[file_completion], #[directories_only] or #[executable]"
+                        );
+                    }
+                    is_file_completion = false;
+                }
                 let type_data = field_signature.type_data()?;
 
                 // `type_data.bullet_name`, when set (only ever for a
@@ -1006,5 +1020,38 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(without.contains("file_completion : false"), "{}", without);
+    }
+
+    /// A `BinaryInput` gets file completion (its string is a path), unless it is marked
+    /// `#[content]` (its string is the data itself).
+    #[test]
+    fn content_attribute_turns_off_binary_input_file_completion() {
+        let path = expand("dummy", "struct Foo { files: Vec<BinaryInput>, }")
+            .ok()
+            .unwrap()
+            .to_string();
+        assert!(path.contains("file_completion : true"), "{}", path);
+        let content = expand(
+            "dummy",
+            "struct Foo {
+                #[content]
+                input: Vec<BinaryInput>,
+            }",
+        )
+        .ok()
+        .unwrap()
+        .to_string();
+        assert!(content.contains("file_completion : false"), "{}", content);
+        assert!(
+            expand(
+                "dummy",
+                "struct Foo {
+                    #[content]
+                    #[file_completion]
+                    input: Text,
+                }",
+            )
+            .is_err()
+        );
     }
 }

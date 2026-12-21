@@ -1,0 +1,7 @@
+# `http`'s `form` sends a string as-is: unlike a decoder's argument, it is not a file
+# name. Sent to a closed port, a `form` naming no file fails to connect, not to read a
+# file; read as a path, it would fail on the missing file before connecting.
+$type := ""
+$msg := ""
+try { http "http://127.0.0.1:1/" method=POST form="no_such_file_for_http_form" } catch {|$e| $type = $e.type; $msg = $e.message}
+assert ($type == "ReqwestError") $("{}: {}".format $type $msg)

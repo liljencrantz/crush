@@ -4713,6 +4713,8 @@ priority and a user/kernel CPU-time split.</p>
 </ul>
 <p>The http status codes and corresponding names are defined in
 https://www.iana.org/assignments/http-status-codes/http-status-codes.xhtml.</p>
+<p>A string <code>form</code> is sent as-is: unlike a decoder&#39;s argument, it is not a file name. Send a
+file&#39;s contents with <code>form=$($path.read &lt;file&gt;)</code>.</p>
 <h1>Examples</h1>
 <pre><code><a href="#io-http"><span class="tok-command">http</span></a> <span class="tok-string_literal">&quot;https://example.com/&quot;</span> <span class="tok-string_literal">header</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><span class="tok-string_literal">&quot;Authorization: Bearer {}&quot;</span><span class="tok-operator">.</span><span class="tok-command">format</span> <span class="tok-identifier">$token</span><span class="tok-operator">)</span></code></pre>
 <h2>Input signature</h2>
@@ -4722,7 +4724,7 @@ https://www.iana.org/assignments/http-status-codes/http-status-codes.xhtml.</p>
 </li>
 <li><p><code>method</code> (default: <code>GET</code>, allowed: <code>GET</code>, <code>POST</code>, <code>PUT</code>, <code>DELETE</code>, <code>HEAD</code>, <code>OPTIONS</code>, <code>CONNECT</code>, <code>PATCH</code>, <code>TRACE</code>) the HTTP method to use in this request.</p>
 </li>
-<li><p><code>form</code> (one_of $glob $re $string $binary $binary_stream) form content, if any.</p>
+<li><p><code>form</code> (one_of $glob $re $string $binary $binary_stream) the request body, if any: a string is sent as-is (it is not a file name), as is a binary or binary_stream, and a glob or regex sends the files it matches. To send one named file, give <code>form=$($path.read &lt;file&gt;)</code>.</p>
 </li>
 <li><p><code>header</code> (list $(one_of $string $binary)) HTTP headers, must be on the form &quot;key:value&quot;.</p>
 </li>

@@ -291,5 +291,3 @@
 - Glob completion ignores escaped wildcards: `completion/parse.rs` builds `LastArgument::Glob(unescape_partial(...))`
   instead of using `unescape_glob_literal`, so completing `./a\**` offers `aXb1` too. The `LastArgument::Glob`
   arm also reports completions at position 0 and inserts suffixes (e.g. a `*` from a file name) unescaped.
-- `$pty` session `write` and `$io.http form=` still treat a string argument as content (every decoder now reads a
-  string as a path); pending a decision. They also get file completion, as every `BinaryInput` argument does.

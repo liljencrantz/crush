@@ -38,14 +38,19 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
     long = "No newline or key translation is added -- include `\\n` explicitly to submit a",
     long = "command line, and use `$pty.control.<name>` for control characters such as",
     long = "Ctrl-Z.",
+    long = "",
+    long = "A string argument is sent as-is: unlike a decoder's, it is not a file name. Send a file's",
+    long = "contents with `$path.read <file> | $t.write`.",
     example = "$t := $($pty.create crush)",
     example = "$t.write \"echo hello\\n\"",
     example = "$t.write $pty.control.z",
+    example = "$path.read ./commands.txt | $t.write",
 )]
 struct Write {
     #[unnamed()]
+    #[content]
     #[description(
-        "the data to send -- a string, binary or binary_stream, or a glob/regex matching files to send. If unspecified, reads from the input pipe instead."
+        "the data to send: a string is sent as-is (it is not a file name), as is a binary or binary_stream, and a glob or regex sends the files it matches. To send one named file, pipe in `$path.read <file>`. If unspecified, reads from the input pipe instead."
     )]
     input: Vec<BinaryInput>,
 }
@@ -150,5 +155,23 @@ fn close(mut context: CommandContext) -> CrushResult<()> {
             context.output.send(Value::Empty)
         }
         _ => crate::lang::errors::command_error("Invalid method id"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `write`'s input is sent as-is (`#[content]`): a string is the text to type, not a
+    /// file name, so it isn't completed with file names.
+    #[test]
+    fn write_input_does_not_complete_files() {
+        let command = Write::create_command();
+        let input = command
+            .completion_data()
+            .iter()
+            .find(|p| p.name.as_ref() == "input")
+            .unwrap();
+        assert!(!input.file_completion);
     }
 }

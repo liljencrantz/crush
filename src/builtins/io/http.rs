@@ -41,6 +41,9 @@ long = "* `body` (binary_stream) the content of the reply.",
 long = "",
 long = "The http status codes and corresponding names are defined in",
 long = "https://www.iana.org/assignments/http-status-codes/http-status-codes.xhtml.",
+long = "",
+long = "A string `form` is sent as-is: unlike a decoder's argument, it is not a file name. Send a",
+long = "file's contents with `form=$($path.read <file>)`.",
 example = "http \"https://example.com/\" header=$(\"Authorization: Bearer {}\".format $token)",
 can_block = true
 )]
@@ -53,7 +56,8 @@ pub struct Http {
     )]
     #[default("GET")]
     method: String,
-    #[description("form content, if any.")]
+    #[description("the request body, if any: a string is sent as-is (it is not a file name), as is a binary or binary_stream, and a glob or regex sends the files it matches. To send one named file, give `form=$($path.read <file>)`.")]
+    #[content]
     form: Option<BinaryInput>,
     #[description("HTTP headers, must be on the form \"key:value\".")]
     header: Vec<Text>,
