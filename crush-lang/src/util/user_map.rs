@@ -102,6 +102,14 @@ impl UserData {
 /// `home_dir_for_user`'s raw `getpwent` loop internally, without another unsafe
 /// block here.
 pub fn get_user(input_name: &str) -> CrushResult<UserData> {
+    // `User::from_name` takes a `&str`, which would hand a raw byte (see `\y` in the
+    // language reference) to `getpwnam_r` as the UTF-8 of its reserved character.
+    if pua_escape::has_raw_bytes(input_name) {
+        return match user_by_raw_name(input_name)? {
+            Some(user) => Ok(user),
+            None => error(format!("Unknown user {}", input_name)),
+        };
+    }
     match User::from_name(input_name)? {
         Some(user) => UserData::from_nix_user(user),
         None => error(format!("Unknown user {}", input_name)),
@@ -167,20 +175,73 @@ unsafe fn cstring_tostring(s: *const c_char) -> CrushResult<String> {
     unsafe { Ok(pua_escape::decode(CStr::from_ptr(s).to_bytes()).into_owned()) }
 }
 
-pub fn get_uid(target_username: &str) -> CrushResult<Option<sysinfo::Uid>> {
-    for u in sysinfo::Users::new_with_refreshed_list().list() {
-        if u.name() == target_username {
-            return Ok(Some(u.id().clone()));
-        }
+/// A user looked up by a name holding raw bytes, matching the name's real bytes (see
+/// `get_user`). Uses `getpwnam`, whose result lives in libc's static storage, so it
+/// holds `USER_MUTEX` like the `getpwent` loops do.
+fn user_by_raw_name(name: &str) -> CrushResult<Option<UserData>> {
+    let Ok(c_name) = std::ffi::CString::new(pua_escape::encode(name).into_owned()) else {
+        return Ok(None);
+    };
+    let _user_lock = USER_MUTEX.lock();
+    unsafe {
+        let passwd = nix::libc::getpwnam(c_name.as_ptr());
+        if passwd.is_null() { Ok(None) } else { Ok(Some(UserData::new(&*passwd)?)) }
     }
-    Ok(None)
 }
 
-pub fn get_gid(target_groupname: &str) -> CrushResult<Option<sysinfo::Gid>> {
-    for g in sysinfo::Groups::new_with_refreshed_list().list() {
-        if g.name() == target_groupname {
-            return Ok(Some(*g.id()));
-        }
+/// The uid of the user named `target_username`, looked up by the name's real bytes,
+/// so a name holding raw bytes (see `\y` in the language reference) is found too.
+pub fn get_uid(target_username: &str) -> CrushResult<Option<sysinfo::Uid>> {
+    if pua_escape::has_raw_bytes(target_username) {
+        return Ok(user_by_raw_name(target_username)?.map(|u| u.uid));
     }
-    Ok(None)
+    Ok(User::from_name(target_username)?.map(|u| sysinfo::Uid::try_from(u.uid.as_raw() as usize)).transpose()?)
+}
+
+/// The gid of the group named `target_groupname`, looked up by the name's real bytes
+/// (see `get_uid`), via `getgrnam_r`.
+pub fn get_gid(target_groupname: &str) -> CrushResult<Option<sysinfo::Gid>> {
+    let Ok(c_name) = std::ffi::CString::new(pua_escape::encode(target_groupname).into_owned()) else {
+        return Ok(None);
+    };
+    let mut group: nix::libc::group = unsafe { std::mem::zeroed() };
+    let mut result: *mut nix::libc::group = std::ptr::null_mut();
+    let mut buf = vec![0 as c_char; 16 * 1024];
+    loop {
+        let rc = unsafe {
+            nix::libc::getgrnam_r(c_name.as_ptr(), &mut group, buf.as_mut_ptr(), buf.len(), &mut result)
+        };
+        if rc == nix::libc::ERANGE && buf.len() < 1024 * 1024 {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        if rc != 0 {
+            return error(format!("Failed to look up group {}: {}", target_groupname, std::io::Error::from_raw_os_error(rc)));
+        }
+        break;
+    }
+    if result.is_null() {
+        Ok(None)
+    } else {
+        Ok(Some(sysinfo::Gid::try_from(group.gr_gid as usize)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uid_and_gid_lookups() {
+        assert_eq!(get_uid("root").unwrap(), Some(sysinfo::Uid::try_from(0usize).unwrap()));
+        assert_eq!(get_uid("no such user, surely").unwrap(), None);
+        // A name holding a raw byte is looked up by its real bytes, so it's simply not
+        // found here rather than looked up as the UTF-8 of its reserved character.
+        assert_eq!(get_uid("root\u{10FFFF}").unwrap(), None);
+        assert!(get_user("root\u{10FFFF}").is_err());
+        let root_group = nix::unistd::Group::from_gid(nix::unistd::Gid::from_raw(0)).unwrap().unwrap();
+        assert_eq!(get_gid(&root_group.name).unwrap(), Some(sysinfo::Gid::try_from(0usize).unwrap()));
+        assert_eq!(get_gid("no such group, surely").unwrap(), None);
+        assert_eq!(get_gid("wheel\u{10FFFF}").unwrap(), None);
+    }
 }

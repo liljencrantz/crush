@@ -213,7 +213,9 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                 cmd.arg("--non-interactive");
             }
         }
-        cmd.arg("--user").arg(&username.to_string());
+        // A name's raw bytes (see `\y` in the language reference) are passed as the
+        // bytes they stand for.
+        cmd.arg("--user").arg(pua_escape::to_os_string(&username.to_string()));
         cmd.arg("--").arg(exe).arg("--pup");
 
         let mut child = cmd.spawn()?;
@@ -899,7 +901,9 @@ fn has_controlling_terminal() -> bool {
 /// Whether sudo would run a command as `username` without asking for a password.
 fn sudo_needs_no_password(username: &str) -> bool {
     process::Command::new("sudo")
-        .args(["--non-interactive", "--user", username, "--", "true"])
+        .args(["--non-interactive", "--user"])
+        .arg(pua_escape::to_os_string(username))
+        .args(["--", "true"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
