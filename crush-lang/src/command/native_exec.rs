@@ -448,7 +448,9 @@ impl ExecArgs {
     }
 }
 
-/// A path's raw bytes as a C string: a path needn't be valid UTF-8.
+/// A path's raw bytes as a C string: a path needn't be valid UTF-8. Only needed where
+/// there's no `fexecve` (see `copy_verified_file_to_fresh_exec_path`).
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn c_path(p: &std::path::Path) -> CrushResult<CString> {
     use std::os::unix::ffi::OsStrExt;
     CString::new(p.as_os_str().as_bytes()).map_err(|e| CrushError::from(e.to_string()))

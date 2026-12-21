@@ -33,7 +33,8 @@ assert ($listed[0] == $path)
 # Matched by a glob, with `?` matching a raw byte, or with the byte spelled out.
 assert ($($($glob.new "broken??name").files $dir) == [$path])
 assert ($($($glob.new "broken\yff*").files $dir) == [$path])
-assert ($($($glob.new "*\yfe*").files $dir) == [])
+$none := $($($glob.new "*\yfe*").files $dir)
+assert ($($none.len) == 0)
 # And by a regex.
 assert ($(files $dir | where {($($file.name) =~ ^(^broken\yff))} | count) == 1)
 

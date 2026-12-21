@@ -285,8 +285,9 @@ mod tests {
             "/usr/bin/sshd"
         );
         assert_eq!(filter(key(), Value::from(b"bin".to_vec())).unwrap().1, "bin");
-        let err = filter(key(), Value::from(vec![0xffu8])).unwrap_err();
-        assert!(err.message().starts_with("Journal filter `_EXE`: invalid utf-8"), "{}", err.message());
+        // A value that isn't valid UTF-8 keeps its raw byte, so it matches the
+        // journal's own bytes.
+        assert_eq!(filter(key(), Value::from(vec![0xffu8])).unwrap().1, "\u{10FFFF}");
         let err = filter(key(), Value::Integer(1)).unwrap_err();
         assert!(err.message().starts_with("Journal filter `_EXE`: expected a textual value"), "{}", err.message());
         let err = filter(Value::Integer(1), Value::from("x")).unwrap_err();
