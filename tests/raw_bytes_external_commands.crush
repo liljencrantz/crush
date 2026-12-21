@@ -1,0 +1,20 @@
+# External commands deal in bytes. Their output, when read as text, keeps bytes that
+# aren't valid UTF-8 as raw bytes (see tests/raw_bytes_string_escapes.crush), and a
+# string's raw bytes are passed to them as the bytes they stand for.
+
+# Output lines.
+$out := $(cmd printf "a\\377b\\nc\\376\\n" | $lines.from | $list.collect line)
+assert ($out == ["a\yffb", "c\yfe"]) $("unexpected lines: {}".format $(repr $out))
+assert ($(cmd printf "x\\375" | convert $string) == "x\yfd")
+
+# Arguments.
+assert ($(cmd printf "%s" "x\yfdy" | $hex.to | convert $string) == "78fd79")
+assert ($(cmd printf "%s" $(convert $file "f\yfc") | $hex.to | convert $string) == "66fc")
+# A named argument too.
+assert ($(cmd printf "%s" opt="v\yfb" | $hex.to | convert $string) == "2d2d6f70743d76fb")
+
+# Standard error, reported as a warning (see tests/cmd_stderr_reported_as_warning.crush
+# for why through `timeit`).
+timeit number=1 repeat=1 it={cmd sh "-c" "printf 'e\\375\\n' >&2"}
+$messages := $($crush.warn.list | select message | $list.collect message)
+assert ($messages == ["e\yfd"]) $("unexpected warnings: {}".format $(repr $messages))

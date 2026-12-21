@@ -1,0 +1,2 @@
+# See tests/raw_bytes_file_names.crush: run under a name that isn't valid UTF-8.
+echo $($crush.arguments[1])

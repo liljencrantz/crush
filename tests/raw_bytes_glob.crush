@@ -1,0 +1,20 @@
+# A glob matches a raw byte (see tests/raw_bytes_string_escapes.crush) as one character,
+# and spells one as `\yXX`, in a glob literal or in the string given to `$glob.new`.
+# See tests/raw_bytes_file_names.crush for globbing real file names.
+
+assert ("a\yffb" =~ $($glob.new "a?b")) "`?` matches a raw byte"
+assert ("a\yffb" =~ $($glob.new "a*")) "`*` matches a raw byte"
+assert ("a\yffb" =~ $($glob.new "a\yff?"))
+assert (not ("a\yfeb" =~ $($glob.new "a\yff?")))
+assert ("\yff\yfe" =~ $($glob.new "??")) "two raw bytes are two characters"
+# Other non-ASCII characters are one character too.
+assert ("héllo" =~ $($glob.new "h?llo"))
+
+# A glob literal takes the escape too.
+$g := $(val report\yff*)
+assert ($(typeof $g) == $glob)
+assert ("report\yff.txt" =~ $g)
+assert (not ("report.txt" =~ $g))
+# Not written bare by repr, since a raw byte can't appear bare in source.
+assert ($(repr $g) == "$($glob.new \"report\\yff*\")")
+assert ($(eval $(repr $g)) == $g)

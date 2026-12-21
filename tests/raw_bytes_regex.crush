@@ -1,0 +1,38 @@
+# `\yXX` in a regex matches the raw byte XX (see tests/raw_bytes_string_escapes.crush),
+# in a regex literal and in `$re.new`, inside a character class too. An escaped
+# backslash is not an escape, and `\xXX` keeps meaning the Unicode character.
+
+assert ("a\yffb" =~ ^(^a\yffb$))
+assert ("a\yFFb" =~ ^(^a\yffb$)) "hex digits are case insensitive"
+assert (not ("a\u00ffb" =~ ^(^a\yffb$))) "a raw byte is not the Unicode character"
+assert ("a\u00ffb" =~ ^(^a\xffb$)) "`\\x` is the Unicode character"
+assert (not ("a\yffb" =~ ^(^a\xffb$)))
+
+# Character classes and ranges.
+assert ("\y80\yc3\yff" =~ ^(^[\y80-\yff]+$))
+assert (not ("abc" =~ ^([\y80-\yff])))
+assert ("abc" =~ ^(^[^\y80-\yff]+$))
+
+# `\\y` is a backslash followed by `y`.
+assert ("\\y80" =~ ^(^\\y80$))
+assert (not ("\y80" =~ ^(^\\y80$)))
+
+# `.` matches a raw byte as one character.
+assert ("a\yffb" =~ ^(^a.b$))
+
+# $re.new: the escape written into the string, or the raw byte already in it.
+assert ("x\yfe" =~ $($re.new "^x\\yfe$"))
+assert ("x\yfe" =~ $($re.new "^x\yfe$"))
+$re_ff := $($re.new "\\yff")
+assert ($($re_ff.replace_all "a\yffb\yffc" "-") == "a-b-c")
+
+# Replacing and capturing keep raw bytes.
+assert ($(^(\y80+).replace_all "a\y80\y80b" "-") == "a-b")
+
+# A `\y` escape below 80, or without two hex digits, is an error.
+$err := ""
+try { $re.new "\\y41" } catch {|$e| $err = $e.message}
+assert ($err.starts_with("`\\y41` is not a raw byte")) $("unexpected error: {}".format $err)
+$err = ""
+try { $re.new "\\y8" } catch {|$e| $err = $e.message}
+assert ($err != "")

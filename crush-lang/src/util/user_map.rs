@@ -71,8 +71,8 @@ impl UserData {
         unsafe {
             Ok(UserData {
                 name: cstring_tostring(data.pw_name)?,
-                home: PathBuf::from(cstring_tostring(data.pw_dir)?),
-                shell: PathBuf::from(cstring_tostring(data.pw_shell)?),
+                home: cstring_to_path(data.pw_dir),
+                shell: cstring_to_path(data.pw_shell),
                 information: cstring_tostring(data.pw_gecos)?,
                 uid: sysinfo::Uid::try_from(data.pw_uid as usize)?,
                 gid: sysinfo::Gid::try_from(data.pw_gid as usize)?,
@@ -142,9 +142,7 @@ pub fn home_dir_for_user(target_name: &str) -> CrushResult<PathBuf> {
             }
             let name = CStr::from_ptr((*passwd).pw_name);
             if name.to_bytes() == pua_escape::encode(target_name).as_ref() {
-                break Ok(PathBuf::from(std::ffi::OsStr::from_bytes(
-                    CStr::from_ptr((*passwd).pw_dir).to_bytes(),
-                )));
+                break Ok(cstring_to_path((*passwd).pw_dir));
             }
         };
         nix::libc::endpwent();
@@ -158,6 +156,11 @@ pub fn create_group_map() -> CrushResult<HashMap<sysinfo::Gid, String>> {
         res.insert(*g.id(), g.name().to_string());
     }
     Ok(res)
+}
+
+/// A C string's raw bytes as a path: a path needn't be valid UTF-8.
+unsafe fn cstring_to_path(s: *const c_char) -> PathBuf {
+    unsafe { PathBuf::from(std::ffi::OsStr::from_bytes(CStr::from_ptr(s).to_bytes())) }
 }
 
 unsafe fn cstring_tostring(s: *const c_char) -> CrushResult<String> {

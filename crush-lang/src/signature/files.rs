@@ -51,7 +51,7 @@ impl TryInto<Vec<PathBuf>> for Files {
 
     fn try_into(self) -> CrushResult<Vec<PathBuf>> {
         match self {
-            Files::String(p) => Ok(vec![PathBuf::from(p.as_str())]),
+            Files::String(p) => Ok(vec![pua_escape::to_path_buf(&p)]),
             Files::File(p) => Ok(vec![p.to_path_buf()]),
             Files::Glob(pattern) => {
                 let mut tmp = Vec::new();

@@ -1,0 +1,44 @@
+# A string can hold any byte: `\yXX` (80..ff) is the raw byte XX, a byte that isn't
+# valid UTF-8 on its own (e.g. in a broken file name). It is one character, so length,
+# indexing and slicing count it as one.
+
+$s := "a\yffb"
+assert ($($s.len) == 3) "a raw byte is one character"
+assert ($($s.bytes) == 3) "a raw byte is one byte"
+assert ($($s[1]) == "\yff") "indexing finds the raw byte"
+assert ($($s[1].len) == 1)
+assert ("\yFF" == "\yff") "hex digits are case insensitive"
+assert ("\y80" != "\y81")
+assert ("\yff" != "\u00ff") "a raw byte is not the Unicode character with the same number"
+assert ($("\\yff".len) == 4) "an escaped backslash is not an escape"
+
+# repr writes raw bytes as `\yXX`, and pastes back as an equal value.
+assert ($(repr $s) == "\"a\\yffb\"")
+assert ($(repr "\y80") == "\"\\y80\"") "a raw byte is never written bare"
+assert ($(eval $(repr $s)) == $s)
+$l := $($list.of "\yff" x)
+assert ($(repr $l) == "([\"\\yff\", x])")
+assert ($(eval $("val {}".format $(repr $l))) == $l)
+
+# A file pastes back too.
+$f := $(convert $file "dir/x\yc3")
+assert ($(repr $f) == "'dir/x\\yc3'")
+assert ($(convert $string $f) == "dir/x\yc3")
+
+# The format of a string keeps its raw bytes.
+assert ($("{}-{}".format "\yfe" "\yff") == "\yfe-\yff")
+
+# Bytes 00..7f are ordinary characters, so `\y00`..`\y7f` is an error naming the
+# right escape; `\x` only takes 00..7f.
+$err := ""
+try { eval "echo \"\\y41\"" } catch {|$e| $err = $e.message}
+assert ($err.starts_with("`\\y41` is not a raw byte")) $("unexpected error: {}".format $err)
+$err = ""
+try { eval "echo \"\\y7f\"" } catch {|$e| $err = $e.message}
+assert ($err.starts_with("`\\y7f` is not a raw byte")) $("unexpected error: {}".format $err)
+$err = ""
+try { eval "echo \"\\yzz\"" } catch {|$e| $err = $e.message}
+assert ($err != "") "a `\\y` escape needs two hex digits"
+$err = ""
+try { eval "echo \"\\xff\"" } catch {|$e| $err = $e.message}
+assert ($err.starts_with("`\\xff` is not a character")) $("unexpected error: {}".format $err)

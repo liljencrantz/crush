@@ -37,6 +37,7 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
     can_block = false,
     output = Known(ValueType::Regex),
     short = "Compile a string into a new regular expression instance.",
+    long = "The syntax is that of Rust's `regex` crate, plus `\\yXX`, which matches the raw byte XX (80..ff, a byte that isn't valid UTF-8 in a string or file name), also inside a character class: `[\\y80-\\yff]` matches any raw byte. `\\xXX` keeps meaning the Unicode character U+00XX. Within a string literal, the backslash itself must be escaped (`\"\\\\yff\"`), or the string holds the raw byte already, which matches itself.",
 )]
 struct New {
     #[description("the new regular expression as a string.")]

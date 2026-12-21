@@ -1,0 +1,15 @@
+# A string's raw bytes (see tests/raw_bytes_string_escapes.crush) are ordinary
+# characters to the pup format, and a file name travels as bytes: both survive a
+# round trip unchanged, through a file and through a native command.
+# (crush-restricted-lang's side is covered by its own
+# tests/wire_compatibility.rs::raw_bytes_round_trip_between_the_full_and_the_restricted_implementation.)
+
+$value := $($struct.of s="a\yffb\y80" f=$(convert $file "dir/\yfe") l=$($list.of "\yc3" x))
+$back := $($value | $pup.to | $pup.from)
+assert ($back.s == "a\yffb\y80")
+assert ($back.f == $(convert $file "dir/\yfe"))
+assert ($back.l == ["\yc3", x])
+
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$crush.env["XDG_CONFIG_HOME"] = $("{}/tests/fixtures/xdg_config_native".format $($fs.pwd))
+cmd $crush_bin "tests/fixtures/raw_bytes_native_echo_inner.crush"

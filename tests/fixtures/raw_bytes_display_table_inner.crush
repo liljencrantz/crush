@@ -1,0 +1,2 @@
+# See tests/raw_bytes_display.crush.
+seq 1 | select name={"a\yffb"} | echo

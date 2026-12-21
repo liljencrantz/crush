@@ -65,6 +65,7 @@ pub fn filter(mut context: CommandContext) -> CrushResult<()> {
     can_block = false,
     output = Known(ValueType::Glob),
     short = "Create a glob from a string.",
+    long = "`*` matches any run of characters within a path component, `**` any run of characters across components, and `?` any single character. A raw byte (a file name byte that isn't valid UTF-8) is one character: write one as `\\yXX` in the string, e.g. `$glob.new \"report\\yff*\"`.",
 )]
 struct New {
     #[description("the string representation of the glob.")]

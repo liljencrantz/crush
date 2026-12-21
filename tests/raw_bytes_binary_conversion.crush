@@ -1,0 +1,45 @@
+# Bytes that aren't valid UTF-8 convert to a string with raw bytes (see
+# tests/raw_bytes_string_escapes.crush) and back, losslessly, every way a binary,
+# a string and a file convert into each other.
+
+$bytes := $($hex.from "61ff62c3e29c" | materialize)
+$s := $(convert $string $bytes)
+assert ($s == "a\yffb\yc3\ye2\y9c")
+assert ($(convert $binary $s) == $bytes)
+assert ($($(convert $binary $s) | $hex.to | convert $string) == "61ff62c3e29c")
+
+# A binary stream, not materialized, too.
+assert ($($hex.from "ff00fe" | convert $string) == "\yff\x00\yfe")
+
+# A valid character stays one character; only the invalid bytes become raw bytes.
+assert ($(convert $string $($hex.from "c3a9ff" | materialize)) == "é\yff")
+
+# A sequence that would decode to one of the reserved characters themselves decodes
+# byte by byte instead, so it can't be confused with the raw byte it stands for.
+$reserved_utf8 := $($hex.from "f48fbfbf" | materialize)
+assert ($(convert $string $reserved_utf8) == "\yf4\y8f\ybf\ybf")
+assert ($(convert $binary $(convert $string $reserved_utf8)) == $reserved_utf8)
+
+# A file name.
+$f := $(convert $file $s)
+assert ($(convert $string $f) == $s)
+assert ($(convert $file $bytes) == $f)
+
+# Binary-producing commands take a string's raw bytes as the bytes they stand for.
+assert ($($bin.from "a\yffb" | $hex.to | convert $string) == "61ff62")
+assert ($("a\yff" | $hex.to | convert $string) == "61ff")
+assert ($("\yff\yfe" | $base64.to | convert $string) == "//4=")
+assert ($($base64.from "//4=" | convert $string) == "\yff\yfe")
+assert ($($percent.to "a\yff") == "a%FF")
+assert ($($percent.from "a%FF") == "a\yff")
+
+# Text arguments are lossless too: a binary that isn't valid UTF-8 is the same text as
+# the string with the same raw bytes.
+assert ($("a\yffb".split $($hex.from "ff" | materialize)) == [a, b])
+
+# Lines read from a binary keep their raw bytes, and write them back.
+$read := $($hex.from "61ff0a62fe0a" | $lines.from | $list.collect line)
+assert ($read == ["a\yff", "b\yfe"])
+assert ($($hex.from "61ff0a62fe0a" | $lines.from | $lines.to | $hex.to | convert $string) == "61ff0a62fe0a")
+assert ($($hex.from "61ff2062fe" | $words.from | $list.collect word) == ["a\yff", "b\yfe"])
+assert ($($hex.from "61ff2c62fe" | $split.from separator="," | $list.collect token) == ["a\yff", "b\yfe"])

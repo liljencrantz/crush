@@ -1,0 +1,17 @@
+# Environment variables are bytes to the OS. A value that isn't valid UTF-8 reads as a
+# string with raw bytes (see tests/raw_bytes_string_escapes.crush), and is set back as
+# the very same bytes. Listing the environment used to panic on such a variable.
+
+$crush.env["RAW_BYTES_ENV"] = "v\yfe\yc3x"
+assert ($crush.env["RAW_BYTES_ENV"] == "v\yfe\yc3x")
+assert ($($crush.env.list | where {($name == "RAW_BYTES_ENV")} | select value | $list.collect value) == ["v\yfe\yc3x"])
+
+# A child process sees the bytes the raw bytes stand for.
+$seen := $(cmd sh "-c" "printf %s \"$RAW_BYTES_ENV\"" | $hex.to | convert $string)
+assert ($seen == "76fec378") $("unexpected bytes: {}".format $seen)
+
+# An environment variable set outside crush, with no valid UTF-8 at all, reads the
+# same way, in a nested crush that inherits it.
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$out := $(cmd env "RAW_BYTES_DISPLAY=\yff\yfe" $crush_bin tests/fixtures/raw_bytes_display_inner.crush | $lines.from | $list.collect line)
+assert ($out == ["a\yffb", "\yff\yfe"]) $("unexpected output: {}".format $(repr $out))

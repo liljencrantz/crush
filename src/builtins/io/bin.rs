@@ -16,7 +16,7 @@ use signature::signature;
     needs_scope = false,
     output = Known(ValueType::BinaryInputStream),
     short = "Read specified files (or input) as a binary stream.",
-    long = "If no file is specified, the input must be either binary or a string which will be converted to a binary using utf-8."
+    long = "If no file is specified, the input must be either binary or a string which will be converted to a binary using utf-8, its raw bytes (`\\yXX`) as the bytes they stand for."
 )]
 struct From {
     #[unnamed()]

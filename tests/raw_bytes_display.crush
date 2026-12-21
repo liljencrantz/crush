@@ -1,0 +1,12 @@
+# Printing a string with raw bytes (see tests/raw_bytes_string_escapes.crush) writes the
+# bytes they stand for, the same as `ls` printing a broken file name. A table writes
+# them as `\yXX` instead, as `repr` does: a terminal would draw a raw byte as some
+# replacement glyph or merge it with its neighbours, breaking the column widths.
+# Run in a nested crush, since the test runner reads this test's own stdout as UTF-8.
+$crush_bin := $($crush.env["CRUSH_BIN"])
+$out := $(cmd env "RAW_BYTES_DISPLAY=x\yfey" $crush_bin tests/fixtures/raw_bytes_display_inner.crush | $hex.to | convert $string)
+# "a" ff "b" newline, then the environment variable's own bytes.
+assert ($out == "61ff620a78fe790a") $("unexpected output: {}".format $out)
+
+$table := $(cmd $crush_bin tests/fixtures/raw_bytes_display_table_inner.crush | convert $string)
+assert ($table =~ ^("a\\yffb")) $("unexpected table: {}".format $table)

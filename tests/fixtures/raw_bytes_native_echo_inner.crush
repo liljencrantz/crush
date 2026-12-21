@@ -1,0 +1,5 @@
+# See tests/raw_bytes_pup.crush: run in a nested crush so module discovery sees the
+# fixture's own $XDG_CONFIG_HOME. `$io.ping` is the echo fixture here: it sends back the
+# arguments struct it was given.
+$echoed := $($io.ping "a\yffb\yc3")
+assert ($echoed.host == "a\yffb\yc3") $("unexpected host: {}".format $(repr $echoed.host))

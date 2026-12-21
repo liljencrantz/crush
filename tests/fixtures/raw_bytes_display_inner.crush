@@ -1,0 +1,3 @@
+# See tests/raw_bytes_display.crush.
+echo "a\yffb"
+echo $($crush.env["RAW_BYTES_DISPLAY"])
