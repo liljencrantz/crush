@@ -142,8 +142,10 @@ impl<'input> Lexer<'input> {
                     // character, e.g. `\ hello` (a literal leading space) -- see
                     // `scan_string_or_file_or_glob`.
                     Some(_) => {
-                        let (idx2, _) = self.chars.next().unwrap();
-                        return self.scan_string_or_file_or_glob(i, idx2);
+                        // The last byte of the escaped character, which may be more
+                        // than one byte long (`\ö`).
+                        let (idx2, ch) = self.chars.next().unwrap();
+                        return self.scan_string_or_file_or_glob(i, idx2 + ch.len_utf8() - 1);
                     }
                     None => return Some(Err(LexicalError::UnexpectedEOFWithSuggestion('\n'))),
                 },
@@ -166,9 +168,11 @@ impl<'input> Lexer<'input> {
                             Some((_, '\n')) => {
                                 break;
                             }
-                            Some((_, _)) => {
+                            // The comment's last byte: a character may be more than
+                            // one byte long (`# ö`).
+                            Some((i2, ch)) => {
+                                end_idx = *i2 + ch.len_utf8() - 1;
                                 self.chars.next();
-                                end_idx += 1;
                             }
                         }
                     }
@@ -528,9 +532,9 @@ impl<'input> Lexer<'input> {
 
     /// Scans the rest of a bareword/glob/path literal in command mode, given that
     /// the token's first character has already been consumed from `self.chars` at
-    /// byte offset `start` -- `end_idx` is that same offset, unless the first
-    /// character was itself the second half of a `\`-escape (see the two call
-    /// sites), in which case it's the escaped character's offset instead.
+    /// byte offset `start` -- `end_idx` is the offset of that character's last byte,
+    /// or, if the first character was itself the second half of a `\`-escape (see
+    /// the two call sites), of the escaped character's last byte.
     ///
     /// Continues consuming ordinary bareword characters (`string_or_file_or_glob_char`)
     /// and `\`-escape pairs -- a backslash followed by any other character at all,

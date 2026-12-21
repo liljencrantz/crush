@@ -279,6 +279,11 @@ mod tests {
             "--foo",
             "2026-report",
             "ex*ec?",
+            // A word that is, or starts with, an escaped multi-byte character.
+            "ö",
+            "😀",
+            "öx",
+            "😀 x",
         ] {
             let written = escape_unquoted_word(s, true).unwrap();
             let line = format!("echo {}", written);
@@ -292,6 +297,28 @@ mod tests {
                 other => panic!("`{}`: unexpected token {:?}", line, other),
             };
             assert_eq!(unescape_raw(&text).unwrap(), s, "{}", line);
+        }
+    }
+
+    /// A comment holding multi-byte characters lexes, when comments are kept (as the
+    /// highlighter keeps them), as one token spanning the whole comment.
+    #[test]
+    fn a_comment_with_multibyte_characters_lexes() {
+        use crate::lang::ast::lexer::{LanguageMode, Lexer, TokenizerMode};
+        use crate::lang::ast::token::Token;
+        for line in ["echo a # smörgås", "# 😀", "# ö\necho b"] {
+            let tokens = Lexer::new(line, LanguageMode::Command, TokenizerMode::IncludeComments)
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            let comment = tokens
+                .iter()
+                .find_map(|t| match &t.1 {
+                    Token::Comment(c, _) => Some(c.to_string()),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(comment, line[line.find('#').unwrap()..].split('\n').next().unwrap());
         }
     }
 

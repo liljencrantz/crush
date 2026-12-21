@@ -1,0 +1,8 @@
+# A bare word that is, or starts with, an escaped multi-byte character lexes as that
+# word (this used to panic the lexer, and so the shell, as the highlighter lexes on every
+# keystroke). A comment with one in it is fine too: # smörgås 😀
+echo \ö
+echo \😀
+echo \öx \😀y
+$x := \ö
+assert ($x == "ö")
