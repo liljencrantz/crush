@@ -9,7 +9,7 @@
 # this test fails, and should be turned into an ordinary test of the fixed behaviour.
 $parsed := $false
 try {
-    eval "echo --color=auto"
+    eval "cmd echo --color=auto"
     $parsed = $true
 } catch {|$e|}
 if $parsed {
