@@ -1,0 +1,18 @@
+# Known bug, found while fixing `cmd` argument splitting: an argument written as
+# `--name=value` fails to parse ("Invalid left side in named argument. Expected string
+# literal, got assignment"), for builtins and external commands alike, so common
+# invocations like `ls --color=auto` or `cmd git log --format=%H` can't be written.
+# `--name` alone (a switch) and `name=value` both work.
+#
+# Per CLAUDE.md, this repro was written as soon as the bug was found. It exits with
+# status 7 (see the .crush.status file) while the bug still reproduces; once it's fixed,
+# this test fails, and should be turned into an ordinary test of the fixed behaviour.
+$parsed := $false
+try {
+    eval "echo --color=auto"
+    $parsed = $true
+} catch {|$e|}
+if $parsed {
+    exit 0
+}
+exit 7
