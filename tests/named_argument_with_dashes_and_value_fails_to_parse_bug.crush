@@ -1,8 +1,8 @@
-# Known bug, found while fixing `cmd` argument splitting: an argument written as
+# Known limitation (long-standing, not a regression): a bare argument written as
 # `--name=value` fails to parse ("Invalid left side in named argument. Expected string
-# literal, got assignment"), for builtins and external commands alike, so common
-# invocations like `ls --color=auto` or `cmd git log --format=%H` can't be written.
-# `--name` alone (a switch) and `name=value` both work.
+# literal, got assignment"), for builtins and external commands alike. Write
+# `--name value` or quote it (`"--name=value"`) instead. `--name` alone (a switch) and
+# `name=value` both work. Low priority; it may not be fixable without grammar changes.
 #
 # Per CLAUDE.md, this repro was written as soon as the bug was found. It exits with
 # status 7 (see the .crush.status file) while the bug still reproduces; once it's fixed,
