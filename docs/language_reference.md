@@ -167,9 +167,17 @@ tilde (`~`), is a **path** literal, e.g. `Cargo.toml`, `./build.sh`, `/etc` or
 `~/.ssh`. A path literal is just a string -- there is no separate file type, see
 [Paths](#paths) below -- with two differences from a bareword: a leading `~` or
 `~user` is expanded to that user's home directory, and written at the head of a job
-(`./build.sh`, `/usr/bin/env`) it runs the file it names, or `cd`s into it if it is a
-directory and no arguments follow. Only the literal does that: a variable or field
-holding the same string is just a string.
+with a `/` in it (`./build.sh`, `/usr/bin/env`, `sub/`) it runs the file it names, or
+`cd`s into it if it is a directory and no arguments follow (as do `.` and `..`). Only
+the literal does that: a variable or field holding the same string is just a string.
+
+A command name without a `/` -- `ls`, but also `build.sh` or `python3.11` -- is looked
+up on `$PATH` only, never in the current directory, the same as in a POSIX shell: a
+program there runs only written as `./build.sh`, or if `.` is on `$PATH`. Nor does a
+bare directory name `cd` (`sub.d` is a command name; `sub.d/` or `./sub.d` `cd`s). When
+such a name isn't found on `$PATH` but names something in the current directory, the
+error says so: ``Unknown command name `build.sh`, did you mean `./build.sh`?``. `cmd`
+follows the same rule.
 
 Single quotes are reserved for future binary literals. For now, a single-quoted
 literal (`'abc'`) is an error that says so; use double quotes for a string.

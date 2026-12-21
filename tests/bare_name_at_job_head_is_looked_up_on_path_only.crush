@@ -1,0 +1,49 @@
+# A command name without a `/` at the head of a job is looked up on `$PATH` only, never
+# in the current directory: a program there runs written as `./name`, or if `.` is on
+# `$PATH`. A bare directory name doesn't `cd` either; `name/`, `./name`, `.` and `..` do.
+$dir := $("/tmp/.bare_name_job_head_{}".format $($random.integer 1000000000))
+mkdir $dir
+$previous := $($fs.pwd)
+cd $dir
+# `/tmp` may be a symlink (macOS): compare against the directory as `$fs.pwd` gives it.
+$dir = $($fs.pwd)
+"#!/bin/sh\necho local\n" | $bin.from | $path.write ./zz_local_tool.sh
+cmd chmod "+x" ./zz_local_tool.sh
+mkdir sub.d
+
+# Not on `$PATH`: an error that says how to run it.
+$msg := ""
+try { zz_local_tool.sh } catch {|$e| $msg = $e.message}
+assert ($msg == "Unknown command name `zz_local_tool.sh`, did you mean `./zz_local_tool.sh`?") $msg
+assert ($(./zz_local_tool.sh | materialize | convert $string) == "local\n")
+
+# A bare directory name doesn't `cd`; the same names with a `/` do, and so do `.`/`..`.
+$msg = ""
+try { sub.d } catch {|$e| $msg = $e.message}
+assert ($msg == "Unknown command name `sub.d`, did you mean `./sub.d`?") $msg
+assert ($($fs.pwd) == $dir)
+sub.d/
+assert ($($fs.pwd) == $("{}/sub.d".format $dir))
+..
+assert ($($fs.pwd) == $dir)
+./sub.d
+assert ($($fs.pwd) == $("{}/sub.d".format $dir))
+.
+assert ($($fs.pwd) == $("{}/sub.d".format $dir))
+cd $dir
+
+# With `.` on `$PATH`, the program in the current directory is found, by both the
+# head of a job and `cmd` -- and it follows `cd`, as `.` does.
+$old_path := $($crush.env["PATH"])
+$crush.env["PATH"] = $("{}:.".format $old_path)
+assert ($(zz_local_tool.sh | materialize | convert $string) == "local\n")
+assert ($(cmd zz_local_tool.sh | materialize | convert $string) == "local\n")
+cd sub.d
+$msg = ""
+try { zz_local_tool.sh } catch {|$e| $msg = $e.message}
+assert ($msg == "Unknown command name `zz_local_tool.sh`") $msg
+cd $dir
+$crush.env["PATH"] = $old_path
+
+cd $previous
+cmd rm "-rf" $dir

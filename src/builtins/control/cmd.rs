@@ -779,14 +779,9 @@ fn cmd_internal(
 /// a `/` is never looked up in the current directory, so when a file of that name is
 /// there, it was most likely what was meant.
 fn unknown_command_message(name: &str) -> String {
-    let local = !name.contains('/')
-        && crate::util::file::cwd()
-            .map(|cwd| cwd.join(pua_escape::to_path_buf(name)).is_file())
-            .unwrap_or(false);
-    if local {
-        format!("Unknown command `{}`, did you mean `./{}`?", name, name)
-    } else {
-        format!("Unknown command `{}`", name)
+    match crate::lang::command_invocation::local_command_hint(name, false) {
+        Some(local) => format!("Unknown command `{}`, did you mean `{}`?", name, local),
+        None => format!("Unknown command `{}`", name),
     }
 }
 

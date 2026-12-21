@@ -252,19 +252,22 @@ pub fn eval_command_definition(
     // struct field, a substitution) is just a value, or any field holding a string would
     // get silently run as a subprocess the moment it's read.
     //
-    // An existing file runs, even one written without a `/` (`foo.sh`); `cmd` itself would
-    // look a name without one up in `$PATH`, so such a file is handed to it as `./foo.sh`.
-    // A name that names no file (`python3.11`) is looked up in `$PATH`.
-    if let ValueDefinition::Path(Value::String(path), path_source) = command {
-        let path = pua_escape::to_path_buf(path);
+    // A name without a `/` (`foo.sh`, `python3.11`) is a command name like any other,
+    // looked up on `$PATH` only, never in the current directory: a file there runs only
+    // written with a `/` (`./foo.sh`), or if `.` is on `$PATH`, the same as in a POSIX
+    // shell. Likewise only a literal with a `/` `cd`s (`sub/`, `./sub`, `~`, which is
+    // expanded to a full path), besides `.` and `..` themselves.
+    if let ValueDefinition::Path(Value::String(name), path_source) = command {
+        if is_bare_command_name(name) {
+            return match resolve_external_command(name)? {
+                Some(path) => external_command(path, path_source, arguments.to_vec(), context),
+                None => error(unknown_command_message(name, &context.scope)),
+            };
+        }
+        let path = pua_escape::to_path_buf(name);
         return if path.is_dir() && arguments.is_empty() {
             change_directory(path, path_source, arguments.to_vec(), context)
         } else {
-            let path = if path.exists() && path.is_relative() && path.parent() == Some(Path::new("")) {
-                Path::new(".").join(path)
-            } else {
-                path
-            };
             external_command(path, path_source, arguments.to_vec(), context)
         };
     }
@@ -478,11 +481,34 @@ pub fn resolve_external_command(name: &str) -> CrushResult<Option<PathBuf>> {
         let path = pua_escape::to_path_buf(name);
         return Ok(if path.exists() { Some(path) } else { None });
     }
-    Ok(with_external_command_cache(|path_value, by_name| {
+    let cached = with_external_command_cache(|path_value, by_name| {
         by_name
             .get(name)
-            .map(|&dir_index| dir_for_index(path_value, dir_index).join(pua_escape::to_os_str(name)))
-    }))
+            .map(|&dir_index| (dir_index as usize, dir_for_index(path_value, dir_index).join(pua_escape::to_os_str(name))))
+    });
+    // A relative `$PATH` entry (`.`, `bin`) means a different directory after every
+    // `cd`, so it isn't cached (see `scan_external_commands`): one before the cached
+    // match is checked here, as it is now.
+    let path_value = env::get("PATH").unwrap_or_default();
+    for (index, dir) in path_value.split(':').enumerate() {
+        if cached.as_ref().is_some_and(|(cached_index, _)| index >= *cached_index) {
+            break;
+        }
+        if dir.is_empty() || Path::new(dir).is_absolute() {
+            continue;
+        }
+        let candidate = pua_escape::to_path_buf(dir).join(pua_escape::to_os_str(name));
+        if candidate.is_file() && is_runnable_as_command(&candidate) {
+            // `./foo.sh`, not `foo.sh`: the path to run must have a `/`, or it would be
+            // looked up on `$PATH` all over again.
+            return Ok(Some(if candidate.is_relative() && !candidate.starts_with(".") {
+                Path::new(".").join(candidate)
+            } else {
+                candidate
+            }));
+        }
+    }
+    Ok(cached.map(|(_, path)| path))
 }
 
 /// The `$PATH` directory `dir_index` (as assigned by `scan_external_commands`, which
@@ -507,30 +533,56 @@ pub fn is_runnable_as_command(path: &std::path::Path) -> bool {
     path.is_dir() || nix::unistd::access(path, nix::unistd::AccessFlags::X_OK).is_ok()
 }
 
+/// Whether `name`, written as a command, is a bare name to look up on `$PATH` rather
+/// than a path: it has no `/`, and isn't `.` or `..`.
+fn is_bare_command_name(name: &str) -> bool {
+    !name.contains('/') && name != "." && name != ".."
+}
+
+/// For a command `name` found nowhere on `$PATH`: if it is a bare name and a file (or,
+/// with `directories`, a directory) of that name is in the current directory, how to
+/// run that instead, e.g. `./foo.sh`. A name without a `/` is never looked up there,
+/// so such a file is most likely what was meant.
+pub fn local_command_hint(name: &str, directories: bool) -> Option<String> {
+    if !is_bare_command_name(name) {
+        return None;
+    }
+    let path = crate::util::file::cwd().ok()?.join(pua_escape::to_path_buf(name));
+    if path.is_file() || (directories && path.is_dir()) {
+        Some(format!("./{}", name))
+    } else {
+        None
+    }
+}
+
+/// The error message for a command name found neither in scope nor on `$PATH`.
+fn unknown_command_message(name: &str, scope: &Scope) -> String {
+    if let Some(local) = local_command_hint(name, true) {
+        return format!("Unknown command name `{}`, did you mean `{}`?", name, local);
+    }
+    let suggestions = suggest_similar_commands(name, scope);
+    if suggestions.is_empty() {
+        format!("Unknown command name `{}`", name)
+    } else {
+        format!(
+            "Unknown command name `{}`. Did you mean {}?",
+            name,
+            suggestions
+                .iter()
+                .map(|s| format!("`{}`", s))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
+}
+
 fn try_external_command(
     cmd: &Source,
     arguments: Vec<ArgumentDefinition>,
     context: JobContext,
 ) -> CrushResult<Option<ThreadHandle>> {
     match resolve_external_command(&cmd.text())? {
-        None => {
-            let name = cmd.text();
-            let suggestions = suggest_similar_commands(&name, &context.scope);
-            let message = if suggestions.is_empty() {
-                format!("Unknown command name `{}`", name)
-            } else {
-                format!(
-                    "Unknown command name `{}`. Did you mean {}?",
-                    name,
-                    suggestions
-                        .iter()
-                        .map(|s| format!("`{}`", s))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            };
-            error(message.as_str())
-        }
+        None => error(unknown_command_message(&cmd.text(), &context.scope)),
         Some(path) => {
             external_command(path, cmd, arguments, context)
         }
@@ -636,7 +688,9 @@ fn scan_external_commands(path_value: &str) -> NameCell {
     let mut raw: Vec<RawCommandEntry> = Vec::with_capacity(2048);
     let lister = directory_lister();
     for (dir_index, dir) in path_value.split(':').enumerate() {
-        if dir.is_empty() {
+        // A relative entry (`.`) names a different directory after every `cd`, so it
+        // can't be cached: `resolve_external_command` checks it on every lookup.
+        if dir.is_empty() || !Path::new(dir).is_absolute() {
             continue;
         }
         let Ok(entries) = lister.list(pua_escape::to_path_buf(dir)) else {
