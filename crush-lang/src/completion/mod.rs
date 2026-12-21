@@ -368,12 +368,6 @@ struct FileCompletionStyle {
     typed: Option<usize>,
 }
 
-impl FileCompletionStyle {
-    fn plain(quoted: TextLiteralStyle, dirs_only: bool) -> FileCompletionStyle {
-        FileCompletionStyle { quoted, dirs_only, executable: false, typed: None }
-    }
-}
-
 /// `prefix` is the (unescaped) text typed so far; a raw byte in it (a reserved
 /// character, see the `pua-escape` crate) stands for that byte of the path.
 fn complete_file(
@@ -805,6 +799,14 @@ pub fn complete(
 ) -> CrushResult<Vec<Completion>> {
     let parse_result = parse(line, cursor, scope, parser)?;
     let mut res = Vec::new();
+    // A file named at the head of a job runs only with a `/` in it (a name without one
+    // is looked up on `$PATH`), so one in the current directory completes as `./name`.
+    let command_style = FileCompletionStyle {
+        quoted: Unquoted,
+        dirs_only: false,
+        executable: true,
+        typed: Some(typed_word_len(&line[..cursor.min(line.len())], Unquoted)),
+    };
     match parse_result {
         ParseResult::Nothing => {
             complete_label(
@@ -816,7 +818,7 @@ pub fn complete(
                 &mut res,
             )?;
             complete_external_commands(lister, "", cursor, &mut res)?;
-            complete_file(lister, "", FileCompletionStyle::plain(Unquoted, false), cursor, &mut res)?;
+            complete_file(lister, "", command_style, cursor, &mut res)?;
         }
 
         ParseResult::PartialLabel(label) => {
@@ -848,7 +850,7 @@ pub fn complete(
             // even one character of a local script/executable's name lost file
             // completion entirely, while a completely empty command position, or the
             // same name prefixed with `./`, both still worked.
-            complete_file(lister, &label, FileCompletionStyle::plain(Unquoted, false), cursor, &mut res)?;
+            complete_file(lister, &label, command_style, cursor, &mut res)?;
         }
 
         ParseResult::PartialMember(parent, label) => {
@@ -856,7 +858,7 @@ pub fn complete(
         }
 
         ParseResult::PartialFile(cmd) => {
-            complete_file(lister, &cmd, FileCompletionStyle::plain(Unquoted, false), cursor, &mut res)?
+            complete_file(lister, &cmd, command_style, cursor, &mut res)?
         }
 
         ParseResult::PartialArgument(parse_result) => {
@@ -1407,7 +1409,8 @@ mod tests {
     }
 
     /// A bare word in command position that isn't a path literal (`broken\yff`, no
-    /// `./`) is also unescaped before it's matched against file names.
+    /// `./`) is also unescaped before it's matched against file names -- and, being a
+    /// file in the current directory at the head of a job, completes as `./name`.
     #[test]
     fn complete_bare_word_with_raw_bytes() {
         let s = Scope::create_root();
@@ -1416,7 +1419,7 @@ mod tests {
         let line = r"broken\yff";
         let completions = complete(line, line.len(), &s, &parser(), &lister).unwrap();
         assert_eq!(completions.len(), 1);
-        assert_eq!(&completions[0].complete(line), r"broken\yffname ");
+        assert_eq!(&completions[0].complete(line), r"./broken\yffname ");
     }
 
     #[test]
@@ -1547,6 +1550,60 @@ mod tests {
             assert_eq!(ast.jobs.len(), 1, "{}", line);
             assert_eq!(ast.jobs[0].commands[0].expressions.len(), 2, "{}", line);
         }
+    }
+
+    fn styled_lister() -> FakeDirectoryLister {
+        let mut res = FakeDirectoryLister::new("/home/rabbit");
+        res.add("/home/rabbit", &vec!["say \"hi\"", "back\\slash", "raw\u{10FFFF} x"])
+            .add("/home/rabbit/My documents", &vec![]);
+        res
+    }
+
+    /// Completion keeps the style the name was started in. Typed bare, with or without a
+    /// `\` escape so far, every space or other special character inserted is escaped
+    /// with a `\`; typed in a double-quoted string, only a quote or backslash is, a
+    /// directory leaves the string open and a file closes it. A raw byte is `\yHH` in
+    /// both. The same for a path argument and an external command's argument.
+    #[test]
+    fn completion_keeps_the_quoting_style_typed() {
+        let l = styled_lister();
+        // `exec_cmd`'s arguments after the program are untyped, like an external command's.
+        for cmd in ["$other_namespace.file_cmd", "$other_namespace.exec_cmd ls"] {
+            for (typed, wanted) in [
+                // Bare, no escape yet: backslash style.
+                ("My", "My\\ documents/"),
+                // Bare, already backslash-escaped: kept.
+                ("My\\ d", "My\\ documents/"),
+                ("say", "say\\ \\\"hi\\\" "),
+                ("back", "back\\\\slash "),
+                ("raw", "raw\\yff\\ x "),
+                // Double-quoted: a directory leaves it open, a file closes it.
+                ("\"My d", "\"My documents/"),
+                ("\"say", "\"say \\\"hi\\\"\" "),
+                ("\"back", "\"back\\\\slash\" "),
+                ("\"raw", "\"raw\\yff x\" "),
+            ] {
+                let line = format!("{} {}", cmd, typed);
+                assert_eq!(completed(&line, &l), vec![format!("{} {}", cmd, wanted)], "{}", line);
+            }
+        }
+        // What the bare style writes lexes back as one argument holding the name.
+        for line in ["ls My\\ documents/", "ls say\\ \\\"hi\\\"", "ls back\\\\slash", "ls raw\\yff\\ x"] {
+            let ast = parser().ast(line, crate::lang::ast::lexer::LanguageMode::Command).unwrap();
+            assert_eq!(ast.jobs[0].commands[0].expressions.len(), 2, "{}", line);
+        }
+    }
+
+    /// At the head of a job, a name without a `/` is looked up on `$PATH`, never in the
+    /// current directory: a file there completes as `./name`. A directory completes as
+    /// `name/`, which `cd`s.
+    #[test]
+    fn a_file_at_the_head_of_a_job_completes_with_a_leading_dot_slash() {
+        let l = awkward_lister();
+        assert_eq!(completed("carr", &l), vec!["./carrot.sh "]);
+        assert_eq!(completed("cav", &l), vec!["cave/"]);
+        assert_eq!(completed("./carr", &l), vec!["./carrot.sh "]);
+        assert_eq!(completed("echo a | carr", &l), vec!["echo a | ./carrot.sh "]);
     }
 
     /// An argument nothing is known about (an external command's, or one of type
