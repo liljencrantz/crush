@@ -16,6 +16,9 @@ os = "linux"
 [dependencies]
 chrono = "0.4"
 
+[dependencies.pua-escape]
+path = "../pua-escape"
+
 [dependencies.crush-lang]
 path = "../crush-lang"
 

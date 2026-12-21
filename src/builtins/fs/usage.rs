@@ -80,7 +80,7 @@ fn size(
                     source,
                     format!(
                         "Failed to list contents of directory {}. Reason: {}",
-                        path.to_str().unwrap_or("<Illegal file name>"),
+                        pua_escape::from_path(&path),
                         err.to_string()
                     ),
                 );

@@ -18,8 +18,11 @@ $ptr_string := $($dns.query_reverse "1.2.3.4" nameserver="127.0.0.1" port=$port)
 assert ($ptr_binary == $ptr_string)
 assert ($ptr_file == $ptr_string)
 
-# A binary that isn't valid UTF-8 is an error naming the argument, rather than a lossy
-# conversion.
+# A DNS name is text: a binary that isn't valid UTF-8, or a string holding the same raw
+# byte, is an error naming the argument, rather than a lookup of something else.
 $err := ""
 try { $dns.query $($hex.from "ff" | materialize) nameserver="127.0.0.1" port=$port } catch {|$e| $err = $e.message}
-assert ($err.starts_with("Argument `name`: invalid utf-8")) $("unexpected error: {}".format $err)
+assert ($err.starts_with("Argument `name`: not valid UTF-8")) $("unexpected error: {}".format $err)
+$err = ""
+try { $dns.query "a\yff.test" nameserver="127.0.0.1" port=$port } catch {|$e| $err = $e.message}
+assert ($err.starts_with("Argument `name`: not valid UTF-8")) $("unexpected error: {}".format $err)

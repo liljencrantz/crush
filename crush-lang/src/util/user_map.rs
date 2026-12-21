@@ -7,6 +7,7 @@ use crate::lang::errors::{CrushResult, data_error, error};
 use nix::libc::passwd;
 use nix::unistd::{User, getuid};
 use std::ffi::CStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
 static USER_MUTEX: Mutex<i32> = Mutex::new(0i32);
@@ -84,7 +85,7 @@ impl UserData {
             name: user.name,
             home: user.dir,
             shell: user.shell,
-            information: user.gecos.to_str()?.to_string(),
+            information: pua_escape::decode(user.gecos.as_bytes()).into_owned(),
             uid: sysinfo::Uid::try_from(user.uid.as_raw() as usize)?,
             gid: sysinfo::Gid::try_from(user.gid.as_raw() as usize)?,
         })
@@ -140,8 +141,10 @@ pub fn home_dir_for_user(target_name: &str) -> CrushResult<PathBuf> {
                 break error(format!("Unknown user {}", target_name));
             }
             let name = CStr::from_ptr((*passwd).pw_name);
-            if name.to_bytes() == target_name.as_bytes() {
-                break Ok(PathBuf::from(cstring_tostring((*passwd).pw_dir)?));
+            if name.to_bytes() == pua_escape::encode(target_name).as_ref() {
+                break Ok(PathBuf::from(std::ffi::OsStr::from_bytes(
+                    CStr::from_ptr((*passwd).pw_dir).to_bytes(),
+                )));
             }
         };
         nix::libc::endpwent();
@@ -158,7 +161,7 @@ pub fn create_group_map() -> CrushResult<HashMap<sysinfo::Gid, String>> {
 }
 
 unsafe fn cstring_tostring(s: *const c_char) -> CrushResult<String> {
-    unsafe { Ok(CStr::from_ptr(s).to_str()?.to_string()) }
+    unsafe { Ok(pua_escape::decode(CStr::from_ptr(s).to_bytes()).into_owned()) }
 }
 
 pub fn get_uid(target_username: &str) -> CrushResult<Option<sysinfo::Uid>> {

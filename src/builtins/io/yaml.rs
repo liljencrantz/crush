@@ -52,9 +52,9 @@ fn from_yaml(yaml_value: &serde_yaml_ng::Value) -> CrushResult<Value> {
 /// has been read, and it contains no cycle, so this recursion ends.
 fn to_yaml(value: Value) -> CrushResult<serde_yaml_ng::Value> {
     match value {
-        Value::File(s) => Ok(serde_yaml_ng::Value::from(
-            s.to_str().ok_or("Invalid filename")?,
-        )),
+        // A file name that isn't valid UTF-8 is written with its raw bytes as
+        // reserved characters, the same as a string holding raw bytes (see todo.md).
+        Value::File(s) => Ok(serde_yaml_ng::Value::from(pua_escape::from_path(&s).into_owned())),
 
         Value::String(s) => Ok(serde_yaml_ng::Value::from(s.to_string())),
 

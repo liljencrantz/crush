@@ -504,9 +504,9 @@ fn text_fields_reject_non_textual_and_disallowed_values() {
 }
 
 #[test]
-fn text_field_conversion_error_names_the_argument() {
+fn text_field_binary_that_isnt_utf8_converts_losslessly() {
     let (printer, _) = crate::lang::printer::init(None);
     let parsed = TextFields::parse(vec![unnamed(binary_value(&[0xff]))], &printer).unwrap();
-    let err = parsed.plain.as_string().unwrap_err();
-    assert!(err.message().starts_with("Argument `plain`: invalid utf-8"), "{}", err.message());
+    assert_eq!(parsed.plain.as_string().unwrap(), "\u{10FFFF}");
+    assert_eq!(parsed.plain.argument(), Some("plain"));
 }

@@ -156,7 +156,7 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
         let mut cmd = process::Command::new("sudo");
         let printer = context.global_state.printer().clone();
 
-        let exe = std::env::current_exe()?.to_str().ok_or("crush")?.to_string();
+        let exe = std::env::current_exe()?;
 
         cmd.stdin(Stdio::piped());
         cmd.stdout(Stdio::piped());
@@ -481,7 +481,7 @@ fn r#do(mut context: CommandContext) -> CrushResult<()> {
                 // keep the "sudo:control" thread able to signal it until it has.
                 let mut buff = Vec::new();
                 let read_result = stderr.read_to_end(&mut buff);
-                let errors = String::from_utf8_lossy(&buff);
+                let errors = pua_escape::decode(&buff);
                 for e in errors.split('\n') {
                     let err = e.trim();
                     if !err.is_empty() {
@@ -880,7 +880,7 @@ fn handshake_failure_with_stderr(
             let _ = sender.send(buff);
         });
     let message = match receiver.recv_timeout(HANDSHAKE_STDERR_GRACE) {
-        Ok(buff) => String::from_utf8_lossy(&buff).trim().to_string(),
+        Ok(buff) => pua_escape::decode(&buff).trim().to_string(),
         Err(_) => String::new(),
     };
     if message.is_empty() {

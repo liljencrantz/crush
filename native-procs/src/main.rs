@@ -172,13 +172,16 @@ mod macos {
                     // showing a short, legitimate-looking name with extra
                     // garbage characters appended).
                     let name = pidpath(pid as i32).unwrap_or_else(|_| {
-                        task.pbsd
+                        // Bytes that aren't valid UTF-8 keep their raw bytes
+                        // (see the `pua-escape` crate).
+                        let bytes: Vec<u8> = task
+                            .pbsd
                             .pbi_name
                             .iter()
                             .map(|c| i8::cast_unsigned(*c))
                             .take_while(|c| *c != 0)
-                            .map(|c| c as char)
-                            .collect()
+                            .collect();
+                        pua_escape::decode_vec(bytes)
                     });
                     records.push(ProcRecord {
                         pid: task.pbsd.pbi_pid,
@@ -343,10 +346,12 @@ mod linux {
     fn read_proc_name(pid: u32) -> String {
         fs::read_link(format!("/proc/{pid}/exe"))
             .ok()
-            .and_then(|p| p.to_str().map(|s| s.to_string()))
+            // A name that isn't valid UTF-8 keeps its raw bytes (see the
+            // `pua-escape` crate) rather than being dropped or replaced.
+            .map(pua_escape::from_path_buf)
             .unwrap_or_else(|| {
-                fs::read_to_string(format!("/proc/{pid}/comm"))
-                    .map(|s| s.trim_end().to_string())
+                fs::read(format!("/proc/{pid}/comm"))
+                    .map(|b| pua_escape::decode_vec(b).trim_end().to_string())
                     .unwrap_or_else(|_| "<Invalid>".to_string())
             })
     }

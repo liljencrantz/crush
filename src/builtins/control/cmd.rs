@@ -566,8 +566,10 @@ fn cmd_internal(
                     }
                 }
                 _ => {
+                    // A string's raw bytes (see `\y` in the language reference) are
+                    // passed as the bytes they stand for.
                     for s in format_value(&a.value)? {
-                        cmd.arg(s);
+                        cmd.arg(pua_escape::to_os_string(&s));
                     }
                 }
             },
@@ -592,17 +594,14 @@ fn cmd_internal(
                         let mut files = Vec::new();
                         glob.glob_files(&cwd()?, &mut files)?;
                         for file in files {
-                            cmd.arg(format!(
-                                "{}{}{}",
-                                switch,
-                                join_string,
-                                file.to_str().ok_or("Invalid file name")?
-                            ));
+                            let mut arg = std::ffi::OsString::from(format!("{}{}", switch, join_string));
+                            arg.push(file.as_os_str());
+                            cmd.arg(arg);
                         }
                     }
                     _ => {
                         for s in format_value(&a.value)? {
-                            cmd.arg(format!("{}{}{}", switch, join_string, s));
+                            cmd.arg(pua_escape::to_os_string(&format!("{}{}{}", switch, join_string, s)));
                         }
                     }
                 }
@@ -720,7 +719,7 @@ fn cmd_internal(
                 let _ = &my_context;
                 let mut buff = Vec::new();
                 stderr_reader.read_to_end(&mut buff)?;
-                let errors = String::from_utf8(buff)?;
+                let errors = pua_escape::decode(&buff);
                 for e in errors.split('\n') {
                     let err = e.trim();
                     if !err.is_empty() {
@@ -781,7 +780,7 @@ fn cmd(mut context: CommandContext) -> CrushResult<()> {
             let file = if f.exists() {
                 Some(f.to_path_buf())
             } else {
-                resolve_external_command(f.to_str().ok_or("Invalid command name")?)?
+                resolve_external_command(&pua_escape::from_path(&f))?
             };
 
             if let Some(file) = file {
@@ -789,7 +788,7 @@ fn cmd(mut context: CommandContext) -> CrushResult<()> {
             } else {
                 command_error(format!(
                     "Unknown command {}",
-                    f.to_str().unwrap_or("<encoding error>")
+                    pua_escape::from_path(&f)
                 ))
             }
         }

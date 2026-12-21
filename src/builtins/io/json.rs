@@ -56,10 +56,9 @@ fn from_json(json_value: &serde_json::Value) -> CrushResult<Value> {
 /// has been read, and it contains no cycle, so this recursion ends.
 fn to_json(value: Value) -> CrushResult<serde_json::Value> {
     match value {
-        Value::File(s) => Ok(serde_json::Value::from(
-            s.to_str()
-                .ok_or(format!("Invalid filename `{}`.", s.display()))?,
-        )),
+        // A file name that isn't valid UTF-8 is written with its raw bytes as
+        // reserved characters, the same as a string holding raw bytes (see todo.md).
+        Value::File(s) => Ok(serde_json::Value::from(pua_escape::from_path(&s).into_owned())),
 
         Value::String(s) => Ok(serde_json::Value::from(s.to_string())),
 

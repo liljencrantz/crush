@@ -709,7 +709,7 @@ fn concat(mut context: CommandContext) -> CrushResult<()> {
     if let Some(row) = input.next_row()? {
         match row.into_cells().replace(column, Value::Empty) {
             Value::String(i) => res.push_str(i.deref()),
-            Value::File(i) => res.push_str(i.to_str().unwrap_or("<Invalid>")),
+            Value::File(i) => res.push_str(&pua_escape::from_path(&i)),
             Value::Integer(i) => res.push_str(&i.to_string()),
             Value::Float(i) => res.push_str(&i.to_string()),
             _ => return error("Invalid cell value, expected number or text"),
@@ -718,7 +718,7 @@ fn concat(mut context: CommandContext) -> CrushResult<()> {
             res.push_str(&separator);
             match row.into_cells().replace(column, Value::Empty) {
                 Value::String(i) => res.push_str(i.deref()),
-                Value::File(i) => res.push_str(i.to_str().unwrap_or("<Invalid>")),
+                Value::File(i) => res.push_str(&pua_escape::from_path(&i)),
                 Value::Integer(i) => res.push_str(&i.to_string()),
                 Value::Float(i) => res.push_str(&i.to_string()),
                 _ => return error("Invalid cell value, expected number or text"),

@@ -79,7 +79,7 @@ impl ToReader for Vec<BinaryInput> {
                     Ok(b)
                 }
                 Value::Binary(b) => Ok(<dyn BinaryReader>::vec(&b)),
-                Value::String(s) => Ok(<dyn BinaryReader>::vec(s.as_bytes())),
+                Value::String(s) => Ok(<dyn BinaryReader>::vec(&pua_escape::encode(&s))),
                 v => command_error(format!(
                     "Expected `one_of $binary $binary_input_stream $string`, but got `{}`",
                     v.value_type().brief()
@@ -97,7 +97,7 @@ impl ToReader for Vec<BinaryInput> {
                         readers.push(Box::from(s));
                     }
                     BinaryInput::Binary(b) => readers.push(<dyn BinaryReader>::vec(&b)),
-                    BinaryInput::String(s) => readers.push(<dyn BinaryReader>::vec(&s.as_bytes())),
+                    BinaryInput::String(s) => readers.push(<dyn BinaryReader>::vec(&pua_escape::encode(&s))),
                     BinaryInput::Glob(g) => {
                         let mut paths = Vec::new();
                         g.glob_files(&cwd()?, &mut paths)?;
@@ -139,7 +139,7 @@ pub fn input_reader(
             readers.push(Box::from(s));
         }
         BinaryInput::Binary(b) => readers.push(<dyn BinaryReader>::vec(&b)),
-        BinaryInput::String(s) => readers.push(<dyn BinaryReader>::vec(&s.as_bytes())),
+        BinaryInput::String(s) => readers.push(<dyn BinaryReader>::vec(&pua_escape::encode(&s))),
         BinaryInput::Glob(g) => {
             let mut paths = Vec::new();
             g.glob_files(&cwd()?, &mut paths)?;

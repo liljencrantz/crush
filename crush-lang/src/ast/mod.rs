@@ -340,10 +340,7 @@ fn attr(parts: &[&'static str], location: Location) -> Node {
 }
 
 fn home_as_string(user: &str) -> CrushResult<String> {
-    Ok(home_dir_for_user(user)?
-        .to_str()
-        .ok_or("Bad home directory")?
-        .to_string())
+    Ok(pua_escape::from_path_buf(home_dir_for_user(user)?))
 }
 
 /// `pub(crate)` (rather than private) so `util::highlight` can resolve a `File`/

@@ -142,13 +142,16 @@ mod macos {
                         // (caught directly via `native-procs`'s own,
                         // identical bug in its analogous `pbi_name` parsing
                         // -- see that binary's own comment on this).
-                        let name: String = thread
-                            .pth_name
-                            .iter()
-                            .map(|c| i8::cast_unsigned(*c))
-                            .take_while(|c| *c != 0)
-                            .map(|c| c as char)
-                            .collect();
+                        // Bytes that aren't valid UTF-8 keep their raw bytes
+                        // (see the `pua-escape` crate).
+                        let name: String = pua_escape::decode_vec(
+                            thread
+                                .pth_name
+                                .iter()
+                                .map(|c| i8::cast_unsigned(*c))
+                                .take_while(|c| *c != 0)
+                                .collect(),
+                        );
                         records.push(ThreadRecord {
                             tid: t,
                             pid: pid as i32,
@@ -314,8 +317,10 @@ mod linux {
     /// for a thread that exits between being discovered and being read (an
     /// ordinary race against a live, running system, not a bug).
     fn read_thread_name(pid: u32, tid: u32) -> String {
-        fs::read_to_string(format!("/proc/{pid}/task/{tid}/comm"))
-            .map(|s| s.trim_end().to_string())
+        // A name that isn't valid UTF-8 keeps its raw bytes (see the `pua-escape`
+        // crate) rather than being dropped.
+        fs::read(format!("/proc/{pid}/task/{tid}/comm"))
+            .map(|b| pua_escape::decode_vec(b).trim_end().to_string())
             .unwrap_or_else(|_| "<Invalid>".to_string())
     }
 

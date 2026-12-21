@@ -87,11 +87,9 @@ pub fn filter_rows(
                     }
                 }
                 Value::File(s) => {
-                    s.to_str().map(|s| {
-                        if matches(s) {
-                            found = true;
-                        }
-                    });
+                    if matches(&pua_escape::from_path(s)) {
+                        found = true;
+                    }
                     if found {
                         break;
                     }

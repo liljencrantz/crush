@@ -480,13 +480,13 @@ fn eval_command(
 /// reasoning a real shell already applies by not putting `.` on `$PATH`.
 pub fn resolve_external_command(name: &str) -> CrushResult<Option<PathBuf>> {
     if name.contains('/') {
-        let path = PathBuf::from(name);
+        let path = pua_escape::to_path_buf(name);
         return Ok(if path.exists() { Some(path) } else { None });
     }
     Ok(with_external_command_cache(|path_value, by_name| {
         by_name
             .get(name)
-            .map(|&dir_index| dir_for_index(path_value, dir_index).join(name))
+            .map(|&dir_index| dir_for_index(path_value, dir_index).join(pua_escape::to_os_str(name)))
     }))
 }
 
@@ -496,13 +496,8 @@ pub fn resolve_external_command(name: &str) -> CrushResult<Option<PathBuf>> {
 /// need to turn an index back into a real directory to reconstruct a full path --
 /// `by_name`'s own entries only ever store the index (see `ExternalCommandCache`'s
 /// own doc comment for why), never a path of their own.
-fn dir_for_index(path_value: &str, dir_index: u32) -> &std::path::Path {
-    std::path::Path::new(
-        path_value
-            .split(':')
-            .nth(dir_index as usize)
-            .unwrap_or(""),
-    )
+fn dir_for_index(path_value: &str, dir_index: u32) -> PathBuf {
+    pua_escape::to_path_buf(path_value.split(':').nth(dir_index as usize).unwrap_or(""))
 }
 
 /// Whether a `$PATH` entry is actually something a bare word in command position could
@@ -649,13 +644,13 @@ fn scan_external_commands(path_value: &str) -> NameCell {
         if dir.is_empty() {
             continue;
         }
-        let Ok(entries) = lister.list(dir) else {
+        let Ok(entries) = lister.list(pua_escape::to_path_buf(dir)) else {
             continue;
         };
         for entry in entries {
-            let Some(name) = entry.name.to_str() else {
-                continue;
-            };
+            // A name that isn't valid UTF-8 is cached as its decoded string (see the
+            // `pua-escape` crate), so it can still be run by name.
+            let name = pua_escape::from_os_str(entry.name.as_os_str());
             if !is_runnable_as_command(&entry.full_path) {
                 continue;
             }
@@ -776,7 +771,9 @@ pub fn cached_external_commands() -> Vec<(String, PathBuf)> {
     with_external_command_cache(|path_value, by_name| {
         by_name
             .iter()
-            .map(|(&name, &dir_index)| (name.to_string(), dir_for_index(path_value, dir_index).join(name)))
+            .map(|(&name, &dir_index)| {
+                (name.to_string(), dir_for_index(path_value, dir_index).join(pua_escape::to_os_str(name)))
+            })
             .collect()
     })
 }

@@ -76,6 +76,8 @@ fn len(mut context: CommandContext) -> CrushResult<()> {
     can_block = false,
     output = Known(ValueType::Integer),
     short = "Returns the length (in number of bytes) of the string, as encoded using UTF-8.",
+    long = "A raw byte (`\\yXX`) counts as the one byte it stands for.",
+    long = "",
     long = "Note that there are often different ways to generate identical looking strings of different lengths, as in the example below.",
     example = "# Returns 2",
     example = "\"é\".bytes",
@@ -88,7 +90,7 @@ fn bytes(mut context: CommandContext) -> CrushResult<()> {
     context.arguments.check_len(0)?;
     context
         .output
-        .send(Value::Integer(context.this.string()?.len() as i128))
+        .send(Value::Integer(pua_escape::encode(&context.this.string()?).len() as i128))
 }
 
 #[signature(

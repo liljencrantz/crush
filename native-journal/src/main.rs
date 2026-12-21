@@ -66,8 +66,8 @@ struct Config {
 
 /// One journal filter, a named argument: its name and its value. The value is any
 /// textual value (`one_of $string $file $binary`), e.g. `_EXE=/usr/bin/sshd`, converted
-/// to a string the way crush's own `Text::as_string` does it. A conversion error names
-/// the filter.
+/// to a string the way crush's own `Text::as_string` does it: losslessly, so a value
+/// that isn't valid UTF-8 matches the journal's raw bytes. An error names the filter.
 fn filter(key: Value, value: Value) -> CrushResult<(String, String)> {
     let Value::String(key) = key else {
         return command_error(format!(
@@ -156,7 +156,9 @@ mod linux {
             journal.seek(JournalSeek::ClockRealtime { usec: usec_since_epoch(tm)? })?;
         }
         for (key, value) in &cfg.filters {
-            journal.match_add(key, value.as_bytes())?;
+            // A value's raw bytes (see `\y` in the language reference) match the
+            // journal's own bytes, not their reserved characters' UTF-8.
+            journal.match_add(key, pua_escape::encode(value).as_ref())?;
         }
         Ok(journal)
     }

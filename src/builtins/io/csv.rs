@@ -316,10 +316,7 @@ fn format_cell(value: Value) -> CrushResult<Option<String>> {
     Ok(Some(match value {
         Value::Empty => return Ok(None),
         Value::String(s) => s.to_string(),
-        Value::File(f) => f
-            .to_str()
-            .ok_or(format!("Invalid filename `{}`.", f.display()))?
-            .to_string(),
+        Value::File(f) => pua_escape::from_path(&f).into_owned(),
         Value::Integer(i) => i.to_string(),
         Value::Float(f) => f.to_string(),
         Value::Bool(b) => b.to_string(),

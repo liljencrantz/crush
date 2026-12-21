@@ -26,11 +26,11 @@ try { assert $false $($f "file/message") } catch {|$e| $msg = $e.message}
 assert ($msg == "file/message")
 try { assert $false } catch {|$e| $msg = $e.message}
 assert ($msg == "Assertion failed") "the default message is still used"
-# A message that isn't valid UTF-8 still raises an AssertionError, with the invalid
-# bytes replaced.
+# A message that isn't valid UTF-8 still raises an AssertionError, its invalid byte
+# kept as a raw byte.
 $msg = ""
 try { assert $false $($hex.from "61ff" | materialize) } catch AssertionError {|$e| $msg = $e.message}
-assert ($msg == "a\ufffd") $("unexpected message: {}".format $msg)
+assert ($msg == "a\yff") $("unexpected message: {}".format $msg)
 
 # io.split.from (an optional trim)
 $tokens := $(" a ,_b_" | $split.from separator="," trim=$($b " _") | select token | $list.collect token)
@@ -52,10 +52,11 @@ assert ($($f "a%2Fb" | $percent.from) == "a/b")
 assert ($($bin.from "a b" | $percent.to) == "a%20b")
 assert ($($hex.from "ff" | $percent.to) == "%FF")
 assert ($($bin.from "a%20b" | $percent.from) == "a b")
+# A piped binary that isn't valid UTF-8 decodes to raw bytes and back.
+assert ($($hex.from "ff" | $percent.from) == "\yff")
+assert ($($percent.to "\yff") == "%FF")
 # A piped error names the input, not an argument.
 $piped_err := ""
-try { $hex.from "ff" | $percent.from } catch {|$e| $piped_err = $e.message}
-assert ($piped_err.starts_with("Input: invalid utf-8")) $("unexpected error: {}".format $piped_err)
 try { seq 2 | $percent.to } catch {|$e| $piped_err = $e.message}
 assert ($piped_err.starts_with("Input: expected a textual value")) $("unexpected error: {}".format $piped_err)
 assert ($($percent.from $($b "a%20b")) == "a b")

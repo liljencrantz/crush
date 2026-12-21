@@ -19,6 +19,9 @@ chrono = "0.4"
 trust-dns-client = "0.23.2"
 resolv-conf = "0.7"
 
+[dependencies.pua-escape]
+path = "../pua-escape"
+
 [dependencies.crush-lang]
 path = "../crush-lang"
 

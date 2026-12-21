@@ -2412,6 +2412,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "crush-lang",
+ "pua-escape",
  "resolv-conf",
  "trust-dns-client",
 ]
@@ -2439,6 +2440,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "crush-lang",
+ "pua-escape",
  "systemd",
 ]
 
@@ -2463,6 +2465,7 @@ dependencies = [
  "mach2",
  "nix 0.32.0",
  "prost",
+ "pua-escape",
 ]
 
 [[package]]
@@ -2475,6 +2478,7 @@ dependencies = [
  "mach2",
  "nix 0.32.0",
  "prost",
+ "pua-escape",
 ]
 
 [[package]]

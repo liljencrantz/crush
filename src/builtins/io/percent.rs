@@ -4,8 +4,8 @@ use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::ScopeLoader;
 use crate::lang::value::{Value, ValueType};
-use crate::lang::signature::text::{Text, TextValue};
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, percent_encode, utf8_percent_encode};
+use crate::lang::signature::text::Text;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode, percent_encode};
 use signature::signature;
 
 /// The RFC 3986 `unreserved` set (ASCII letters, digits, and `-_.~`) is the only set of
@@ -52,10 +52,9 @@ struct To {
 pub fn to(mut context: CommandContext) -> CrushResult<()> {
     let cfg = To::parse(context.remove_arguments(), &context.global_state.printer())?;
     let input = input_text(cfg.input, &mut context)?;
-    let encoded = match input.value() {
-        TextValue::Binary(b) => percent_encode(b, PERCENT_ENCODE_SET).to_string(),
-        _ => utf8_percent_encode(&input.as_string()?, PERCENT_ENCODE_SET).to_string(),
-    };
+    // A string's raw bytes (see `\y` in the language reference) are encoded as the
+    // bytes they stand for.
+    let encoded = percent_encode(&input.as_bytes(), PERCENT_ENCODE_SET).to_string();
     context.output.send(Value::from(encoded))
 }
 
@@ -64,8 +63,8 @@ pub fn to(mut context: CommandContext) -> CrushResult<()> {
     can_block = false,
     output = Known(ValueType::String),
     short = "Decode a percent-encoded string.",
-    long = "Replaces every `%XX` escape with the byte it represents. Errors if the",
-    long = "decoded bytes aren't valid UTF-8.",
+    long = "Replaces every `%XX` escape with the byte it represents. Decoded bytes that",
+    long = "aren't valid UTF-8 become raw bytes in the string (`\\yXX`).",
     example = "# Returns \"a b/c\"",
     example = "$percent.from \"a%20b%2Fc\"",
 )]
@@ -77,8 +76,8 @@ struct From {
 
 pub fn from(mut context: CommandContext) -> CrushResult<()> {
     let cfg = From::parse(context.remove_arguments(), &context.global_state.printer())?;
-    let input = input_text(cfg.input, &mut context)?.as_string()?;
-    let decoded = percent_decode_str(&input).decode_utf8()?.into_owned();
+    let input = input_text(cfg.input, &mut context)?;
+    let decoded = pua_escape::decode_vec(percent_decode(&input.as_bytes()).collect());
     context.output.send(Value::from(decoded))
 }
 

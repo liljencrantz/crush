@@ -2,6 +2,7 @@ use crate::lang::data::list::List;
 use crate::lang::errors::{CrushError, CrushResult, command_error};
 use crate::lang::value::Value;
 use arcstr::ArcStr;
+use std::borrow::Cow;
 use std::convert::TryFrom;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -18,8 +19,9 @@ Its static type (the type the validator and completion see) is `one_of $string $
 (`Vec<Text>`, both as a named list argument and as an `#[unnamed()]` collector), with a string `#[default(...)]`
 and with `#[values(...)]`.
 
-A `Text` bound by the macro remembers the name of the argument it was bound to, so that a failed conversion (a
-binary or a file name that isn't valid UTF-8) can say which argument it was.
+Every `Text` converts to a string: bytes that aren't valid UTF-8 (in a binary or a file name) become reserved
+characters, one per byte (see the `pua-escape` crate), so the conversion is lossless both ways. A `Text` bound by
+the macro remembers the name of the argument it was bound to, so that an error can say which argument it was.
 */
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Text {
@@ -107,36 +109,30 @@ impl Text {
         }
     }
 
-    fn conversion_error<T>(&self, message: String) -> CrushResult<T> {
-        Origin::error(self.origin, message)
+    /// The text as a string. Never fails: a file name's or a binary's bytes that
+    /// aren't valid UTF-8 become reserved characters (see the `pua-escape` crate), so
+    /// `as_bytes` of the result gives the same bytes back. Returns a `CrushResult` so
+    /// that its many callers needn't change if a failing case is ever added.
+    pub fn as_string(&self) -> CrushResult<String> {
+        Ok(self.to_string_total())
     }
 
-    /// The text as a string. A file's path and a binary's bytes must be valid UTF-8;
-    /// neither is lossily converted.
-    pub fn as_string(&self) -> CrushResult<String> {
+    /// The same string `as_string` returns, without the `CrushResult`.
+    pub fn to_string_total(&self) -> String {
         match &self.value {
-            TextValue::File(p) => match p.to_str() {
-                Some(s) => Ok(s.to_string()),
-                None => self.conversion_error(format!(
-                    "the file name `{}` is not valid UTF-8",
-                    p.to_string_lossy()
-                )),
-            },
-            TextValue::Binary(b) => match std::str::from_utf8(b) {
-                Ok(s) => Ok(s.to_string()),
-                Err(e) => self.conversion_error(e.to_string()),
-            },
-            TextValue::String(s) => Ok(s.to_string()),
+            TextValue::File(p) => pua_escape::from_path(p).into_owned(),
+            TextValue::Binary(b) => pua_escape::decode(b).into_owned(),
+            TextValue::String(s) => s.to_string(),
         }
     }
 
-    /// The text as a string, replacing anything that isn't valid UTF-8 with U+FFFD, for
-    /// when some text is better than an error (e.g. the message of an error being raised).
-    pub fn as_string_lossy(&self) -> String {
+    /// The text as bytes: a binary's own bytes, a file name's raw bytes, or a
+    /// string's encoding (its reserved characters back to their raw bytes).
+    pub fn as_bytes(&self) -> Cow<'_, [u8]> {
         match &self.value {
-            TextValue::File(p) => p.to_string_lossy().into_owned(),
-            TextValue::Binary(b) => String::from_utf8_lossy(b).into_owned(),
-            TextValue::String(s) => s.to_string(),
+            TextValue::File(p) => Cow::Borrowed(p.as_os_str().as_bytes()),
+            TextValue::Binary(b) => Cow::Borrowed(b),
+            TextValue::String(s) => pua_escape::encode(s),
         }
     }
 
@@ -144,7 +140,7 @@ impl Text {
         match &self.value {
             TextValue::File(p) => p.to_path_buf(),
             TextValue::Binary(b) => PathBuf::from(OsStr::from_bytes(b)),
-            TextValue::String(s) => PathBuf::from(s.to_string()),
+            TextValue::String(s) => pua_escape::to_path_buf(s),
         }
     }
 }
@@ -232,31 +228,25 @@ mod tests {
     }
 
     #[test]
-    fn invalid_utf8_binary_is_an_error_naming_the_argument() {
-        let err = Text::from_argument(binary(&[0xff, 0xfe]), "separator")
-            .unwrap()
-            .as_string()
-            .unwrap_err();
-        assert!(err.message().starts_with("Argument `separator`: invalid utf-8"), "{}", err.message());
-        // Without an argument name, the message is just the conversion failure.
-        let err = Text::try_from(binary(&[0xff])).unwrap().as_string().unwrap_err();
-        assert!(err.message().starts_with("invalid utf-8"), "{}", err.message());
+    fn invalid_utf8_converts_losslessly() {
+        let t = Text::from_argument(binary(&[b'a', 0xff, 0xfe]), "separator").unwrap();
+        assert_eq!(t.as_string().unwrap(), "a\u{10FFFF}\u{10FFFE}");
+        assert_eq!(t.as_bytes().as_ref(), &[b'a', 0xff, 0xfe]);
+        let again = Text::from(t.as_string().unwrap());
+        assert_eq!(again.as_bytes().as_ref(), &[b'a', 0xff, 0xfe]);
+        assert_eq!(again.as_path().as_os_str().as_bytes(), &[b'a', 0xff, 0xfe]);
+
+        use std::os::unix::ffi::OsStrExt;
+        let f = Text::try_from(Value::File(Arc::from(Path::new(OsStr::from_bytes(b"/x\xc3")))))
+            .unwrap();
+        assert_eq!(f.as_string().unwrap(), "/x\u{10FFC3}");
     }
 
     #[test]
     fn input_errors_say_input_not_argument() {
-        let err = Text::from_input(binary(&[0xff])).unwrap().as_string().unwrap_err();
-        assert!(err.message().starts_with("Input: invalid utf-8"), "{}", err.message());
         let err = Text::from_input(Value::Integer(1)).unwrap_err();
         assert!(err.message().starts_with("Input: expected a textual value"), "{}", err.message());
         assert_eq!(Text::from_input(Value::from("x")).unwrap().argument(), None);
-    }
-
-    #[test]
-    fn lossy_conversion_never_fails() {
-        let t = Text::from_argument(binary(&[b'a', 0xff]), "message").unwrap();
-        assert_eq!(t.as_string_lossy(), "a\u{fffd}");
-        assert_eq!(Text::from("x").as_string_lossy(), "x");
     }
 
     #[test]

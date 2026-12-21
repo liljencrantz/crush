@@ -159,6 +159,11 @@ fn validate_args(args: &PingArgs) -> RestrictedResult<()> {
 /// after `drop_to_real_identity_permanently`: resolution needs no privilege, so it
 /// never runs during the one privileged window this binary has.
 fn resolve_ipv4(host: &str) -> RestrictedResult<Ipv4Addr> {
+    // A hostname is text: one holding raw bytes (a binary or file name that isn't
+    // valid UTF-8, see the `pua-escape` crate) can't be resolved as what it says.
+    if crush_restricted_lang::pua_escape::has_raw_bytes(host) {
+        return data_error("ping: `host` is not valid UTF-8");
+    }
     let addrs = format!("{host}:0")
         .to_socket_addrs()
         .map_err(|e| format!("ping: could not resolve `{host}`: {e}"))?;
@@ -967,7 +972,8 @@ mod run_with_request_tests {
 }
 
 /// `host` and `source` are `#[text]` fields: any of `one_of $string $file $binary`
-/// binds, converted to a string, and a binary that isn't valid UTF-8 is an error.
+/// binds, converted to a string losslessly; a host that isn't valid UTF-8 fails to
+/// resolve, naming the argument.
 #[cfg(test)]
 mod text_argument_tests {
     use super::*;
@@ -1002,9 +1008,25 @@ mod text_argument_tests {
     }
 
     #[test]
-    fn source_rejects_invalid_utf8_binary_and_non_text() {
+    fn invalid_utf8_binds_losslessly_and_non_text_is_rejected() {
         let host = || RestrictedValue::String("example.com".to_string());
-        assert!(PingArgs::parse(&arguments(host(), RestrictedValue::Binary(vec![0xff]))).is_err());
+        let args = PingArgs::parse(&arguments(host(), RestrictedValue::Binary(vec![0xff]))).ok().unwrap();
+        assert_eq!(args.source, "\u{10FFFF}");
+        let args = PingArgs::parse(&arguments(
+            RestrictedValue::File(PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(
+                vec![b'a', 0xc3],
+            ))),
+            RestrictedValue::String(String::new()),
+        ))
+        .ok()
+        .unwrap();
+        assert_eq!(args.host, "a\u{10FFC3}");
         assert!(PingArgs::parse(&arguments(host(), RestrictedValue::Integer(1))).is_err());
+    }
+
+    #[test]
+    fn a_host_holding_raw_bytes_is_not_resolved() {
+        let e = resolve_ipv4("a\u{10FFFF}").err().unwrap();
+        assert!(format!("{:?}", e).contains("not valid UTF-8"), "{:?}", e);
     }
 }

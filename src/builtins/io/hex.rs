@@ -76,11 +76,14 @@ pub fn to(mut context: CommandContext) -> CrushResult<()> {
     let mut out = files::writer(cfg.file, context.output, &command_handle)?;
     match context.input.recv()? {
         v @ (Value::String(_) | Value::Binary(_)) => {
-            let input: &[u8] = match &v {
-                Value::String(s) => s.as_bytes(),
-                Value::Binary(b) => b,
+            // A string's raw bytes (see `\y` in the language reference) are encoded
+            // as the bytes they stand for.
+            let input: std::borrow::Cow<[u8]> = match &v {
+                Value::String(s) => pua_escape::encode(s),
+                Value::Binary(b) => std::borrow::Cow::Borrowed(b),
                 _ => unreachable!(),
             };
+            let input: &[u8] = &input;
             let mut buf = vec![0; input.len() * 2];
             hex::encode_to_slice(input, &mut buf).to_crush("FromHexError")?;
             out.write(&buf)?;

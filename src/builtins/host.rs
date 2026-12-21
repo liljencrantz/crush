@@ -21,9 +21,7 @@ struct Name {}
 
 fn name(context: CommandContext) -> CrushResult<()> {
     context.output.send(Value::from(
-        nix::unistd::gethostname()?
-            .to_str()
-            .ok_or("Invalid hostname")?,
+        pua_escape::from_os_string(nix::unistd::gethostname()?),
     ))
 }
 

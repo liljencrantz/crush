@@ -11,8 +11,12 @@ $type2 := ""
 try { http $(convert $file "http://127.0.0.1:1/x") } catch {|$e| $type2 = $e.type}
 assert ($type2 == "ReqwestError") $("unexpected error type: {}".format $type2)
 
-# A binary that isn't valid UTF-8 never gets that far.
+# A URI is text: a binary that isn't valid UTF-8, or a string holding the same raw
+# byte, never gets that far.
 $type3 := ""
 try { http $($hex.from "ff" | materialize) } catch {|$e| $type3 = $e.type}
 assert ($type3 != "ReqwestError") "an invalid UTF-8 uri should fail before the request"
 assert ($type3 != "") "an invalid UTF-8 uri should fail"
+$err := ""
+try { http "http://127.0.0.1:1/\yff" } catch {|$e| $err = $e.message}
+assert ($err == "Argument `uri`: not valid UTF-8") $("unexpected error: {}".format $err)

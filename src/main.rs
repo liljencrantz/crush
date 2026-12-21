@@ -34,18 +34,22 @@ struct Config {
 }
 
 fn parse_args() -> CrushResult<Config> {
-    let args = std::env::args().collect::<Vec<_>>();
+    // `args_os`, not `args`: the latter panics on an argument that isn't valid UTF-8,
+    // e.g. a script whose file name isn't.
+    let args = std::env::args_os().collect::<Vec<_>>();
     let mut mode = Mode::Interactive;
     let mut all_files = false;
     let mut native_fixture_next = false;
-    for arg in &args[1..] {
+    for arg_os in &args[1..] {
+        let decoded = pua_escape::from_os_str(arg_os);
+        let arg = decoded.as_ref();
         if all_files {
-            mode = Mode::File(PathBuf::from(arg))
+            mode = Mode::File(PathBuf::from(arg_os))
         } else if native_fixture_next {
             mode = Mode::NativeFixture(arg.to_string());
             native_fixture_next = false;
         } else {
-            match arg.as_str() {
+            match arg {
                 "--pup" | "-p" => mode = Mode::Pup,
                 "--interactive" | "-i" => mode = Mode::Interactive,
                 "--help" | "-h" => mode = Mode::Help,
@@ -55,7 +59,7 @@ fn parse_args() -> CrushResult<Config> {
                     if file.starts_with("-") {
                         return command_error(format!("Unknown argument {}", file));
                     }
-                    mode = Mode::File(PathBuf::from(file))
+                    mode = Mode::File(PathBuf::from(arg_os))
                 }
             }
         }

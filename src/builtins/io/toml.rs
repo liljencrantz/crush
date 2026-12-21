@@ -83,10 +83,9 @@ fn from(mut context: CommandContext) -> CrushResult<()> {
 /// has been read, and it contains no cycle, so this recursion ends.
 fn to_toml(value: Value) -> CrushResult<toml::Value> {
     match value {
-        Value::File(s) => Ok(toml::Value::from(
-            s.to_str()
-                .ok_or(format!("Invalid filename `{}`.", s.display()))?,
-        )),
+        // A file name that isn't valid UTF-8 is written with its raw bytes as
+        // reserved characters, the same as a string holding raw bytes (see todo.md).
+        Value::File(s) => Ok(toml::Value::from(pua_escape::from_path(&s).as_ref())),
 
         Value::String(s) => Ok(toml::Value::from(s.as_ref())),
 

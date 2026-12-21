@@ -429,7 +429,7 @@ impl GrpcClient {
                     message.set_field(
                         descriptor,
                         prost_reflect::Value::String(
-                            s.to_str().unwrap_or("<invalid filename>").to_string(),
+                            pua_escape::from_path(s).into_owned(),
                         ),
                     );
                     Ok(())

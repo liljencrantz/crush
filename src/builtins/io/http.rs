@@ -72,6 +72,11 @@ fn http(mut context: CommandContext) -> CrushResult<()> {
         .map(|us| core::time::Duration::from_nanos(us as u64))
         .ok_or("Out of bounds timeout")?;
     let uri = cfg.uri.as_string()?;
+    // A URI is text: one holding raw bytes (see `\y` in the language reference) is an
+    // error rather than a request for some other URI.
+    if pua_escape::has_raw_bytes(&uri) {
+        return command_error("Argument `uri`: not valid UTF-8");
+    }
     let mut request = client
         .request(parse_method(&cfg.method)?, uri.as_str())
         .timeout(t);
@@ -105,7 +110,9 @@ fn http(mut context: CommandContext) -> CrushResult<()> {
             .map(|(n, v)| {
                 Ok(Row::new(vec![
                     Value::from(n.as_str()),
-                    Value::from(v.to_str().to_crush("ToStrError")?),
+                    // Header values are bytes; ones outside visible ASCII keep
+                    // their raw bytes (see `\y` in the language reference).
+                    Value::from(pua_escape::decode(v.as_bytes()).into_owned()),
                 ]))
             })
             .collect::<CrushResult<Vec<_>>>()?,

@@ -22,6 +22,9 @@ setuid = true
 [dependencies]
 chrono = "0.4"
 
+[dependencies.pua-escape]
+path = "../pua-escape"
+
 [dependencies.crush-restricted-lang]
 path = "../crush-restricted-lang"
 

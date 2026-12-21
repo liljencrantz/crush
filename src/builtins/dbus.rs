@@ -705,10 +705,15 @@ fn integer<T: TryFrom<i128>>(value: &Value) -> CrushResult<T> {
 
 fn string(value: &Value) -> CrushResult<String> {
     match value {
+        // D-Bus strings must be valid UTF-8, so a string holding raw bytes (see `\y` in
+        // the language reference) is an error, not something to send lossily.
+        Value::String(s) if pua_escape::has_raw_bytes(s) => command_error(
+            "A D-Bus string must be valid UTF-8, but this string holds raw bytes",
+        ),
         Value::String(s) => Ok(s.to_string()),
         // Bare words containing a period or a slash, like unit names or object paths, are
         // parsed as files, so accept those as strings as well.
-        Value::File(f) => Ok(f.to_str().ok_or("Invalid file name")?.to_string()),
+        Value::File(f) => Ok(f.to_str().ok_or("A D-Bus string must be valid UTF-8, but this file name isn't")?.to_string()),
         v => type_error("a string", v),
     }
 }

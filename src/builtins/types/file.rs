@@ -116,9 +116,9 @@ fn name(mut context: CommandContext) -> CrushResult<()> {
             .this
             .file()?
             .file_name()
+            .map(pua_escape::from_os_str)
             .ok_or("Invalid file path.")?
-            .to_str()
-            .ok_or("Invalid file name.")?,
+            .into_owned(),
     ))
 }
 

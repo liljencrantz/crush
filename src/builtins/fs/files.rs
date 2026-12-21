@@ -107,8 +107,7 @@ fn insert_entity(
                 })
             }
             Column::File => Value::from(if file.starts_with("./") {
-                let b = file.to_str().map(|s| PathBuf::from(&s[2..]));
-                b.unwrap_or(file.clone())
+                file.strip_prefix("./").map(|p| p.to_path_buf()).unwrap_or(file.clone())
             } else {
                 file.clone()
             }),
@@ -167,7 +166,7 @@ fn run_for_single_directory_or_file(
                                         source,
                                         format!(
                                             "Failed to access metadata for file {}. Reason: {}",
-                                            path.to_str().unwrap_or("<Illegal file name>"),
+                                            pua_escape::from_path(&path),
                                             err.to_string()
                                         ),
                                     );
@@ -186,7 +185,7 @@ fn run_for_single_directory_or_file(
                                 source,
                                 format!(
                                     "Failed to list a file in directory {}. Reason: {}",
-                                    path.to_str().unwrap_or("<Illegal file name>"),
+                                    pua_escape::from_path(&path),
                                     err.to_string()
                                 ),
                             );
@@ -200,7 +199,7 @@ fn run_for_single_directory_or_file(
                     source,
                     format!(
                         "Failed to list contents of directory {}. Reason: {}",
-                        path.to_str().unwrap_or("<Illegal file name>"),
+                        pua_escape::from_path(&path),
                         err.to_string()
                     ),
                 );
@@ -218,7 +217,7 @@ fn run_for_single_directory_or_file(
                         source,
                         format!(
                             "Failed to access metadata for file {}. Reason: {}",
-                            path.to_str().unwrap_or("<Illegal file name>"),
+                            pua_escape::from_path(&path),
                             err.to_string()
                         ),
                     );
@@ -230,7 +229,7 @@ fn run_for_single_directory_or_file(
                     source,
                     format!(
                         "Invalid file name {}.",
-                        path.to_str().unwrap_or("<Illegal file name>")
+                        pua_escape::from_path(&path)
                     ),
                 );
             }

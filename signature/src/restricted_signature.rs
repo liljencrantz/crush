@@ -117,9 +117,10 @@ enum FieldKind {
     /// -- not that type itself (see `RestrictedValue`'s own doc comment for
     /// why this crate doesn't reuse crush-lang types at all), just the same
     /// three wire kinds, normalized to a plain Rust `String` the same way
-    /// `Text::as_string` does (a `File`'s own path must be valid UTF-8, a
-    /// `Binary`'s own bytes must be valid UTF-8 -- neither is silently
-    /// lossy-converted).
+    /// `Text::as_string` does: losslessly, a `File`'s path's or a `Binary`'s
+    /// bytes that aren't valid UTF-8 becoming reserved characters (see the
+    /// `pua-escape` crate). A command that needs real text checks for those
+    /// itself (`pua_escape::has_raw_bytes`).
     Text,
     /// A table/stream-shaped field, written
     /// `crush_restricted_lang::value::Table<(Col1, Col2, ...)>` (or
@@ -429,22 +430,19 @@ pub fn restricted_signature_real(metadata: TokenStream, input: TokenStream) -> N
                 }
             },
             // Matches `Text::as_string` (`crush-lang/src/signature/text.rs`)
-            // exactly: a `File`'s own path, and a `Binary`'s own bytes, must
-            // each be valid UTF-8 or this is a real error -- never silently
-            // lossy-converted.
+            // exactly: lossless, a `File`'s path's or a `Binary`'s bytes that
+            // aren't valid UTF-8 becoming reserved characters (the shared
+            // `pua-escape` crate, re-exported by `crush-restricted-lang`).
             FieldKind::Text => {
-                let invalid_utf8 = format!("argument `{name_str}` is not valid UTF-8");
                 quote! {
                     match crush_restricted_lang::find_restricted_argument(_args, #name_lit) {
                         Some(crush_restricted_lang::value::RestrictedValue::String(s)) => s.clone(),
-                        Some(crush_restricted_lang::value::RestrictedValue::File(p)) => match p.to_str() {
-                            Some(s) => s.to_string(),
-                            None => return crush_restricted_lang::errors::data_error(#invalid_utf8),
-                        },
-                        Some(crush_restricted_lang::value::RestrictedValue::Binary(b)) => match String::from_utf8(b.clone()) {
-                            Ok(s) => s,
-                            Err(_) => return crush_restricted_lang::errors::data_error(#invalid_utf8),
-                        },
+                        Some(crush_restricted_lang::value::RestrictedValue::File(p)) => {
+                            crush_restricted_lang::pua_escape::from_path(p).into_owned()
+                        }
+                        Some(crush_restricted_lang::value::RestrictedValue::Binary(b)) => {
+                            crush_restricted_lang::pua_escape::decode(b).into_owned()
+                        }
                         _ => return crush_restricted_lang::errors::data_error(#missing_or_wrong_type),
                     }
                 }

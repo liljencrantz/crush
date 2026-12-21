@@ -109,7 +109,11 @@ mod env {
 fn make_arguments() -> Value {
     List::new(
         ValueType::String,
-        std::env::args().map(|a| Value::from(a)).collect::<Vec<_>>(),
+        // Arguments that aren't valid UTF-8 keep their raw bytes (see `\y` in the
+        // language reference).
+        std::env::args_os()
+            .map(|a| Value::from(pua_escape::from_os_string(a)))
+            .collect::<Vec<_>>(),
     )
     .into()
 }
@@ -337,7 +341,7 @@ mod warn {
             let (file, location) = match w.source() {
                 Some(s) => (
                     s.file()
-                        .map(|f| Value::from(f.to_string_lossy().to_string()))
+                        .map(|f| Value::from(pua_escape::from_path(f).into_owned()))
                         .unwrap_or(Value::Empty),
                     Value::from(format!("{}-{}", s.location().start, s.location().end)),
                 ),

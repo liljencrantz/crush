@@ -7,6 +7,7 @@ use crate::lang::ast::lexer::is_keyword;
 use crate::lang::ast::node::TextLiteralStyle;
 use crate::lang::ast::node::TextLiteralStyle::Unquoted;
 use crate::lang::command::Parameter;
+use crate::util::escape::escape_raw_bytes;
 use crate::lang::command_invocation::is_runnable_as_command;
 use crate::lang::command_invocation::resolve_external_command;
 use crate::lang::completion::parse::{
@@ -261,13 +262,12 @@ fn complete_path_entries(
         if dir.is_empty() {
             continue;
         }
-        let Ok(entries) = lister.list(dir) else {
+        let Ok(entries) = lister.list(pua_escape::to_path_buf(dir)) else {
             continue;
         };
         for entry in entries {
-            let Some(name) = entry.name.to_str() else {
-                continue;
-            };
+            let name = pua_escape::from_os_str(entry.name.as_os_str());
+            let name: &str = &name;
             if !prefix_match(prefix, name) || !seen.insert(name.to_string()) {
                 continue;
             }
@@ -284,7 +284,7 @@ fn complete_path_entries(
     // dozens of entries).
     let descriptions = crate::util::whatis::describe_commands(prefix, &matches);
     for name in matches {
-        let completion = Completion::new(format!("{} ", &name[prefix.len()..]), name.clone(), cursor);
+        let completion = Completion::new(format!("{} ", escape_raw_bytes(&name[prefix.len()..])), name.clone(), cursor);
         out.push(match descriptions.get(&name) {
             Some(d) => completion.with_description(d.clone()),
             None => completion,
@@ -329,23 +329,26 @@ fn complete_file(
     // the completion text it replaces) is still taken from the original, unexpanded
     // prefix, so a completion for `~/D` still inserts `~/Documents/`, not the expanded
     // absolute path.
-    let expanded_prefix = match prefix.to_str() {
-        Some(s) if s.starts_with('~') => {
-            expand_user(s).map(PathBuf::from).unwrap_or_else(|_| prefix.clone())
-        }
-        _ => prefix.clone(),
+    let prefix_string = pua_escape::from_path(&prefix).into_owned();
+    let expanded_prefix = if prefix_string.starts_with('~') {
+        expand_user(&prefix_string)
+            .map(|s| pua_escape::to_path_buf(&s))
+            .unwrap_or_else(|_| prefix.clone())
+    } else {
+        prefix.clone()
     };
+    let last_component = prefix
+        .components()
+        .last()
+        .map(|p| pua_escape::from_os_str(p.as_os_str()).into_owned())
+        .unwrap_or_default();
     let (prefix_str, parent) = if prefix.is_empty() {
         ("", PathBuf::from("."))
-    } else if prefix.to_str().unwrap_or("").ends_with('/') {
+    } else if prefix_string.ends_with('/') {
         ("", expanded_prefix)
     } else {
         (
-            prefix
-                .components()
-                .last()
-                .and_then(|p| p.as_os_str().to_str())
-                .unwrap_or(""),
+            last_component.as_str(),
             expanded_prefix
                 .parent()
                 .map(|p| p.to_path_buf())
@@ -356,20 +359,23 @@ fn complete_file(
     if let Ok(dirs) = lister.list(parent) {
         out.append(
             &mut dirs
-                .filter(|k| k.name.to_str().unwrap().starts_with(prefix_str))
-                .filter(|k| !dirs_only || k.is_directory)
-                .map(|k| {
+                .map(|k| (pua_escape::from_os_str(k.name.as_os_str()).into_owned(), k))
+                .filter(|(name, _)| name.starts_with(prefix_str))
+                .filter(|(_, k)| !dirs_only || k.is_directory)
+                .map(|(name, k)| {
+                    // A raw byte can't appear bare in source text, so it's
+                    // completed as its `\yXX` escape.
                     Completion::new(
                         format!(
                             "{}{}",
-                            &k.name.to_str().unwrap()[prefix_str.len()..],
+                            escape_raw_bytes(&name[prefix_str.len()..]),
                             match (quoted, k.is_directory) {
                                 (_, true) => "/",
                                 (TextLiteralStyle::Quoted, false) => "' ",
                                 (TextLiteralStyle::Unquoted, false) => " ",
                             },
                         ),
-                        k.name.to_str().unwrap().to_string(),
+                        name.clone(),
                         cursor,
                     )
                 })

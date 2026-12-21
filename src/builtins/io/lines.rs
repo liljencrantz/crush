@@ -41,13 +41,17 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
         FromSignature::parse(context.remove_arguments(), &context.global_state.printer())?;
     let command_handle = context.command_handle().clone();
     let mut reader = BufReader::new(cfg.files.to_reader(context.input, &command_handle)?);
-    let mut line = String::new();
+    let mut bytes = Vec::new();
 
     loop {
-        reader.read_line(&mut line)?;
-        if line.is_empty() {
+        bytes.clear();
+        reader.read_until(b'\n', &mut bytes)?;
+        if bytes.is_empty() {
             break;
         }
+        // Bytes that aren't valid UTF-8 become raw bytes in the string (see `\y`
+        // in the language reference), so no line is lost or altered.
+        let line = pua_escape::decode(&bytes);
         let mut s = if line.ends_with('\n') {
             &line[0..line.len() - 1]
         } else {
@@ -60,7 +64,6 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
         if line.len() > 0 || !cfg.skip_empty_lines {
             output.send(Row::new(vec![Value::from(s)]))?;
         }
-        line.clear();
     }
     Ok(())
 }
@@ -90,9 +93,9 @@ pub fn to(mut context: CommandContext) -> CrushResult<()> {
     while let Some(row) = input.next_row()? {
         match Vec::from(row).remove(0) {
             Value::String(s) => {
-                let mut s = s.to_string();
-                s.push('\n');
-                out.write(s.as_bytes())?;
+                let mut bytes = pua_escape::encode_vec(&s);
+                bytes.push(b'\n');
+                out.write(&bytes)?;
             }
             _ => {
                 return data_error(format!(

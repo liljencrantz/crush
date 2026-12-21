@@ -45,9 +45,9 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
     let mut buf = Vec::<u8>::new();
     let mut token = String::new();
     while reader.read_until(b'\n', &mut buf)? != 0 {
-        // this moves the ownership of the read data to s
-        // there is no allocation
-        let s = String::from_utf8(buf)?;
+        // Bytes that aren't valid UTF-8 become raw bytes in the string (see `\y`
+        // in the language reference).
+        let s = pua_escape::decode(&buf);
         for c in s.chars() {
             if c.is_whitespace() {
                 send(&output, token.as_str())?;
@@ -56,9 +56,7 @@ pub fn from(mut context: CommandContext) -> CrushResult<()> {
                 token.push(c);
             }
         }
-        // this returns the ownership of the read data to buf
-        // there is no allocation
-        buf = s.into_bytes();
+        drop(s);
         buf.clear();
     }
     send(&output, token.as_str())?;

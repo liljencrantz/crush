@@ -407,3 +407,50 @@ fn a_scalar_response_round_trips_through_the_full_reader() {
         Err(e) => panic!("expected the scalar back, got error: {}", e.message()),
     }
 }
+
+/// Strings holding raw bytes (reserved characters, see the `pua-escape` crate) and file
+/// names that aren't valid UTF-8 cross the wire unchanged in both directions: a raw
+/// byte is an ordinary character to protobuf, and a file name travels as bytes. The
+/// restricted side turns both back into the same OS bytes with the shared encoding.
+#[test]
+fn raw_bytes_round_trip_between_the_full_and_the_restricted_implementation() {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let raw_string = "a\u{10FFFF}b\u{10FF80}";
+    let raw_path = std::path::PathBuf::from(std::ffi::OsString::from_vec(vec![b'x', 0xff, 0xc3]));
+    let args = Value::Struct(Struct::new(
+        vec![("s", Value::from(raw_string)), ("f", Value::from(raw_path.clone()))],
+        None,
+    ));
+    let shared = SharedBuf::new();
+    crush_lang::serialization::write_native_request(args, false, &mut shared.clone()).unwrap();
+    let (mut read_args, _) = read_restricted_request_minimal(Cursor::new(shared.take())).unwrap();
+    read_args.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        read_args,
+        vec![
+            ("f".to_string(), RestrictedValue::File(raw_path.clone())),
+            ("s".to_string(), RestrictedValue::String(raw_string.to_string())),
+        ]
+    );
+    // Handed to the OS, the string is the bytes it stands for.
+    assert_eq!(
+        crush_restricted_lang::pua_escape::to_os_string(raw_string).as_bytes(),
+        b"a\xffb\x80"
+    );
+
+    // And back: the restricted side's string reaches crush unchanged.
+    let shared = SharedBuf::new();
+    write_restricted_response_minimal(&[], Ok(()), &mut shared.clone()).unwrap();
+    serialize_writer_minimal(
+        RestrictedOutcome::Scalar(RestrictedValue::String(raw_string.to_string())),
+        shared.clone(),
+    )
+    .unwrap()
+    .join()
+    .unwrap();
+    let env = crush_lang::state::scope::Scope::create_root();
+    let value =
+        crush_lang::serialization::read_native_response(Cursor::new(shared.take()), &env, &response_context(), None)
+            .unwrap_or_else(|e| panic!("expected the string back, got error: {}", e.message()));
+    assert!(value == Value::from(raw_string));
+}

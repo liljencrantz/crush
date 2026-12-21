@@ -17,14 +17,7 @@ assert ($($percent.to "abc-._~XYZ019") == "abc-._~XYZ019")
 assert ($($percent.to "héllo") == "h%C3%A9llo")
 assert ($($percent.from $($percent.to "héllo")) == "héllo")
 
-# Decoding bytes that aren't valid UTF-8 errors instead of producing garbage. The
-# deliberate assert-false inside the try body is a safety net: if $percent.from ever
-# stopped erroring on this input, it would trip instead, and the message check below
-# would then fail (since "Assertion failed..." doesn't start with "invalid utf-8"),
-# so this test can't silently pass without actually exercising the error path.
-try {
-    $percent.from "%FF%FE"
-    assert $false "$percent.from should have errored on invalid UTF-8 but didn't"
-} catch {
-    |$e| assert ($e.message.starts_with("invalid utf-8")) $("unexpected error: {}".format $e.message)
-}
+# Decoded bytes that aren't valid UTF-8 become raw bytes in the string, and encode
+# back to the same escapes.
+assert ($($percent.from "%FF%FE") == "\yff\yfe")
+assert ($($percent.to $($percent.from "a%FF%C3")) == "a%FF%C3")

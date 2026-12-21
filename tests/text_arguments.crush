@@ -63,10 +63,8 @@ $crush.warn.new $($f "file/warning")
 $messages := $($crush.warn.list | select message | $list.collect)
 assert ($messages == ["binary warning", "file/warning"])
 
-# A binary that isn't valid UTF-8 can't be used as text; that's an error naming the
-# argument, not a lossy conversion.
+# A binary that isn't valid UTF-8 is text too: its invalid byte is a raw byte in the
+# string, so it matches the same raw byte written as `\yff`.
 $invalid := $($hex.from "ff" | materialize)
 assert ($(typeof $invalid) == $binary)
-$err := ""
-try { "a,b".split $invalid } catch {|$e| $err = $e.message}
-assert ($err.starts_with("Argument `separator`: invalid utf-8")) $("unexpected error: {}".format $err)
+assert ($("a\yffb".split $invalid) == [a, b])

@@ -111,6 +111,10 @@
 //!   had.)
 
 pub mod errors;
+/// Lossless bytes <-> string conversion, shared with crush itself (see the
+/// `pua-escape` crate): re-exported so `#[restricted_signature]`'s generated code, and
+/// any native command, can reach it through this crate.
+pub use pua_escape;
 pub mod hardening;
 pub mod user_map;
 pub mod value;

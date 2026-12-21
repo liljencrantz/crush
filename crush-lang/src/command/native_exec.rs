@@ -448,6 +448,12 @@ impl ExecArgs {
     }
 }
 
+/// A path's raw bytes as a C string: a path needn't be valid UTF-8.
+fn c_path(p: &std::path::Path) -> CrushResult<CString> {
+    use std::os::unix::ffi::OsStrExt;
+    CString::new(p.as_os_str().as_bytes()).map_err(|e| CrushError::from(e.to_string()))
+}
+
 fn c_string(s: &str) -> CrushResult<CString> {
     CString::new(s).map_err(|e| CrushError::from(e.to_string()))
 }
@@ -569,7 +575,7 @@ fn copy_verified_file_to_fresh_exec_path(file: &File) -> CrushResult<CString> {
     dest.set_permissions(std::fs::Permissions::from_mode(0o700))?;
     drop(dest);
 
-    c_string(path.to_str().ok_or("temp exec path is not valid UTF-8")?)
+    c_path(&path)
 }
 
 /// Performs the actual exec of `verified`'s own already-checked content --
@@ -707,8 +713,16 @@ pub fn spawn_verified(
     // Always this process's own inherited environment -- see `spawn_native_command`'s
     // own doc comment for why a setuid-eligible target is no longer handed a
     // fixed, narrowed one.
-    let env_strings: Vec<CString> = std::env::vars()
-        .map(|(k, v)| c_string(&format!("{}={}", k, v)))
+    // `vars_os`, not `vars`: the latter panics on a variable that isn't valid UTF-8,
+    // which the environment is free to hold.
+    let env_strings: Vec<CString> = std::env::vars_os()
+        .map(|(k, v)| {
+            use std::os::unix::ffi::OsStrExt;
+            let mut entry = k.as_bytes().to_vec();
+            entry.push(b'=');
+            entry.extend_from_slice(v.as_bytes());
+            CString::new(entry).map_err(|e| CrushError::from(e.to_string()))
+        })
         .collect::<CrushResult<Vec<_>>>()?;
     let env = ExecArgs::new(env_strings);
 
@@ -730,7 +744,7 @@ pub fn spawn_verified(
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let exec_target = if is_setuid_eligible {
         drop(file); // No longer needed: the resolved path is what gets exec'd.
-        c_string(path.to_str().ok_or("exec path is not valid UTF-8")?)?
+        c_path(&path)?
     } else {
         let copy_path = copy_verified_file_to_fresh_exec_path(&file)?;
         drop(file); // No longer needed: the copy is what actually gets exec'd.
