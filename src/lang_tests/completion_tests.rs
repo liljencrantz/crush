@@ -283,3 +283,17 @@ fn cmd_completes_a_local_program_with_a_leading_dot_slash() {
         );
     }
 }
+
+/// A named argument's value (`method=GE`) is completed as that argument, not as
+/// whichever positional argument comes next.
+#[test]
+fn a_named_argument_value_completes_as_that_argument() {
+    let s = Scope::create_root();
+    crate::builtins::declare(&s, &test_global_state()).unwrap();
+    let lister = FakeDirectoryLister::new("/home/rabbit");
+    for line in ["$io.http method=GE", "$io.http \"https://example.com\" method=GE"] {
+        let completions = complete(line, line.len(), &s, &parser(), &lister).unwrap();
+        let got = completions.iter().map(|c| c.complete(line)).collect::<Vec<_>>();
+        assert_eq!(got, vec![format!("{}T ", line)], "{}", line);
+    }
+}

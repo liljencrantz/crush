@@ -613,10 +613,12 @@ fn parse_command(cmd: CommandNode, line: &str, cursor: usize, scope: &Scope) -> 
                     if target.location().contains(cursor) {
                         (Box::from(target.prefix(cursor)?), None, true)
                     } else {
-                        if let Node::Identifier(name) = target.as_ref() {
-                            (value.clone(), Some(name.string.to_string()), false)
-                        } else {
-                            (value.clone(), None, false)
+                        // The name is a bare word: in command mode, an unquoted string.
+                        match target.as_ref() {
+                            Node::Identifier(name) | Node::String(name, TextLiteralStyle::Unquoted) => {
+                                (value.clone(), Some(name.string.to_string()), false)
+                            }
+                            _ => (value.clone(), None, false),
                         }
                     }
                 } else {
