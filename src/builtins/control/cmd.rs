@@ -1,3 +1,5 @@
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use crate::CrushResult;
 use crate::lang::argument::{Argument, SwitchStyle};
 use crate::lang::command::OutputType::Known;
@@ -33,6 +35,8 @@ use std::process::{Child, Stdio};
     control.cmd,
     needs_scope = false,
     short = "Execute an external command.",
+    long = "Each argument is passed as exactly one argument, never split at whitespace: a string (newlines, spaces and the empty string included) or a binary as its bytes, any other value as its display. Only a stream, such as another command's output, is one argument per line.",
+    long = "",
     long = "Globs are file-expanded. Argument and switch order is preserved. If the spawned process exits with a nonzero status, raises a catchable ExternalCommandError.",
     long = "",
     long = "A command with a `/` in it (`./build.sh`, `/bin/ls`, `bin/tool`) is the path of the program to run. Any other name (`ls`, `build.sh`) is looked up on `$PATH` only, never in the current directory, the way a POSIX shell does: write a program in the current directory as `./build.sh`. Tab completion does so for you.",
@@ -57,17 +61,27 @@ pub struct Cmd {
     arguments: Vec<Value>,
 }
 
-/// An argument to an external command, as the lines of its display. A stream is read
-/// first (`Value::read_stream`), so its rows are what is displayed, as they are: a
-/// class in a row displays as its name. Any other value is displayed as it is.
-fn format_value(v: &Value) -> CrushResult<Vec<String>> {
-    Ok(v.clone()
-        .read_stream()?
-        .to_string()
-        .split("\n")
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .collect())
+/// The argv entries an argument to an external command becomes. A value is one entry,
+/// exactly as it is -- a string (its raw bytes, see `\y` in the language reference, as
+/// the bytes they stand for) or a binary as its bytes, newlines, spaces and an empty
+/// string included, and anything else as its display. `cmd` never splits an argument at
+/// whitespace. Only a stream (a command's output, `$(find ...)`) is several: it is read,
+/// and each non-empty line of what it held is one entry. A glob is expanded to the files
+/// it matches by the caller.
+fn format_value(v: &Value) -> CrushResult<Vec<OsString>> {
+    Ok(match v {
+        Value::String(s) => vec![pua_escape::to_os_string(s)],
+        Value::Binary(b) => vec![OsString::from_vec(b.to_vec())],
+        Value::BinaryInputStream(_) | Value::TableInputStream(_) => v
+            .clone()
+            .read_stream()?
+            .to_string()
+            .split("\n")
+            .filter(|s| !s.is_empty())
+            .map(pua_escape::to_os_string)
+            .collect(),
+        v => vec![pua_escape::to_os_string(&v.to_string())],
+    })
 }
 
 /// One transition `spawn_child_wait`'s waiter thread observed in the child, decoded
@@ -571,10 +585,8 @@ fn cmd_internal(
                     }
                 }
                 _ => {
-                    // A string's raw bytes (see `\y` in the language reference) are
-                    // passed as the bytes they stand for.
                     for s in format_value(&a.value)? {
-                        cmd.arg(pua_escape::to_os_string(&s));
+                        cmd.arg(s);
                     }
                 }
             },
@@ -606,7 +618,9 @@ fn cmd_internal(
                     }
                     _ => {
                         for s in format_value(&a.value)? {
-                            cmd.arg(pua_escape::to_os_string(&format!("{}{}{}", switch, join_string, s)));
+                            let mut arg = std::ffi::OsString::from(format!("{}{}", switch, join_string));
+                            arg.push(s);
+                            cmd.arg(arg);
                         }
                     }
                 }

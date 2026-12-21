@@ -9,14 +9,14 @@
 # only an external command's stdout, piped through cmd's own non-tty branch, actually
 # flows through the value timeit's "output consumer" thread receives and decides
 # whether to drain silently or print.
-$silent := $(timeit number=1 repeat=1 it={cmd printf "silent marker\n"})
+$silent := $(timeit number=1 repeat=1 it={cmd printf "silent marker"})
 assert (($(typeof $silent)) == $duration) "timeit should still return a duration when silent"
 
-$verbose := $(timeit number=1 repeat=1 verbose=$true it={cmd printf "verbose marker\n"})
+$verbose := $(timeit number=1 repeat=1 verbose=$true it={cmd printf "verbose marker"})
 assert (($(typeof $verbose)) == $duration) "timeit should still return a duration when verbose"
 
-$timer_silent := $(timer it={cmd printf "timer silent marker\n"})
+$timer_silent := $(timer it={cmd printf "timer silent marker"})
 assert (($(typeof $timer_silent)) == $duration) "timer should still return a duration when silent"
 
-$timer_verbose := $(timer verbose=$true it={cmd printf "timer verbose marker\n"})
+$timer_verbose := $(timer verbose=$true it={cmd printf "timer verbose marker"})
 assert (($(typeof $timer_verbose)) == $duration) "timer should still return a duration when verbose"

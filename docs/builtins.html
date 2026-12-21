@@ -2864,6 +2864,7 @@ foreground the way <a href="#control-fg"><code>fg</code></a> would.</p>
 <h3 class="cmd-title"><code>$control.cmd</code></h3>
 <div class="cmd-doc"><pre><code><span class="tok-command">$control.cmd</span> <span class="tok-string_literal">command</span><span class="tok-operator">=</span><span class="tok-string_literal">string</span> <span class="tok-operator">[</span><span class="tok-error">&lt;any&gt;=any...] [arguments=any...]</span></code></pre>
 <p>Execute an external command.</p>
+<p>Each argument is passed as exactly one argument, never split at whitespace: a string (newlines, spaces and the empty string included) or a binary as its bytes, any other value as its display. Only a stream, such as another command&#39;s output, is one argument per line.</p>
 <p>Globs are file-expanded. Argument and switch order is preserved. If the spawned process exits with a nonzero status, raises a catchable ExternalCommandError.</p>
 <p>A command with a <code>/</code> in it (<code>./build.sh</code>, <code>/bin/ls</code>, <code>bin/tool</code>) is the path of the program to run. Any other name (<code>ls</code>, <code>build.sh</code>) is looked up on <code>$PATH</code> only, never in the current directory, the way a POSIX shell does: write a program in the current directory as <code>./build.sh</code>. Tab completion does so for you.</p>
 <h1>Examples</h1>

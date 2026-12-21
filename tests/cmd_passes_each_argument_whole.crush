@@ -1,0 +1,26 @@
+# `cmd` never splits an argument at whitespace: a string (or binary) argument reaches
+# the external command as exactly one argv entry -- an empty string, one with spaces,
+# one with newlines, and one holding raw bytes alike.
+$count := {|@ $args| $(cmd sh "-c" "printf %s $#" "sh" @ $args | convert $string)}
+assert ($($count "two\nlines" "") == "2")
+assert ($($count "") == "1")
+assert ($($count "a b  c") == "1")
+assert ($($count "one\ntwo\nthree\n") == "1")
+
+# Each argument arrives with exactly its own bytes.
+$hex := {|$arg| $(cmd sh "-c" "printf %s \"$1\" | od -An -tx1 | tr -d ' \\n'" "sh" $arg | convert $string)}
+assert ($($hex "a b") == "612062")
+assert ($($hex "x\ny\n") == "780a790a")
+assert ($($hex "raw\yff\yfe") == "726177fffe")
+assert ($($hex $(convert $binary "bin\nary")) == "62696e0a617279")
+
+# `python3 -c ""` gets an empty script, and a multi-line script arrives whole.
+assert ($(cmd sh "-c" "test -z \"$1\" && printf empty" "sh" "" | convert $string) == "empty")
+assert ($(cmd sh "-c" "printf a\nprintf b" | convert $string) == "ab")
+
+# A named argument too.
+$named := $(cmd sh "-c" "printf %s \"$1\"" "sh" xx="a b\nc" | convert $string)
+assert ($named == "--xx=a b\nc") $named
+
+# A stream (another command's output) is still one argument per line.
+assert ($($count $(cmd printf "a\nb\nc\n")) == "3")
