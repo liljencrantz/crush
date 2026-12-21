@@ -81,6 +81,7 @@ foo bar
 | `\0`          | null byte                                                              |
 | `\e`          | escape (`0x1b`)                                                        |
 | `\xHH`        | the byte with hex value `HH` (exactly two hex digits)                  |
+| `\yHH`        | the *raw byte* `HH`, `80`..`ff` (exactly two hex digits), see below   |
 | `\uHHHH`      | the Unicode code point `U+HHHH` (exactly four hex digits)              |
 | `\UHHHHHHHH`  | the Unicode code point `U+HHHHHHHH` (exactly eight hex digits)        |
 | `\` + anything else | that character literally, e.g. `\\` is a single backslash, `\"` a literal quote |
@@ -90,10 +91,58 @@ crush# echo --raw "snowman: \u2603, fox: \U0001F98A"
 snowman: ☃, fox: 🦊
 ```
 
-In a *string*, the bytes an `\x`/`\u`/`\U` escape produces must form valid UTF-8 (a
-standalone `\xff` is an error, since `0xff` isn't valid UTF-8 on its own) -- a quoted
-**file** literal has no such restriction, since a file path doesn't have to be valid
-UTF-8 either.
+In a *string*, `\x` takes only `00`..`7f`, the ASCII characters (a standalone `\xff`
+is an error, since `0xff` isn't valid UTF-8 on its own; write the character `ÿ` as
+`\u00ff`, or the raw byte as `\yff`) -- in a quoted **file** literal, `\x` writes any
+byte, since a file path doesn't have to be valid UTF-8 either.
+
+#### Raw bytes
+
+A shell meets text that isn't valid UTF-8 all the time: file names, environment
+variables, command line arguments and the output of external commands are all just
+bytes to the operating system, and nothing stops them from holding bytes that aren't
+UTF-8 (a "broken" file name). Crush's strings hold such bytes too, as **raw bytes**:
+each byte `80`..`ff` that isn't part of a valid UTF-8 sequence is one character of its
+own, written `\yHH` (bytes `00`..`7f` are always ordinary characters, so `\y00`..`\y7f`
+is an error). Wherever crush turns bytes into a string -- a directory listing, a glob, an
+environment variable, an argument, a line of a command's output, `convert $string` of a
+binary -- an invalid byte becomes its raw byte, and wherever a string goes back to bytes
+-- a file name, an argument or environment variable handed to another program,
+`convert $binary`, `$bin.from` -- a raw byte becomes the byte it stands for. So nothing
+is lost on the way:
+
+```shell script
+crush# $name := $(convert $string $($hex.from "61ff62" | materialize))
+crush# repr $name
+"a\yffb"
+crush# $name.len
+3
+crush# $(convert $binary $name) | $hex.to
+61ff62
+```
+
+A raw byte counts as one character, for length, indexing and slicing, and as one byte
+for `$string.bytes`. It is never equal to a Unicode character: `"\yff"` is not `"\u00ff"`.
+`repr` writes raw bytes as `\yHH`, so the result pastes back as an equal string, and a
+string with a raw byte is never written bare. Printing a string writes its raw bytes to
+the terminal as the bytes they stand for, the way `ls` prints a broken file name; a
+table writes them as `\yHH` instead, since a terminal would draw the bytes as some
+replacement glyph or run them together with their neighbours, breaking the column
+widths.
+
+Inside a string, a raw byte is one of 128 reserved Unicode characters, U+10FF80..U+10FFFF
+(the last 128 code points of Supplementary Private Use Area B), byte `HH` being
+U+10FF`HH`. Should a string of real text ever contain one of these code points (e.g.
+read from a valid UTF-8 file), each of its four UTF-8 bytes becomes a raw byte instead,
+so that writing the string back out gives the same bytes. The one way to tell the
+difference is to build a string by hand from raw bytes that together form valid UTF-8:
+`"\yc3\ya9"` is two raw bytes, not equal to `"é"`, but written out, both are the bytes
+`c3 a9`.
+
+Where the data must be real text, a raw byte is an error rather than something
+silently passed on: a D-Bus string, a DNS name, an HTTP URI, a ping host name. Parsing
+JSON, YAML, TOML or CSV requires valid UTF-8 input. Writing a string with raw bytes as
+JSON, YAML, TOML or CSV currently writes the reserved characters as they are.
 
 `echo` (and other places that print a string as part of a larger structure) show
 control characters -- including a literal `\n` -- escaped back out by default, so an
@@ -1269,8 +1318,22 @@ it, so an escaped parenthesis isn't counted: `^(\(x\))` matches the text `(x)`, 
 the regex engine as is. Every other character, `/` included, is ordinary. A parenthesis
 inside a character class, like `[(]`, is still counted, so escape it there too (`[\(]`).
 
+The regex syntax is that of Rust's `regex` crate, plus one escape: `\yHH` matches the
+[raw byte](#raw-bytes) `HH` (`80`..`ff`), anywhere in the pattern, character classes
+included, so `[\y80-\yff]` matches any raw byte and `.` matches one as a single
+character. `\\y` is still a backslash followed by `y`, and `\xHH` keeps meaning the
+Unicode character U+00HH. The same goes for `$re.new`, whose string can also simply
+hold the raw byte itself (`$re.new "a\yff"`, where the string literal already turned
+`\yff` into the raw byte).
+
 The value being tested against a glob, regex, or string pattern can itself be either a
 `string` or a `file` -- `like 'foo.txt' *.txt` works the same as `like "foo.txt" *.txt`.
+
+A glob has no escapes of its own, but a glob literal takes the same escapes as any
+other literal, `\yHH` included, and so does the string given to `$glob.new`: `?` and `*`
+match a [raw byte](#raw-bytes) as one character, and `report\yff*` matches a name that
+starts with `report` and the byte `ff`. Expanding a glob against the file system finds
+names that aren't valid UTF-8 too.
 
 In expression mode, a single pattern can be checked with the **`=~`**/**`!~`**
 operators instead, which read more naturally there:

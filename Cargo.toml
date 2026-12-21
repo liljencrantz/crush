@@ -77,6 +77,8 @@ members = [
 # `ordered_map`/`types` are pre-existing members that were already excluded from
 # the default set before this split (and so aren't this fix's concern); whether
 # they should be included is a separate question.
+# `pua-escape` is listed for its own unit tests (the bytes <-> string codec every
+# boundary relies on), which are cheap and dependency-free.
 default-members = [".", "crush-lang", "pua-escape"]
 
 [dev-dependencies.test_finder]

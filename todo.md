@@ -35,7 +35,19 @@
   spawns and joins a child thread trying to load the same scope.
 * Make IFS configurable for cmd command
 * Fix help messages in dbus connections
-* Support arbitrary filenames with hex escape codes in globs and other places
+* Codec output of raw bytes: `$json.to`, `$yaml.to`, `$toml.to`, `$csv.to` (and `grpc`
+  string fields) write a string's raw bytes (`\yHH`, see "Raw bytes" in
+  docs/language_reference.md) as the reserved private-use characters U+10FF80..U+10FFFF
+  they're stored as, i.e. as valid but meaningless UTF-8. Decide per format: an error,
+  an escape the format itself has (e.g. JSON has none for bytes), or the raw bytes
+  (which makes the output invalid UTF-8).
+* Raw bytes not yet preserved at a few boundaries, each still lossy or skipping:
+  `$systemd.journal`'s record fields (the `systemd` crate's `JournalRecord` is already
+  a lossy `String` map), group names and other `sysinfo`-sourced text, `nix`'s
+  `User::name`, module/namespace names under the module directories (a non-UTF-8 name
+  is skipped), and error messages built with `Path::display()`. In the interactive
+  session, output routed through reedline's external printer shows the reserved
+  characters rather than the raw bytes (reedline takes a `String`).
 * $binary_stream.pipe
 * Regular file completion of strings
 * Static validation pass: close the open gaps in docs/static_validation_limitations.md (missing-required-parameter check, quadratic validation cost, ...)

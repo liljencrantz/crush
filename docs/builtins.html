@@ -4884,7 +4884,7 @@ value is rejected rather than silently clamped.</p>
 <div class="cmd-doc"><pre><code><span class="tok-command">$io.bin.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <span class="tok-identifier">$binary_input_stream</span> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> \
   <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span></code></pre>
 <p>Read specified files (or input) as a binary stream.</p>
-<p>If no file is specified, the input must be either binary or a string which will be converted to a binary using utf-8.</p>
+<p>If no file is specified, the input must be either binary or a string which will be converted to a binary using utf-8, its raw bytes (<code>\yXX</code>) as the bytes they stand for.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -5120,8 +5120,8 @@ value is rejected rather than silently clamped.</p>
 <h4 class="cmd-title"><code>$io.percent.from</code></h4>
 <div class="cmd-doc"><pre><code><span class="tok-command">$io.percent.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">input</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span><span class="tok-operator">]</span></code></pre>
 <p>Decode a percent-encoded string.</p>
-<p>Replaces every <code>%XX</code> escape with the byte it represents. Errors if the
-decoded bytes aren&#39;t valid UTF-8.</p>
+<p>Replaces every <code>%XX</code> escape with the byte it represents. Decoded bytes that
+aren&#39;t valid UTF-8 become raw bytes in the string (<code>\yXX</code>).</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Returns &quot;a b/c&quot;</span>
 <span class="tok-command">$percent.from</span> <span class="tok-string_literal">&quot;a%20b%2Fc&quot;</span></code></pre>
@@ -7373,6 +7373,7 @@ patterns at the cost of more complex syntax.</p>
 <h4 class="cmd-title"><code>$types.glob.new</code></h4>
 <div class="cmd-doc"><pre><code><span class="tok-command">$types.glob.new</span> <span class="tok-string_literal">glob</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span></code></pre>
 <p>Create a glob from a string.</p>
+<p><code>*</code> matches any run of characters within a path component, <code>**</code> any run of characters across components, and <code>?</code> any single character. A raw byte (a file name byte that isn&#39;t valid UTF-8) is one character: write one as <code>\yXX</code> in the string, e.g. <code>$glob.new &quot;report\yff*&quot;</code>.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -7607,6 +7608,7 @@ simple wildcard patterns but with much simpler syntax.</p>
 <h4 class="cmd-title"><code>$types.re.new</code></h4>
 <div class="cmd-doc"><pre><code><span class="tok-command">$types.re.new</span> <span class="tok-string_literal">pattern</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-file"><span class="tok-identifier">$file</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span></code></pre>
 <p>Compile a string into a new regular expression instance.</p>
+<p>The syntax is that of Rust&#39;s <code>regex</code> crate, plus <code>\yXX</code>, which matches the raw byte XX (80..ff, a byte that isn&#39;t valid UTF-8 in a string or file name), also inside a character class: <code>[\y80-\yff]</code> matches any raw byte. <code>\xXX</code> keeps meaning the Unicode character U+00XX. Within a string literal, the backslash itself must be escaped (<code>&quot;\\yff&quot;</code>), or the string holds the raw byte already, which matches itself.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -7880,6 +7882,7 @@ erroring, crush falls back to displaying it as the placeholder text
 <h4 class="cmd-title"><code>$types.string.bytes</code></h4>
 <div class="cmd-doc"><pre><code><span class="tok-command">$types.string.bytes</span></code></pre>
 <p>Returns the length (in number of bytes) of the string, as encoded using UTF-8.</p>
+<p>A raw byte (<code>\yXX</code>) counts as the one byte it stands for.</p>
 <p>Note that there are often different ways to generate identical looking strings of different lengths, as in the example below.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Returns 2</span>
