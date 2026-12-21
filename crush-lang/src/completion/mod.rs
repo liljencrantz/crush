@@ -1522,11 +1522,16 @@ mod tests {
         let l = awkward_lister();
         assert_eq!(completed("$other_namespace.file_cmd My", &l), vec!["$other_namespace.file_cmd My\\ Docs\\ \\(old\\) "]);
         assert_eq!(completed("$other_namespace.file_cmd it", &l), vec!["$other_namespace.file_cmd it\\'s "]);
-        assert_eq!(completed("$other_namespace.file_cmd a", &l), vec!["$other_namespace.file_cmd \"a*b\" "]);
+        // An escaped `*` isn't a wildcard.
+        assert_eq!(completed("$other_namespace.file_cmd a", &l), vec!["$other_namespace.file_cmd a\\*b "]);
         // In a quoted string, only a quote or backslash needs escaping.
         assert_eq!(completed("$other_namespace.file_cmd \"My", &l), vec!["$other_namespace.file_cmd \"My Docs (old)\" "]);
         // What is written parses back as that file name.
-        for line in ["$other_namespace.file_cmd My\\ Docs\\ \\(old\\)", "$other_namespace.file_cmd it\\'s"] {
+        for line in [
+            "$other_namespace.file_cmd My\\ Docs\\ \\(old\\)",
+            "$other_namespace.file_cmd it\\'s",
+            "$other_namespace.file_cmd a\\*b",
+        ] {
             let ast = parser().ast(line, crate::lang::ast::lexer::LanguageMode::Command).unwrap();
             assert_eq!(ast.jobs.len(), 1, "{}", line);
             assert_eq!(ast.jobs[0].commands[0].expressions.len(), 2, "{}", line);
@@ -1585,6 +1590,11 @@ mod tests {
         assert_eq!(completed("cav", &l), vec!["cave/"]);
         assert_eq!(completed("./carr", &l), vec!["./carrot.sh "]);
         assert_eq!(completed("echo a | carr", &l), vec!["echo a | ./carrot.sh "]);
+        // A name with a `*` is written escaped, which at the head of a job is a path
+        // (not a glob) and so runs.
+        assert_eq!(completed("a", &l), vec!["./a\\*b "]);
+        let ast = parser().ast("./a\\*b", crate::lang::ast::lexer::LanguageMode::Command).unwrap();
+        assert!(matches!(ast.jobs[0].commands[0].expressions[0], crate::lang::ast::node::Node::Path(_)));
     }
 
     /// A completion that rewrites the word typed (`./name`) replaces only that word,

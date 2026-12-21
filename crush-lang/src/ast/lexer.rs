@@ -543,12 +543,11 @@ impl<'input> Lexer<'input> {
     /// raw, still-escaped text is turned into a value (`Node::compile`), exactly
     /// like it already does for a quoted literal.
     ///
-    /// Classifying the result as `Glob`/`Path`/`String` still happens on this raw
-    /// text, via the same substring-contains rules used elsewhere in this lexer --
-    /// a literal `.`/`/`/`~`/`*`/`?` produced by escaping (e.g. `\~` not meaning
-    /// home-dir expansion) still makes the raw text *contain* that character, so
-    /// escaping a classifying character changes what it means once unescaped, but
-    /// not which token kind it's classified as here.
+    /// Classifying the result as `Glob`/`Path`/`String` happens on this raw text. Only
+    /// an *unescaped* `*` or `?` makes it a glob: `ex\*ec` is a word holding a literal
+    /// `*`, so a file name with one can be written bare. A `.` or `/` makes it a path
+    /// escaped or not, and a leading `~` only unescaped (`\~x` is the plain word
+    /// `~x`, not expanded).
     fn scan_string_or_file_or_glob(
         &mut self,
         start: usize,
@@ -575,7 +574,7 @@ impl<'input> Lexer<'input> {
         let s = &self.full_str[start..end_idx + 1];
         let loc = Location::new(start, end_idx + 1);
 
-        Some(if s.contains('*') || s.contains('?') {
+        Some(if has_unescaped_wildcard(s) {
             Token::Glob(self.text_at(loc), loc).into()
         } else if s.contains('/') || s.contains('.') || s.starts_with('~') {
             Token::Path(self.text_at(loc), loc).into()
@@ -757,6 +756,21 @@ impl<'input> Lexer<'input> {
             }
         }
     }
+}
+
+/// Whether the raw text of a bareword has a `*` or `?` that isn't `\`-escaped.
+fn has_unescaped_wildcard(s: &str) -> bool {
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '*' | '?' => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn string_or_file_or_glob_first_char(ch: char) -> bool {

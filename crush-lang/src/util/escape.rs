@@ -52,9 +52,9 @@ pub fn escape_raw_bytes(s: &str) -> std::borrow::Cow<'_, str> {
 /// character itself -- a space, `|`, `$`, a quote, `,`, but also any non-ASCII
 /// character, which the lexer only takes in an unquoted word escaped (`\ö`).
 /// `at_start` is whether `s` starts the word, where a `~` would be expanded, a digit
-/// would start a number and a `-` a flag, so those are escaped too. `None` if `s` has a
-/// character no unquoted word can hold as plain text: `*` and `?` make the word a glob
-/// even escaped, and a control character has no plain escape of its own here -- such a
+/// would start a number and a `-` a flag, so those are escaped too. `*` and `?` are
+/// escaped like any other (an escaped one isn't a wildcard). `None` if `s` has a
+/// control character, which has no plain escape of its own in an unquoted word: such a
 /// name has to be quoted instead.
 pub fn escape_unquoted_word(s: &str, at_start: bool) -> Option<String> {
     let mut res = String::with_capacity(s.len());
@@ -64,7 +64,6 @@ pub fn escape_unquoted_word(s: &str, at_start: bool) -> Option<String> {
             continue;
         }
         match c {
-            '*' | '?' => return None,
             c if c.is_control() => return None,
             '~' | '-' | '0'..='9' if i == 0 && at_start => {
                 res.push('\\');
@@ -253,8 +252,7 @@ mod tests {
         assert_eq!(escape_unquoted_word("~x", false).unwrap(), "~x");
         assert_eq!(escape_unquoted_word("broken\u{10FFFF}é", false).unwrap(), "broken\\yff\\é");
         assert_eq!(escape_unquoted_word("smörgås", false).unwrap(), "sm\\örg\\ås");
-        assert!(escape_unquoted_word("a*b", false).is_none());
-        assert!(escape_unquoted_word("a?b", false).is_none());
+        assert_eq!(escape_unquoted_word("a*b?", false).unwrap(), "a\\*b\\?");
         assert!(escape_unquoted_word("a\nb", false).is_none());
     }
 
@@ -280,6 +278,7 @@ mod tests {
             "-foo",
             "--foo",
             "2026-report",
+            "ex*ec?",
         ] {
             let written = escape_unquoted_word(s, true).unwrap();
             let line = format!("echo {}", written);

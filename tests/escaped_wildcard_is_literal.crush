@@ -1,0 +1,22 @@
+# An escaped `*` or `?` in an unquoted word is a literal character, not a wildcard: the
+# word is a plain string (or a path, with a `.` or `/`), never a glob. So a file whose
+# name holds one can be written bare, and run as a program.
+$starred := $(val a\*b)
+assert ($(typeof $starred) == $string)
+assert ($starred == "a*b")
+$questioned := $(val x\?.txt)
+assert ($(typeof $questioned) == $string)
+assert ($questioned == "x?.txt")
+# Unescaped, it is still a glob.
+$wild := $(val a*b)
+assert ($(typeof $wild) == $glob)
+
+$dir := $("/tmp/.escaped_wildcard_{}".format $($random.integer 1000000000))
+mkdir $dir
+$previous := $($fs.pwd)
+cd $dir
+"#!/bin/sh\necho starred\n" | $bin.from | $path.write "ex*ec"
+cmd chmod "+x" "ex*ec"
+assert ($(./ex\*ec | materialize | convert $string) == "starred\n")
+cd $previous
+cmd rm "-rf" $dir
