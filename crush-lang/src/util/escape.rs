@@ -47,13 +47,15 @@ pub fn escape_raw_bytes(s: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// `s` as text to put into an *unquoted* word of crush source (a completed file name
-/// typed bare): raw bytes as `\yXX`, and every ASCII character that would end the word
-/// or mean something else there (a space, `|`, `$`, a quote, ...) behind a `\`, which
-/// an unquoted word reads as that character itself. `at_start` is whether `s` starts
-/// the word, where a `~` would be expanded and so is escaped too. `None` if `s` has a
-/// character no unquoted word can hold as plain text: `*` and `?` make the word a
-/// glob even escaped, and a control character has no plain escape of its own here --
-/// such a name has to be quoted instead.
+/// typed bare): raw bytes as `\yXX`, ASCII letters and digits and `_-./~` as they are,
+/// and every other character behind a `\`, which an unquoted word reads as that
+/// character itself -- a space, `|`, `$`, a quote, `,`, but also any non-ASCII
+/// character, which the lexer only takes in an unquoted word escaped (`\ö`).
+/// `at_start` is whether `s` starts the word, where a `~` would be expanded, a digit
+/// would start a number and a `-` a flag, so those are escaped too. `None` if `s` has a
+/// character no unquoted word can hold as plain text: `*` and `?` make the word a glob
+/// even escaped, and a control character has no plain escape of its own here -- such a
+/// name has to be quoted instead.
 pub fn escape_unquoted_word(s: &str, at_start: bool) -> Option<String> {
     let mut res = String::with_capacity(s.len());
     for (i, c) in s.chars().enumerate() {
@@ -64,9 +66,12 @@ pub fn escape_unquoted_word(s: &str, at_start: bool) -> Option<String> {
         match c {
             '*' | '?' => return None,
             c if c.is_control() => return None,
-            '~' if i == 0 && at_start => res.push_str("\\~"),
-            c if c.is_alphanumeric() || !c.is_ascii() => res.push(c),
-            '.' | '_' | '-' | '/' | '+' | ',' | ':' | '@' | '%' | '^' | '~' => res.push(c),
+            '~' | '-' | '0'..='9' if i == 0 && at_start => {
+                res.push('\\');
+                res.push(c);
+            }
+            c if c.is_ascii_alphanumeric() => res.push(c),
+            '.' | '_' | '-' | '/' | '~' => res.push(c),
             c => {
                 res.push('\\');
                 res.push(c);
@@ -239,20 +244,55 @@ mod tests {
         assert_eq!(escape_unquoted_word("My Docs", false).unwrap(), "My\\ Docs");
         assert_eq!(escape_unquoted_word("a(b)$c'd\"e|f;g#h", false).unwrap(), "a\\(b\\)\\$c\\'d\\\"e\\|f\\;g\\#h");
         assert_eq!(escape_unquoted_word("x\\y", false).unwrap(), "x\\\\y");
-        assert_eq!(escape_unquoted_word("plain-name_1.2,v@3%^+:", false).unwrap(), "plain-name_1.2,v@3%^+:");
+        assert_eq!(escape_unquoted_word("plain-name_1.2/x~", false).unwrap(), "plain-name_1.2/x~");
+        assert_eq!(escape_unquoted_word("v,@%^+:=", false).unwrap(), "v\\,\\@\\%\\^\\+\\:\\=");
+        assert_eq!(escape_unquoted_word("1.txt", true).unwrap(), "\\1.txt");
+        assert_eq!(escape_unquoted_word("-x", true).unwrap(), "\\-x");
+        assert_eq!(escape_unquoted_word("1-x", false).unwrap(), "1-x");
         assert_eq!(escape_unquoted_word("~x~", true).unwrap(), "\\~x~");
         assert_eq!(escape_unquoted_word("~x", false).unwrap(), "~x");
-        assert_eq!(escape_unquoted_word("broken\u{10FFFF}é", false).unwrap(), "broken\\yffé");
+        assert_eq!(escape_unquoted_word("broken\u{10FFFF}é", false).unwrap(), "broken\\yff\\é");
+        assert_eq!(escape_unquoted_word("smörgås", false).unwrap(), "sm\\örg\\ås");
         assert!(escape_unquoted_word("a*b", false).is_none());
         assert!(escape_unquoted_word("a?b", false).is_none());
         assert!(escape_unquoted_word("a\nb", false).is_none());
     }
 
-    /// Whatever `escape_unquoted_word` writes reads back as the same text.
+    /// Whatever `escape_unquoted_word` writes lexes, with the real lexer, as one word
+    /// (a string or path token) that reads back as the same text.
     #[test]
-    fn escape_unquoted_word_round_trips_through_unescape() {
-        for s in ["My Docs", "a(b)$c'd\"e|f;g#h&<>!=`[]{}", "x\\y", "\u{10FFFF}é z", "~x"] {
-            assert_eq!(unescape_raw(&escape_unquoted_word(s, true).unwrap()).unwrap(), s);
+    fn escape_unquoted_word_round_trips_through_the_lexer() {
+        use crate::lang::ast::lexer::{LanguageMode, Lexer, TokenizerMode};
+        use crate::lang::ast::token::Token;
+        for s in [
+            "My Docs",
+            "a(b)$c'd\"e|f;g#h&<>!=`[]{}",
+            "x\\y",
+            "\u{10FFFF}é z",
+            "~x",
+            "smörgås ö",
+            "日本語",
+            "plain-name_1.2,v@3%^+:",
+            "a.b",
+            "x=y",
+            "1.txt",
+            "12",
+            "-foo",
+            "--foo",
+            "2026-report",
+        ] {
+            let written = escape_unquoted_word(s, true).unwrap();
+            let line = format!("echo {}", written);
+            let tokens = Lexer::new(&line, LanguageMode::Command, TokenizerMode::SkipComments)
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap_or_else(|e| panic!("`{}` doesn't lex: {:?}", line, e));
+            assert_eq!(tokens.len(), 2, "`{}` lexes as {} tokens", line, tokens.len());
+            let text = match &tokens[1].1 {
+                Token::String(t, _) | Token::Path(t, _) => t.to_string(),
+                other => panic!("`{}`: unexpected token {:?}", line, other),
+            };
+            assert_eq!(unescape_raw(&text).unwrap(), s, "{}", line);
         }
     }
 

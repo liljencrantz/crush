@@ -559,7 +559,9 @@ impl<'input> Lexer<'input> {
                 Some((_, '\\')) => {
                     self.chars.next();
                     match self.chars.next() {
-                        Some((idx2, _)) => end_idx = idx2,
+                        // The last byte of the escaped character, which may be
+                        // more than one byte long (`\ö`).
+                        Some((idx2, ch)) => end_idx = idx2 + ch.len_utf8() - 1,
                         None => return Some(Err(LexicalError::UnexpectedEOF)),
                     }
                 }
