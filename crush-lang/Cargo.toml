@@ -19,6 +19,9 @@ path = "../ordered_map"
 [dependencies.types]
 path = "../types"
 
+[dependencies.pua-escape]
+path = "../pua-escape"
+
 [dependencies]
 self_cell = "1.3"
 parking_lot = "0.12"

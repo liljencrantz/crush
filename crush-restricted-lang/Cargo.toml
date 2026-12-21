@@ -9,6 +9,9 @@ description = "A minimal, standalone value representation (RestrictedValue) plus
 [build-dependencies.prost-build]
 version = "0.14"
 
+[dependencies.pua-escape]
+path = "../pua-escape"
+
 [dependencies]
 prost = "0.14"
 chrono = "0.4"

@@ -1,0 +1,9 @@
+[package]
+name = "pua-escape"
+version = "0.1.0"
+authors = ["Axel Liljencrantz <liljencrantz@gmail.com>"]
+edition = "2024"
+rust-version = "1.95.0"
+description = "Lossless bytes <-> String conversion for crush: every byte that isn't part of valid UTF-8 becomes a reserved private-use character. No dependencies, so crush-lang, crush-restricted-lang and every native command can share it."
+
+[dependencies]

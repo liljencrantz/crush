@@ -733,6 +733,7 @@ dependencies = [
  "prost",
  "prost-reflect",
  "prost-types",
+ "pua-escape",
  "rand 0.10.4",
  "reedline",
  "regex",
@@ -787,6 +788,7 @@ dependencies = [
  "phf",
  "prost",
  "prost-build",
+ "pua-escape",
  "rand 0.10.4",
  "regex",
  "self_cell",
@@ -810,6 +812,7 @@ dependencies = [
  "nix 0.32.0",
  "prost",
  "prost-build",
+ "pua-escape",
  "signature 0.1.0",
 ]
 
@@ -3300,6 +3303,10 @@ checksum = "f29a7c4c7a84cef41a53d338a2d10d4f1b043ea5c3dde26db22ee2c9c1b1c75b"
 dependencies = [
  "prost",
 ]
+
+[[package]]
+name = "pua-escape"
+version = "0.1.0"
 
 [[package]]
 name = "pulldown-cmark"

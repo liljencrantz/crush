@@ -40,6 +40,7 @@ members = [
     "test_finder",
     "ordered_map",
     "types",
+    "pua-escape",
     "crush-lang",
     "grpc-service",
     "ssh-service",
@@ -76,7 +77,7 @@ members = [
 # `ordered_map`/`types` are pre-existing members that were already excluded from
 # the default set before this split (and so aren't this fix's concern); whether
 # they should be included is a separate question.
-default-members = [".", "crush-lang"]
+default-members = [".", "crush-lang", "pua-escape"]
 
 [dev-dependencies.test_finder]
 path = "test_finder"
@@ -92,6 +93,9 @@ path = "types"
 
 [dependencies.crush-lang]
 path = "crush-lang"
+
+[dependencies.pua-escape]
+path = "pua-escape"
 
 [dependencies.crush-interactive]
 path = "crush-interactive"
