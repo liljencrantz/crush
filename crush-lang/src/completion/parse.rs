@@ -1,3 +1,5 @@
+use crate::lang::ast::lexer::TokenizerMode::SkipComments;
+use crate::lang::ast::token::Token;
 use crate::lang::ast::lexer::LanguageMode;
 use crate::lang::ast::node::TextLiteralStyle;
 use crate::lang::ast::{CommandNode, JobListNode, JobNode, node::Node};
@@ -325,14 +327,14 @@ fn fetch_value(node: &Node, scope: &Scope, is_command: bool) -> CrushResult<Opti
             s.string.replace("_", "").parse::<f64>()?,
         ))),
 
-        Node::Duration(s) => Ok(Some(Value::Duration(Node::parse_duration_literal(
-            &s.string,
-        )?))),
+        // Like a string, a duration or regex literal that doesn't parse (`echo 99999999999999999999h
+        // <TAB>`, `echo ^(() <TAB>`) is simply not known: completion degrades instead.
+        Node::Duration(s) => Ok(Node::parse_duration_literal(&s.string).ok().map(Value::Duration)),
 
         // Unescaped like `Node::compile` does, so `\yXX` in a typed glob is its raw byte.
         Node::Glob(f) => Ok(unescape_raw(&f.string).ok().map(|s| Value::Glob(Glob::new(&s).into()))),
 
-        Node::Regex(r) => Ok(Some(crate::util::regex::regex_value(&r.string)?)),
+        Node::Regex(r) => Ok(crate::util::regex::regex_value(&r.string).ok()),
 
         // A parenthesized expression used as a `GetAttr`'s own receiver (`(1h).seconds`)
         // desugars to exactly the same synthetic `$global.types.val` wrapper
@@ -415,6 +417,27 @@ fn literal_value(node: &Node) -> Option<Value> {
     }
 }
 
+/// `line` with every complete single-quoted span (`'...'`, reserved for future binary
+/// literals, so never valid crush) that ends by `cursor` replaced by a bareword of the
+/// same length in bytes: such a span is an error to run, but needn't stop completing the
+/// rest of the line, where it is then just an unknown argument. A span still open at the
+/// cursor (`ls 'ab<TAB>`) is left alone, so that line still fails to parse and gets no
+/// completions: there is nothing valid to complete it to.
+fn mask_single_quoted(parser: &Parser, line: &str, cursor: usize) -> String {
+    let Ok(tokens) = parser.tokenize(line, LanguageMode::Command, SkipComments) else {
+        return line.to_string();
+    };
+    let mut res = line.to_string();
+    for token in tokens {
+        if let Token::SingleQuoted(_, location) = token {
+            if location.end <= cursor {
+                res.replace_range(location.start..location.end, &"_".repeat(location.end - location.start));
+            }
+        }
+    }
+    res
+}
+
 pub fn parse(
     line: &str,
     cursor: usize,
@@ -429,7 +452,7 @@ pub fn parse(
     // either way, so clamping to `line.len()` is the correct reading, not a hack.
     let cursor = cursor.min(line.len());
     let ast = parser.ast(
-        &parser.close_command(&line[0..cursor])?,
+        &mask_single_quoted(parser, &parser.close_command(&line[0..cursor])?, cursor),
         LanguageMode::Command,
     )?;
 

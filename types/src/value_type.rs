@@ -104,19 +104,6 @@ impl ValueType {
         ]))
     }
 
-    /// Whether this is the free-form text type, `ValueType::text()` (in any order).
-    pub fn is_text(&self) -> bool {
-        match self {
-            ValueType::OneOf(types) => {
-                types.len() == 2
-                    && [ValueType::String, ValueType::Binary]
-                        .iter()
-                        .all(|t| types.contains(t))
-            }
-            _ => false,
-        }
-    }
-
     /// The struct type with no fields, i.e. the type of `$struct`.
     pub fn empty_struct() -> ValueType {
         ValueType::Struct(Arc::new(StructType::empty()))
@@ -549,17 +536,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn text_is_recognized_in_any_order_and_nothing_else_is() {
-        assert!(ValueType::text().is_text());
-        assert!(ValueType::one_of(vec![ValueType::Binary, ValueType::String]).is_text());
-        assert!(!ValueType::String.is_text());
-        assert!(!ValueType::one_of(vec![ValueType::String, ValueType::Glob]).is_text());
-        assert!(
-            !ValueType::one_of(vec![ValueType::String, ValueType::Binary, ValueType::Glob, ValueType::Regex])
-                .is_text()
-        );
+    fn text_accepts_a_string_or_a_binary() {
         assert!(ValueType::text().is_compatible_with(&ValueType::String));
         assert!(ValueType::text().is_compatible_with(&ValueType::Binary));
+        assert!(!ValueType::text().is_compatible_with(&ValueType::Glob));
     }
     use crate::struct_type::StructType;
     use ValueType::{Any, Float, Integer, String};

@@ -716,11 +716,12 @@ pub struct Parameter {
     /// actually accepts at runtime, the same way `#[values(...)]` guides completion
     /// without validating against it.
     pub dirs_only: bool,
-    /// If true, tab completion offers file names for this parameter even though its
-    /// type is free-form text (`ValueType::is_text`), which otherwise only gets them once
-    /// the user starts typing a path -- set via `#[file_completion]` in a
-    /// `#[signature(...)]` struct, for a `Text` argument that really names a file (e.g.
-    /// `$pty.create`'s `command`). Like `dirs_only`, a completion-time hint only.
+    /// If true, tab completion offers file names for this parameter, since a path is a
+    /// plain string and its type can't say so. Set by the `#[signature(...)]` macro for a
+    /// `PathBuf`/`Files` field, a `#[directories_only]` or `#[executable]` one, and a
+    /// `Text` marked `#[file_completion]`; any other argument only gets file names once
+    /// the user starts typing a path (`./x`). Like `dirs_only`, a completion-time hint
+    /// only.
     pub file_completion: bool,
     /// If true, this parameter names a program to run (`cmd`'s `command`), which is
     /// looked up on `$PATH` unless it has a `/` in it: tab completion writes a file in

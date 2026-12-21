@@ -1579,6 +1579,36 @@ mod tests {
         assert!(complete(line, line.len(), &s, &parser(), &lister()).is_ok());
     }
 
+    /// A single-quoted span (reserved, so an error to run) elsewhere on the line doesn't
+    /// stop the rest of it completing: it is just an unknown argument. One still open at
+    /// the cursor gets nothing, as there is nothing valid to complete it to.
+    #[test]
+    fn a_single_quoted_span_elsewhere_does_not_break_completion() {
+        let s = scope_with_function();
+        let line = "$other_namespace.file_cmd 'x y' ./bur";
+        let completions = complete(line, line.len(), &s, &parser(), &lister()).unwrap();
+        assert_eq!(completions.len(), 1);
+        assert_eq!(completions[0].complete(line), "$other_namespace.file_cmd 'x y' ./burrow/");
+        let line = "echo 'é' | $other_namespace.file_cmd ./bur";
+        let completions = complete(line, line.len(), &s, &parser(), &lister()).unwrap();
+        assert_eq!(completions.len(), 1);
+        let line = "$other_namespace.file_cmd 'bur";
+        assert!(complete(line, line.len(), &s, &parser(), &lister()).map(|c| c.is_empty()).unwrap_or(true));
+    }
+
+    /// Nor does an earlier regex or duration literal that doesn't parse.
+    #[test]
+    fn a_malformed_earlier_regex_or_duration_does_not_break_completion() {
+        let s = scope_with_function();
+        for line in [
+            "$other_namespace.file_cmd ^([) ./bur",
+            "$other_namespace.file_cmd 999999999999999999999999999999h ./bur",
+        ] {
+            let completions = complete(line, line.len(), &s, &parser(), &lister());
+            assert_eq!(completions.map(|c| c.len()).ok(), Some(1), "{}", line);
+        }
+    }
+
     /// A bare, unprefixed word in command position (`bur`, with no `./` or quote) is
     /// how you'd start typing a relative-path external command/script -- it should get
     /// file completion exactly like an empty command position already does (see
