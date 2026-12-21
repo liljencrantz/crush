@@ -297,3 +297,20 @@ fn a_named_argument_value_completes_as_that_argument() {
         assert_eq!(got, vec![format!("{}T ", line)], "{}", line);
     }
 }
+
+/// A named argument's value that names a file (`files=da`) completes file names, as the
+/// same argument given positionally does.
+#[test]
+fn a_named_path_argument_value_completes_files() {
+    let s = Scope::create_root();
+    crate::builtins::declare(&s, &test_global_state()).unwrap();
+    let mut lister = FakeDirectoryLister::new("/home/rabbit");
+    lister.add("/home/rabbit", &vec!["zzdata.csv"]);
+    let line = "$csv.from files=zzda";
+    let got = complete(line, line.len(), &s, &parser(), &lister)
+        .unwrap()
+        .iter()
+        .map(|c| c.complete(line))
+        .collect::<Vec<_>>();
+    assert_eq!(got, vec!["$csv.from files=zzdata.csv "]);
+}

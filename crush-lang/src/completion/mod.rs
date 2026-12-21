@@ -725,10 +725,12 @@ fn complete_partial_argument(
         }
 
         LastArgument::Field(label) => {
+            // The value of a named argument (`files=da`) completes file names as well;
+            // only a positional word may also be the start of an argument name.
+            if complete_files {
+                complete_file(lister, &label, unquoted_style, cursor, res)?;
+            }
             if parse_result.last_argument_name.is_none() {
-                if complete_files {
-                    complete_file(lister, &label, unquoted_style, cursor, res)?;
-                }
                 if let CompletionCommand::Known(cmd) = parse_result.command {
                     complete_argument_name(cmd.completion_data(), &label, cursor, res, false)?;
                 }
