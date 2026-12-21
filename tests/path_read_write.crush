@@ -14,6 +14,13 @@ assert ($($path.read $file | $lines.from | $list.collect line) == [hello, world]
 "again" | $bin.from | $path.write $file
 assert ($($path.read $file | materialize | convert $string) == "again")
 
+# As the last command of a block. (The `file` type's `write` method, which this
+# replaces, sent no output at all, so a block ending in it failed with "receiving on
+# an empty and disconnected channel".)
+if $true { "in a block" | $bin.from | $path.write $file }
+assert ($($path.read $file | materialize | convert $string) == "in a block")
+"again" | $bin.from | $path.write $file
+
 # A copy, through a pipe.
 $copy := $($path.join $dir "b.txt")
 $path.read $file | $path.write $copy

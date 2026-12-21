@@ -116,7 +116,7 @@ fn write(mut context: CommandContext) -> CrushResult<()> {
         Value::BinaryInputStream(mut input) => {
             let mut out = File::create(path_of(&cfg.path))?;
             std::io::copy(input.as_mut(), &mut out)?;
-            Ok(())
+            context.output.empty()
         }
         _ => command_error("Expected a binary stream."),
     }
