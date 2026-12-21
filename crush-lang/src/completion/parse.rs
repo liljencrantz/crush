@@ -264,11 +264,35 @@ fn find_command_in_job_list(ast: JobListNode, cursor: usize) -> CrushResult<Comm
         .ok_or("Nothing to complete")?)
 }
 
+/// An unquoted word being completed, with its escapes (`\yXX` a raw byte, see the
+/// language reference) resolved the way compiling it would, so that `broken\yff`
+/// completes names starting with that raw byte. A word that doesn't unescape yet
+/// (being typed, like a lone trailing `\y`) is matched as typed.
+fn unescape_partial(s: &str) -> String {
+    unescape_raw(s).unwrap_or_else(|_| s.to_string())
+}
+
+#[cfg(test)]
+mod raw_byte_tests {
+    use super::*;
+
+    #[test]
+    fn unescape_partial_resolves_raw_bytes() {
+        assert_eq!(unescape_partial(r"broken\yff"), "broken\u{10FFFF}");
+        // Not complete yet: matched as typed.
+        assert_eq!(unescape_partial(r"broken\y"), r"broken\y");
+        // A typed glob is unescaped the same way, so it matches the raw byte.
+        let glob = Glob::new(&unescape_partial(r"broken\yff*"));
+        assert!(glob.matches("broken\u{10FFFF}name"));
+        assert!(!glob.matches("broken\u{10FFFE}name"));
+    }
+}
+
 fn fetch_value(node: &Node, scope: &Scope, is_command: bool) -> CrushResult<Option<Value>> {
     match node {
         Node::Identifier(l) => scope.get(&l.string),
 
-        Node::String(s, TextLiteralStyle::Quoted) => Ok(Some(Value::from(s))),
+        Node::String(s, TextLiteralStyle::Quoted) => Ok(Some(Value::from(unescape(&s.string)?))),
 
         Node::String(l, TextLiteralStyle::Unquoted) => {
             if is_command {
@@ -450,7 +474,7 @@ pub fn parse(
                     ),
 
                     Node::String(label, TextLiteralStyle::Unquoted) => {
-                        Ok(ParseResult::PartialField(label.prefix(cursor).string.to_string()))
+                        Ok(ParseResult::PartialField(unescape_partial(&label.prefix(cursor).string)))
                     }
 
                     Node::GetAttr(parent, field) => Ok(ParseResult::PartialMember(
@@ -461,7 +485,7 @@ pub fn parse(
                     Node::File(path, quoted) => Ok(ParseResult::PartialFile(
                         match quoted {
                             TextLiteralStyle::Quoted => unescape(&path.string)?,
-                            TextLiteralStyle::Unquoted => path.string.to_string(),
+                            TextLiteralStyle::Unquoted => unescape_partial(&path.string),
                         },
                         *quoted,
                     )),
@@ -563,7 +587,7 @@ pub fn parse(
                             Ok(ParseResult::PartialArgument(PartialCommandResult {
                                 command: c,
                                 previous_arguments,
-                                last_argument: LastArgument::Field(l.string.to_string()),
+                                last_argument: LastArgument::Field(unescape_partial(&l.string)),
                                 last_argument_name,
                                 command_name: command_name.clone(),
                                 command_line_so_far: command_line_so_far.clone(),
@@ -591,7 +615,7 @@ pub fn parse(
                                 last_argument: LastArgument::File(
                                     match quoted {
                                         TextLiteralStyle::Quoted => unescape(&path.string)?,
-                                        TextLiteralStyle::Unquoted => path.string.to_string(),
+                                        TextLiteralStyle::Unquoted => unescape_partial(&path.string),
                                     },
                                     *quoted,
                                 ),
@@ -615,7 +639,7 @@ pub fn parse(
                         Node::Glob(s) => Ok(ParseResult::PartialArgument(PartialCommandResult {
                             command: c,
                             previous_arguments,
-                            last_argument: LastArgument::Glob(s.string.to_string()),
+                            last_argument: LastArgument::Glob(unescape_partial(&s.string)),
                             last_argument_name,
                             command_name: command_name.clone(),
                             command_line_so_far: command_line_so_far.clone(),

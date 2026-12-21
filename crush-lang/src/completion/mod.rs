@@ -308,9 +308,11 @@ fn complete_external_commands(
     Ok(())
 }
 
+/// `prefix` is the (unescaped) text typed so far; a raw byte in it (a reserved
+/// character, see the `pua-escape` crate) stands for that byte of the path.
 fn complete_file(
     lister: &impl DirectoryLister,
-    prefix: impl Into<PathBuf>,
+    prefix: &str,
     quoted: TextLiteralStyle,
     value_type: &ValueType,
     dirs_only: bool,
@@ -320,7 +322,7 @@ fn complete_file(
     if !value_type.is_compatible_with(&ValueType::File) {
         return Ok(());
     }
-    let prefix = prefix.into();
+    let prefix = pua_escape::to_path_buf(prefix);
     // Expand a leading `~`/`~user` into the real home directory for the purposes of
     // finding which directory to actually list -- `lister.list("~")` would otherwise
     // just look for a literal directory named `~`, which doesn't exist, so e.g. `~/D`
@@ -660,7 +662,9 @@ fn complete_partial_argument(
             let mut glob_res = Vec::new();
             Glob::new(&glob).complete(&cwd()?, &mut glob_res)?;
             for comp in glob_res {
-                res.push(Completion::new(comp.clone(), comp, 0))
+                // A raw byte can't appear bare in source text, so it's completed as
+                // its `\yXX` escape.
+                res.push(Completion::new(escape_raw_bytes(&comp).into_owned(), comp, 0))
             }
         }
     }
@@ -1225,6 +1229,51 @@ mod tests {
         let completions = complete(line, cursor, &s, &parser(), &lister()).unwrap();
         assert_eq!(completions.len(), 1);
         assert_eq!(&completions[0].complete(line), "'burrow/");
+    }
+
+    fn raw_byte_lister() -> FakeDirectoryLister {
+        let mut res = FakeDirectoryLister::new("/home/rabbit");
+        // `broken<ff>name`, a name that isn't valid UTF-8.
+        res.add("burrow", &vec!["broken\u{10FFFF}name", "brother"]);
+        res
+    }
+
+    /// A completed name's raw bytes are inserted as `\yXX` escapes, and a `\yXX`
+    /// already typed in the prefix matches the raw byte it names.
+    #[test]
+    fn complete_file_with_raw_bytes() {
+        let s = Scope::create_root();
+        for (line, expected) in [
+            ("./burrow/bro", None),
+            ("./burrow/broke", Some(r"./burrow/broken\yffname ")),
+            (r"./burrow/broken\yff", Some(r"./burrow/broken\yffname ")),
+            (r"./burrow/broken\yffn", Some(r"./burrow/broken\yffname ")),
+            (r"'burrow/broken\yff", Some(r"'burrow/broken\yffname' ")),
+            (r"./burrow/broken\yfe", Some("")),
+        ] {
+            let completions = complete(line, line.len(), &s, &parser(), &raw_byte_lister()).unwrap();
+            match expected {
+                None => assert_eq!(completions.len(), 2, "{}", line),
+                Some("") => assert!(completions.is_empty(), "{}", line),
+                Some(expected) => {
+                    assert_eq!(completions.len(), 1, "{}", line);
+                    assert_eq!(&completions[0].complete(line), expected, "{}", line);
+                }
+            }
+        }
+    }
+
+    /// A bare word in command position that isn't a file literal (`broken\yff`, no
+    /// `./`) is also unescaped before it's matched against file names.
+    #[test]
+    fn complete_bare_word_with_raw_bytes() {
+        let s = Scope::create_root();
+        let mut lister = FakeDirectoryLister::new("/home/rabbit");
+        lister.add("/home/rabbit", &vec!["broken\u{10FFFF}name"]);
+        let line = r"broken\yff";
+        let completions = complete(line, line.len(), &s, &parser(), &lister).unwrap();
+        assert_eq!(completions.len(), 1);
+        assert_eq!(&completions[0].complete(line), r"broken\yffname ");
     }
 
     #[test]

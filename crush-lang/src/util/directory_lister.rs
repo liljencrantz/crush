@@ -125,8 +125,10 @@ pub mod tests {
 
             let mut content = content
                 .iter()
+                // A reserved character in a name stands for its raw byte, as in a
+                // crush string (see the `pua-escape` crate).
                 .map(|n| FakeListerEntry {
-                    name: PathBuf::from(n),
+                    name: pua_escape::to_path_buf(n),
                     is_directory: false,
                 })
                 .collect::<Vec<_>>();
