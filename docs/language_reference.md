@@ -14,7 +14,7 @@ independent of what any of it means once parsed.
 
 `#` starts a comment that runs to the end of the line; it's stripped before anything
 else is parsed, so it can appear after real code on the same line as well as on a line
-of its own. Inside a quoted string or file literal, `#` is just an ordinary character,
+of its own. Inside a quoted string or a path literal, `#` is just an ordinary character,
 not a comment:
 
 ```shell script
@@ -62,9 +62,8 @@ strings, e.g. `user` or `hat`.
 
 #### Escape sequences
 
-Inside a quoted string (or a quoted file literal, see below), `\` starts an escape
-sequence. The exact same escapes also work inside an *unquoted* bareword, file
-literal, or glob (command mode only -- not inside expression mode's `(...)`),
+Inside a quoted string, `\` starts an escape sequence. The exact same escapes also
+work inside an *unquoted* bareword, path literal, or glob (command mode only -- not inside expression mode's `(...)`),
 including `\ ` for a literal space: this is what lets an otherwise-unquoted token
 contain a space instead of being split into two:
 
@@ -91,10 +90,10 @@ crush# echo --raw "snowman: \u2603, fox: \U0001F98A"
 snowman: ☃, fox: 🦊
 ```
 
-In a *string*, `\x` takes only `00`..`7f`, the ASCII characters (a standalone `\xff`
-is an error, since `0xff` isn't valid UTF-8 on its own; write the character `ÿ` as
-`\u00ff`, or the raw byte as `\yff`) -- in a quoted **file** literal, `\x` writes any
-byte, since a file path doesn't have to be valid UTF-8 either.
+`\x` takes only `00`..`7f`, the ASCII characters (a standalone `\xff` is an error,
+since `0xff` isn't valid UTF-8 on its own; write the character `ÿ` as `\u00ff`, or the
+raw byte as `\yff`). That goes for path literals too: a path is a string, and a byte
+of a file name that isn't valid UTF-8 is written as a raw byte, `\yHH`.
 
 #### Raw bytes
 
@@ -163,13 +162,17 @@ An unquoted character sequence containing a wildcard character (`*` or `?`) is a
 **glob**, an object used for matching against text, see
 [matching](#matching) below.
 
-A character sequence enclosed in single quotes is a **file** literal, e.g.
-`'Cargo.toml'`. An unquoted sequence that contains a dot (`.`) or a slash (`/`), or that
-begins with a tilde (`~`), is also interpreted as a file literal, e.g. `Cargo.toml` or
-`~/.ssh`. This matters beyond just picking a type: a command argument that looks like a
-file (because it contains a dot) is a `file` value, not a `string`, even if the command
-expects a string -- e.g. `like foo.txt *.txt` fails because `foo.txt` parses as a file,
-and `like`'s argument must be a string; `like "foo.txt" *.txt` (explicitly quoted) works.
+An unquoted sequence that contains a dot (`.`) or a slash (`/`), or that begins with a
+tilde (`~`), is a **path** literal, e.g. `Cargo.toml`, `./build.sh`, `/etc` or
+`~/.ssh`. A path literal is just a string -- there is no separate file type, see
+[Paths](#paths) below -- with two differences from a bareword: a leading `~` or
+`~user` is expanded to that user's home directory, and written at the head of a job
+(`./build.sh`, `/usr/bin/env`) it runs the file it names, or `cd`s into it if it is a
+directory and no arguments follow. Only the literal does that: a variable or field
+holding the same string is just a string.
+
+Single quotes are reserved for future binary literals. For now, a single-quoted
+literal (`'abc'`) is an error that says so; use double quotes for a string.
 
 A character sequence starting with a dollar sign (`$`) is a variable lookup. The first
 word of a command (i.e. the command name) is interpreted as a variable lookup even
@@ -340,21 +343,20 @@ Example:
 The `cd` builtin command changes the current working directory of the crush process 
 to the specified directory. The signature of the `cd` builtin is:
 
-    $fs.cd destination=one_of $string $file $glob $re
+    $fs.cd destination=one_of $string $glob $re
 
 This signature means that the only argument `cd` accepts is `destination`, and the type of
-`destination` must be one of four different types: `string`, `file`, `glob` and `re`.
+`destination` must be one of three different types: `string`, `glob` and `re`.
 
 Many arguments that take free-form text -- separators, prefixes and suffixes, padding,
 regular expression and glob source text, time format strings, URLs, host names and
 HTTP headers, prompts, error and warning messages, environment variable values,
-user names and passwords -- are declared `one_of $string $file $binary` (or a list of
-it). A file or binary value passed to such an argument is converted to a string: a
-file's path is used as its text, and a binary's bytes must be valid UTF-8. Anything
+user names and passwords -- are declared `one_of $string $binary` (or a list of
+it). A binary value passed to such an argument is converted to a string, and its
+bytes must be valid UTF-8. Anything
 else is an error naming the argument (e.g. ``Argument `separator`: invalid utf-8
 sequence of 1 bytes from index 0``), not a lossy conversion. So
-`"a/b/c".split $(convert $file "/")` and `"a,b".split $($bin.from "," | materialize)`
-work the same as passing a plain string.
+`"a,b".split $($bin.from "," | materialize)` works the same as passing a plain string.
 
 Boolean arguments are very common, so Crush has a shorthand for them: Adding one or
 two leading dashes to an argument name sets that boolean argument to true. So the
@@ -446,7 +448,7 @@ own fixed column shape:
 | `dict` | `key` and `value` columns, one row per entry |
 | `struct` | `name` and `value` columns, one row per field |
 | `scope` | `name` and `value` columns, one row per variable in that scope |
-| `glob` | one `value` column of `file`s -- the glob is expanded against the current directory, exactly like using it as a command's argument |
+| `glob` | one `value` column of `string`s, the matching paths -- the glob is expanded against the current directory, exactly like using it as a command's argument |
 
 ```shell script
 crush# $($list.of 1 2 3) | where {gt $value 1} | each {echo $value}
@@ -503,7 +505,7 @@ the rest. Defaults to showing ten rows.
 
 ```
 # Show the first ten lines of README.md
-$lines.from README.md | head
+$path.read README.md | $lines.from | head
 ```
 
 #### `tail`
@@ -513,7 +515,7 @@ Defaults to showing ten rows.
 
 ```
 # Show the last ten lines of README.md
-$lines.from README.md | tail
+$path.read README.md | $lines.from | tail
 ```
 
 #### `sort`
@@ -1148,7 +1150,7 @@ instead: `(-5).__neg__`, `(5).__add__ 3`, `(1h).seconds`. A word such as `5.txt`
 whole word and says how to write each reading of it:
 
 ```
-`5.txt` isn't valid: to access a member of a number, write `(5).txt`; to use it as a file, quote it as '5.txt'; as a string, "5.txt"
+`5.txt` isn't valid: to access a member of a number, write `(5).txt`; to use it as a string or path, quote it as "5.txt"
 ```
 
 ### Evaluation order
@@ -1331,8 +1333,8 @@ hold the raw byte itself (`$re.new "a\yff"`, where the string literal already tu
 `\yff` into the raw byte); that regex is equal to `^(a\yff)`, and a regex's `repr`
 writes raw bytes as `\yHH` too, so it pastes back.
 
-The value being tested against a glob, regex, or string pattern can itself be either a
-`string` or a `file` -- `like 'foo.txt' *.txt` works the same as `like "foo.txt" *.txt`.
+The value being tested against a glob, regex, or string pattern is a `string`, and a
+path is one too: `like ./foo.txt *.txt` works the same as `like "./foo.txt" *.txt`.
 
 A glob has no escapes of its own, but a glob literal takes the same escapes as any
 other literal, `\yHH` included, and so does the string given to `$glob.new`: `?` and `*`
@@ -1414,7 +1416,7 @@ cell can be any of these types:
 
 * `list`, a mutable list of items, usually of one type,
 * `dict`, a mutable mapping between a pair of types (not every type can be a key),
-* `string`, `glob`, `re`, `file`, `binary` -- see `help $string` for how these five
+* `string`, `glob`, `re`, `binary` -- see `help $string` for how these four
   "sequence of stuff" types relate to and differ from each other,
 * `bool`, `integer`, `float`,
 * `struct`, a mapping from name to value, with a struct type that lists its fields
@@ -1428,6 +1430,44 @@ cell can be any of these types:
 
 `help $<type>` (e.g. `help $list`, `help $time`) documents each type's own creation syntax,
 mutability, and related types in more depth than fits here.
+
+### Paths
+
+There is no file type: a path is a string. A path literal (`./x`, `/etc`, `~/x`,
+`a.txt`, see [Literals](#literals)) gives a string, and so does everything that
+produces a file name -- `files`' `file` column, a glob's expansion, `$fs.pwd`,
+`which`, a user's `home`. Paths compare like any other strings, by their text, never
+by the file they lead to: `/tmp` and `/tmp/` are different strings, as are two
+different relative spellings of the same file. A file name that isn't valid UTF-8 is a
+string holding raw bytes (see [Raw bytes](#raw-bytes)), so it survives intact.
+
+Arguments that name a file are declared as taking a path and complete file names; they
+take a string, and usually a glob or regex too (which match file names). The `$path`
+namespace has the commands that work on a path, each taking the path as its first
+argument:
+
+| Command | Does |
+|---------|------|
+| `$path.join base part...` | appends each part in turn, with a `/` in between; an absolute part starts over (`$path.join /a /b` is `/b`) and an empty part adds a trailing `/`, exactly like Rust's `Path::join` |
+| `$path.name path` | the last component, the file's own name (`$path.name /usr/bin/env` is `env`) |
+| `$path.parent path` | everything but the last component (`$path.parent /usr/bin/env` is `/usr/bin`) |
+| `$path.exists path` | whether anything exists at the path |
+| `$path.read path` | the file's contents, as a `binary_stream` |
+| `$path.write path` | writes the `binary_stream` piped into it to the file |
+
+```shell script
+crush# $config := $($path.join ~ .config crush)
+crush# $path.exists $config
+true
+crush# $path.read ./Cargo.toml | $toml.from | member package | member name
+crush
+```
+
+`join`, `name` and `parent` only work on the text: nothing is looked up on disk. The
+decoders (`$json.from`, `$lines.from`, `$csv.from`, ...) take their input as data: a
+string given to one is the text to parse, not a file name, so read a named file with
+`$path.read` and pipe it in. A glob or regex given to one is different: it reads every
+file it matches.
 
 ### Hashing and comparison
 
@@ -1452,7 +1492,7 @@ fixed, self-contained piece of data. Hashing or ordering one of these would eith
 have to go by reference identity (surprising -- two dicts with identical contents
 would hash differently from each other) or by deep content (expensive, and unstable
 across mutation for a genuinely mutable container like `dict`/`list` -- the same
-reason Rust's own `HashMap`/`Vec` aren't `Hash` either). `string`/`glob`/`re`/`file`/
+reason Rust's own `HashMap`/`Vec` aren't `Hash` either). `string`/`glob`/`re`/
 `binary` stay hashable and comparable, since those are immutable sequences, not
 mutable containers. A `one_of(X, Y)` is hashable/comparable exactly when every member
 type is.
@@ -1491,11 +1531,11 @@ $(list $integer)
 
 A string is written bare when the lexer reads it, as a command's argument, as that one
 plain word: not the empty string, a keyword, a number or duration (`"5"`, `"5s"`), a
-flag (`"-x"`), a file (`"a.txt"`, `"/tmp"`, `"~"`), a glob (`"a*"`), or anything with a
+flag (`"-x"`), a path (`"a.txt"`, `"/tmp"`, `"~"`), a glob (`"a*"`), or anything with a
 `$`, a quote, a backslash, whitespace, a bracket or an operator in it. (`true` is a plain
 word; the bool is `$true`.)
 
-Strings, numbers, files, durations, bools, globs, regexes, types, and lists and dicts
+Strings, numbers, durations, bools, globs, regexes, types, and lists and dicts
 of those have a representation. A list or dict is written as an expression in
 parentheses, in the first of three forms that gives back the same type: a literal, when
 the type a literal would infer from its elements is its own; for an empty one, its
@@ -2332,17 +2372,18 @@ A few of the built-in namespaces:
 * `crush`, runtime information about the current shell and how to reconfigure it,
 * `users`, information about the users of this system,
 * `fs`, the file system (`$fs.files`, `$fs.pwd`, `$fs.watch`, ...),
+* `path`, taking paths apart and putting them together, and reading and writing the
+  files they name (see [Paths](#paths)),
 * `host`, information about the current host: hostname, CPU, memory, OS.
 
-Most types have useful methods too. Files, for instance, have `exists`:
+Most types have useful methods too. Strings, for instance, have `upper`:
 
 ```shell script
-crush# '.'.exists
-true
+crush# "hello".upper
+HELLO
 ```
 
-Filesystem metadata itself comes from the `fs` namespace rather than a file method,
-since it takes a real syscall to answer:
+Filesystem metadata comes from the `fs` namespace:
 
 ```shell script
 crush# $fs.stat . | select is_dir file

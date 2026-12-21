@@ -82,12 +82,15 @@ in a traditional shell.
 crush# files | $json.to ./listing.json
 
 # Read Cargo.toml and extract its dependencies field
-crush# $toml.from Cargo.toml | member dependencies
+crush# $path.read Cargo.toml | $toml.from | member dependencies
 ```
 
-If a decoder isn't given an input file, it reads from its input instead (which must
-be `binary`/`binary_stream`); if a coder isn't given an output file, it writes a
-binary stream to its output instead of a file:
+A decoder reads its input (a `binary_stream`, `binary` or `string`), or the data given
+as its argument; `$path.read` reads a file as a `binary_stream` to pipe into one. A
+path is just a string, and the `$path` namespace has the commands that work on one
+(`$path.join`, `$path.name`, `$path.parent`, `$path.exists`, `$path.read`,
+`$path.write`). If a coder isn't given an output file, it writes a binary stream to its
+output instead of a file:
 
 ```shell script
 crush# $list.of "carrot" "carrot" "acorn" | $json.to
@@ -102,9 +105,10 @@ crush# $list.of "carrot" "carrot" "acorn" | $json.to
 every Crush value, including closures and class instances -- at the cost of being
 useless for sharing data with anything that isn't Crush. A `.pup` file records the
 version of the format it was written in, and Crush reads only its own current version,
-pup format version 2 (the version that introduced the unparametrized `$list` and `$dict`
-types). Files written in an older version -- including version 1, which introduced
-struct types and classes as they work today -- can no longer be read.
+pup format version 3 (the version that removed the `file` type: a path is a string).
+Files written in an older version -- including version 2, which introduced the
+unparametrized `$list` and `$dict` types, and version 1, which introduced struct types
+and classes as they work today -- can no longer be read.
 
 ## Expression mode and pattern matching
 

@@ -296,6 +296,14 @@ tooling (e.g. `generate_docs.crush`) — the full semantics belong in
   handing a crush string to the OS (a path, argument, env var, user name) must convert with
   `pua_escape::to_os_string`/`to_path_buf`/`encode`, never `&str`/`PathBuf::from`, and decode
   bytes coming back with `pua_escape::decode`/`from_path`/`from_os_str`.
+- There is no file type: a path is a plain string (`./x`, `/etc`, `~/x`, `a.txt` written
+  bare are path literals that give strings), and the `$path` namespace (`join`, `name`,
+  `parent`, `exists`, `read`, `write`) works on one. A decoder given a string
+  (`$json.from "..."`) parses that string itself -- read a named file with
+  `$path.read ./x.json | $json.from`. A path literal runs (or cds into) the file only
+  when written at the head of a job, not via a variable holding the string.
+- Single-quoted literals (`'...'`) are a parse error, reserved for future binary
+  literals: always use double quotes for strings.
 - `.like`/`.not_like` do exact string match by design, not substring or wildcard
   matching — wildcarding is a property of a `glob` *value* passed as the pattern, not
   something the method name implies.

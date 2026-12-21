@@ -118,7 +118,7 @@ resemble a Christmas tree:
 | `command`         | Commands                                                   |
 | `comment`         | Comments                                                   |
 | `error`           | Error messages                                             |
-| `file_literal`    | File literals, like `'Cargo.toml'`                         |
+| `file_literal`    | Path literals, like `./Cargo.toml` or `/etc`              |
 | `glob_literal`    | Glob literals like `*.txt`                                 |
 | `identifier`      | Variables and members, like `$global`                      |
 | `keyword`         | Reserved words like `continue` and `break`                 |
