@@ -37,9 +37,9 @@ assert ($compiled_type == $re)
 # $t itself is materialized here (rather than left as a stream) because it's read
 # multiple times below -- a stream is one-shot, so reusing it unmaterialized would leave
 # every read after the first seeing an already-drained, empty stream.
-$t := $($($csv.from "alice,eng,30\nbob,sales,25\ncarol,engineering,40\n" name=$string dept=$string age=$integer) | materialize)
+$t := $($("alice,eng,30\nbob,sales,25\ncarol,engineering,40\n" | $csv.from name=$string dept=$string age=$integer) | materialize)
 $matched := $($t | ^(eng).filter | select name | materialize)
-$expected_matched := $($($csv.from "alice\ncarol\n" name=$string) | materialize)
+$expected_matched := $($("alice\ncarol\n" | $csv.from name=$string) | materialize)
 assert ($matched == $expected_matched)
 assert (($($t | ^(eng).filter name | materialize | count)) == 0)
 assert (($($t | ^(zzz).filter | materialize | count)) == 0)

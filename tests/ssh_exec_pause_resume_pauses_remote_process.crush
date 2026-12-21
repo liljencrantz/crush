@@ -21,7 +21,7 @@
 # child itself, tracked through `$host.procs`, which must stay flat while paused
 # and keep growing once resumed.
 $host_file := $("/tmp/.ssh_known_hosts_exec_pause_resume_{}".format $($random.integer 1000000000))
-$bin.from "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPABgyOJckbS7f/mCs1K+zm7WApZ5fxPvES1xyrKWqef\n" | $bin.to $host_file
+"127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPABgyOJckbS7f/mCs1K+zm7WApZ5fxPvES1xyrKWqef\n" | $bin.from | $bin.to $host_file
 
 $crush_bin := $($crush.env["CRUSH_BIN"])
 $addr := $("127.0.0.1:{}".format $($crush.env["SSHD_PORT"]))

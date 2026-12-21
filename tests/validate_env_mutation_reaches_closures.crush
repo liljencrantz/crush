@@ -5,7 +5,7 @@
 $dir := $("/tmp/.validate_env_test_{}".format $($random.integer 1000000000))
 mkdir $dir
 $script := $("{}/validate_env_test_cmd".format $dir)
-$bin.from "#!/bin/sh\necho ran external\n" | $bin.to $script
+"#!/bin/sh\necho ran external\n" | $bin.from | $bin.to $script
 chmod $script permissions="u+x"
 $old_path := $($crush.env["PATH"])
 

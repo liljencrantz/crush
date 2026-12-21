@@ -22,7 +22,7 @@ static OUTPUT_TYPE: [ColumnType; 1] = [ColumnType::new("token", ValueType::Strin
 )]
 struct From {
     #[unnamed()]
-    #[description("the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use `$path.read` for one named file). If unspecified, reads from the input pipe.")]
+    #[description("what to read: a string is the path of a file to read, a glob or regex reads every file it matches, a binary is the data itself, and a binary_stream is read to its end. If unspecified, reads the input pipe, where a string is the data itself.")]
     files: Vec<BinaryInput>,
     #[description("characters to split on.")]
     separator: Text,

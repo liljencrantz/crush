@@ -83,7 +83,7 @@ $n = $(pty_run $t $n "$pid_file2 := $(\"{}.pid2\".format $base)")
 # pty_test_helpers.crush.
 #
 # First job: a builtin counter loop, for pause/resume.
-$n = $(pty_run $t $n "$job0 := $($users.me.do {$bin.from $(\"{}\".format $($crush.pid)) | $bin.to $pid_file; $i := 0; loop {$i = ($i + 1); touch $($path.join $dir $(\"{}\".format $i)); sleep 50ms}} &)")
+$n = $(pty_run $t $n "$job0 := $($users.me.do {$(\"{}\".format $($crush.pid)) | $bin.from | $bin.to $pid_file; $i := 0; loop {$i = ($i + 1); touch $($path.join $dir $(\"{}\".format $i)); sleep 50ms}} &)")
 pty_assert_job_status $t "$job0" "Running"
 $wait_for_progress 0 "before pause"
 $remote_pid := $($read_pid $pid_file)
@@ -102,11 +102,11 @@ $n = $(pty_run $t $n "terminate $job0")
 $assert_gone $remote_pid "the remote crush --pup"
 
 # Second job: an external command the closure is blocked in, in the foreground.
-$n = $(pty_run $t $n "$job1 := $($users.me.do {$bin.from $(\"{}\".format $($crush.pid)) | $bin.to $pid_file1; cmd sleep 4473} &)")
+$n = $(pty_run $t $n "$job1 := $($users.me.do {$(\"{}\".format $($crush.pid)) | $bin.from | $bin.to $pid_file1; cmd sleep 4473} &)")
 $remote_pid1 := $($read_pid $pid_file1)
 $sleep_pid1 := $($wait_for_sleep $remote_pid1)
 # Third job: an external command the closure backgrounded.
-$n = $(pty_run $t $n "$job2 := $($users.me.do {$bin.from $(\"{}\".format $($crush.pid)) | $bin.to $pid_file2; cmd sleep 4474 &; sleep 100s} &)")
+$n = $(pty_run $t $n "$job2 := $($users.me.do {$(\"{}\".format $($crush.pid)) | $bin.from | $bin.to $pid_file2; cmd sleep 4474 &; sleep 100s} &)")
 $remote_pid2 := $($read_pid $pid_file2)
 $sleep_pid2 := $($wait_for_sleep $remote_pid2)
 

@@ -15,7 +15,7 @@ mkdir $dir
 $script := $($path.join $dir "readline.crush")
 $config := $($path.join $dir "config")
 
-$bin.from $("$line := $(readline prompt=$($bin.from \"TEXT-PROMPT> \" | materialize) history=\"text_test\")\necho $(\"GOT {}\".format $line)\n") | $bin.to $script
+$("$line := $(readline prompt=$(\"TEXT-PROMPT> \" | $bin.from | materialize) history=\"text_test\")\necho $(\"GOT {}\".format $line)\n") | $bin.from | $bin.to $script
 $crush.env["XDG_CONFIG_HOME"] = $(convert $string $config)
 
 $crush_bin := $($crush.env["CRUSH_BIN"])
@@ -28,7 +28,7 @@ $t.close
 # The history was saved under the name given as a file value.
 assert $($path.exists $($path.join $config "crush" "text_test_history"))
 
-$t2 := $($pty.create $crush_bin $($bin.from $(convert $string $script) | materialize))
+$t2 := $($pty.create $crush_bin $($(convert $string $script) | $bin.from | materialize))
 $t2.wait_for "TEXT-PROMPT> "
 $t2.write "again\n"
 $t2.wait_for "GOT again"

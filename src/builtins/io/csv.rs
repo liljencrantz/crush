@@ -12,7 +12,7 @@ use crate::lang::signature::files::Files;
 use std::borrow::Cow;
 
 use crate::lang::ordered_string_map::OrderedStringMap;
-use crate::lang::signature::binary_input::{BinaryInput, PathHint};
+use crate::lang::signature::binary_input::BinaryInput;
 use crate::lang::signature::binary_input::ToReader;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::ScopeLoader;
@@ -76,7 +76,7 @@ fn from_dynamic_output(
 #[signature(
     io.csv.from,
     needs_scope = false,
-    example = "$path.read ./people.csv | $csv.from separator=\",\" head=1 name=$string age=$integer nick=$string",
+    example = "$csv.from people.csv separator=\",\" head=1 name=$string age=$integer nick=$string",
     short = "Parse CSV data.",
     long = "Fields starting with `\"` are quoted fields (RFC 4180 style): they may contain the separator and line breaks, and `\"\"` inside them is a literal quote. Both `\\n` and `\\r\\n` line endings are accepted.",
     long = "",
@@ -85,7 +85,7 @@ fn from_dynamic_output(
 )]
 struct From {
     #[unnamed()]
-    #[description("the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use `$path.read` for one named file). If unspecified, reads from the input pipe.")]
+    #[description("what to read: a string is the path of a file to read, a glob or regex reads every file it matches, a binary is the data itself, and a binary_stream is read to its end. If unspecified, reads the input pipe, where a string is the data itself.")]
     files: Vec<BinaryInput>,
     #[named()]
     #[description("name and type of all columns.")]
@@ -102,13 +102,6 @@ struct From {
 
 fn from(mut context: CommandContext) -> CrushResult<()> {
     let cfg = From::parse(context.remove_arguments(), &context.global_state.printer())?;
-    // A string argument is the data itself: if parsing it fails and it names a file,
-    // the error says how to read that file instead.
-    let hint = PathHint::new("$csv.from", &cfg.files);
-    hint.apply(from_parsed(context, cfg))
-}
-
-fn from_parsed(context: CommandContext, cfg: From) -> CrushResult<()> {
     let columns = cfg
         .columns
         .iter()

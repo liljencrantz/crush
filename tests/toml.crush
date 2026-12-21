@@ -8,7 +8,7 @@ $toml_test_file := $(".toml_test_file_{}".format $($random.integer 1000000000))
 $s := $($struct.of a=1 b="hello" c=$true d=1.5)
 $s_toml := $(val $s | $toml.to)
 assert ($(typeof $s_toml) == $binary_stream) "$toml.to with no file argument should return a binary stream"
-$s_back := $($toml.from $s_toml)
+$s_back := $($s_toml | $toml.from)
 assert ($s_back =~ $struct) "$toml.from should parse a struct document back into a struct"
 assert ($s_back.a == 1) "toml round trip should preserve an integer field"
 assert ($s_back.b == "hello") "toml round trip should preserve a string field"
@@ -18,20 +18,20 @@ assert ($s_back.d == 1.5) "toml round trip should preserve a float field"
 # Nested structs, lists, and lists-of-structs are all fine *inside* a struct field --
 # only the document root has TOML's table-only restriction.
 $nested := $($struct.of name="outer" inner=$($struct.of x=1 y=2))
-$nested_back := $($toml.from $(val $nested | $toml.to))
+$nested_back := $($(val $nested | $toml.to) | $toml.from)
 assert ($nested_back.name == "outer") "a nested struct's sibling field should round-trip"
 assert ($nested_back.inner.x == 1) "a nested struct field should round-trip"
 assert ($nested_back.inner.y == 2) "a nested struct field should round-trip"
 
 $with_list := $($struct.of name="mylist" items=$($list.of 1 2 3))
-$with_list_back := $($toml.from $(val $with_list | $toml.to))
+$with_list_back := $($(val $with_list | $toml.to) | $toml.from)
 assert ($($with_list_back.items.len) == 3) "a nested list field should round-trip with the right length"
 
 # A list of structs that all share the same fields becomes a *table* on the way back,
 # per $toml.from's own documented behavior -- checked here nested inside a struct field,
 # since a bare list can't be a TOML document root at all (see the error checks below).
 $with_rows := $($struct.of name="rows" items=$($list.of $($struct.of a=1 b=2) $($struct.of a=3 b=4)))
-$with_rows_back := $($toml.from $(val $with_rows | $toml.to))
+$with_rows_back := $($(val $with_rows | $toml.to) | $toml.from)
 $row_columns := $($with_rows_back.items | members | select name | $list.collect name)
 assert (($($row_columns.len)) == 2) "a nested list of same-shaped structs should come back as a table with the original columns, not a plain list"
 $found_a := $($row_columns | any_match {($value == "a")})

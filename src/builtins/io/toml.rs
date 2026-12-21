@@ -6,7 +6,7 @@ use std::io::{BufReader, Read, Write};
 
 use crate::lang::command::OutputType::Unknown;
 use crate::lang::errors::{CrushResult, error};
-use crate::lang::signature::binary_input::{BinaryInput, PathHint};
+use crate::lang::signature::binary_input::BinaryInput;
 use crate::lang::signature::files;
 use crate::lang::signature::files::Files;
 use crate::lang::state::scope::Entry;
@@ -52,25 +52,18 @@ fn from_toml(toml_value: &toml::Value) -> CrushResult<Value> {
     needs_scope = false,
     output = Unknown,
     short = "Parse toml format.",
-    long = "Input is a string, binary or binary stream, or files matched by a glob or regex; use `$path.read` to read a named file. All Toml types except datetime are supported. Datetime is not supported because the rust toml library currently doesn't support accessing the internal state of a datetime.",
+    long = "Reads the file a string names, the files a glob or regex matches, or a binary or binary stream (piped input is the data itself). All Toml types except datetime are supported. Datetime is not supported because the rust toml library currently doesn't support accessing the internal state of a datetime.",
     long = "",
     long = "When deserializing a list, `$toml.from` will try to infer the type of the list. If all of the elements of the list are of the same type, the list will be parametrized to the same type. If all elements are objects, and all objects have the same set of fields with the same types, the list will be turned into a table.",
-    example = "$path.read ./Cargo.toml | $toml.from")]
+    example = "$toml.from Cargo.toml")]
 struct FromSignature {
     #[unnamed()]
-    #[description("the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use `$path.read` for one named file). If unspecified, reads from the input pipe.")]
+    #[description("what to read: a string is the path of a file to read, a glob or regex reads every file it matches, a binary is the data itself, and a binary_stream is read to its end. If unspecified, reads the input pipe, where a string is the data itself.")]
     files: Vec<BinaryInput>,
 }
 
 fn from(mut context: CommandContext) -> CrushResult<()> {
     let cfg = FromSignature::parse(context.remove_arguments(), &context.global_state.printer())?;
-    // A string argument is the data itself: if parsing it fails and it names a file,
-    // the error says how to read that file instead.
-    let hint = PathHint::new("$toml.from", &cfg.files);
-    hint.apply(from_parsed(context, cfg))
-}
-
-fn from_parsed(context: CommandContext, cfg: FromSignature) -> CrushResult<()> {
     let command_handle = context.command_handle().clone();
     let mut reader = BufReader::new(cfg.files.to_reader(context.input, &command_handle)?);
     let mut v = Vec::new();

@@ -2,7 +2,7 @@
 # or a binary (`one_of $string $binary`) -- and convert it to a string.
 # Each converted command is called below with a string value and a binary value.
 
-$b := {|$s| $bin.from $s | materialize}
+$b := {|$s| convert $binary $s}
 $str := {|$s| val $s}
 
 assert ($(typeof $($b "x")) == $binary)
@@ -65,6 +65,6 @@ assert ($messages == ["binary warning", "file/warning"])
 
 # A binary that isn't valid UTF-8 is text too: its invalid byte is a raw byte in the
 # string, so it matches the same raw byte written as `\yff`.
-$invalid := $($hex.from "ff" | materialize)
+$invalid := $("ff" | $hex.from | materialize)
 assert ($(typeof $invalid) == $binary)
 assert ($("a\yffb".split $invalid) == [a, b])

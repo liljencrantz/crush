@@ -1,7 +1,7 @@
 use crate::lang::command::OutputType::Known;
 use crate::builtins::external_error::ToCrushError;
 use crate::lang::errors::{CrushResult, command_error};
-use crate::lang::signature::binary_input::{BinaryInput, PathHint};
+use crate::lang::signature::binary_input::BinaryInput;
 use crate::lang::signature::binary_input::ToReader;
 use crate::lang::signature::files;
 use crate::lang::signature::files::Files;
@@ -23,19 +23,12 @@ use std::io::{BufReader, Read, Write};
 )]
 struct FromSignature {
     #[unnamed()]
-    #[description("the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use `$path.read` for one named file). If unspecified, reads from the input pipe.")]
+    #[description("what to read: a string is the path of a file to read, a glob or regex reads every file it matches, a binary is the data itself, and a binary_stream is read to its end. If unspecified, reads the input pipe, where a string is the data itself.")]
     files: Vec<BinaryInput>,
 }
 
 pub fn from(mut context: CommandContext) -> CrushResult<()> {
     let cfg = FromSignature::parse(context.remove_arguments(), &context.global_state.printer())?;
-    // A string argument is the data itself: if parsing it fails and it names a file,
-    // the error says how to read that file instead.
-    let hint = PathHint::new("$hex.from", &cfg.files);
-    hint.apply(from_parsed(context, cfg))
-}
-
-fn from_parsed(context: CommandContext, cfg: FromSignature) -> CrushResult<()> {
     let command_handle = context.command_handle().clone();
     let mut reader = BufReader::new(cfg.files.to_reader(context.input, &command_handle)?);
     let (pipe_reader, mut writer) = os_pipe::pipe()?;

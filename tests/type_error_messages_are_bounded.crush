@@ -14,7 +14,7 @@ assert ($($msg.len) < 1000) $("missing field error on a struct DAG was {} charac
 
 $body := "\"key0\": 0"
 for i=$(seq 200) { $body = $("{}, \"key{}\": {{\"a\": 1, \"b\": [1, 2]}}".format $body $i) }
-$j := $($json.from $("{{{}}}".format $body))
+$j := $($("{{{}}}".format $body) | $json.from)
 $msg = ""
 try { $j.nope } catch { |$e| $msg = $e.message }
 assert ($($msg.len) > 0)

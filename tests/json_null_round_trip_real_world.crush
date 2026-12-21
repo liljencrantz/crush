@@ -10,7 +10,7 @@ assert ($(typeof $orig.temp_clone_token) == $empty) "temp_clone_token is null in
 
 # ...and serialize back out as null, not dropped and not stringified.
 $text := $(convert $string $(val $orig | $json.to))
-$back := $($json.from $text)
+$back := $($text | $json.from)
 assert ($(typeof $back.mirror_url) == $empty) "mirror_url should still be null after a round trip"
 assert ($(typeof $back.temp_clone_token) == $empty) "temp_clone_token should still be null after a round trip"
 

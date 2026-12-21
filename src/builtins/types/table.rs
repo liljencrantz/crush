@@ -75,7 +75,7 @@ fn len(mut context: CommandContext) -> CrushResult<()> {
     output = Known(ValueType::empty_struct()),
     dynamic_output = crate::builtins::types::row_struct_dynamic_output,
     short = "Returns the specified row of the table as a struct.",
-    example = "$($path.read ./Cargo.toml | $bin.from | materialize)[4]",
+    example = "$($bin.from Cargo.toml | materialize)[4]",
 )]
 struct GetItem {
     #[description("the row index to return.")]

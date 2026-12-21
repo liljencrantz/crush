@@ -48,7 +48,7 @@ assert ($($errors.len) == 4)
 
 # Methods survive serialization, e.g. being sent to another host as part of a closure.
 $get_id := $bus.GetId
-$copy := $($pup.from $(val $get_id | $pup.to))
+$copy := $($(val $get_id | $pup.to) | $pup.from)
 assert ($($copy) == $id)
 
 # Signals. Subscribing to NameOwnerChanged, then connecting to the bus from another process, makes

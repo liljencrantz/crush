@@ -5,7 +5,7 @@ if ($($host.os.name) != "linux") {
     exit
 }
 
-$b := {|$s| $bin.from $s | materialize}
+$b := {|$s| convert $binary $s}
 
 # A container may have no journal entries at all, so this only checks that the
 # filters bind and the stream has its declared columns.
@@ -15,5 +15,5 @@ assert ($($columns | any_match {($value == "time")})) "the journal should have a
 # A filter value that isn't valid UTF-8, as a binary or as a string holding the raw
 # byte, binds too: it matches the journal's own raw bytes (here, nothing).
 $journal_rows := {|$v| $systemd.journal seek=$($time.now) local_only=$true _PID=$v | count}
-assert ($($journal_rows $($hex.from "ff" | materialize)) == 0)
+assert ($($journal_rows $("ff" | $hex.from | materialize)) == 0)
 assert ($($journal_rows "\yff") == 0)

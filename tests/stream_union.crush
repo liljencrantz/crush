@@ -17,7 +17,7 @@ assert ($c3 == 6) "union of three 2-row streams should have 6 rows"
 # mismatched column types should error rather than silently truncate or coerce
 $union_errored := $false
 try {
-    union $(seq 0 2) $($csv.from "a\n" a=$string)
+    union $(seq 0 2) $("a\n" | $csv.from a=$string)
 } catch { |$e| $union_errored = $true }
 assert $union_errored "union of streams with different column types should error"
 

@@ -82,11 +82,12 @@ in a traditional shell.
 crush# files | $json.to ./listing.json
 
 # Read Cargo.toml and extract its dependencies field
-crush# $path.read Cargo.toml | $toml.from | member dependencies
+crush# $toml.from Cargo.toml | member dependencies
 ```
 
-A decoder reads its input (a `binary_stream`, `binary` or `string`), or the data given
-as its argument; `$path.read` reads a file as a `binary_stream` to pipe into one. A
+A decoder reads the file named by its argument (a string, or a glob or regex for
+several), or else its input (a `binary_stream`, `binary` or `string`, which is the data
+itself); `$path.read` reads a file as a `binary_stream` to pipe anywhere. A
 path is just a string, and the `$path` namespace has the commands that work on one
 (`$path.join`, `$path.name`, `$path.parent`, `$path.exists`, `$path.read`,
 `$path.write`). If a coder isn't given an output file, it writes a binary stream to its

@@ -1,0 +1,83 @@
+# A decoder's string argument is the path of a file to read; a binary argument is the
+# data itself; piped input, a string included, is the data itself; and a file that
+# can't be read is an error naming it. Each decoder gets the same four checks.
+$dir := $("/tmp/.decoder_string_path_{}".format $($random.integer 1000000000))
+mkdir $dir
+$previous := $($fs.pwd)
+cd $dir
+
+# The result of decoding, comparable to an expected value: materialized, and a binary
+# or a single-column table (`lines`, `words`, `split`) turned into a string or a list.
+$normalize := {|$v|
+    $m := $($v | materialize)
+    if ($(typeof $m) == $binary) {convert $string $m} else {
+        if $($(convert $string $(typeof $m)).starts_with "table") {$m | $list.collect} else {val $m}
+    }
+}
+
+# Checks `decoder` (named `name`) on `data`, which it decodes to `expected`.
+$check := {|$name $decoder $data $expected|
+    $data | $bin.from | $path.write $("data.{}".format $name)
+    # A string is a path: relative to the current directory, or absolute.
+    $got := $($normalize $($decoder $("data.{}".format $name)))
+    assert ($got == $expected) $("{}: string path gave {}".format $name $got)
+    assert ($($normalize $($decoder $("{}/data.{}".format $dir $name))) == $expected) $("{}: absolute path".format $name)
+    # A binary is the data itself.
+    assert ($($normalize $($decoder $(convert $binary $data))) == $expected) $("{}: binary content".format $name)
+    # A piped string is the data itself.
+    assert ($($normalize $($data | $decoder)) == $expected) $("{}: piped string".format $name)
+    # A missing file is an error naming it.
+    $msg := ""
+    try { $normalize $($decoder no_such_file.dat) } catch {|$e| $msg = $e.message}
+    assert $($msg.starts_with "Could not read file `no_such_file.dat`: ") $("{}: {}".format $name $msg)
+}
+
+$check json $json.from "[1, 2]" ([1, 2])
+$check yaml $yaml.from "a: 1" $("a: 1" | $yaml.from)
+$check toml $toml.from "a = 1" $($struct.of a=1)
+$check lines $lines.from "x\ny\n" ([x, y])
+$check words $words.from "x y" ([x, y])
+$check bin $bin.from "hello" "hello"
+$check hex $hex.from "6869" "hi"
+$check base64 $base64.from "aGk=" "hi"
+
+# split, csv and pup take the same four, with their own arguments and data.
+"x,y" | $bin.from | $path.write data.split
+assert ($($split.from data.split separator="," | $list.collect) == [x, y])
+assert ($($split.from $(convert $binary "x,y") separator="," | $list.collect) == [x, y])
+assert ($("x,y" | $split.from separator="," | $list.collect) == [x, y])
+$msg := ""
+try { $split.from no_such_file.split separator="," | materialize } catch {|$e| $msg = $e.message}
+assert $($msg.starts_with "Could not read file `no_such_file.split`: ") $msg
+
+"a,1\nb,2\n" | $bin.from | $path.write data.csv
+$csv_expected := ([["a", "b"], [1, 2]])
+# A table's two columns, each as a list.
+$rows := {|$t|
+    $m := $($t | materialize)
+    $list.of $($m | $list.collect _1) $($m | $list.collect _2)
+}
+assert ($($rows $($csv.from data.csv _1=$string _2=$integer)) == $csv_expected)
+assert ($($rows $($csv.from $(convert $binary "a,1\nb,2\n") _1=$string _2=$integer)) == $csv_expected)
+assert ($($rows $("a,1\nb,2\n" | $csv.from _1=$string _2=$integer)) == $csv_expected)
+$msg = ""
+try { $csv.from no_such_file.csv _1=$string | materialize } catch {|$e| $msg = $e.message}
+assert $($msg.starts_with "Could not read file `no_such_file.csv`: ") $msg
+
+val ([1, "two"]) | $pup.to data.pup
+$pup_bytes := $($path.read data.pup | materialize)
+assert ($($pup.from data.pup) == [1, "two"])
+assert ($($pup.from $pup_bytes) == [1, "two"])
+assert ($($pup_bytes | $pup.from) == [1, "two"])
+$msg = ""
+try { $pup.from no_such_file.pup } catch {|$e| $msg = $e.message}
+assert $($msg.starts_with "Could not read file `no_such_file.pup`: ") $msg
+
+# A glob still reads every file it matches (in no particular order).
+"[1]\n" | $bin.from | $path.write g1.json
+"[2]\n" | $bin.from | $path.write g2.json
+$globbed := $($lines.from g?.json | sort line | $list.collect line)
+assert ($globbed == ["[1]", "[2]"]) $("{}".format $globbed)
+
+cd $previous
+cmd rm "-rf" $dir

@@ -19,5 +19,5 @@
 # is the signal to delete or rewrite this test and its `.crush.status` file to assert the
 # now-correct behavior instead.
 $channel_backed := $($($struct.of host="x") | $pup.to)
-$combined := $($bin.from "\x00" $channel_backed)
+$combined := $("\x00" | $bin.from $channel_backed)
 $combined | materialize

@@ -9,5 +9,5 @@ assert ($(typeof $back) == $(typeof $(seq 1 | select b={$("x" | $pup.to)}))) \
     "the column's binary_stream type should survive the round trip"
 assert ($($back | count) == 3) "every row should still be there"
 for row=$($back | materialize) {
-    assert ($($pup.from $row.b) == "x") "each row's binary_stream content should still round-trip correctly"
+    assert ($($row.b | $pup.from) == "x") "each row's binary_stream content should still round-trip correctly"
 }

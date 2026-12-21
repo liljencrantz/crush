@@ -3,7 +3,7 @@
 # to one; see tests/eval.crush for running an inline string/binary/stream instead.)
 $script := $("/tmp/source_repro_{}".format $($random.integer 1000000000))
 cmd rm "-f" $script
-$bin.from "$ran = $true\n" | $bin.to $script
+"$ran = $true\n" | $bin.from | $bin.to $script
 $ran := $false
 source $script
 cmd rm "-f" $script

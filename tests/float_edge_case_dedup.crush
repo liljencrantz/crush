@@ -20,8 +20,8 @@ $c3 := $($list.of $($float.infinity) $($float.infinity) (0.0 - $($float.infinity
 assert ($c3 == 2) "+infinity should collapse with itself, -infinity should stay distinct"
 
 # a row whose column value is -0.0 is dropped as a duplicate of a prior 0.0
-$t := $($($csv.from "first,0.0\nsecond,-0.0\nthird,1.0\n" id=$string val=$float) | uniq field=val | materialize)
-$expected_t := $($($csv.from "first,0.0\nthird,1.0\n" id=$string val=$float) | materialize)
+$t := $($("first,0.0\nsecond,-0.0\nthird,1.0\n" | $csv.from id=$string val=$float) | uniq field=val | materialize)
+$expected_t := $($("first,0.0\nthird,1.0\n" | $csv.from id=$string val=$float) | materialize)
 assert ($t == $expected_t)
 
 # dict: 0.0 and -0.0 are the same key

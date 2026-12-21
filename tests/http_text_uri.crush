@@ -4,7 +4,7 @@
 # by argument handling) shows.
 
 $type := ""
-try { http $($bin.from "http://127.0.0.1:1/" | materialize) } catch {|$e| $type = $e.type}
+try { http $("http://127.0.0.1:1/" | $bin.from | materialize) } catch {|$e| $type = $e.type}
 assert ($type == "ReqwestError") $("unexpected error type: {}".format $type)
 
 $type2 := ""
@@ -14,7 +14,7 @@ assert ($type2 == "ReqwestError") $("unexpected error type: {}".format $type2)
 # A URI is text: a binary that isn't valid UTF-8, or a string holding the same raw
 # byte, never gets that far.
 $type3 := ""
-try { http $($hex.from "ff" | materialize) } catch {|$e| $type3 = $e.type}
+try { http $("ff" | $hex.from | materialize) } catch {|$e| $type3 = $e.type}
 assert ($type3 != "ReqwestError") "an invalid UTF-8 uri should fail before the request"
 assert ($type3 != "") "an invalid UTF-8 uri should fail"
 $err := ""

@@ -1,4 +1,4 @@
-$b := $(convert $binary $($bin.from "hello"))
+$b := $(convert $binary $("hello" | $bin.from))
 
 assert ($($b.len) == 5) "len should be the number of bytes in the binary"
 assert ($($b[0]) == 104) "__getitem__ should return the byte at the given index ('h' is 104)"

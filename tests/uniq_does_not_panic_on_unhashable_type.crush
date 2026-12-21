@@ -19,7 +19,7 @@
 $msg := $($struct.of message="")
 $got := $false
 try {
-    $t := $($csv.from "a,1\nb,2\n" key=$string val=$integer)
+    $t := $("a,1\nb,2\n" | $csv.from key=$string val=$integer)
     $mk := $($var.get "struct")
     $t | select s={$mk.of val=$val} | uniq
 } catch { |$e|

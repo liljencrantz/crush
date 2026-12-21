@@ -111,7 +111,7 @@ binary -- an invalid byte becomes its raw byte, and wherever a string goes back 
 is lost on the way:
 
 ```shell script
-crush# $name := $(convert $string $($hex.from "61ff62" | materialize))
+crush# $name := $(convert $string $("61ff62" | $hex.from | materialize))
 crush# repr $name
 "a\yffb"
 crush# $name.len
@@ -364,7 +364,7 @@ it). A binary value passed to such an argument is converted to a string, and its
 bytes must be valid UTF-8. Anything
 else is an error naming the argument (e.g. ``Argument `separator`: invalid utf-8
 sequence of 1 bytes from index 0``), not a lossy conversion. So
-`"a,b".split $($bin.from "," | materialize)` works the same as passing a plain string.
+`"a,b".split $("," | $bin.from | materialize)` works the same as passing a plain string.
 
 Boolean arguments are very common, so Crush has a shorthand for them: Adding one or
 two leading dashes to an argument name sets that boolean argument to true. So the
@@ -414,7 +414,7 @@ than known in advance, e.g. when the columns themselves come from another data s
 
 ```shell script
 $column_types := $($dict.of id=$integer name=$string age=$integer)
-$csv.from "1,Alice,30\n2,Bob,25\n" @@ $column_types
+"1,Alice,30\n2,Bob,25\n" | $csv.from @@ $column_types
 ```
 
 ### Jobs and pipelines
@@ -513,7 +513,7 @@ the rest. Defaults to showing ten rows.
 
 ```
 # Show the first ten lines of README.md
-$path.read README.md | $lines.from | head
+$lines.from README.md | head
 ```
 
 #### `tail`
@@ -523,7 +523,7 @@ Defaults to showing ten rows.
 
 ```
 # Show the last ten lines of README.md
-$path.read README.md | $lines.from | tail
+$lines.from README.md | tail
 ```
 
 #### `sort`
@@ -585,8 +585,8 @@ matching pair.
 
 ```
 # Join two small tables together on their shared id column
-$fruit := $($csv.from "1,apple\n2,pear\n" id=$integer name=$string)
-$stock := $($csv.from "1,5\n2,3\n" id=$integer count=$integer)
+$fruit := $("1,apple\n2,pear\n" | $csv.from id=$integer name=$string)
+$stock := $("1,5\n2,3\n" | $csv.from id=$integer count=$integer)
 join id=$fruit id=$stock
 ```
 
@@ -788,7 +788,7 @@ When the stream has more than one column, each row is bound as a struct instead 
 bare value, so its columns are reachable by name:
 
 ```shell script
-for row=$($csv.from "1,apple\n2,pear\n" id=$integer name=$string) {
+for row=$("1,apple\n2,pear\n" | $csv.from id=$integer name=$string) {
     echo ("{}: {}".format($row.id, $row.name))
 }
 ```
@@ -1467,15 +1467,19 @@ argument:
 crush# $config := $($path.join ~ .config crush)
 crush# $path.exists $config
 true
-crush# $path.read ./Cargo.toml | $toml.from | member package | member name
+crush# $toml.from Cargo.toml | member package | member name
 crush
 ```
 
-`join`, `name` and `parent` only work on the text: nothing is looked up on disk. The
-decoders (`$json.from`, `$lines.from`, `$csv.from`, ...) take their input as data: a
-string given to one is the text to parse, not a file name, so read a named file with
-`$path.read` and pipe it in. A glob or regex given to one is different: it reads every
-file it matches.
+`join`, `name` and `parent` only work on the text: nothing is looked up on disk.
+
+The decoders (`$json.from`, `$lines.from`, `$csv.from`, ...) read their argument as
+follows: a string is the path of a file to read (`$toml.from Cargo.toml`), a glob or
+regex reads every file it matches, and a binary is the data itself. With no argument,
+a decoder reads its input pipe, and there a string *is* the data itself (`"[1, 2]" |
+$json.from`), as is a binary or a binary stream. To parse a string in a variable, pipe
+it in, or pass it as a binary: `$json.from $(convert $binary $text)`. A file that
+can't be read is an error naming it.
 
 ### Hashing and comparison
 

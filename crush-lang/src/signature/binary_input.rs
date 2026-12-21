@@ -31,7 +31,8 @@ fn register_control(reader: &mut Box<dyn BinaryReader + Send + Sync>, command_ha
 pub enum BinaryInput {
     BinaryInputStream(BinaryInputStream),
     Binary(Arc<[u8]>),
-    /// Will be implicitly converted to bytes using utf-8 encoding.
+    /// A path (see `StringArgument`): the file it names is read. For a reader that takes
+    /// a string as content instead, its UTF-8 bytes, a raw byte as the byte it stands for.
     String(ArcStr),
     Glob(Glob),
     Regex(Regex),
@@ -55,68 +56,100 @@ impl TryFrom<Value> for BinaryInput {
     }
 }
 
-/// The strings among a decoder's inputs, kept to explain a parse failure: a string is
-/// the data itself, never a file name, so `$json.from ./x.json` parses the text
-/// `./x.json`. When that fails and the string does name an existing file, the error
-/// says how to read the file instead.
-pub struct PathHint {
-    decoder: &'static str,
-    strings: Vec<ArcStr>,
+/// Opens the file at `path` for reading, with an error naming it if that fails.
+fn open_file(path: &std::path::Path) -> CrushResult<Box<dyn BinaryReader + Send + Sync>> {
+    open_file_named(path, path)
 }
 
-impl PathHint {
-    /// `decoder` is the command, as written, e.g. `$json.from`.
-    pub fn new(decoder: &'static str, inputs: &[BinaryInput]) -> PathHint {
-        PathHint {
-            decoder,
-            strings: inputs
-                .iter()
-                .filter_map(|i| match i {
-                    BinaryInput::String(s) => Some(s.clone()),
-                    _ => None,
-                })
-                .collect(),
+/// `open_file`, naming the file in an error as `name` (the path as it was written, not
+/// as it was resolved against the current directory).
+fn open_file_named(
+    path: &std::path::Path,
+    name: &std::path::Path,
+) -> CrushResult<Box<dyn BinaryReader + Send + Sync>> {
+    let name = pua_escape::from_path(name);
+    match File::open(path) {
+        Ok(file) => Ok(Box::from(crate::lang::data::binary::FileReader::new(file))),
+        Err(e) => command_error(format!("Could not read file `{}`: {}", name, e)),
+    }
+}
+
+/// What a string argument means to a reader: the path of a file to read (a decoder's
+/// `$json.from ./x.json`), or the bytes to use (`$pty` `write "ls\n"`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StringArgument {
+    Path,
+    Content,
+}
+
+/// The readers for one input. A binary is its exact content, a stream is read as it
+/// is, a glob or regex reads every file it matches, and a string is either a path or
+/// content, as `strings` says.
+fn push_readers(
+    input: BinaryInput,
+    strings: StringArgument,
+    command_handle: &CommandHandle,
+    readers: &mut Vec<Box<dyn BinaryReader + Send + Sync>>,
+) -> CrushResult<()> {
+    match input {
+        BinaryInput::BinaryInputStream(mut s) => {
+            register_control(&mut s, command_handle);
+            readers.push(Box::from(s));
+        }
+        BinaryInput::Binary(b) => readers.push(<dyn BinaryReader>::vec(&b)),
+        BinaryInput::String(s) => match strings {
+            StringArgument::Path => {
+                let path = pua_escape::to_path_buf(&s);
+                readers.push(open_file_named(&cwd()?.join(&path), &path)?)
+            }
+            StringArgument::Content => readers.push(<dyn BinaryReader>::vec(&pua_escape::encode(&s))),
+        },
+        BinaryInput::Glob(g) => {
+            let mut paths = Vec::new();
+            g.glob_files(&cwd()?, &mut paths)?;
+            for path in paths {
+                readers.push(open_file(&path)?);
+            }
+        }
+        BinaryInput::Regex(re) => {
+            let mut paths = Vec::new();
+            re.match_files(&cwd()?, &mut paths)?;
+            for path in paths {
+                readers.push(open_file(&path)?);
+            }
         }
     }
-
-    /// `result`, with the hint added to its error if one of the strings names an
-    /// existing file.
-    pub fn apply<T>(self, result: CrushResult<T>) -> CrushResult<T> {
-        result.map_err(|e| match self.file_name() {
-            Some(name) => e.with_message_suffix(&format!(
-                " (the string is parsed as data; to read the file, use `$path.read {} | {}`)",
-                name, self.decoder
-            )),
-            None => e,
-        })
-    }
-
-    fn file_name(&self) -> Option<String> {
-        let cwd = cwd().ok()?;
-        self.strings
-            .iter()
-            .find(|s| !s.is_empty() && !s.contains('\n') && cwd.join(pua_escape::to_path_buf(s)).exists())
-            .map(|s| {
-                if s.chars().all(|c| c.is_alphanumeric() || "./_-~+,:@%^".contains(c)) {
-                    s.to_string()
-                } else {
-                    format!("\"{}\"", crate::util::escape::escape_without_quotes(s))
-                }
-            })
-    }
+    Ok(())
 }
 
 pub trait ToReader {
+    /// One reader over all of `self` in turn, or, if `self` is empty, over the value
+    /// piped in (`fallback`), which is always content: a binary, a binary stream or a
+    /// string. A string argument is the path of a file to read.
     fn to_reader(
         self,
+        fallback: ValueReceiver,
+        command_handle: &CommandHandle,
+    ) -> CrushResult<Box<dyn BinaryReader + Send + Sync>>
+    where
+        Self: Sized,
+    {
+        self.to_reader_with(StringArgument::Path, fallback, command_handle)
+    }
+
+    /// `to_reader`, but with what a string argument means given by `strings`.
+    fn to_reader_with(
+        self,
+        strings: StringArgument,
         fallback: ValueReceiver,
         command_handle: &CommandHandle,
     ) -> CrushResult<Box<dyn BinaryReader + Send + Sync>>;
 }
 
 impl ToReader for Vec<BinaryInput> {
-    fn to_reader(
+    fn to_reader_with(
         mut self,
+        strings: StringArgument,
         fallback: ValueReceiver,
         command_handle: &CommandHandle,
     ) -> CrushResult<Box<dyn BinaryReader + Send + Sync>> {
@@ -136,32 +169,7 @@ impl ToReader for Vec<BinaryInput> {
         } else {
             let mut readers: Vec<Box<dyn BinaryReader + Send + Sync>> = Vec::new();
             for i in self.drain(..) {
-                match i {
-                    BinaryInput::BinaryInputStream(mut s) => {
-                        register_control(&mut s, command_handle);
-                        readers.push(Box::from(s));
-                    }
-                    BinaryInput::Binary(b) => readers.push(<dyn BinaryReader>::vec(&b)),
-                    BinaryInput::String(s) => readers.push(<dyn BinaryReader>::vec(&pua_escape::encode(&s))),
-                    BinaryInput::Glob(g) => {
-                        let mut paths = Vec::new();
-                        g.glob_files(&cwd()?, &mut paths)?;
-                        for path in paths {
-                            readers.push(Box::from(crate::lang::data::binary::FileReader::new(
-                                File::open(path)?,
-                            )));
-                        }
-                    }
-                    BinaryInput::Regex(re) => {
-                        let mut paths = Vec::new();
-                        re.match_files(&cwd()?, &mut paths)?;
-                        for path in paths {
-                            readers.push(Box::from(crate::lang::data::binary::FileReader::new(
-                                File::open(path)?,
-                            )));
-                        }
-                    }
-                }
+                push_readers(i, strings, command_handle, &mut readers)?;
             }
             Ok(Box::from(crate::lang::data::binary::MultiReader::new(
                 VecDeque::from(readers),
@@ -170,37 +178,13 @@ impl ToReader for Vec<BinaryInput> {
     }
 }
 
+/// A reader over one input, where a string is content, not a path (`$http`'s `form`).
 pub fn input_reader(
     input: BinaryInput,
     command_handle: &CommandHandle,
 ) -> CrushResult<Box<dyn BinaryReader + Send + Sync>> {
     let mut readers: Vec<Box<dyn BinaryReader + Send + Sync>> = Vec::new();
-    match input {
-        BinaryInput::BinaryInputStream(mut s) => {
-            register_control(&mut s, command_handle);
-            readers.push(Box::from(s));
-        }
-        BinaryInput::Binary(b) => readers.push(<dyn BinaryReader>::vec(&b)),
-        BinaryInput::String(s) => readers.push(<dyn BinaryReader>::vec(&pua_escape::encode(&s))),
-        BinaryInput::Glob(g) => {
-            let mut paths = Vec::new();
-            g.glob_files(&cwd()?, &mut paths)?;
-            for path in paths {
-                readers.push(Box::from(crate::lang::data::binary::FileReader::new(
-                    File::open(path)?,
-                )));
-            }
-        }
-        BinaryInput::Regex(re) => {
-            let mut paths = Vec::new();
-            re.match_files(&cwd()?, &mut paths)?;
-            for path in paths {
-                readers.push(Box::from(crate::lang::data::binary::FileReader::new(
-                    File::open(path)?,
-                )));
-            }
-        }
-    }
+    push_readers(input, StringArgument::Content, command_handle, &mut readers)?;
     Ok(Box::from(crate::lang::data::binary::MultiReader::new(
         VecDeque::from(readers),
     )))

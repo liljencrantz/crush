@@ -12,10 +12,10 @@ $file_path := $($path.join $dir $name)
 assert ($(convert $string $file_path) == $("{}/{}".format $dir $name))
 
 if ($($host.os.name) == "linux") {
-    $bin.from "contents" | $bin.to $file_path
+    "contents" | $bin.from | $bin.to $file_path
 } else {
     $created := $true
-    try { $bin.from "contents" | $bin.to $file_path } catch {|$e| $created = $false}
+    try { "contents" | $bin.from | $bin.to $file_path } catch {|$e| $created = $false}
     if ($created == $false) {
         cmd rm "-rf" $dir
         exit
@@ -47,7 +47,7 @@ assert ($(cmd cat $file_path | convert $string) == "contents")
 # path (absolute, as globs passed to `cmd` are), its name's bytes intact.
 $sub := $($path.join $dir "sub\yfe")
 mkdir $sub
-$bin.from "inner" | $bin.to $($path.join $sub $name)
+"inner" | $bin.from | $bin.to $($path.join $sub $name)
 $previous := $($fs.pwd)
 cd $sub
 $pwd := $($fs.pwd)

@@ -20,8 +20,8 @@ $t | head 2 | $csv.to separator=";" header=$false | echo
 
 # An empty string and an empty value round-trip distinctly through a nullable column.
 $nullable := $($list.of "" "two\nlines" | select s={$value} | materialize)
-$back := $($csv.from $($nullable | $csv.to) head=1 s=$(one_of $string $empty) | materialize)
-$back_empty := $($csv.from "s\n\n" head=1 s=$(one_of $string $empty) | materialize)
+$back := $($($nullable | $csv.to) | $csv.from head=1 s=$(one_of $string $empty) | materialize)
+$back_empty := $("s\n\n" | $csv.from head=1 s=$(one_of $string $empty) | materialize)
 assert ($back[0].s == "") "a quoted empty field is an empty string, even in a nullable column"
 assert ($back[1].s == "two\nlines") "a quoted field may span lines"
 assert ($(typeof $back_empty[0].s) == $empty) "an unquoted empty field is empty in a nullable column"

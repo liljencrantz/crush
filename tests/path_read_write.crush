@@ -26,12 +26,13 @@ $copy := $($path.join $dir "b.txt")
 $path.read $file | $path.write $copy
 assert ($($path.read $copy | materialize | convert $string) == "again")
 
-# Decoders read the file `$path.read` gives them; a string given to one directly is
-# the data itself, not a path.
+# A decoder reads the file `$path.read` gives it, and the one a string argument names;
+# a string piped into one is the data itself, not a path.
 "{\"a\": 1}" | $bin.from | $path.write $($path.join $dir "c.json")
 assert ($($path.read $($path.join $dir "c.json") | $json.from).a == 1)
+assert ($($json.from $($path.join $dir "c.json")).a == 1)
 $msg := ""
-try { $json.from $($path.join $dir "c.json") } catch {|$e| $msg = $e.message}
+try { $($path.join $dir "c.json") | $json.from } catch {|$e| $msg = $e.message}
 assert ($msg != "")
 
 # Only a binary stream can be written.

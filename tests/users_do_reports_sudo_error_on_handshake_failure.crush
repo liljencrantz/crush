@@ -8,7 +8,7 @@
 $dir := $("/tmp/.users_do_sudo_error_test_{}".format $($random.integer 1000000000))
 mkdir $dir
 $script := $("{}/sudo".format $dir)
-$bin.from "#!/bin/sh\necho 'sudo: fake failure: user is not in the sudoers file' >&2\nexit 1\n" | $bin.to $script
+"#!/bin/sh\necho 'sudo: fake failure: user is not in the sudoers file' >&2\nexit 1\n" | $bin.from | $bin.to $script
 chmod $script permissions="u+x"
 $old_path := $($crush.env["PATH"])
 $crush.env["PATH"] = $("{}:{}".format $dir $old_path)

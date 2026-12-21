@@ -13,6 +13,6 @@
 # destructuring assignment instead of three separate statements.
 $script := $("/tmp/source_three_statements_repro_{}".format $($random.integer 1000000000))
 cmd rm "-f" $script
-$bin.from "echo a\necho b\necho c\n" | $bin.to $script
+"echo a\necho b\necho c\n" | $bin.from | $bin.to $script
 source $script
 cmd rm "-f" $script

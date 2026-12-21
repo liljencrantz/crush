@@ -59,7 +59,7 @@ $check "duration" 10s
 $check "glob" *.txt
 $check "regex" ^(a+)
 $check "path" ./Cargo.toml
-$check "table" $($csv.from "a,1\nb,2\n" key=$string val=$integer | materialize)
+$check "table" $("a,1\nb,2\n" | $csv.from key=$string val=$integer | materialize)
 $check "struct" $($struct.of x=1 y=2)
 $check "list" $($list.of 1 2 3)
 $check "dict" $($dict.of a=1 b=2)

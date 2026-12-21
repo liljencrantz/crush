@@ -7,15 +7,15 @@ $missing := $($d["no-such-key"])
 
 $struct.of a=1 b=$missing c="x" | $toml.to | echo
 
-$back := $($toml.from $(val $($struct.of a=1 b=$missing c="x") | $toml.to))
+$back := $($(val $($struct.of a=1 b=$missing c="x") | $toml.to) | $toml.from)
 assert ($back == $($struct.of a=1 c="x")) "the empty field should have been omitted, the rest kept"
 
 # Nested structs omit their own empty fields too.
-$nested_back := $($toml.from $(val $($struct.of outer=$($struct.of keep=1 drop=$missing)) | $toml.to))
+$nested_back := $($(val $($struct.of outer=$($struct.of keep=1 drop=$missing)) | $toml.to) | $toml.from)
 assert ($nested_back == $($struct.of outer=$($struct.of keep=1)))
 
 # Table rows are structs too, so a nullable column's empty cells are omitted per row.
-$rows := $($csv.from "1,\n,2\n" a=$(one_of $integer $empty) b=$(one_of $integer $empty) | materialize)
+$rows := $("1,\n,2\n" | $csv.from a=$(one_of $integer $empty) b=$(one_of $integer $empty) | materialize)
 $struct.of rows=$rows | $toml.to | echo
 
 # An empty list element can't be omitted without changing the list's meaning.

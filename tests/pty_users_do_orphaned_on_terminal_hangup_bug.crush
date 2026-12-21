@@ -21,7 +21,7 @@ $pid_file := $("/tmp/.pty_users_do_orphaned_on_hangup_{}".format $($random.integ
 $t := $(pty_spawn)
 $n := $(pty_enable_counted_prompt $t)
 $n = $(pty_run $t $n $("$pid_file := \"{}\"".format $pid_file))
-$n = $(pty_run $t $n "$users.me.do {$bin.from $(\"{}\".format $($crush.pid)) | $bin.to $pid_file; sleep 100s} &")
+$n = $(pty_run $t $n "$users.me.do {$(\"{}\".format $($crush.pid)) | $bin.from | $bin.to $pid_file; sleep 100s} &")
 
 $deadline := ($($time.now) + 20s)
 while {((!($path.exists($pid_file))) and ($($time.now) < $deadline))} {

@@ -6,7 +6,7 @@ $row0 := $($t[0])
 $val := $($row0.number)
 assert ($val == 0)
 
-$t2 := $($($csv.from "1,2\n" a=$integer b=$integer) | rename a=x b=y | materialize)
+$t2 := $($("1,2\n" | $csv.from a=$integer b=$integer) | rename a=x b=y | materialize)
 $row2 := $($t2[0])
 assert (($($row2.x)) == 1)
 assert (($($row2.y)) == 2)

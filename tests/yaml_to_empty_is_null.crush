@@ -6,13 +6,13 @@ $struct.of x=$missing y=1 | $yaml.to | echo
 $list.of 1 $missing 3 | $yaml.to | echo
 
 # (`$yaml.from` reads a mapping as a dict, not a struct.)
-$back := $($yaml.from $(val $($struct.of x=$missing y=1) | $yaml.to))
+$back := $($(val $($struct.of x=$missing y=1) | $yaml.to) | $yaml.from)
 assert ($(typeof $back["x"]) == $empty) "null should read back as empty"
 assert ($back["y"] == 1)
 
 # And a real-world document's nulls survive a JSON -> YAML -> crush round trip.
 $orig := $($path.read ./tests/fixtures/real_world_data/github_repo.json | $json.from)
-$via_yaml := $($yaml.from $(val $orig | $yaml.to))
+$via_yaml := $($(val $orig | $yaml.to) | $yaml.from)
 assert ($(typeof $via_yaml["mirror_url"]) == $empty)
 assert ($(typeof $via_yaml["temp_clone_token"]) == $empty)
 assert ($via_yaml["full_name"] == "liljencrantz/crush")

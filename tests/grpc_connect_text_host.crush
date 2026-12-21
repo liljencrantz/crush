@@ -4,7 +4,7 @@
 
 $port := $(convert $integer $($crush.env["GRPC_PORT"]))
 
-$from_binary := $($grpc.connect host=$($bin.from "localhost" | materialize) service="reverse.Reverser" plaintext=$true port=$port)
+$from_binary := $($grpc.connect host=$("localhost" | $bin.from | materialize) service="reverse.Reverser" plaintext=$true port=$port)
 $from_binary.close
 
 $from_string := $($grpc.connect host="localhost" service="reverse.Reverser" plaintext=$true port=$port)

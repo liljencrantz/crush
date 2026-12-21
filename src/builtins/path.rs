@@ -69,7 +69,7 @@ fn join(mut context: CommandContext) -> CrushResult<()> {
     output = Known(ValueType::BinaryInputStream),
     short = "Read the file at the path, as a `binary_stream`.",
     long = "The stream reads the file lazily, as it is consumed. Pipe it into a decoder such as `$json.from` or `$lines.from` to parse it, or through `materialize` to get a `binary` value.",
-    example = "$path.read ./Cargo.toml | $toml.from",
+    example = "$path.read ./Cargo.toml | $hex.to",
     example = "$path.read ./notes.txt | $lines.from",
 )]
 struct Read {

@@ -11,5 +11,5 @@ $list.of 1 $missing 3 | $json.to compact=$true | echo
 val $missing | $json.to | echo
 
 # And back again: null comes back as Value::Empty.
-$back := $($json.from $(val $($struct.of x=$missing) | $json.to))
+$back := $($(val $($struct.of x=$missing) | $json.to) | $json.from)
 assert ($(typeof $back.x) == $empty) "null should read back as empty"

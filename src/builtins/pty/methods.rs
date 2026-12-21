@@ -3,7 +3,7 @@ use crate::builtins::pty::session::PtySession;
 use crate::lang::command::Command;
 use crate::lang::command::OutputType::Known;
 use crate::lang::errors::CrushResult;
-use crate::lang::signature::binary_input::{BinaryInput, ToReader};
+use crate::lang::signature::binary_input::{BinaryInput, StringArgument, ToReader};
 use crate::lang::signature::patterns::Patterns;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::state::this::This;
@@ -54,7 +54,8 @@ fn write(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Write = Write::parse(context.remove_arguments(), &context.global_state.printer())?;
     let session = PtySession::get(&context.this.r#struct()?)?;
     let command_handle = context.command_handle().clone();
-    let mut reader = cfg.input.to_reader(context.input, &command_handle)?;
+    // A string is the text to send (`write "ls\n"`), not a path.
+    let mut reader = cfg.input.to_reader_with(StringArgument::Content, context.input, &command_handle)?;
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes)?;
     session.write_bytes(&bytes)?;

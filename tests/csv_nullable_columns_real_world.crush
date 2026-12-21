@@ -43,19 +43,19 @@ assert ($icard.Cabin == "B28")
 # back with the same column types gives back an identical table -- every originally
 # empty cell is empty again, every filled cell has the same value.
 $written := $($t | $csv.to | materialize)
-$back := $($csv.from $written head=1 @@ $columns | materialize)
+$back := $($written | $csv.from head=1 @@ $columns | materialize)
 assert ($back == $t) "the table should survive a csv round trip unchanged"
 
 # The written text is the original file, line for line, apart from the original's CRLF
 # line endings (`$csv.to` writes plain `\n`) -- same header, same quoting, same number
 # formatting.
 $original_lines := $($path.read $file | $lines.from strip_whitespace=$true | $list.collect line)
-$written_lines := $($lines.from $written | $list.collect line)
+$written_lines := $($written | $lines.from | $list.collect line)
 assert ($written_lines == $original_lines) "csv.to should reproduce the original file's text"
 
 # Fractional values in a nullable float column (not present in this sample, so checked
 # inline here).
-$ages := $($csv.from "a,20.5\nb,\nc,0.42\n" name=$string age=$(one_of $float $empty) | materialize)
+$ages := $("a,20.5\nb,\nc,0.42\n" | $csv.from name=$string age=$(one_of $float $empty) | materialize)
 assert ($ages[0].age == 20.5)
 assert ($(typeof $ages[1].age) == $empty)
 assert ($ages[2].age == 0.42)

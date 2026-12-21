@@ -4845,7 +4845,7 @@ value is rejected rather than silently clamped.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use <code>$path.read</code> for one named file). If unspecified, reads from the input pipe.</p>
+<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) what to read: a string is the path of a file to read, a glob or regex reads every file it matches, a binary is the data itself, and a binary_stream is read to its end. If unspecified, reads the input pipe, where a string is the data itself.</p>
 </li>
 <li><p><code>alphabet</code> (default: <code>standard</code>) base64 encoding style to use.</p>
 </li>
@@ -4891,7 +4891,7 @@ value is rejected rather than silently clamped.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use <code>$path.read</code> for one named file). If unspecified, reads from the input pipe.</p>
+<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) what to read: a string is the path of a file to read, a glob or regex reads every file it matches, a binary is the data itself, and a binary_stream is read to its end. If unspecified, reads the input pipe, where a string is the data itself.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -4926,11 +4926,11 @@ value is rejected rather than silently clamped.</p>
 <p>Fields starting with <code>&quot;</code> are quoted fields (RFC 4180 style): they may contain the separator and line breaks, and <code>&quot;&quot;</code> inside them is a literal quote. Both <code>\n</code> and <code>\r\n</code> line endings are accepted.</p>
 <p>For a nullable column type such as <code>$(one_of $float $empty)</code>, an empty field is read as <a href="#types-empty"><code>empty</code></a>, while a quoted empty field (<code>&quot;&quot;</code>) is an empty string -- the same convention <code>$csv.to</code> writes.</p>
 <h1>Examples</h1>
-<pre><code><span class="tok-command">$path.read</span> <span class="tok-file_literal">./people.csv</span> <span class="tok-operator">|</span> <span class="tok-command">$csv.from</span> <span class="tok-string_literal">separator</span><span class="tok-operator">=</span><span class="tok-string_literal">&quot;,&quot;</span> <span class="tok-string_literal">head</span><span class="tok-operator">=</span><span class="tok-numeric_literal">1</span> <span class="tok-string_literal">name</span><span class="tok-operator">=</span><a href="#types-string"><span class="tok-identifier">$string</span></a> <span class="tok-string_literal">age</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-string_literal">nick</span><span class="tok-operator">=</span><a href="#types-string"><span class="tok-identifier">$string</span></a></code></pre>
+<pre><code><span class="tok-command">$csv.from</span> <span class="tok-file_literal">people.csv</span> <span class="tok-string_literal">separator</span><span class="tok-operator">=</span><span class="tok-string_literal">&quot;,&quot;</span> <span class="tok-string_literal">head</span><span class="tok-operator">=</span><span class="tok-numeric_literal">1</span> <span class="tok-string_literal">name</span><span class="tok-operator">=</span><a href="#types-string"><span class="tok-identifier">$string</span></a> <span class="tok-string_literal">age</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a> <span class="tok-string_literal">nick</span><span class="tok-operator">=</span><a href="#types-string"><span class="tok-identifier">$string</span></a></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use <code>$path.read</code> for one named file). If unspecified, reads from the input pipe.</p>
+<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) what to read: a string is the path of a file to read, a glob or regex reads every file it matches, a binary is the data itself, and a binary_stream is read to its end. If unspecified, reads the input pipe, where a string is the data itself.</p>
 </li>
 <li><p><code>&lt;any&gt;=$type</code> (type) name and type of all columns.</p>
 </li>
@@ -4993,7 +4993,7 @@ value is rejected rather than silently clamped.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use <code>$path.read</code> for one named file). If unspecified, reads from the input pipe.</p>
+<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) what to read: a string is the path of a file to read, a glob or regex reads every file it matches, a binary is the data itself, and a binary_stream is read to its end. If unspecified, reads the input pipe, where a string is the data itself.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -5035,7 +5035,7 @@ value is rejected rather than silently clamped.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use <code>$path.read</code> for one named file). If unspecified, reads from the input pipe.</p>
+<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) what to read: a string is the path of a file to read, a glob or regex reads every file it matches, a binary is the data itself, and a binary_stream is read to its end. If unspecified, reads the input pipe, where a string is the data itself.</p>
 </li>
 </ul>
 </div>
@@ -5081,7 +5081,7 @@ value is rejected rather than silently clamped.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use <code>$path.read</code> for one named file). If unspecified, reads from the input pipe.</p>
+<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) what to read: a string is the path of a file to read, a glob or regex reads every file it matches, a binary is the data itself, and a binary_stream is read to its end. If unspecified, reads the input pipe, where a string is the data itself.</p>
 </li>
 <li><p><code>skip_empty_lines</code> (default: <code>$false</code>) do not emit empty lines.</p>
 </li>
@@ -5173,11 +5173,11 @@ to one component of one.</p>
 format header (including whatever compression it names) are read and undone
 transparently before the value itself is decoded.</p>
 <h1>Examples</h1>
-<pre><code><span class="tok-command">$path.read</span> <span class="tok-file_literal">./serialized.pup</span> <span class="tok-operator">|</span> <span class="tok-command">$pup.from</span></code></pre>
+<pre><code><span class="tok-command">$pup.from</span> <span class="tok-file_literal">serialized.pup</span></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use <code>$path.read</code> for one named file). If unspecified, reads from the input pipe.</p>
+<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) what to read: a string is the path of a file to read, a glob or regex reads every file it matches, a binary is the data itself, and a binary_stream is read to its end. If unspecified, reads the input pipe, where a string is the data itself.</p>
 </li>
 </ul>
 </div>
@@ -5221,7 +5221,7 @@ itself) shouldn&#39;t rely on <code>$pup.to</code> delivering bytes promptly.</p
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use <code>$path.read</code> for one named file). If unspecified, reads from the input pipe.</p>
+<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) what to read: a string is the path of a file to read, a glob or regex reads every file it matches, a binary is the data itself, and a binary_stream is read to its end. If unspecified, reads the input pipe, where a string is the data itself.</p>
 </li>
 <li><p><code>separator</code> (one_of $string $binary) characters to split on.</p>
 </li>
@@ -5250,14 +5250,14 @@ itself) shouldn&#39;t rely on <code>$pup.to</code> delivering bytes promptly.</p
 <h4 class="cmd-title"><code>$io.toml.from</code></h4>
 <div class="cmd-doc"><pre><code><span class="tok-command">$io.toml.from</span> <span class="tok-operator">[</span><span class="tok-string_literal">files</span><span class="tok-operator">=</span><span class="tok-string_literal">one_of</span> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a> <a href="#types-binary_stream"><span class="tok-identifier">$binary_stream</span></a> <a href="#types-glob"><span class="tok-identifier">$glob</span></a> <a href="#types-re"><span class="tok-identifier">$re</span></a><span class="tok-error">.</span><span class="tok-file_literal">..</span><span class="tok-operator">]</span></code></pre>
 <p>Parse toml format.</p>
-<p>Input is a string, binary or binary stream, or files matched by a glob or regex; use <code>$path.read</code> to read a named file. All Toml types except datetime are supported. Datetime is not supported because the rust toml library currently doesn&#39;t support accessing the internal state of a datetime.</p>
+<p>Reads the file a string names, the files a glob or regex matches, or a binary or binary stream (piped input is the data itself). All Toml types except datetime are supported. Datetime is not supported because the rust toml library currently doesn&#39;t support accessing the internal state of a datetime.</p>
 <p>When deserializing a list, <code>$toml.from</code> will try to infer the type of the list. If all of the elements of the list are of the same type, the list will be parametrized to the same type. If all elements are objects, and all objects have the same set of fields with the same types, the list will be turned into a table.</p>
 <h1>Examples</h1>
-<pre><code><span class="tok-command">$path.read</span> <span class="tok-file_literal">./Cargo.toml</span> <span class="tok-operator">|</span> <span class="tok-command">$toml.from</span></code></pre>
+<pre><code><span class="tok-command">$toml.from</span> <span class="tok-file_literal">Cargo.toml</span></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use <code>$path.read</code> for one named file). If unspecified, reads from the input pipe.</p>
+<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) what to read: a string is the path of a file to read, a glob or regex reads every file it matches, a binary is the data itself, and a binary_stream is read to its end. If unspecified, reads the input pipe, where a string is the data itself.</p>
 </li>
 </ul>
 </div>
@@ -5302,7 +5302,7 @@ itself) shouldn&#39;t rely on <code>$pup.to</code> delivering bytes promptly.</p
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use <code>$path.read</code> for one named file). If unspecified, reads from the input pipe.</p>
+<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) what to read: a string is the path of a file to read, a glob or regex reads every file it matches, a binary is the data itself, and a binary_stream is read to its end. If unspecified, reads the input pipe, where a string is the data itself.</p>
 </li>
 </ul>
 <h2>Output signature</h2>
@@ -5331,7 +5331,7 @@ itself) shouldn&#39;t rely on <code>$pup.to</code> delivering bytes promptly.</p
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
-<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use <code>$path.read</code> for one named file). If unspecified, reads from the input pipe.</p>
+<li><p><code>files</code> (one_of $glob $re $string $binary $binary_stream) what to read: a string is the path of a file to read, a glob or regex reads every file it matches, a binary is the data itself, and a binary_stream is read to its end. If unspecified, reads the input pipe, where a string is the data itself.</p>
 </li>
 </ul>
 </div>
@@ -5713,7 +5713,7 @@ Nothing is looked up on disk: the parts needn&#39;t exist, and <code>..</code> a
 <p>Read the file at the path, as a <a href="#types-binary_stream"><code>binary_stream</code></a>.</p>
 <p>The stream reads the file lazily, as it is consumed. Pipe it into a decoder such as <code>$json.from</code> or <code>$lines.from</code> to parse it, or through <a href="#types-materialize"><code>materialize</code></a> to get a <a href="#types-binary"><code>binary</code></a> value.</p>
 <h1>Examples</h1>
-<pre><code><span class="tok-command">$path.read</span> <span class="tok-file_literal">./Cargo.toml</span> <span class="tok-operator">|</span> <span class="tok-command">$toml.from</span>
+<pre><code><span class="tok-command">$path.read</span> <span class="tok-file_literal">./Cargo.toml</span> <span class="tok-operator">|</span> <span class="tok-command">$hex.to</span>
 <span class="tok-command">$path.read</span> <span class="tok-file_literal">./notes.txt</span> <span class="tok-operator">|</span> <span class="tok-command">$lines.from</span></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
@@ -6366,7 +6366,7 @@ whole stream never has to be materialized to pick them -- only <code>rows</code>
 ever held in memory at once. Output order is not the input order.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Pick 5 pseudo-random lines out of a huge file, without reading it all into memory</span>
-<span class="tok-command">$path.read</span> <span class="tok-file_literal">./big_log_file.txt</span> <span class="tok-operator">|</span> <span class="tok-command">$lines.from</span> <span class="tok-operator">|</span> <a href="#stream-sample"><span class="tok-command">sample</span></a> <span class="tok-numeric_literal">5</span></code></pre>
+<span class="tok-command">$lines.from</span> <span class="tok-file_literal">big_log_file.txt</span> <span class="tok-operator">|</span> <a href="#stream-sample"><span class="tok-command">sample</span></a> <span class="tok-numeric_literal">5</span></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -6612,7 +6612,7 @@ the second stream, and so on. All streams must have identical column types.</p>
 <h1>Examples</h1>
 <pre><code><span class="tok-comment"># Fails unless $p has every member and field of the class $point</span>
 <span class="tok-identifier">$q</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><a href="#types-cast"><span class="tok-command">cast</span></a> <span class="tok-identifier">$p</span> <span class="tok-identifier">$point</span><span class="tok-operator">)</span>
-<span class="tok-identifier">$config</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><a href="#types-cast"><span class="tok-command">cast</span></a> <span class="tok-operator">$(</span><span class="tok-command">$path.read</span> <span class="tok-file_literal">./config.json</span> <span class="tok-operator">|</span> <span class="tok-command">$json.from</span><span class="tok-operator">)</span> <span class="tok-operator">$(</span><a href="#types-struct"><span class="tok-identifier">$struct</span></a> <span class="tok-string_literal">name</span><span class="tok-operator">=</span><a href="#types-string"><span class="tok-identifier">$string</span></a> <span class="tok-string_literal">port</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">)</span><span class="tok-operator">)</span></code></pre>
+<span class="tok-identifier">$config</span> <span class="tok-operator">:=</span> <span class="tok-operator">$(</span><a href="#types-cast"><span class="tok-command">cast</span></a> <span class="tok-operator">$(</span><span class="tok-command">$json.from</span> <span class="tok-file_literal">config.json</span><span class="tok-operator">)</span> <span class="tok-operator">$(</span><a href="#types-struct"><span class="tok-identifier">$struct</span></a> <span class="tok-string_literal">name</span><span class="tok-operator">=</span><a href="#types-string"><span class="tok-identifier">$string</span></a> <span class="tok-string_literal">port</span><span class="tok-operator">=</span><a href="#types-integer"><span class="tok-identifier">$integer</span></a><span class="tok-operator">)</span><span class="tok-operator">)</span></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -6953,7 +6953,7 @@ form.</p>
 <div class="cmd-doc"><pre><code><span class="tok-command">$types.binary.__getitem__</span><span class="tok-operator">[</span><span class="tok-string_literal">index</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span></code></pre>
 <p>Returns the byte at the specified offset.</p>
 <h1>Examples</h1>
-<pre><code><span class="tok-operator">$(</span><span class="tok-command">$path.read</span> <span class="tok-file_literal">./Cargo.toml</span> <span class="tok-operator">|</span> <span class="tok-command">$bin.from</span> <span class="tok-operator">|</span> <a href="#types-materialize"><span class="tok-command">materialize</span></a><span class="tok-operator">)</span><span class="tok-operator">[</span><span class="tok-numeric_literal">4</span><span class="tok-operator">]</span></code></pre>
+<pre><code><span class="tok-operator">$(</span><span class="tok-command">$bin.from</span> <span class="tok-file_literal">Cargo.toml</span> <span class="tok-operator">|</span> <a href="#types-materialize"><span class="tok-command">materialize</span></a><span class="tok-operator">)</span><span class="tok-operator">[</span><span class="tok-numeric_literal">4</span><span class="tok-operator">]</span></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
@@ -8278,7 +8278,7 @@ methods for adding, removing, or replacing rows. The most similar type is
 <div class="cmd-doc"><pre><code><span class="tok-command">$types.table.__getitem__</span><span class="tok-operator">[</span><span class="tok-string_literal">index</span><span class="tok-operator">=</span><span class="tok-string_literal">integer</span><span class="tok-operator">]</span></code></pre>
 <p>Returns the specified row of the table as a struct.</p>
 <h1>Examples</h1>
-<pre><code><span class="tok-operator">$(</span><span class="tok-command">$path.read</span> <span class="tok-file_literal">./Cargo.toml</span> <span class="tok-operator">|</span> <span class="tok-command">$bin.from</span> <span class="tok-operator">|</span> <a href="#types-materialize"><span class="tok-command">materialize</span></a><span class="tok-operator">)</span><span class="tok-operator">[</span><span class="tok-numeric_literal">4</span><span class="tok-operator">]</span></code></pre>
+<pre><code><span class="tok-operator">$(</span><span class="tok-command">$bin.from</span> <span class="tok-file_literal">Cargo.toml</span> <span class="tok-operator">|</span> <a href="#types-materialize"><span class="tok-command">materialize</span></a><span class="tok-operator">)</span><span class="tok-operator">[</span><span class="tok-numeric_literal">4</span><span class="tok-operator">]</span></code></pre>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>

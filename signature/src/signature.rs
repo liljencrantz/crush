@@ -87,7 +87,7 @@ impl Signature {
     pub fn is_path(&self) -> bool {
         match &self.signature_type {
             SignatureType::Simple(t) | SignatureType::Vec(t) | SignatureType::Option(t) => {
-                matches!(t, SimpleSignature::PathBuf | SimpleSignature::Files)
+                matches!(t, SimpleSignature::PathBuf | SimpleSignature::Files | SimpleSignature::BinaryInput)
             }
             _ => false,
         }
