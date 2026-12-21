@@ -11,13 +11,6 @@ use crate::lang::value::Value;
 use crate::lang::value::ValueType;
 use signature::signature;
 use std::fs::File;
-use std::path::PathBuf;
-
-/// The path a `Text` names: a string's raw bytes (see the `pua-escape` crate) become the
-/// path's bytes, so every path, valid UTF-8 or not, round-trips.
-fn path_of(text: &Text) -> PathBuf {
-    pua_escape::to_path_buf(&text.to_string_total())
-}
 
 #[signature(
     path.exists,
@@ -36,7 +29,7 @@ struct Exists {
 
 fn exists(mut context: CommandContext) -> CrushResult<()> {
     let cfg = Exists::parse(context.remove_arguments(), &context.global_state.printer())?;
-    context.output.send(Value::Bool(path_of(&cfg.path).exists()))
+    context.output.send(Value::Bool(cfg.path.as_path().exists()))
 }
 
 #[signature(
@@ -62,9 +55,9 @@ struct Join {
 
 fn join(mut context: CommandContext) -> CrushResult<()> {
     let cfg = Join::parse(context.remove_arguments(), &context.global_state.printer())?;
-    let mut res = path_of(&cfg.base);
+    let mut res = cfg.base.as_path();
     for part in &cfg.parts {
-        res = res.join(path_of(part));
+        res = res.join(part.as_path());
     }
     context.output.send(Value::from(res))
 }
@@ -90,7 +83,7 @@ fn read(mut context: CommandContext) -> CrushResult<()> {
     context
         .output
         .send(Value::BinaryInputStream(<dyn BinaryReader>::paths(vec![
-            path_of(&cfg.path),
+            cfg.path.as_path(),
         ])?))
 }
 
@@ -114,7 +107,7 @@ fn write(mut context: CommandContext) -> CrushResult<()> {
     let cfg = Write::parse(context.remove_arguments(), &context.global_state.printer())?;
     match context.input.recv()? {
         Value::BinaryInputStream(mut input) => {
-            let mut out = File::create(path_of(&cfg.path))?;
+            let mut out = File::create(cfg.path.as_path())?;
             std::io::copy(input.as_mut(), &mut out)?;
             context.output.empty()
         }
@@ -140,7 +133,7 @@ struct Name {
 fn name(mut context: CommandContext) -> CrushResult<()> {
     let cfg = Name::parse(context.remove_arguments(), &context.global_state.printer())?;
     context.output.send(Value::from(
-        path_of(&cfg.path)
+        cfg.path.as_path()
             .file_name()
             .map(pua_escape::from_os_str)
             .ok_or("Invalid file path.")?
@@ -165,7 +158,7 @@ struct Parent {
 fn parent(mut context: CommandContext) -> CrushResult<()> {
     let cfg = Parent::parse(context.remove_arguments(), &context.global_state.printer())?;
     context.output.send(Value::from(
-        path_of(&cfg.path).parent().ok_or("Invalid file path.")?,
+        cfg.path.as_path().parent().ok_or("Invalid file path.")?,
     ))
 }
 

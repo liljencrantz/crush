@@ -31,3 +31,7 @@ assert ($($path.exists ./no_such_file_for_path_exists) == $false)
 # Expression mode.
 assert ($path.exists("Cargo.toml"))
 assert ($path.name("/a/b") == "b")
+
+# A binary names the path of exactly its bytes.
+assert $($path.exists $(convert $binary "Cargo.toml"))
+assert ($($path.exists $(convert $binary "no_such_file_zz")) == $false)

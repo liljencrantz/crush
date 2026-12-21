@@ -48,7 +48,7 @@ impl TryFrom<Value> for BinaryInput {
             Value::Glob(v) => Ok(BinaryInput::Glob((*v).clone())),
             Value::Regex(v) => Ok(BinaryInput::Regex(v.1.clone())),
             v => command_error(format!(
-                "Invalid type `{}`, expected `one_of $string $binary $binary_input_stream $glob $re`.",
+                "Invalid type `{}`, expected `one_of $string $binary $binary_stream $glob $re`.",
                 v.value_type().brief()
             )),
         }
@@ -129,7 +129,7 @@ impl ToReader for Vec<BinaryInput> {
                 Value::Binary(b) => Ok(<dyn BinaryReader>::vec(&b)),
                 Value::String(s) => Ok(<dyn BinaryReader>::vec(&pua_escape::encode(&s))),
                 v => command_error(format!(
-                    "Expected `one_of $binary $binary_input_stream $string`, but got `{}`",
+                    "Expected `one_of $binary $binary_stream $string`, but got `{}`",
                     v.value_type().brief()
                 )),
             }

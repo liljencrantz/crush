@@ -176,6 +176,13 @@ pub fn value_type_from_json(v: &Json) -> CrushResult<ValueType> {
             "struct" => Ok(ValueType::empty_struct()),
             "list" => Ok(ValueType::List(None)),
             "dict" => Ok(ValueType::Dict(None)),
+            // The `file` type is gone: a path is a string. A signature naming it was
+            // installed by an older crush, and rebuilding it fixes that.
+            "file" => data_error(
+                "The value type `file` in this native command signature no longer exists (a path \
+                 is a plain string now): the command was installed by an older crush. Reinstall it \
+                 with `scripts/install.sh`",
+            ),
             other => data_error(format!(
                 "Unknown value type `{}` in native command signature",
                 other
@@ -731,7 +738,8 @@ mod tests {
     #[test]
     fn the_removed_file_type_is_rejected() {
         // A path is a string now; a signature still naming `file` is from an older crush.
-        assert!(value_type_from_json(&Json::String("file".to_string())).is_err());
+        let err = value_type_from_json(&Json::String("file".to_string())).unwrap_err();
+        assert!(err.message().contains("scripts/install.sh"), "{}", err.message());
     }
 
     #[test]

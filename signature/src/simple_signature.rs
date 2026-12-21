@@ -190,7 +190,7 @@ impl SimpleSignature {
             SimpleSignature::PathBuf => "string",
             SimpleSignature::Scope => "scope",
             SimpleSignature::BinaryInput => {
-                "one_of $string $binary $binary_input_stream $glob $re"
+                "one_of $string $binary $binary_stream $glob $re"
             }
             SimpleSignature::Files => "one_of $string $glob $re",
             SimpleSignature::Text => "$(one_of $string $binary)",
