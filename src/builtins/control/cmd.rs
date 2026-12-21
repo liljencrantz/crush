@@ -34,13 +34,18 @@ use std::process::{Child, Stdio};
     needs_scope = false,
     short = "Execute an external command.",
     long = "Globs are file-expanded. Argument and switch order is preserved. If the spawned process exits with a nonzero status, raises a catchable ExternalCommandError.",
+    long = "",
+    long = "A command with a `/` in it (`./build.sh`, `/bin/ls`, `bin/tool`) is the path of the program to run. Any other name (`ls`, `build.sh`) is looked up on `$PATH` only, never in the current directory, the way a POSIX shell does: write a program in the current directory as `./build.sh`. Tab completion does so for you.",
+    example = "cmd ls \"-l\"",
+    example = "cmd ./build.sh --release",
     output = Known(ValueType::BinaryInputStream),
     can_block = true,
     complete = fish_complete_cmd,
 )]
 #[allow(unused)]
 pub struct Cmd {
-    #[description("the file path to the command to execute.")]
+    #[description("the program to run: a path if it has a `/` in it, else a name looked up on `$PATH`.")]
+    #[executable]
     command: PathBuf,
     #[named()]
     #[description(
@@ -770,6 +775,21 @@ fn cmd_internal(
     }
 }
 
+/// The error for a command name found neither as a path nor on `$PATH`. A name without
+/// a `/` is never looked up in the current directory, so when a file of that name is
+/// there, it was most likely what was meant.
+fn unknown_command_message(name: &str) -> String {
+    let local = !name.contains('/')
+        && crate::util::file::cwd()
+            .map(|cwd| cwd.join(pua_escape::to_path_buf(name)).is_file())
+            .unwrap_or(false);
+    if local {
+        format!("Unknown command `{}`, did you mean `./{}`?", name, name)
+    } else {
+        format!("Unknown command `{}`", name)
+    }
+}
+
 fn cmd(mut context: CommandContext) -> CrushResult<()> {
     let mut arguments = context.remove_arguments();
     if arguments.is_empty() {
@@ -782,7 +802,7 @@ fn cmd(mut context: CommandContext) -> CrushResult<()> {
             if let Some(file) = resolve_external_command(s.as_ref())? {
                 cmd_internal(context, file, arguments)
             } else {
-                command_error(format!("Unknown command `{}`", s))
+                command_error(unknown_command_message(&s))
             }
         }
 

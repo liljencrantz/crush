@@ -26,8 +26,8 @@ use signature::signature;
     example = "$t.close",
 )]
 pub struct Create {
-    #[description("the program to run, e.g. `crush`.")]
-    #[file_completion]
+    #[description("the program to run, e.g. `crush`. A name without a `/` is looked up on `$PATH`; write a program in the current directory as `./name`.")]
+    #[executable]
     command: Text,
     #[unnamed()]
     #[description("arguments to pass to the program.")]

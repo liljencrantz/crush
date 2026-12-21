@@ -428,6 +428,7 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                 let mut completion_command = quote! {None};
                 let mut is_dirs_only = false;
                 let mut is_file_completion = false;
+                let mut is_executable = false;
 
                 if !field.attrs.is_empty() {
                     for attr in &field.attrs {
@@ -462,6 +463,8 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                             is_dirs_only = true;
                         } else if call_is_named(attr, "file_completion") {
                             is_file_completion = true;
+                        } else if call_is_named(attr, "executable") {
+                            is_executable = true;
                         }
                     }
                 }
@@ -479,7 +482,7 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                 )?;
                 // A path parameter is completed with file names, as is a directory
                 // one and a `Text` marked `#[file_completion]`.
-                is_file_completion |= field_signature.is_path() || is_dirs_only;
+                is_file_completion |= field_signature.is_path() || is_dirs_only || is_executable;
                 let type_data = field_signature.type_data()?;
 
                 // `type_data.bullet_name`, when set (only ever for a
@@ -584,6 +587,7 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                         default: #default_value_node,
                         dirs_only: #is_dirs_only,
                         file_completion: #is_file_completion,
+                        executable: #is_executable,
                         annotated: false,
                     },
                 };

@@ -1,0 +1,22 @@
+# `cmd` looks a name without a `/` up on `$PATH` only, never in the current directory.
+# When the name isn't found there but a file of that name is in the current directory,
+# the error says how to run it instead.
+$dir := $("/tmp/.cmd_unknown_command_hint_{}".format $($random.integer 1000000000))
+mkdir $dir
+$previous := $($fs.pwd)
+cd $dir
+"#!/bin/sh\necho hi\n" | $bin.from | $path.write ./zz_local_tool.sh
+cmd chmod "+x" ./zz_local_tool.sh
+
+$msg := ""
+try { cmd zz_local_tool.sh q } catch {|$e| $msg = $e.message}
+assert ($msg == "Unknown command `zz_local_tool.sh`, did you mean `./zz_local_tool.sh`?") $msg
+# Written with its `./`, it runs.
+assert ($(cmd ./zz_local_tool.sh | materialize | convert $string) == "hi\n")
+# No such file here: no hint.
+$msg = ""
+try { cmd zz_no_such_tool_anywhere } catch {|$e| $msg = $e.message}
+assert ($msg == "Unknown command `zz_no_such_tool_anywhere`")
+
+cd $previous
+cmd rm "-rf" $dir

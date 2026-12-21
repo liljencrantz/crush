@@ -258,3 +258,28 @@ fn path_arguments_of_real_builtins_complete_files() {
         }
     }
 }
+
+/// `cmd` looks a name without a `/` up on `$PATH` only, so completing a file in the
+/// current directory as its command writes it `./name`, as for `$pty.create`.
+#[test]
+fn cmd_completes_a_local_program_with_a_leading_dot_slash() {
+    let s = Scope::create_root();
+    crate::builtins::declare(&s, &test_global_state()).unwrap();
+    let mut lister = FakeDirectoryLister::new("/home/rabbit");
+    lister.add("/home/rabbit", &vec!["zzbuild.sh"]);
+    for (line, wanted) in [
+        ("cmd zzbui", "cmd ./zzbuild.sh "),
+        ("cmd \"zzbui", "cmd \"./zzbuild.sh\" "),
+        ("$pty.create zzbui", "$pty.create ./zzbuild.sh "),
+        ("cmd ls zzbui", "cmd ls zzbuild.sh "),
+    ] {
+        let completions = complete(line, line.len(), &s, &parser(), &lister).unwrap();
+        assert!(
+            completions.iter().any(|c| c.complete(line) == wanted),
+            "expected `{}` to complete to `{}`, got {:?}",
+            line,
+            wanted,
+            completions.iter().map(|c| c.complete(line)).collect::<Vec<_>>()
+        );
+    }
+}

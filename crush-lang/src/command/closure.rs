@@ -932,6 +932,7 @@ fn compile_signature(
                     default,
                     dirs_only: false,
                     file_completion: false,
+                    executable: false,
                     annotated,
                 })
             }
@@ -948,6 +949,7 @@ fn compile_signature(
                     default: None,
                     dirs_only: false,
                     file_completion: false,
+                    executable: false,
                     annotated,
                 })
             }
@@ -964,6 +966,7 @@ fn compile_signature(
                     default: None,
                     dirs_only: false,
                     file_completion: false,
+                    executable: false,
                     annotated,
                 })
             }
@@ -1006,6 +1009,7 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
                     default,
                     dirs_only: false,
                     file_completion: false,
+                    executable: false,
                     annotated,
                 })
             }
@@ -1022,6 +1026,7 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
                     default: None,
                     dirs_only: false,
                     file_completion: false,
+                    executable: false,
                     annotated,
                 })
             }
@@ -1038,6 +1043,7 @@ fn compile_signature_pure(signature: &[ParameterDefinition], env: &Scope) -> Opt
                     default: None,
                     dirs_only: false,
                     file_completion: false,
+                    executable: false,
                     annotated,
                 })
             }
@@ -2100,6 +2106,7 @@ impl<'a> ClosureDeserializer<'a> {
             // just above.
             dirs_only: false,
             file_completion: false,
+            executable: false,
         })
     }
 
@@ -2452,6 +2459,7 @@ mod tests {
             unnamed: false,
             dirs_only: false,
             file_completion: false,
+            executable: false,
             annotated: false,
         }
     }

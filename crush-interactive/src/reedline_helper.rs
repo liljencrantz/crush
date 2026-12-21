@@ -41,7 +41,7 @@ impl CrushCompleter {
                 description: c.description().map(|d| d.to_string()),
                 style: None,
                 extra: None,
-                span: Span::new(pos, pos),
+                span: Span::new(pos - c.replaced(), pos),
                 append_whitespace: false,
                 match_indices: None,
             })

@@ -790,6 +790,7 @@ fn new(mut context: CommandContext) -> CrushResult<()> {
             unnamed: false,
             dirs_only: false,
             file_completion: false,
+            executable: false,
             annotated: false,
         })
         .collect::<Vec<_>>();

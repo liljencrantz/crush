@@ -1054,6 +1054,7 @@ fn method_value(
             dirs_only: false,
             // A file descriptor is passed as the path of the file to open.
             file_completion: a.signature == "h",
+            executable: false,
             annotated: false,
         })
         .collect::<Vec<_>>();

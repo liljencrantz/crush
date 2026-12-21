@@ -24,7 +24,7 @@ use crate::lang::state::scope::Scope;
 use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::value::{Value, ValueType};
 use crate::util::directory_lister::DirectoryLister;
-use crate::util::escape::{escape, escape_without_quotes};
+use crate::util::escape::{escape, escape_unquoted_word, escape_without_quotes};
 use crate::util::file::cwd;
 use crate::util::glob::Glob;
 use nix::NixPath;
@@ -48,6 +48,11 @@ pub struct Completion {
     /// command-name/namespace candidate, or a `Parameter`'s own `description` for
     /// a named-argument/option candidate.
     description: Option<String>,
+    /// How many bytes of the line right before `position` this completion replaces --
+    /// usually none: most completions only append to what was typed. A completed file
+    /// name that has to be written differently from how its start was typed (quoted, or
+    /// with a `./` in front) replaces the whole word typed so far instead.
+    replaced: usize,
 }
 
 impl Completion {
@@ -61,7 +66,20 @@ impl Completion {
             display: display.into(),
             position,
             description: None,
+            replaced: 0,
         }
+    }
+
+    /// The same completion, replacing the `replaced` bytes of the line right before its
+    /// position (the word typed so far) instead of only inserting after them.
+    pub fn replacing(mut self, replaced: usize) -> Completion {
+        self.replaced = replaced;
+        self
+    }
+
+    /// How many bytes right before the cursor this completion replaces: see `replacing`.
+    pub fn replaced(&self) -> usize {
+        self.replaced
     }
 
     /// Attaches a description to this completion -- see the field's own doc
@@ -77,7 +95,7 @@ impl Completion {
 
     pub fn complete(&self, line: &str) -> String {
         let mut res = line.to_string();
-        res.insert_str(self.position, &self.completion);
+        res.replace_range(self.position - self.replaced..self.position, &self.completion);
         res
     }
 
@@ -308,18 +326,64 @@ fn complete_external_commands(
     Ok(())
 }
 
+/// How many bytes the word being typed takes up at the end of `line` (the text up to
+/// the cursor), as written there, escapes and all: back to the opening `"` of a quoted
+/// word, or for an unquoted one to the unescaped whitespace or `=` before it.
+fn typed_word_len(line: &str, quoted: TextLiteralStyle) -> usize {
+    let bytes = line.as_bytes();
+    let escaped = |i: usize| i > 0 && bytes[i - 1] == b'\\' && !(i > 1 && bytes[i - 2] == b'\\');
+    let mut i = bytes.len();
+    while i > 0 {
+        let b = bytes[i - 1];
+        let ends = match quoted {
+            TextLiteralStyle::Quoted => b == b'"' && !escaped(i - 1),
+            TextLiteralStyle::Unquoted => (b.is_ascii_whitespace() || b == b'=') && !escaped(i - 1),
+        };
+        if ends {
+            return match quoted {
+                TextLiteralStyle::Quoted => bytes.len() - (i - 1),
+                TextLiteralStyle::Unquoted => bytes.len() - i,
+            };
+        }
+        i -= 1;
+    }
+    bytes.len()
+}
+
+/// How a completed file name is written into the line.
+#[derive(Clone, Copy)]
+struct FileCompletionStyle {
+    /// Whether the name is being typed inside a double-quoted string, which a
+    /// completed file name then closes.
+    quoted: TextLiteralStyle,
+    /// Only offer directories.
+    dirs_only: bool,
+    /// The argument names a program to run (`cmd`'s command): a file in the current
+    /// directory is written `./name`, since a name without a `/` would be looked up on
+    /// `$PATH` instead.
+    executable: bool,
+    /// The length, as written in the line, of the word typed so far, if known: needed
+    /// to rewrite that word rather than only append to it (to quote it, or to put `./`
+    /// in front of it).
+    typed: Option<usize>,
+}
+
+impl FileCompletionStyle {
+    fn plain(quoted: TextLiteralStyle, dirs_only: bool) -> FileCompletionStyle {
+        FileCompletionStyle { quoted, dirs_only, executable: false, typed: None }
+    }
+}
+
 /// `prefix` is the (unescaped) text typed so far; a raw byte in it (a reserved
-/// character, see the `pua-escape` crate) stands for that byte of the path. `quoted` is
-/// whether it is being typed inside a double-quoted string, which a completed file name
-/// then closes.
+/// character, see the `pua-escape` crate) stands for that byte of the path.
 fn complete_file(
     lister: &impl DirectoryLister,
     prefix: &str,
-    quoted: TextLiteralStyle,
-    dirs_only: bool,
+    style: FileCompletionStyle,
     cursor: usize,
     out: &mut Vec<Completion>,
 ) -> CrushResult<()> {
+    let FileCompletionStyle { quoted, dirs_only, executable, typed } = style;
     let prefix = pua_escape::to_path_buf(prefix);
     // Expand a leading `~`/`~user` into the real home directory for the purposes of
     // finding which directory to actually list -- `lister.list("~")` would otherwise
@@ -356,6 +420,9 @@ fn complete_file(
                 .unwrap_or(PathBuf::from("/")),
         )
     };
+    // A program in the current directory typed without any `/` (`foo.s`) is rewritten
+    // as `./foo.sh` -- only possible when the typed word's length is known.
+    let local_program = executable && !prefix_string.contains('/') && !prefix_string.starts_with('~');
     if let Ok(dirs) = lister.list(parent) {
         out.append(
             &mut dirs
@@ -363,26 +430,59 @@ fn complete_file(
                 .filter(|(name, _)| name.starts_with(prefix_str))
                 .filter(|(_, k)| !dirs_only || k.is_directory)
                 .map(|(name, k)| {
-                    // A raw byte can't appear bare in source text, so it's
-                    // completed as its `\yXX` escape; in a quoted string, a quote
-                    // or backslash is escaped too.
                     let rest = &name[prefix_str.len()..];
-                    Completion::new(
-                        format!(
-                            "{}{}",
-                            match quoted {
-                                TextLiteralStyle::Quoted => escape_without_quotes(rest),
-                                TextLiteralStyle::Unquoted => escape_raw_bytes(rest).into_owned(),
-                            },
-                            match (quoted, k.is_directory) {
-                                (_, true) => "/",
-                                (TextLiteralStyle::Quoted, false) => "\" ",
-                                (TextLiteralStyle::Unquoted, false) => " ",
-                            },
+                    let completion = match (quoted, typed) {
+                        // In a quoted string, a quote or backslash is escaped, and a
+                        // raw byte written as `\yXX`.
+                        (TextLiteralStyle::Quoted, Some(typed)) if local_program && !k.is_directory => {
+                            Completion::new(format!("\"./{}\" ", escape_without_quotes(&name)), name.clone(), cursor)
+                                .replacing(typed)
+                        }
+                        (TextLiteralStyle::Quoted, _) => Completion::new(
+                            format!("{}{}", escape_without_quotes(rest), if k.is_directory { "/" } else { "\" " }),
+                            name.clone(),
+                            cursor,
                         ),
-                        name.clone(),
-                        cursor,
-                    )
+                        (TextLiteralStyle::Unquoted, typed) => {
+                            let suffix = if k.is_directory { "/" } else { " " };
+                            match (escape_unquoted_word(&name, false), typed) {
+                                (Some(whole), Some(typed)) if local_program && !k.is_directory => {
+                                    Completion::new(format!("./{}{}", whole, suffix), name.clone(), cursor)
+                                        .replacing(typed)
+                                }
+                                _ => match (escape_unquoted_word(rest, prefix_string.is_empty()), typed) {
+                                    (Some(rest), _) => {
+                                        Completion::new(format!("{}{}", rest, suffix), name.clone(), cursor)
+                                    }
+                                    // A name an unquoted word can't hold (one with a `*`, say)
+                                    // is written as a quoted string instead, replacing the
+                                    // word typed so far -- unless it starts with a `~`, which
+                                    // a quoted string wouldn't expand.
+                                    (None, Some(typed)) if !prefix_string.starts_with('~') => {
+                                        let program = if local_program && !k.is_directory { "./" } else { "" };
+                                        Completion::new(
+                                            format!(
+                                                "\"{}{}{}{}",
+                                                program,
+                                                escape_without_quotes(&prefix_string),
+                                                escape_without_quotes(rest),
+                                                if k.is_directory { "/" } else { "\" " },
+                                            ),
+                                            name.clone(),
+                                            cursor,
+                                        )
+                                        .replacing(typed)
+                                    }
+                                    (None, _) => Completion::new(
+                                        format!("{}{}", escape_raw_bytes(rest), suffix),
+                                        name.clone(),
+                                        cursor,
+                                    ),
+                                },
+                            }
+                        }
+                    };
+                    completion
                 })
                 .collect(),
         );
@@ -598,6 +698,15 @@ fn complete_partial_argument(
     let complete_typed_path = helper_candidates.is_none()
         && (path_argument || argument_type.is_compatible_with(&ValueType::String));
     let dirs_only = parse_result.last_argument_dirs_only();
+    let executable = parse_result.last_argument_executable();
+    let style = |quoted: TextLiteralStyle| FileCompletionStyle {
+        quoted,
+        dirs_only,
+        executable,
+        typed: Some(typed_word_len(&parse_result.command_line_so_far, quoted)),
+    };
+    let unquoted_style = style(Unquoted);
+    let quoted_style = style(Quoted);
     // Checked by reference, and before the match below moves pieces of
     // `parse_result` out into its arms' bindings -- `complete_via_external_command_hook`
     // itself needs the whole `&PartialCommandResult`, which a partially-moved value
@@ -624,7 +733,7 @@ fn complete_partial_argument(
                 res,
             )?;
             if complete_files {
-                complete_file(lister, "", Unquoted, dirs_only, cursor, res)?;
+                complete_file(lister, "", unquoted_style, cursor, res)?;
             }
             if parse_result.last_argument_name.is_none() {
                 if let CompletionCommand::Known(cmd) = parse_result.command {
@@ -647,7 +756,7 @@ fn complete_partial_argument(
         LastArgument::Field(label) => {
             if parse_result.last_argument_name.is_none() {
                 if complete_files {
-                    complete_file(lister, &label, Unquoted, dirs_only, cursor, res)?;
+                    complete_file(lister, &label, unquoted_style, cursor, res)?;
                 }
                 if let CompletionCommand::Known(cmd) = parse_result.command {
                     complete_argument_name(cmd.completion_data(), &label, cursor, res, false)?;
@@ -661,15 +770,16 @@ fn complete_partial_argument(
 
         LastArgument::File(l) => {
             if complete_typed_path {
-                complete_file(lister, &l, Unquoted, dirs_only, cursor, res)?;
+                complete_file(lister, &l, unquoted_style, cursor, res)?;
             }
         }
 
         // A file name with spaces or other awkward characters is typed in a quoted
-        // string, so a path argument completes there too.
+        // string, so a path argument completes there too -- and so does an argument
+        // nothing is known about (an external command's), as an unquoted word does.
         LastArgument::QuotedString(prefix) => {
-            if path_argument && helper_candidates.is_none() {
-                complete_file(lister, &prefix, Quoted, dirs_only, cursor, res)?;
+            if complete_files {
+                complete_file(lister, &prefix, quoted_style, cursor, res)?;
             }
         }
 
@@ -706,7 +816,7 @@ pub fn complete(
                 &mut res,
             )?;
             complete_external_commands(lister, "", cursor, &mut res)?;
-            complete_file(lister, "", Unquoted, false, cursor, &mut res)?;
+            complete_file(lister, "", FileCompletionStyle::plain(Unquoted, false), cursor, &mut res)?;
         }
 
         ParseResult::PartialLabel(label) => {
@@ -738,7 +848,7 @@ pub fn complete(
             // even one character of a local script/executable's name lost file
             // completion entirely, while a completely empty command position, or the
             // same name prefixed with `./`, both still worked.
-            complete_file(lister, &label, Unquoted, false, cursor, &mut res)?;
+            complete_file(lister, &label, FileCompletionStyle::plain(Unquoted, false), cursor, &mut res)?;
         }
 
         ParseResult::PartialMember(parent, label) => {
@@ -746,7 +856,7 @@ pub fn complete(
         }
 
         ParseResult::PartialFile(cmd) => {
-            complete_file(lister, &cmd, Unquoted, false, cursor, &mut res)?
+            complete_file(lister, &cmd, FileCompletionStyle::plain(Unquoted, false), cursor, &mut res)?
         }
 
         ParseResult::PartialArgument(parse_result) => {
@@ -908,6 +1018,20 @@ mod tests {
         target: PathBuf,
     }
 
+    fn exec_cmd(_context: CommandContext) -> CrushResult<()> {
+        Ok(())
+    }
+
+    /// Shaped like `cmd`: a program to run, then anything.
+    #[signature(exec_cmd)]
+    #[allow(dead_code)]
+    struct ExecCmdSignature {
+        #[executable]
+        command: PathBuf,
+        #[unnamed()]
+        arguments: Vec<Value>,
+    }
+
     // Every field below only exists for `#[signature(...)]`'s own argument-binding/
     // completion machinery to exercise; these tests never read one back afterward.
     #[signature(my_cmd)]
@@ -965,6 +1089,7 @@ mod tests {
                     DirsOnlyCmdSignature::declare(env)?;
                     TextCmdSignature::declare(env)?;
                     FileCmdSignature::declare(env)?;
+                    ExecCmdSignature::declare(env)?;
                     TextFileCmdSignature::declare(env)?;
                     Ok(())
                 }),
@@ -1362,6 +1487,75 @@ mod tests {
             &completions[0].complete(line),
             "$other_namespace.file_cmd \"burrow/carrot\" "
         );
+    }
+
+    fn awkward_lister() -> FakeDirectoryLister {
+        let mut res = FakeDirectoryLister::new("/home/rabbit");
+        res.add("/home/rabbit", &vec!["carrot.sh", "My Docs (old)", "a*b", "it's"])
+            .add("/home/rabbit/cave", &vec![])
+            .add("/home/rabbit/sub", &vec!["carrot.sh"]);
+        res
+    }
+
+    fn completed(line: &str, lister: &FakeDirectoryLister) -> Vec<String> {
+        let s = scope_with_function();
+        let mut res: Vec<String> = complete(line, line.len(), &s, &parser(), lister)
+            .unwrap()
+            .iter()
+            .map(|c| c.complete(line))
+            .collect();
+        res.sort();
+        res
+    }
+
+    /// A program to run (`cmd`'s command) that names a file in the current directory
+    /// without a `/` would be looked up on `$PATH` instead, so completion writes it as
+    /// `./name`. A directory, or a path that already has a `/`, is completed as usual.
+    #[test]
+    fn a_local_program_is_completed_with_a_leading_dot_slash() {
+        let l = awkward_lister();
+        assert_eq!(completed("$other_namespace.exec_cmd carr", &l), vec!["$other_namespace.exec_cmd ./carrot.sh "]);
+        assert_eq!(
+            completed("$other_namespace.exec_cmd ca", &l),
+            vec!["$other_namespace.exec_cmd ./carrot.sh ", "$other_namespace.exec_cmd cave/"]
+        );
+        assert_eq!(completed("$other_namespace.exec_cmd \"carr", &l), vec!["$other_namespace.exec_cmd \"./carrot.sh\" "]);
+        assert_eq!(completed("$other_namespace.exec_cmd My", &l), vec!["$other_namespace.exec_cmd ./My\\ Docs\\ \\(old\\) "]);
+        assert_eq!(completed("$other_namespace.exec_cmd ./carr", &l), vec!["$other_namespace.exec_cmd ./carrot.sh "]);
+        assert_eq!(completed("$other_namespace.exec_cmd sub/carr", &l), vec!["$other_namespace.exec_cmd sub/carrot.sh "]);
+        assert_eq!(completed("$other_namespace.exec_cmd cav", &l), vec!["$other_namespace.exec_cmd cave/"]);
+        // Only the program: its arguments are completed as usual.
+        assert_eq!(completed("$other_namespace.exec_cmd ls carr", &l), vec!["$other_namespace.exec_cmd ls carrot.sh "]);
+        // Nor does an ordinary path argument get one.
+        assert_eq!(completed("$other_namespace.file_cmd carr", &l), vec!["$other_namespace.file_cmd carrot.sh "]);
+    }
+
+    /// An unquoted file name is written so that it reads back as the same one word: a
+    /// space or other special character behind a `\`, and a name no unquoted word can
+    /// hold (a `*` would make it a glob) as a quoted string instead.
+    #[test]
+    fn an_awkward_file_name_completes_as_one_word() {
+        let l = awkward_lister();
+        assert_eq!(completed("$other_namespace.file_cmd My", &l), vec!["$other_namespace.file_cmd My\\ Docs\\ \\(old\\) "]);
+        assert_eq!(completed("$other_namespace.file_cmd it", &l), vec!["$other_namespace.file_cmd it\\'s "]);
+        assert_eq!(completed("$other_namespace.file_cmd a", &l), vec!["$other_namespace.file_cmd \"a*b\" "]);
+        // In a quoted string, only a quote or backslash needs escaping.
+        assert_eq!(completed("$other_namespace.file_cmd \"My", &l), vec!["$other_namespace.file_cmd \"My Docs (old)\" "]);
+        // What is written parses back as that file name.
+        for line in ["$other_namespace.file_cmd My\\ Docs\\ \\(old\\)", "$other_namespace.file_cmd it\\'s"] {
+            let ast = parser().ast(line, crate::lang::ast::lexer::LanguageMode::Command).unwrap();
+            assert_eq!(ast.jobs.len(), 1, "{}", line);
+            assert_eq!(ast.jobs[0].commands[0].expressions.len(), 2, "{}", line);
+        }
+    }
+
+    /// An argument nothing is known about (an external command's, or one of type
+    /// `any`) completes file names inside a quoted string too, as it does unquoted.
+    #[test]
+    fn an_untyped_argument_completes_files_in_a_quoted_string() {
+        let l = awkward_lister();
+        assert_eq!(completed("$other_namespace.exec_cmd ls \"My", &l), vec!["$other_namespace.exec_cmd ls \"My Docs (old)\" "]);
+        assert_eq!(completed("ls \"My", &l), vec!["ls \"My Docs (old)\" "]);
     }
 
     /// A quoted string for an argument that isn't a path isn't completed with files.

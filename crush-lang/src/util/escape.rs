@@ -46,6 +46,36 @@ pub fn escape_raw_bytes(s: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(res)
 }
 
+/// `s` as text to put into an *unquoted* word of crush source (a completed file name
+/// typed bare): raw bytes as `\yXX`, and every ASCII character that would end the word
+/// or mean something else there (a space, `|`, `$`, a quote, ...) behind a `\`, which
+/// an unquoted word reads as that character itself. `at_start` is whether `s` starts
+/// the word, where a `~` would be expanded and so is escaped too. `None` if `s` has a
+/// character no unquoted word can hold as plain text: `*` and `?` make the word a
+/// glob even escaped, and a control character has no plain escape of its own here --
+/// such a name has to be quoted instead.
+pub fn escape_unquoted_word(s: &str, at_start: bool) -> Option<String> {
+    let mut res = String::with_capacity(s.len());
+    for (i, c) in s.chars().enumerate() {
+        if let Some(b) = pua_escape::raw_byte(c) {
+            res.push_str(&format!("\\y{:02x}", b));
+            continue;
+        }
+        match c {
+            '*' | '?' => return None,
+            c if c.is_control() => return None,
+            '~' if i == 0 && at_start => res.push_str("\\~"),
+            c if c.is_alphanumeric() || !c.is_ascii() => res.push(c),
+            '.' | '_' | '-' | '/' | '+' | ',' | ':' | '@' | '%' | '^' | '~' => res.push(c),
+            c => {
+                res.push('\\');
+                res.push(c);
+            }
+        }
+    }
+    Some(res)
+}
+
 pub fn escape(s: &str) -> String {
     let mut res = String::with_capacity(s.len()+2);
     res.push('\"');
@@ -204,6 +234,28 @@ pub fn raw_byte_escape(hex: &str) -> CrushResult<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn escape_unquoted_word_escapes_what_would_end_the_word() {
+        assert_eq!(escape_unquoted_word("My Docs", false).unwrap(), "My\\ Docs");
+        assert_eq!(escape_unquoted_word("a(b)$c'd\"e|f;g#h", false).unwrap(), "a\\(b\\)\\$c\\'d\\\"e\\|f\\;g\\#h");
+        assert_eq!(escape_unquoted_word("x\\y", false).unwrap(), "x\\\\y");
+        assert_eq!(escape_unquoted_word("plain-name_1.2,v@3%^+:", false).unwrap(), "plain-name_1.2,v@3%^+:");
+        assert_eq!(escape_unquoted_word("~x~", true).unwrap(), "\\~x~");
+        assert_eq!(escape_unquoted_word("~x", false).unwrap(), "~x");
+        assert_eq!(escape_unquoted_word("broken\u{10FFFF}é", false).unwrap(), "broken\\yffé");
+        assert!(escape_unquoted_word("a*b", false).is_none());
+        assert!(escape_unquoted_word("a?b", false).is_none());
+        assert!(escape_unquoted_word("a\nb", false).is_none());
+    }
+
+    /// Whatever `escape_unquoted_word` writes reads back as the same text.
+    #[test]
+    fn escape_unquoted_word_round_trips_through_unescape() {
+        for s in ["My Docs", "a(b)$c'd\"e|f;g#h&<>!=`[]{}", "x\\y", "\u{10FFFF}é z", "~x"] {
+            assert_eq!(unescape_raw(&escape_unquoted_word(s, true).unwrap()).unwrap(), s);
+        }
+    }
+
     use super::*;
 
     #[test]

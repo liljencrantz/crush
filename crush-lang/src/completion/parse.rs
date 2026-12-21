@@ -141,6 +141,13 @@ impl PartialCommandResult {
         }
     }
 
+    pub fn last_argument_executable(&self) -> bool {
+        match self.last_argument_description() {
+            None => false,
+            Some(d) => d.executable,
+        }
+    }
+
     pub fn last_argument_dirs_only(&self) -> bool {
         match self.last_argument_description() {
             None => false,
