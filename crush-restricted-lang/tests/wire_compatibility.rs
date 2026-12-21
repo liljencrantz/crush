@@ -428,7 +428,8 @@ fn raw_bytes_round_trip_between_the_full_and_the_restricted_implementation() {
     assert_eq!(
         read_args,
         vec![
-            ("f".to_string(), RestrictedValue::File(raw_path.clone())),
+            // A path is a string: its invalid bytes travel as raw bytes.
+            ("f".to_string(), RestrictedValue::String("x\u{10FFFF}\u{10FFC3}".to_string())),
             ("s".to_string(), RestrictedValue::String(raw_string.to_string())),
         ]
     );

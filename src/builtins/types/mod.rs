@@ -21,7 +21,6 @@ mod class;
 pub mod command;
 pub mod dict;
 pub mod duration;
-pub mod file;
 pub mod float;
 pub mod glob;
 pub mod integer;
@@ -119,7 +118,7 @@ fn materialize(context: CommandContext) -> CrushResult<()> {
     long = "Returns nothing if the command is not a closure.",
     long = "",
     long = "Note that the outputted of the `definition` builtin may reformatted, including switching code between expression mode and command mode.",
-    example = "# returns { $files --recursive '/'}",
+    example = "# returns { files --recursive / }",
     example = "$all_the_files := {files --recursive /}",
     example = "definition $all_the_files",
 )]
@@ -218,7 +217,7 @@ pub fn convert(mut context: CommandContext) -> CrushResult<()> {
     long = "If `value` is of that type, `cast` returns `value` itself: the same value, not a copy or a conversion. Otherwise it fails, naming the first missing or mismatched field of a struct. Its only other effect is on what the static checker knows: the result's type is `target`'s, so code after it can rely on that, e.g. for the output of `$json.from`.",
     example = "# Fails unless $p has every member and field of the class $point",
     example = "$q := $(cast $p $point)",
-    example = "$config := $(cast $($json.from config.json) $($struct name=$string port=$integer))",
+    example = "$config := $(cast $($path.read ./config.json | $json.from) $($struct name=$string port=$integer))",
 )]
 struct Cast {
     #[description("the value to check.")]
@@ -291,7 +290,7 @@ pub fn r#typeof(mut context: CommandContext) -> CrushResult<()> {
     can_block = false,
     output = Known(ValueType::String),
     short = "Return code that, pasted back in, gives the identical value.",
-    long = "The representation of a value: a string, bare if it is a plain word that pastes back as itself (`abc`), otherwise quoted and escaped; a number, with a float always written with a fractional part (`1.0`, never `1`, which would paste back as an integer) and a negative one in parentheses; a file, a duration, a bool, a glob, a regex or a type (`$integer`, `$(list $integer)`).",
+    long = "The representation of a value: a string, bare if it is a plain word that pastes back as itself (`abc`), otherwise quoted and escaped; a number, with a float always written with a fractional part (`1.0`, never `1`, which would paste back as an integer) and a negative one in parentheses; a duration, a bool, a glob, a regex or a type (`$integer`, `$(list $integer)`).",
     long = "",
     long = "Values with no such representation -- the empty value, times, lists, dicts, structs, binaries, tables, streams, scopes, struct and table types, and commands -- make `repr` fail rather than return text that would paste back as something else. Use `echo` or string formatting to show a value for reading instead.",
     long = "",
@@ -538,7 +537,6 @@ static TYPES_ENTRIES: phf::Map<&'static str, Entry> = phf::phf_map! {
     "member" => Entry::Value(|| Ok(Value::Command(Member::create_command()))),
     "members" => Entry::Value(|| Ok(Value::Command(Members::create_command()))),
 
-    "file" => Entry::Value(|| Ok(ValueType::File.into())),
     "type" => Entry::Value(|| Ok(ValueType::Type.into())),
     "any" => Entry::Value(|| Ok(ValueType::Any.into())),
     "bool" => Entry::Value(|| Ok(ValueType::Bool.into())),
@@ -574,7 +572,6 @@ fn resolve_fields(value_type: &ValueType) -> &'static OrderedMap<AnyStr, Command
         ValueType::List(_) => list::methods(),
         ValueType::Dict(_) => dict::methods(),
         ValueType::String => string::methods(),
-        ValueType::File => file::methods(),
         ValueType::Regex => re::methods(),
         ValueType::Glob => glob::methods(),
         ValueType::Integer => integer::methods(),

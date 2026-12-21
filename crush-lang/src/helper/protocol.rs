@@ -251,7 +251,6 @@ fn plain(v: &Value, depth: usize) -> bool {
         | Value::Empty
         | Value::Duration(_)
         | Value::Time(_)
-        | Value::File(_)
         | Value::Glob(_)
         | Value::Regex(_)
         | Value::Binary(_)

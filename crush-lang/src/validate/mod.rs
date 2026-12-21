@@ -643,7 +643,7 @@ fn reassigned_names(value: &ValueDefinition, env: &Scope, out: &mut HashSet<AnyS
         }
     };
     match value {
-        ValueDefinition::Value(_, _) | ValueDefinition::Identifier(_, _) => {}
+        ValueDefinition::Value(_, _) | ValueDefinition::Path(_, _) | ValueDefinition::Identifier(_, _) => {}
         ValueDefinition::GetAttr(parent, _) => reassigned_names(parent, env, out),
         ValueDefinition::Bound { reference, .. } => reassigned_names(reference, env, out),
         ValueDefinition::JobDefinition(job) => in_jobs(std::slice::from_ref(job.as_ref()), out),
@@ -668,7 +668,7 @@ fn has_dynamic_mutation_anywhere(value: &ValueDefinition, env: &Scope, ctx: &Val
         })
     };
     match value {
-        ValueDefinition::Value(_, _) | ValueDefinition::Identifier(_, _) => false,
+        ValueDefinition::Value(_, _) | ValueDefinition::Path(_, _) | ValueDefinition::Identifier(_, _) => false,
         ValueDefinition::GetAttr(parent, _) => has_dynamic_mutation_anywhere(parent, env, ctx),
         ValueDefinition::Bound { reference, .. } => has_dynamic_mutation_anywhere(reference, env, ctx),
         ValueDefinition::JobDefinition(job) => in_jobs(std::slice::from_ref(job.as_ref())),
@@ -1514,7 +1514,7 @@ fn recurse_into_argument_value(
         }
         // A literal (the common case), or an already-baked reference (only if an
         // already-rewritten tree were ever walked again) -- nothing to recurse into or bake.
-        ValueDefinition::Value(_, _) | ValueDefinition::Bound { .. } => None,
+        ValueDefinition::Value(_, _) | ValueDefinition::Path(_, _) | ValueDefinition::Bound { .. } => None,
     }
 }
 

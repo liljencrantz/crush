@@ -504,7 +504,6 @@ aggr_function!(min_duration, Duration, "min", "duration", |a, b| std::cmp::min(
 ));
 aggr_function!(min_time, Time, "min", "time", |a, b| std::cmp::min(a, b));
 aggr_function!(min_string, String, "min", "string", |a, b| std::cmp::min(a, b));
-aggr_function!(min_file, File, "min", "file", |a, b| std::cmp::min(a, b));
 
 aggr_function!(max_int, Integer, "max", "integer", |a, b| std::cmp::max(a, b));
 aggr_function!(max_float, Float, "max", "float", |a, b| std::cmp::max(
@@ -517,7 +516,6 @@ aggr_function!(max_duration, Duration, "max", "duration", |a, b| std::cmp::max(
 ));
 aggr_function!(max_time, Time, "max", "time", |a, b| std::cmp::max(a, b));
 aggr_function!(max_string, String, "max", "string", |a, b| std::cmp::max(a, b));
-aggr_function!(max_file, File, "max", "file", |a, b| std::cmp::max(a, b));
 
 /// Shared by `min`/`max`'s own `dynamic_output`: both accept exactly the same column
 /// types and simply echo the column's own type back unchanged.
@@ -537,8 +535,7 @@ fn min_max_dynamic_output(
         | ValueType::Float
         | ValueType::Duration
         | ValueType::Time
-        | ValueType::String
-        | ValueType::File => Ok(OutputType::Known(column.cell_type.clone())),
+        | ValueType::String => Ok(OutputType::Known(column.cell_type.clone())),
         t => command_error(format!(
             "Can't calculate the minimum or maximum of elements of type {}",
             t
@@ -551,7 +548,7 @@ fn min_max_dynamic_output(
     needs_scope = false,
     short = "Calculate the minimum for the specific column across all rows.",
     long = "If the input only has one column, the column name is optional.",
-    long = "The column can be numeric, temporal, a string or a file.",
+    long = "The column can be numeric, temporal or a string.",
     example = "$host.procs | min cpu",
     dynamic_output = min_max_dynamic_output)]
 pub struct Min {
@@ -569,7 +566,6 @@ fn min(mut context: CommandContext) -> CrushResult<()> {
         ValueType::Duration => context.output.send(min_duration(input, column)?),
         ValueType::Time => context.output.send(min_time(input, column)?),
         ValueType::String => context.output.send(min_string(input, column)?),
-        ValueType::File => context.output.send(min_file(input, column)?),
         t => command_error(&format!("Can't pick min of elements of type {}", t)),
     }
 }
@@ -579,7 +575,7 @@ fn min(mut context: CommandContext) -> CrushResult<()> {
     needs_scope = false,
     short = "Calculate the maximum for the specific column across all rows.",
     long = "If the input only has one column, the column name is optional.",
-    long = "The column can be numeric, temporal, a string or a file.",
+    long = "The column can be numeric, temporal or a string.",
     example = "$host.procs | max cpu",
     dynamic_output = min_max_dynamic_output)]
 pub struct Max {
@@ -597,7 +593,6 @@ fn max(mut context: CommandContext) -> CrushResult<()> {
         ValueType::Duration => context.output.send(max_duration(input, column)?),
         ValueType::Time => context.output.send(max_time(input, column)?),
         ValueType::String => context.output.send(max_string(input, column)?),
-        ValueType::File => context.output.send(max_file(input, column)?),
         t => command_error(&format!("Can't pick max of elements of type {}", t)),
     }
 }
@@ -709,7 +704,6 @@ fn concat(mut context: CommandContext) -> CrushResult<()> {
     if let Some(row) = input.next_row()? {
         match row.into_cells().replace(column, Value::Empty) {
             Value::String(i) => res.push_str(i.deref()),
-            Value::File(i) => res.push_str(&pua_escape::from_path(&i)),
             Value::Integer(i) => res.push_str(&i.to_string()),
             Value::Float(i) => res.push_str(&i.to_string()),
             _ => return error("Invalid cell value, expected number or text"),
@@ -718,7 +712,6 @@ fn concat(mut context: CommandContext) -> CrushResult<()> {
             res.push_str(&separator);
             match row.into_cells().replace(column, Value::Empty) {
                 Value::String(i) => res.push_str(i.deref()),
-                Value::File(i) => res.push_str(&pua_escape::from_path(&i)),
                 Value::Integer(i) => res.push_str(&i.to_string()),
                 Value::Float(i) => res.push_str(&i.to_string()),
                 _ => return error("Invalid cell value, expected number or text"),

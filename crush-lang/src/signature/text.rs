@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::convert::TryFrom;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /**
@@ -14,12 +14,12 @@ A type representing a value with a textual representation. It is used in the sig
 accept any type of text value as arguments, e.g. the string matching functions in globs and regexes, separators,
 prefixes, host names and the like.
 
-Its static type (the type the validator and completion see) is `one_of $string $file $binary`. The
+Its static type (the type the validator and completion see) is `one_of $string $binary`. The
 `#[signature(...)]` macro supports it as a plain field (`Text`), as an optional field (`Option<Text>`), as a list
 (`Vec<Text>`, both as a named list argument and as an `#[unnamed()]` collector), with a string `#[default(...)]`
 and with `#[values(...)]`.
 
-Every `Text` converts to a string: bytes that aren't valid UTF-8 (in a binary or a file name) become reserved
+Every `Text` converts to a string: bytes that aren't valid UTF-8 (in a binary) become reserved
 characters, one per byte (see the `pua-escape` crate), so the conversion is lossless both ways. A `Text` bound by
 the macro remembers the name of the argument it was bound to, so that an error can say which argument it was.
 */
@@ -53,7 +53,6 @@ impl Origin {
 /// The value a `Text` holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextValue {
-    File(Arc<Path>),
     String(ArcStr),
     Binary(Arc<[u8]>),
 }
@@ -109,7 +108,7 @@ impl Text {
         }
     }
 
-    /// The text as a string. Never fails: a file name's or a binary's bytes that
+    /// The text as a string. Never fails: a binary's bytes that
     /// aren't valid UTF-8 become reserved characters (see the `pua-escape` crate), so
     /// `as_bytes` of the result gives the same bytes back. Returns a `CrushResult` so
     /// that its many callers needn't change if a failing case is ever added.
@@ -120,17 +119,15 @@ impl Text {
     /// The same string `as_string` returns, without the `CrushResult`.
     pub fn to_string_total(&self) -> String {
         match &self.value {
-            TextValue::File(p) => pua_escape::from_path(p).into_owned(),
             TextValue::Binary(b) => pua_escape::decode(b).into_owned(),
             TextValue::String(s) => s.to_string(),
         }
     }
 
-    /// The text as bytes: a binary's own bytes, a file name's raw bytes, or a
-    /// string's encoding (its reserved characters back to their raw bytes).
+    /// The text as bytes: a binary's own bytes, or a string's encoding (its reserved
+    /// characters back to their raw bytes).
     pub fn as_bytes(&self) -> Cow<'_, [u8]> {
         match &self.value {
-            TextValue::File(p) => Cow::Borrowed(p.as_os_str().as_bytes()),
             TextValue::Binary(b) => Cow::Borrowed(b),
             TextValue::String(s) => pua_escape::encode(s),
         }
@@ -138,7 +135,6 @@ impl Text {
 
     pub fn as_path(&self) -> PathBuf {
         match &self.value {
-            TextValue::File(p) => p.to_path_buf(),
             TextValue::Binary(b) => PathBuf::from(OsStr::from_bytes(b)),
             TextValue::String(s) => pua_escape::to_path_buf(s),
         }
@@ -151,10 +147,9 @@ impl TryFrom<Value> for Text {
     fn try_from(value: Value) -> CrushResult<Self> {
         match value {
             Value::String(s) => Ok(Text::new(TextValue::String(s))),
-            Value::File(f) => Ok(Text::new(TextValue::File(f))),
             Value::Binary(b) => Ok(Text::new(TextValue::Binary(b))),
             v => command_error(format!(
-                "expected a textual value (`one_of $string $file $binary`), was of type `{}`",
+                "expected a textual value (`one_of $string $binary`), was of type `{}`",
                 v.value_type().brief()
             )),
         }
@@ -211,15 +206,8 @@ mod tests {
     }
 
     #[test]
-    fn string_file_and_binary_all_convert_to_string() {
+    fn string_and_binary_convert_to_string() {
         assert_eq!(Text::from("abc").as_string().unwrap(), "abc");
-        assert_eq!(
-            Text::try_from(Value::File(Arc::from(Path::new("/tmp/x"))))
-                .unwrap()
-                .as_string()
-                .unwrap(),
-            "/tmp/x"
-        );
         assert_eq!(
             Text::try_from(binary(b"hello")).unwrap().as_string().unwrap(),
             "hello"
@@ -235,11 +223,6 @@ mod tests {
         let again = Text::from(t.as_string().unwrap());
         assert_eq!(again.as_bytes().as_ref(), &[b'a', 0xff, 0xfe]);
         assert_eq!(again.as_path().as_os_str().as_bytes(), &[b'a', 0xff, 0xfe]);
-
-        use std::os::unix::ffi::OsStrExt;
-        let f = Text::try_from(Value::File(Arc::from(Path::new(OsStr::from_bytes(b"/x\xc3")))))
-            .unwrap();
-        assert_eq!(f.as_string().unwrap(), "/x\u{10FFC3}");
     }
 
     #[test]

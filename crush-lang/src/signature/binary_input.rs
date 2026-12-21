@@ -12,7 +12,6 @@ use crossbeam::channel::unbounded;
 use regex::Regex;
 use std::collections::VecDeque;
 use std::fs::File;
-use std::path::Path;
 use std::sync::Arc;
 
 /// Registers a fresh job-control channel with `command_handle` and wires it into
@@ -34,7 +33,6 @@ pub enum BinaryInput {
     Binary(Arc<[u8]>),
     /// Will be implicitly converted to bytes using utf-8 encoding.
     String(ArcStr),
-    File(Arc<Path>),
     Glob(Glob),
     Regex(Regex),
 }
@@ -47,11 +45,10 @@ impl TryFrom<Value> for BinaryInput {
             Value::Binary(v) => Ok(BinaryInput::Binary(v)),
             Value::BinaryInputStream(v) => Ok(BinaryInput::BinaryInputStream(v)),
             Value::String(v) => Ok(BinaryInput::String(v)),
-            Value::File(v) => Ok(BinaryInput::File(v)),
             Value::Glob(v) => Ok(BinaryInput::Glob((*v).clone())),
             Value::Regex(v) => Ok(BinaryInput::Regex(v.1.clone())),
             v => command_error(format!(
-                "Invalid type `{}`, expected `one_of $file $string $binary $binary_input_string $glob $regex`.",
+                "Invalid type `{}`, expected `one_of $string $binary $binary_input_stream $glob $re`.",
                 v.value_type().brief()
             )),
         }
@@ -89,9 +86,6 @@ impl ToReader for Vec<BinaryInput> {
             let mut readers: Vec<Box<dyn BinaryReader + Send + Sync>> = Vec::new();
             for i in self.drain(..) {
                 match i {
-                    BinaryInput::File(p) => readers.push(Box::from(
-                        crate::lang::data::binary::FileReader::new(File::open(p)?),
-                    )),
                     BinaryInput::BinaryInputStream(mut s) => {
                         register_control(&mut s, command_handle);
                         readers.push(Box::from(s));
@@ -131,9 +125,6 @@ pub fn input_reader(
 ) -> CrushResult<Box<dyn BinaryReader + Send + Sync>> {
     let mut readers: Vec<Box<dyn BinaryReader + Send + Sync>> = Vec::new();
     match input {
-        BinaryInput::File(p) => readers.push(Box::from(
-            crate::lang::data::binary::FileReader::new(File::open(p)?),
-        )),
         BinaryInput::BinaryInputStream(mut s) => {
             register_control(&mut s, command_handle);
             readers.push(Box::from(s));

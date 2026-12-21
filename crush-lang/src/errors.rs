@@ -461,6 +461,11 @@ impl From<crate::lang::ast::lexer::LexicalError> for CrushError {
     }
 }
 
+/// The error for a single-quoted literal (`'...'`), which is reserved for future binary
+/// literals.
+pub const SINGLE_QUOTE_RESERVED: &str =
+    "Single-quoted literals ('...') are reserved for future binary literals. Use double quotes (\"...\") for a string";
+
 impl From<lalrpop_util::ParseError<usize, token::Token, crate::lang::ast::lexer::LexicalError>>
     for CrushError
 {
@@ -482,8 +487,15 @@ impl From<lalrpop_util::ParseError<usize, token::Token, crate::lang::ast::lexer:
             }
             lalrpop_util::ParseError::User { .. } => None,
         };
+        let message = match &e {
+            lalrpop_util::ParseError::UnrecognizedToken {
+                token: (_, token::Token::SingleQuoted(..), _),
+                ..
+            } => SINGLE_QUOTE_RESERVED.to_string(),
+            _ => e.to_string(),
+        };
         CrushError {
-            error_type: ParseError(e.to_string(), location),
+            error_type: ParseError(message, location),
             command: None,
             // Fixme: Losing location information here
             source: None,

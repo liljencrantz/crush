@@ -65,7 +65,7 @@ struct Config {
 }
 
 /// One journal filter, a named argument: its name and its value. The value is any
-/// textual value (`one_of $string $file $binary`), e.g. `_EXE=/usr/bin/sshd`, converted
+/// textual value (`one_of $string $binary`), e.g. `_EXE=/usr/bin/sshd`, converted
 /// to a string the way crush's own `Text::as_string` does it: losslessly, so a value
 /// that isn't valid UTF-8 matches the journal's raw bytes. An error names the filter.
 fn filter(key: Value, value: Value) -> CrushResult<(String, String)> {
@@ -280,10 +280,7 @@ mod tests {
     fn filter_values_may_be_any_text_and_errors_name_the_filter() {
         let key = || Value::from("_EXE");
         assert_eq!(filter(key(), Value::from("x")).unwrap().1, "x");
-        assert_eq!(
-            filter(key(), Value::File(std::sync::Arc::from(std::path::Path::new("/usr/bin/sshd")))).unwrap().1,
-            "/usr/bin/sshd"
-        );
+        assert_eq!(filter(key(), Value::from("/usr/bin/sshd")).unwrap().1, "/usr/bin/sshd");
         assert_eq!(filter(key(), Value::from(b"bin".to_vec())).unwrap().1, "bin");
         // A value that isn't valid UTF-8 keeps its raw byte, so it matches the
         // journal's own bytes.

@@ -267,7 +267,7 @@ impl<R: Read> Read for ByteCappedReader<R> {
 /// `PUP_SUPPORTED_LIVE_VERSIONS`) -- see this module's own "pup protocol
 /// negotiation" doc comment above for why a single constant is the right
 /// shape here.
-pub const RESTRICTED_PUP_VERSION: u32 = 2;
+pub const RESTRICTED_PUP_VERSION: u32 = 3;
 
 /// Runs this crate's own responder side of the live pup version handshake:
 /// the counterpart to `crush_lang::serialization::negotiate_as_initiator`,
@@ -378,10 +378,6 @@ fn serialize_scalar_element(value: &RestrictedValue, elements: &mut Vec<Element>
     let el = match value {
         RestrictedValue::String(s) => element::Element::String(s.clone()),
         RestrictedValue::Glob(s) => element::Element::Glob(s.clone()),
-        RestrictedValue::File(f) => {
-            use std::os::unix::ffi::OsStrExt;
-            element::Element::File(f.as_os_str().as_bytes().to_vec())
-        }
         RestrictedValue::Binary(b) => element::Element::Binary(b.clone()),
         RestrictedValue::Float(f) => element::Element::Float(*f),
         RestrictedValue::Bool(b) => element::Element::Bool(*b),
@@ -426,12 +422,6 @@ fn deserialize_scalar_value(idx: usize, elements: &[Element]) -> RestrictedResul
     match el {
         element::Element::String(s) => Ok(RestrictedValue::String(s.clone())),
         element::Element::Glob(v) => Ok(RestrictedValue::Glob(v.clone())),
-        element::Element::File(f) => {
-            use std::os::unix::ffi::OsStringExt;
-            Ok(RestrictedValue::File(std::path::PathBuf::from(
-                std::ffi::OsString::from_vec(f.clone()),
-            )))
-        }
         element::Element::Binary(b) => Ok(RestrictedValue::Binary(b.clone())),
         element::Element::Float(v) => Ok(RestrictedValue::Float(*v)),
         element::Element::Bool(v) => Ok(RestrictedValue::Bool(*v)),
@@ -497,7 +487,6 @@ fn serialize_value_type(value_type: &RestrictedValueType, elements: &mut Vec<Ele
         RestrictedValueType::Bool => SimpleTypeKind::Bool,
         RestrictedValueType::Duration => SimpleTypeKind::Duration,
         RestrictedValueType::Time => SimpleTypeKind::Time,
-        RestrictedValueType::File => SimpleTypeKind::File,
         RestrictedValueType::Glob => SimpleTypeKind::Glob,
         RestrictedValueType::Binary => SimpleTypeKind::Binary,
         RestrictedValueType::Empty => SimpleTypeKind::Empty,

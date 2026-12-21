@@ -13,9 +13,6 @@ use crate::lang::value::{Value, ValueType};
 use crate::util::glob::Glob;
 use chrono::offset::TimeZone;
 use chrono::{Duration, Local};
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -31,7 +28,6 @@ fn serialize_simple(
             Value::String(s) => element::Element::String(s.to_string()),
             Value::Glob(s) => element::Element::Glob(s.to_string()),
             Value::Regex(s) => element::Element::Regex(s.0.to_string()),
-            Value::File(b) => element::Element::File(b.as_os_str().to_os_string().into_vec()),
             Value::Binary(b) => element::Element::Binary(b.to_vec()),
             Value::Float(f) => element::Element::Float(*f),
             Value::Bool(b) => element::Element::Bool(*b),
@@ -53,9 +49,10 @@ impl Serializable<PathBuf> for PathBuf {
         elements: &[Element],
         state: &mut DeserializationState,
     ) -> CrushResult<PathBuf> {
+        // A path travels as a string, losslessly (see the `pua-escape` crate).
         match Value::deserialize(id, elements, state)? {
-            Value::File(p) => Ok(p.to_path_buf()),
-            _ => error("Expected file"),
+            Value::String(p) => Ok(pua_escape::to_path_buf(&p)),
+            _ => error("Expected a path"),
         }
     }
 
@@ -64,7 +61,7 @@ impl Serializable<PathBuf> for PathBuf {
         elements: &mut Vec<Element>,
         state: &mut SerializationState,
     ) -> CrushResult<usize> {
-        Value::File(Arc::from(self.as_path())).serialize(elements, state)
+        Value::from(self.as_path()).serialize(elements, state)
     }
 }
 
@@ -80,9 +77,6 @@ impl Serializable<Value> for Value {
         state.nested(|state| {
             let value = match element_at(id, elements)? {
                 element::Element::String(s) => Ok(Value::from(s.as_str())),
-                element::Element::File(f) => {
-                    Ok(Value::from(PathBuf::from(OsStr::from_bytes(&f[..]))))
-                }
                 element::Element::Float(v) => Ok(Value::Float(*v)),
                 element::Element::Binary(v) => Ok(Value::from(v)),
                 element::Element::Glob(v) => Ok(Value::Glob(Glob::new(v).into())),
@@ -171,7 +165,6 @@ impl Value {
             Value::String(_)
             | Value::Glob(_)
             | Value::Regex(_)
-            | Value::File(_)
             | Value::Binary(_)
             | Value::Float(_)
             | Value::Bool(_)

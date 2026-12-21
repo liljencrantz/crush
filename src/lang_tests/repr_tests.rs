@@ -15,7 +15,6 @@ use crate::util::repr::Repr;
 use chrono::Duration;
 use ordered_map::OrderedMap;
 use regex::Regex;
-use std::path::Path;
 use std::sync::Arc;
 
 fn root_with_real_builtins() -> (Scope, GlobalState) {
@@ -58,12 +57,9 @@ fn ty(t: ValueType) -> Value {
     Value::Type(Arc::new(t))
 }
 
-/// Equal, and of the same type (an integer equals the float with its value). Files
-/// compare by path: `Value`'s own equality compares where an existing file leads, so it
-/// would accept another path to the same file.
+/// Equal, and of the same type (an integer equals the float with its value).
 fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::File(a), Value::File(b)) => a == b,
         // NaN is never equal to itself.
         (Value::Float(a), Value::Float(b)) if a.is_nan() => b.is_nan(),
         _ => a == b && a.value_type() == b.value_type(),
@@ -267,8 +263,8 @@ fn representable_values() -> Vec<Value> {
         regex("\\("),
         regex("a\\)b"),
         regex("\\\\"),
-        Value::File(Arc::from(Path::new("plain.txt"))),
-        Value::File(Arc::from(Path::new("/tmp/a b/it's \"here\""))),
+        Value::from("plain.txt"),
+        Value::from("/tmp/a b/it's \"here\""),
         ty(ValueType::Integer),
         ty(ValueType::String),
         ty(ValueType::Float),
@@ -277,7 +273,6 @@ fn representable_values() -> Vec<Value> {
         ty(ValueType::Time),
         ty(ValueType::Glob),
         ty(ValueType::Regex),
-        ty(ValueType::File),
         ty(ValueType::Command),
         ty(ValueType::Scope),
         ty(ValueType::Any),

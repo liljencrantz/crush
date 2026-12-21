@@ -119,7 +119,7 @@ fn __is_not__(mut context: CommandContext) -> CrushResult<()> {
     types.glob.files,
     can_block = true,
     needs_scope = false,
-    output = Known(ValueType::list(ValueType::File)),
+    output = Known(ValueType::list(ValueType::String)),
     short = "Perform file matching of this glob.",
 )]
 struct Files {
@@ -135,7 +135,7 @@ fn files(mut context: CommandContext) -> CrushResult<()> {
     g.glob_files(&cfg.directory.unwrap_or(cwd()?), &mut files)?;
     context.output.send(
         List::new(
-            ValueType::File,
+            ValueType::String,
             files.drain(..).map(|f| Value::from(f)).collect::<Vec<_>>(),
         )
         .into(),

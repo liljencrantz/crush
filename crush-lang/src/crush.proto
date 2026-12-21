@@ -240,12 +240,12 @@ message BinaryStreamFrame {
   A value is serialized into an arbitrarily large number of Element-values.
 */
 message Element {
+  reserved 6; // Was a file, removed in pup version 3: a path is a string.
   oneof element {
     string string = 2; // A Value::String
     int64 small_integer = 3; // A Value::Integer that fits into a signed 64-bit integer
     string large_integer = 4; // A Value::Integer that does not fit into a signed 64-bit integer
     Struct struct = 5; // A Value::Struct
-    bytes file = 6; // A Value::File
     double float = 7; // A Value::Float
     Dict dict = 8; // A Value::Dict
     Closure closure = 9; // A Value::Command that is a closure
@@ -424,6 +424,9 @@ message ValueDefinition {
     uint64 identifier = 4;
     Attr get_attr = 5;
     JobList jobList = 6;
+    // A path-like bareword written as a command (`./foo`), which runs the file it
+    // names: see `ValueDefinition::Path`. Its value is always a string.
+    Value path = 7;
   }
 }
 
@@ -531,7 +534,7 @@ message Type {
   enum SimpleTypeKind {
     STRING = 0;
     INTEGER = 1;
-    FILE = 2;
+    reserved 2; // Was FILE, removed in pup version 3: a path is a string.
     FLOAT = 3;
     COMMAND = 4;
     BINARY = 5;

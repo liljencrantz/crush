@@ -23,7 +23,7 @@ use std::io::{BufReader, Read, Write};
 )]
 struct FromSignature {
     #[unnamed()]
-    #[description("the files to read from (read from input if no file is specified).")]
+    #[description("the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use `$path.read` for one named file). If unspecified, reads from the input pipe.")]
     files: Vec<BinaryInput>,
 }
 

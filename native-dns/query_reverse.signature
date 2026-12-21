@@ -22,7 +22,6 @@
       "type": {
         "one_of": [
           "string",
-          "file",
           "binary"
         ]
       },
@@ -39,7 +38,6 @@
       "type": {
         "one_of": [
           "string",
-          "file",
           "binary",
           "empty"
         ]

@@ -11,7 +11,6 @@ use crate::util::glob::Glob;
 use chrono::{DateTime, Duration, Local};
 use regex::Regex;
 use std::mem::swap;
-use std::path::PathBuf;
 
 macro_rules! this_method {
     ($name:ident, $return_type:ty, $value_type:ident, $description:literal) => {
@@ -43,7 +42,6 @@ pub trait This {
     fn dict(&mut self) -> CrushResult<std::sync::Arc<Dict>>;
     fn string(&mut self) -> CrushResult<String>;
     fn r#struct(&mut self) -> CrushResult<Struct>;
-    fn file(&mut self) -> CrushResult<PathBuf>;
     fn re(&mut self) -> CrushResult<(String, Regex)>;
     fn glob(&mut self) -> CrushResult<std::sync::Arc<Glob>>;
     fn integer(&mut self) -> CrushResult<i128>;
@@ -72,19 +70,6 @@ impl This for Option<Value> {
             )),
             Some(v) => command_error(format!(
                 concat!("Expected `this` to be a `string`, but it was a `{}`."),
-                v.value_type().brief().to_string()
-            )),
-        }
-    }
-
-    fn file(&mut self) -> CrushResult<PathBuf> {
-        let mut this = None;
-        swap(self, &mut this);
-        match this {
-            Some(Value::File(l)) => Ok(l.to_path_buf()),
-            None => command_error("Expected `this` to be a `file`, but was not set."),
-            Some(v) => command_error(format!(
-                concat!("Expected `this` to be a `file`, but it was a `{}`."),
                 v.value_type().brief().to_string()
             )),
         }

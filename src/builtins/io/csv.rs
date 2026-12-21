@@ -76,8 +76,8 @@ fn from_dynamic_output(
 #[signature(
     io.csv.from,
     needs_scope = false,
-    example = "$csv.from people.csv separator=\",\" head=1 name=$string age=$integer nick=$string",
-    short = "Parse specified files as CSV files.",
+    example = "$path.read ./people.csv | $csv.from separator=\",\" head=1 name=$string age=$integer nick=$string",
+    short = "Parse CSV data.",
     long = "Fields starting with `\"` are quoted fields (RFC 4180 style): they may contain the separator and line breaks, and `\"\"` inside them is a literal quote. Both `\\n` and `\\r\\n` line endings are accepted.",
     long = "",
     long = "For a nullable column type such as `$(one_of $float $empty)`, an empty field is read as `empty`, while a quoted empty field (`\"\"`) is an empty string -- the same convention `$csv.to` writes.",
@@ -85,9 +85,7 @@ fn from_dynamic_output(
 )]
 struct From {
     #[unnamed()]
-    #[description(
-        "source. If unspecified, will read from input, which must be a binary or binary_stream."
-    )]
+    #[description("the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use `$path.read` for one named file). If unspecified, reads from the input pipe.")]
     files: Vec<BinaryInput>,
     #[named()]
     #[description("name and type of all columns.")]
@@ -316,7 +314,6 @@ fn format_cell(value: Value) -> CrushResult<Option<String>> {
     Ok(Some(match value {
         Value::Empty => return Ok(None),
         Value::String(s) => s.to_string(),
-        Value::File(f) => pua_escape::from_path(&f).into_owned(),
         Value::Integer(i) => i.to_string(),
         Value::Float(f) => f.to_string(),
         Value::Bool(b) => b.to_string(),

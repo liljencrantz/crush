@@ -217,3 +217,44 @@ fn symlink_to_directory_is_offered_by_a_directories_only_completion() {
         completions.iter().map(|c| c.complete(&line)).collect::<Vec<_>>()
     );
 }
+
+/// Path arguments get file completion from their declared signature type (`PathBuf`,
+/// `Files`, `#[directories_only]`) or a `#[file_completion]` attribute on a `Text`
+/// argument -- never from a value's runtime type, now that a path is a plain string.
+/// Checked against the real builtins for the commands users most often type a path for,
+/// both bare and inside a double-quoted string.
+#[test]
+fn path_arguments_of_real_builtins_complete_files() {
+    let s = Scope::create_root();
+    crate::builtins::declare(&s, &test_global_state()).unwrap();
+    let mut lister = FakeDirectoryLister::new("/home/rabbit");
+    lister.add("/home/rabbit", &vec!["burrow"]);
+    lister.add("/home/rabbit/burrow", &vec!["carrot"]);
+    for prefix in [
+        "cd ",
+        "$fs.files ",
+        "$fs.rm ",
+        "$fs.stat ",
+        "$path.exists ",
+        "$path.read ",
+        "$path.write ",
+        "$path.join ",
+        "$path.join a ",
+        "$path.name ",
+        "$pty.create ",
+        "source ",
+    ] {
+        for (typed, expected) in [("bur", "burrow/"), ("\"bur", "\"burrow/")] {
+            let line = format!("{}{}", prefix, typed);
+            let completions = complete(&line, line.len(), &s, &parser(), &lister).unwrap();
+            let wanted = format!("{}{}", prefix, expected);
+            assert!(
+                completions.iter().any(|c| c.complete(&line) == wanted),
+                "expected `{}` to complete to `{}`, got {:?}",
+                line,
+                wanted,
+                completions.iter().map(|c| c.complete(&line)).collect::<Vec<_>>()
+            );
+        }
+    }
+}

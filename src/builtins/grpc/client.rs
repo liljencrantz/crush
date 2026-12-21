@@ -227,7 +227,7 @@ impl GrpcClient {
                 Value::List(list) => match (descriptor.kind(), list.element_type()) {
                     (_, ValueType::Empty) => Ok(()),
 
-                    (Kind::String, ValueType::String | ValueType::File) => {
+                    (Kind::String, ValueType::String) => {
                         message.set_field(
                             descriptor,
                             prost_reflect::Value::List(
@@ -423,15 +423,6 @@ impl GrpcClient {
                 (_, Value::Empty) => Ok(()),
                 (Kind::String, Value::String(s)) => {
                     message.set_field(descriptor, prost_reflect::Value::String(s.to_string()));
-                    Ok(())
-                }
-                (Kind::String, Value::File(s)) => {
-                    message.set_field(
-                        descriptor,
-                        prost_reflect::Value::String(
-                            pua_escape::from_path(s).into_owned(),
-                        ),
-                    );
                     Ok(())
                 }
 

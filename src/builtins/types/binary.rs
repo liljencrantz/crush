@@ -39,7 +39,7 @@ fn len(mut context: CommandContext) -> CrushResult<()> {
     can_block = false,
     output = Known(ValueType::Integer),
     short = "Returns the byte at the specified offset.",
-    example = "$($bin.from Cargo.toml | materialize)[4]",
+    example = "$($path.read ./Cargo.toml | $bin.from | materialize)[4]",
 )]
 struct GetItem {
     #[description("index.")]

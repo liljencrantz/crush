@@ -15,7 +15,7 @@ use crate::lang::serialization::model::Element;
 use crate::lang::state::contexts::CommandContext as CrushCommandContext;
 use crate::lang::state::scope::Scope;
 use crate::lang::value::{Value, ValueType};
-use crate::util::escape::{unescape, unescape_file, unescape_file_raw, unescape_raw};
+use crate::util::escape::{unescape, unescape_raw};
 use crate::util::glob::Glob;
 use crate::util::html_escape;
 use std::cmp::min;
@@ -91,8 +91,8 @@ fn is_argument_value_token(tok: Token) -> bool {
             | Token::Duration(_, _)
             | Token::Glob(_, _)
             | Token::Regex(_, _)
-            | Token::File(_, _)
-            | Token::QuotedFile(_, _)
+            | Token::Path(_, _)
+            | Token::SingleQuoted(_, _)
             | Token::Identifier(_, _)
     )
 }
@@ -484,8 +484,8 @@ pub fn classify_tokens<'a>(
                     | Token::QuotedString(_, _)
                     | Token::Glob(_, _)
                     | Token::Regex(_, _)
-                    | Token::File(_, _)
-                    | Token::QuotedFile(_, _)
+                    | Token::Path(_, _)
+                    | Token::SingleQuoted(_, _)
                     | Token::SubEnd(_)
                     | Token::GetItemEnd(_)
                     | Token::BlockEnd(_)
@@ -501,8 +501,8 @@ pub fn classify_tokens<'a>(
                 | Token::QuotedString(_, _)
                 | Token::Glob(_, _)
                 | Token::Regex(_, _)
-                | Token::File(_, _)
-                | Token::QuotedFile(_, _)
+                | Token::Path(_, _)
+                | Token::SingleQuoted(_, _)
                 | Token::SubStart(_)
         );
         // The two legal exceptions to the rule above, both only while sitting
@@ -677,20 +677,20 @@ pub fn classify_tokens<'a>(
                 _,
             ) => false,
             (true, _, Token::String(_, _) | Token::Identifier(_, _), _) => true,
-            // A literal path (`./build.rs`, `'my file'`) can be the head of a job too --
+            // A literal path (`./build.rs`, `./my\ file`) can be the head of a job too --
             // `./mydir` cd's into a directory, and any other path is spawned as an
             // executable -- exactly like a bare command name. Without these two arms
-            // (mirroring the String/Identifier pair just above), a File/QuotedFile token
+            // (mirroring the String/Identifier pair just above), a Path token
             // always fell through to the catch-all `_ => false` below, so `get_category`
             // never saw `new_command == true` for it and always colored it as a plain
             // `file_literal`, even when it was unrunnable and should have been an error.
             (
                 true,
                 Some(Token::String(_, _) | Token::Identifier(_, _)),
-                Token::File(_, _) | Token::QuotedFile(_, _),
+                Token::Path(_, _),
                 _,
             ) => false,
-            (true, _, Token::File(_, _) | Token::QuotedFile(_, _), _) => true,
+            (true, _, Token::Path(_, _), _) => true,
             // Same two-arm shape again, for every other literal token
             // (`QuotedString`/`Integer`/`Float`/`Duration`/`Glob`/`Regex`) a method
             // call can be made directly on (`"{".format`, `^(a).match`; a number
@@ -703,7 +703,7 @@ pub fn classify_tokens<'a>(
             // Without this, none of these literal token kinds ever carried
             // `new_command == true` forward at all -- the method name right after
             // the `.` fell through to the catch-all `_ => false` below, exactly the
-            // same gap `File`/`QuotedFile` already had its own fix for above.
+            // same gap `Path` already had its own fix for above.
             (
                 true,
                 Some(Token::String(_, _) | Token::Identifier(_, _)),
@@ -894,7 +894,7 @@ pub fn classify_tokens<'a>(
         // A job's head doesn't have to be a command invocation -- `3 | sort` pipes the
         // bare literal `3` into `sort`. `new_command`'s own computation above is tuned
         // specifically for recognizing a *command name* candidate (String/Identifier/
-        // File/QuotedFile) and doesn't fire for these token kinds at all, so job-start is
+        // Path) and doesn't fire for these token kinds at all, so job-start is
         // detected directly from `prev` here instead: exactly one token ever follows a
         // boundary token (or starts the whole script).
         if prev.is_none()
@@ -1206,19 +1206,18 @@ fn get_category(
         Regex(_, _) => Some("regex_literal"),
         Glob(_, _) => Some("glob_literal"),
         Comment(_, _) => Some("comment"),
-        File(ref name, _) | QuotedFile(ref name, _) => {
-            // As an argument (the ordinary case), a file literal's validity doesn't
+        // Reserved for future binary literals: a parse error today.
+        SingleQuoted(_, _) => Some("error"),
+        Path(ref name, _) => {
+            // As an argument (the ordinary case), a path literal's validity doesn't
             // matter for highlighting -- `cat ./nonexistent` should highlight the same
             // whether or not the file exists. Only in command position does it need the
             // same runnability check as a bare command name gets, below.
             if new_command && scope.is_some() {
-                let path = if matches!(token, QuotedFile(_, _)) {
-                    unescape_file(name).ok()
-                } else {
-                    expand_user(name)
-                        .ok()
-                        .and_then(|s| unescape_file_raw(&s).ok())
-                };
+                let path = expand_user(name)
+                    .ok()
+                    .and_then(|s| unescape_raw(&s).ok())
+                    .map(|s| pua_escape::to_path_buf(&s));
                 match path {
                     Some(p) if is_runnable_as_command(&p) => Some("file_literal"),
                     _ => Some("error"),
@@ -1346,10 +1345,9 @@ fn literal_token_value(token: &Token) -> Option<Value> {
             .ok()
             .map(|g| Value::Glob(Glob::new(&g).into())),
         Token::Regex(s, _) => crate::util::regex::regex_value(s).ok(),
-        Token::QuotedFile(s, _) => unescape_file(s).ok().map(Value::from),
-        Token::File(s, _) => expand_user(s)
+        Token::Path(s, _) => expand_user(s)
             .ok()
-            .and_then(|p| unescape_file_raw(&p).ok())
+            .and_then(|p| unescape_raw(&p).ok())
             .map(Value::from),
         _ => None,
     }
@@ -1377,9 +1375,9 @@ fn token_type(token: Token, scope: &Option<Scope>) -> Option<ValueType> {
             },
         },
         Token::Flag(_, _) => None,
-        Token::QuotedFile(_, _) => Some(ValueType::File),
+        Token::SingleQuoted(_, _) => None,
         Token::Glob(_, _) => Some(ValueType::Glob),
-        Token::File(_, _) => Some(ValueType::File),
+        Token::Path(_, _) => Some(ValueType::String),
         Token::String(_, _) => Some(ValueType::String),
         Token::Regex(_, _) => Some(ValueType::Regex),
         Token::Integer(_, _) => Some(ValueType::Integer),
@@ -1653,7 +1651,7 @@ mod tests {
         assert_eq!(
             classified[0].1,
             Some("error"),
-            "a non-executable file literal used as a command should be an error"
+            "a non-executable path literal used as a command should be an error"
         );
     }
 
@@ -1689,7 +1687,7 @@ mod tests {
         assert_eq!(classified[0].1, Some("file_literal"));
     }
 
-    /// A file literal's validity is only checked in command position -- as an
+    /// A path literal's validity is only checked in command position -- as an
     /// ordinary argument (e.g. `cat ./nonexistent`), it should highlight exactly as it
     /// always has, regardless of whether the file exists or is runnable.
     #[test]
@@ -2136,10 +2134,14 @@ mod tests {
         assert!(literal_token_value(&Token::Duration(AnyStr::from("1h"), loc())).is_some());
         assert!(literal_token_value(&Token::Glob(AnyStr::from("*.rs"), loc())).is_some());
         assert!(literal_token_value(&Token::Regex(AnyStr::from("a.*b"), loc())).is_some());
+        // Reserved for future binary literals: not a value yet.
         assert!(
-            literal_token_value(&Token::QuotedFile(AnyStr::from("'a.txt'"), loc())).is_some()
+            literal_token_value(&Token::SingleQuoted(AnyStr::from("'a.txt'"), loc())).is_none()
         );
-        assert!(literal_token_value(&Token::File(AnyStr::from("a.txt"), loc())).is_some());
+        match literal_token_value(&Token::Path(AnyStr::from("a.txt"), loc())) {
+            Some(Value::String(s)) if s.to_string() == "a.txt" => {}
+            other => panic!("expected String(\"a.txt\"), got {:?}", other.is_some()),
+        }
         assert!(literal_token_value(&Token::Pipe(loc())).is_none());
     }
 

@@ -429,7 +429,6 @@ fn materialize_type(
         | ValueType::Glob
         | ValueType::Regex
         | ValueType::Command
-        | ValueType::File
         | ValueType::Scope
         | ValueType::Float
         | ValueType::Empty
@@ -561,7 +560,6 @@ impl ValueTypeExt for ValueType {
             },
             ValueType::Glob => Ok(Value::Glob(Glob::new(s).into())),
             ValueType::Regex => crate::util::regex::regex_value(s),
-            ValueType::File => Ok(Value::from(pua_escape::to_path_buf(s))),
             ValueType::Float => Ok(Value::Float(s.parse::<f64>()?)),
             ValueType::Bool => Ok(Value::Bool(s.parse::<bool>()?)),
             ValueType::Empty => {
@@ -614,7 +612,6 @@ impl Help for ValueType {
             ValueType::Glob => "A pattern containing wildcards.",
             ValueType::Regex => "A regular expression is an advanced pattern that can be used for matching and replacing text.",
             ValueType::Command => "A piece fo code that can be called.",
-            ValueType::File => "Any type of file.",
             ValueType::TableInputStream(_) => "An input stream of table rows.",
             ValueType::TableOutputStream(_) => "An output stream of table rows.",
             ValueType::Table(_) => "A table of rows.",
@@ -642,41 +639,21 @@ impl Help for ValueType {
         let mut lines = vec![match self {
             ValueType::String =>
                     "A string literal is written between double quotes, e.g. `\"hello world\"`. A
-string is a sequence of legal unicode characters -- nothing else can be represented, and
-every crush string is guaranteed to be valid text.
+string is a sequence of unicode characters, plus raw bytes (see below).
 
 Strings are immutable -- every method that looks like it modifies a string (`upper`,
 `replace`, `trim`, ...) returns a new string rather than changing the receiver.
 
-`file` and `binary` are the two other types that hold sequences of data rather than a
-single scalar value, and it's worth being precise about how they differ from `string`
-and from each other. A `file` represents an operating system path: a sequence of bytes
-that is a legal file name, a system-dependent notion of legality that usually allows byte
-sequences that aren't legal unicode (for example, a Latin-1-encoded name on a
-system whose text encoding is UTF-8). A `binary` is simply a sequence of bytes with no
-legality constraint at all -- the type to reach for when the data isn't necessarily text
-or a path. Because \"legal file name\" and \"legal unicode text\" are overlapping but
-different constraints, `string` and `file` have to be separate types: some strings can't
-be legal file names (most commonly one containing a zero byte -- many operating systems
-represent a path internally as a zero-terminated byte sequence, so a zero byte can never
-be part of one), and some legal file names can't be represented as a string at all.
+A string can also hold raw bytes that aren't valid UTF-8, written `\\yHH` in a literal
+(`\\yff`, for any byte from 80 to ff). Each raw byte is a single character, so a
+string's length, indexing and slicing still count it as one. This is what lets a string
+name any file: a path is simply a string, and a file name that isn't valid UTF-8 (a
+Latin-1 name on a UTF-8 system, say) still round-trips exactly. Commands that take a path
+take a string; the `$path` namespace (`help $path`) has the commands that work on one,
+e.g. `$path.join`, `$path.parent` and `$path.exists`.
 
-For convenience, builtin commands that expect a `file` argument also accept a `string`,
-which crush converts automatically. That conversion doesn't validate the result up
-front, though -- passing a string containing a zero byte is accepted silently, and only
-fails once the resulting file value is actually used against the filesystem. This isn't
-just an implementation shortcut: neither crush nor the computer it's running on can
-actually know what does and doesn't constitute a legal file name ahead of time, because
-that's up to whatever filesystem the path eventually resolves into, and that can change
-from one path component to the next -- a network mount, for instance, can enforce
-completely different naming rules than the local filesystem it's mounted under, and
-crush has no general way to know a path crosses into one before it's used. Some
-obviously-illegal names could be rejected early (a zero byte, for example, is illegal
-everywhere), but the only way to be certain a given name is legal is to actually hand it
-to the operating system in a real syscall. Going the other way, a `file` whose bytes
-aren't valid unicode can't be losslessly converted to a `string` either; rather than
-erroring, crush falls back to displaying it as the placeholder text
-`<invalid filename>`.",
+`binary` is the other type that holds a sequence of data: a sequence of bytes with no
+meaning attached, the type to reach for when the data isn't necessarily text.",
 
             ValueType::Integer =>
                     formatcp!("An integer literal is a bare number, e.g. `5` or `-3`. Underscores may
@@ -759,19 +736,6 @@ A command value is immutable -- calling it runs its body, but that doesn't chang
 value itself. Reassigning the variable that holds a command is a separate operation from
 mutating the command.",
 
-            ValueType::File =>
-                    "A file value is usually written as a bareword or single-quoted path, e.g.
-`./Cargo.toml` or `'my file.txt'` -- crush recognizes these as files rather than plain
-strings based on their syntax. You can also convert an existing string explicitly, e.g.
-`convert $file \"./Cargo.toml\"`.
-
-A file value simply names a path; the value itself is immutable, though of course the
-file it points at on disk can change, be created, or be removed out from under it via
-methods like `remove` or commands like `$fs.mkdir`. See `help string` for exactly how
-`file` differs from `string` and `binary`, the other two types that represent a sequence
-of data rather than a single scalar value; `glob` is also related, matching a whole set
-of paths rather than naming a single one.",
-
             ValueType::TableInputStream(_) =>
                     "A table_input_stream is produced by any streaming command -- for example, the
 output of `files` or `seq` -- or by reading the `read` member of a pipe object (see
@@ -847,7 +811,7 @@ restriction -- it is not a type user code constructs values of directly.",
 
             ValueType::BinaryInputStream =>
                     "A binary_stream is obtained by reading binary data without fully loading it into
-memory first, e.g. `$bin.from ./Cargo.toml`, or the `body` of an HTTP response from
+memory first, e.g. `$path.read ./Cargo.toml`, or the `body` of an HTTP response from
 `$io.http`.
 
 Like `table_input_stream`, it can only be read once. Pipe it through `materialize` to
@@ -856,13 +820,12 @@ get a reusable `binary` value instead.",
             ValueType::Binary =>
                     "A binary value can be created by converting another value, e.g.
 `convert $binary \"hi\"`, or by reading a `binary_stream` to completion with
-`materialize`, e.g. `$bin.from ./Cargo.toml | materialize`.
+`materialize`, e.g. `$path.read ./Cargo.toml | materialize`.
 
-Binary data is immutable once created, and unlike `string` or `file` it has no legality
-constraint at all -- it's simply an arbitrary sequence of bytes, the type to reach for
-when data isn't necessarily text or a path. See `help string` for how the three
-sequence-of-data types (`string`, `file`, `binary`) differ. The most similar type is
-`binary_stream`, its one-shot streaming form.",
+Binary data is immutable once created. It's simply an arbitrary sequence of bytes, the
+type to reach for when data isn't necessarily text. See `help string` for how `string`
+and `binary` differ. The most similar type is `binary_stream`, its one-shot streaming
+form.",
 
             ValueType::Type => "A type value names one of crush's builtin types, e.g. `$string` or
 `$integer`. The `typeof` command returns a value of this kind. Types are mostly used to declare
@@ -870,11 +833,11 @@ what kind of value a signature parameter or table column accepts, e.g. via `conv
 a closure argument declaration, rather than being manipulated directly by everyday scripts.",
 
             ValueType::OneOf(_) => "A one_of value is constructed by calling one_of as a
-command with all the types as arguments, e.g. `one_of $file $string $regex`. It's used
+command with all the types as arguments, e.g. `one_of $string $glob $regex`. It's used
 the same way an ordinary type is, most commonly to declare that a signature parameter
 accepts any one of several types:
 
-    $ls := {|$directory : $(one_of $file $string $re $glob)| files $directory | select file | sort $file}
+    $ls := {|$directory : $(one_of $string $re $glob)| files $directory | select file | sort $file}
 ",
         }.to_string()
             ];

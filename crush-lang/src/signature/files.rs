@@ -15,7 +15,7 @@ use crossbeam::channel::unbounded;
 use regex::Regex;
 use std::convert::TryFrom;
 use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /**
@@ -23,7 +23,6 @@ A type representing one or more files.
  */
 #[derive(Debug, Clone)]
 pub enum Files {
-    File(Arc<Path>),
     Glob(Glob),
     Regex(Regex),
     String(ArcStr),
@@ -35,11 +34,10 @@ impl TryFrom<Value> for Files {
     fn try_from(value: Value) -> CrushResult<Self> {
         match value {
             Value::String(v) => Ok(Files::String(v)),
-            Value::File(v) => Ok(Files::File(v)),
             Value::Glob(v) => Ok(Files::Glob((*v).clone())),
             Value::Regex(v) => Ok(Files::Regex(v.1.clone())),
             v => command_error(format!(
-                "Invalid type `{}`, expected `one_of $file $glob $binary`.",
+                "Invalid type `{}`, expected `one_of $string $glob $re`.",
                 v.value_type().brief()
             )),
         }
@@ -52,7 +50,6 @@ impl TryInto<Vec<PathBuf>> for Files {
     fn try_into(self) -> CrushResult<Vec<PathBuf>> {
         match self {
             Files::String(p) => Ok(vec![pua_escape::to_path_buf(&p)]),
-            Files::File(p) => Ok(vec![p.to_path_buf()]),
             Files::Glob(pattern) => {
                 let mut tmp = Vec::new();
                 pattern.glob_files(&cwd()?, &mut tmp)?;
@@ -78,13 +75,13 @@ pub fn into_paths(files: Vec<Files>) -> CrushResult<Vec<PathBuf>> {
 fn is_file_like_column(t: &ValueType) -> bool {
     matches!(
         t,
-        ValueType::File | ValueType::Glob | ValueType::Regex | ValueType::String
+        ValueType::Glob | ValueType::Regex | ValueType::String
     )
 }
 
 /// Reads files piped into `context`, for a command that accepts files either as direct
-/// `Files` arguments or as a stream whose only column is one of `file`, `glob`, `re` or
-/// `string` -- one `Files` value per row. Returns an empty vec, not an error, if nothing
+/// `Files` arguments or as a stream whose only column is one of `string`, `glob` or `re`
+/// -- one `Files` value per row. Returns an empty vec, not an error, if nothing
 /// was piped at all (`context.input` yields a plain `Value::Empty` in that case).
 pub fn files_from_input(context: &CommandContext) -> CrushResult<Vec<Files>> {
     let input = context.input.recv()?;
@@ -97,8 +94,8 @@ pub fn files_from_input(context: &CommandContext) -> CrushResult<Vec<Files>> {
         [col] if is_file_like_column(&col.cell_type) => {}
         _ => {
             return command_error(format!(
-                "Expected a stream with a single column of type `file`, `glob`, `re` or \
-                 `string` as input, got `{}`.",
+                "Expected a stream with a single column of type `string`, `glob` or `re` \
+                 as input, got `{}`.",
                 input_type
             ));
         }

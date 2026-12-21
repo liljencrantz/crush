@@ -78,7 +78,7 @@ Object paths can only contain letters, digits and underscores, so services escap
 
 # Calling methods
 
-Methods are called like commands. Arguments can be passed by name or by position. Services that don't name their arguments get them called `arg0`, `arg1`, and so on. A bare word containing periods or slashes, like `dbus.service` or `Europe/Stockholm`, is parsed as a file, but is accepted wherever a string is expected. A method returns nothing, a single value, or a struct with one field per return value.
+Methods are called like commands. Arguments can be passed by name or by position. Services that don't name their arguments get them called `arg0`, `arg1`, and so on. A method returns nothing, a single value, or a struct with one field per return value.
 
 If more than one interface of an object has a method, property or signal with the same name, those members are prefixed with the last part of their interface name, e.g. `Manager_ListSessions`. The methods of the standard Introspectable, Peer and Properties interfaces are not listed.
 
@@ -92,7 +92,7 @@ D-Bus types map to crush types as follows:
 * `a{...}` is a dict. A struct is accepted too, which is convenient for the common options argument of type `a{sv}`.
 * `(...)` is a struct, which is received as a list, and can be sent as a list or a struct.
 * `v` is a variant, which is received as the value it contains. When sending, the D-Bus type is picked from the crush value, e.g. integers are sent as `x`.
-* `h` is a Unix file descriptor. It is sent by passing a file, which is opened for reading, and received as a `binary_stream` that reads from it. The stream owns the descriptor, so it stays open for as long as the value is kept.
+* `h` is a Unix file descriptor. It is sent by passing the path of a file, which is opened for reading, and received as a `binary_stream` that reads from it. The stream owns the descriptor, so it stays open for as long as the value is kept.
 
 # Properties
 
@@ -646,7 +646,7 @@ fn column_type_for_signature(signature: &str) -> ValueType {
 /// not say what type to send.
 fn signature_for_value(value: &Value) -> CrushResult<String> {
     Ok(match value {
-        Value::String(_) | Value::File(_) => "s".to_string(),
+        Value::String(_) => "s".to_string(),
         Value::Integer(_) => "x".to_string(),
         Value::Float(_) => "d".to_string(),
         Value::Bool(_) => "b".to_string(),
@@ -711,9 +711,6 @@ fn string(value: &Value) -> CrushResult<String> {
             "A D-Bus string must be valid UTF-8, but this string holds raw bytes",
         ),
         Value::String(s) => Ok(s.to_string()),
-        // Bare words containing a period or a slash, like unit names or object paths, are
-        // parsed as files, so accept those as strings as well.
-        Value::File(f) => Ok(f.to_str().ok_or("A D-Bus string must be valid UTF-8, but this file name isn't")?.to_string()),
         v => type_error("a string", v),
     }
 }
@@ -847,10 +844,11 @@ fn encode(iter: &mut IterAppend, signature: &str, value: Value) -> CrushResult<(
                 },
             )?;
         }
-        // The descriptor is duplicated when it is appended, so the file is closed again right away.
+        // A file descriptor is sent as the path of the file to open. The descriptor is
+        // duplicated when it is appended, so the file is closed again right away.
         Some(b'h') => match value {
-            Value::File(path) => iter.append(std::fs::File::open(&*path)?),
-            v => return type_error("a file", &v),
+            Value::String(path) => iter.append(std::fs::File::open(pua_escape::to_path_buf(&path))?),
+            v => return type_error("a path", &v),
         },
         _ => return data_error(format!("Invalid D-Bus signature `{}`", signature)),
     }
@@ -1054,7 +1052,8 @@ fn method_value(
             named: false,
             unnamed: false,
             dirs_only: false,
-            file_completion: false,
+            // A file descriptor is passed as the path of the file to open.
+            file_completion: a.signature == "h",
             annotated: false,
         })
         .collect::<Vec<_>>();

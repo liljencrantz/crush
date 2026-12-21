@@ -865,9 +865,9 @@ fn eval(mut context: CommandContext) -> CrushResult<()> {
     control.which,
     needs_scope = false,
     short = "Find the path of an executable.",
-    long = "`which` searches the directories of the `$crush.end[PATH]` enivornment variable list for the specified command and returns the path to the first match.",
-    output = Known(ValueType::File),
-    example = "# Returns '/bin/ps'",
+    long = "`which` searches the directories of the `$crush.env[PATH]` environment variable list for the specified command and returns the path to the first match.",
+    output = Known(ValueType::String),
+    example = "# Returns \"/bin/ps\"",
     example = "which ps",
 )]
 struct Which {

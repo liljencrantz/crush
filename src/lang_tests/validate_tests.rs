@@ -111,7 +111,7 @@ fn remaining_identifiers(jobs: &[Job]) -> Vec<String> {
             ValueDefinition::ClosureDefinition { jobs, .. } => job_list(jobs, out),
             ValueDefinition::JobDefinition(job) => job_list(std::slice::from_ref(job.as_ref()), out),
             ValueDefinition::JobListDefinition(jobs, _) => job_list(jobs, out),
-            ValueDefinition::Value(_, _) | ValueDefinition::Bound { .. } => {}
+            ValueDefinition::Value(_, _) | ValueDefinition::Path(_, _) | ValueDefinition::Bound { .. } => {}
         }
     }
     fn job_list(jobs: &[Job], out: &mut Vec<String>) {

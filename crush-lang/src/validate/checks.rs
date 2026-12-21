@@ -213,22 +213,10 @@ pub(super) fn to_validation_argument(
 /// accepted by a parameter declared `expected`. Built on `ValueType::may_accept`, the
 /// static form of compatibility: struct types are checked strictly, field by field, but a
 /// type that is `Any` (statically unknown) at any depth might fit, so it is accepted. On
-/// top of that, three documented or confirmed-by-real-code exceptions `may_accept` alone
+/// top of that, two documented or confirmed-by-real-code exceptions `may_accept` alone
 /// doesn't know about:
 ///
-/// 1. A `string` value is silently converted wherever a `file` is expected (see
-///    `ValueType::File`'s own `long_help` text: "builtin commands that expect a
-///    `file` argument also accept a `string`, which crush converts automatically").
-///    Confirmed as a real, no-false-positives-allowed necessity by a real regression:
-///    `cmd`'s own body (`src/builtins/control/cmd.rs`'s `fn cmd`) accepts a
-///    `Value::File` *or* `Value::String` in its first argument position by hand, even
-///    though its own `#[signature(...)]`-declared `command: PathBuf` would, read
-///    literally, only ever accept the former -- and a bare, unquoted command-mode
-///    argument with no `.`/`/`/`~` in it (`cmd echo "hello"`'s own `echo`) lexes as a
-///    plain `string`, not a `file`, in the first place
-///    (`Lexer::scan_string_or_file_or_glob`), so this is the ordinary case, not an
-///    edge case.
-/// 2. A *named* `Vec<T>` field declares `Parameter.value_type` as `List(T)`, but its
+/// 1. A *named* `Vec<T>` field declares `Parameter.value_type` as `List(T)`, but its
 ///    generated parser (`signature/src/signature.rs`'s `vec_type_data`) *also* accepts
 ///    a single bare `T` value directly as shorthand for a one-element list --
 ///    `mappings` matches `(Some(name), T) => push(...)` *and*
@@ -236,7 +224,7 @@ pub(super) fn to_validation_argument(
 ///    positive, not a hypothetical one: `http header="a:b"` (`header: Vec<String>` in
 ///    `src/builtins/io/http.rs`) was rejected with "expected `list $string`, got
 ///    `string`" despite being valid, already-accepted-at-runtime code.
-/// 3. Two `List`s are accepted regardless of their exact element type, matched by
+/// 2. Two `List`s are accepted regardless of their exact element type, matched by
 ///    outer constructor only -- the real per-element check happens once each element
 ///    is actually consumed (`dump_all`), which this static pass has no way to
 ///    pre-verify any more precisely than `ValueType::List(_)` already says; rejecting
@@ -245,9 +233,6 @@ pub(super) fn to_validation_argument(
 ///    parameter).
 fn type_is_acceptable(expected: &ValueType, actual: &ValueType) -> bool {
     if expected.may_accept(actual) {
-        return true;
-    }
-    if matches!(actual, ValueType::String) && expects_file(expected) {
         return true;
     }
     match expected {
@@ -265,16 +250,6 @@ fn param_accepts_type(expected: &ValueType) -> bool {
         ValueType::Type => true,
         ValueType::List(Some(inner)) => param_accepts_type(inner),
         ValueType::OneOf(types) => types.iter().any(param_accepts_type),
-        _ => false,
-    }
-}
-
-/// Whether `expected` is (or, via `OneOf`, could be satisfied by) `ValueType::File` --
-/// see `type_is_acceptable`'s own doc comment.
-fn expects_file(expected: &ValueType) -> bool {
-    match expected {
-        ValueType::File => true,
-        ValueType::OneOf(types) => types.iter().any(expects_file),
         _ => false,
     }
 }

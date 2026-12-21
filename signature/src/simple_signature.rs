@@ -24,7 +24,7 @@ pub enum SimpleSignature {
     Scope,
     BinaryInput,
     Files,
-    /// `crate::lang::signature::text::Text`: any of `one_of $string $file $binary`.
+    /// `crate::lang::signature::text::Text`: any of `one_of $string $binary`.
     Text,
 }
 
@@ -118,7 +118,7 @@ impl SimpleSignature {
             SimpleSignature::Dict => quote! {crate::lang::value::Value::Dict(_value)},
             SimpleSignature::Stream => quote! {_value},
             SimpleSignature::Value => quote! {_value},
-            SimpleSignature::PathBuf => quote! {crate::lang::value::Value::File(_value)},
+            SimpleSignature::PathBuf => quote! {crate::lang::value::Value::String(_value)},
             SimpleSignature::Scope => quote! {crate::lang::value::Value::Scope(_value)},
             SimpleSignature::BinaryInput => quote! {_value},
             SimpleSignature::Files => quote! {_value},
@@ -151,10 +151,9 @@ impl SimpleSignature {
             SimpleSignature::Dict => ValueType::dict(ValueType::Any, ValueType::Any),
             SimpleSignature::Stream => ValueType::Any,
             SimpleSignature::Value => ValueType::Any,
-            SimpleSignature::PathBuf => ValueType::File,
+            SimpleSignature::PathBuf => ValueType::String,
             SimpleSignature::Scope => ValueType::Scope,
             SimpleSignature::BinaryInput => ValueType::OneOf(std::borrow::Cow::Owned(vec![
-                ValueType::File,
                 ValueType::Glob,
                 ValueType::Regex,
                 ValueType::String,
@@ -163,7 +162,6 @@ impl SimpleSignature {
             ])),
             SimpleSignature::Files => ValueType::OneOf(std::borrow::Cow::Owned(vec![
                 ValueType::String,
-                ValueType::File,
                 ValueType::Glob,
                 ValueType::Regex,
             ])),
@@ -189,13 +187,13 @@ impl SimpleSignature {
             SimpleSignature::Stream => "stream",
             SimpleSignature::Struct => "struct",
             SimpleSignature::Dict => "dict",
-            SimpleSignature::PathBuf => "file",
+            SimpleSignature::PathBuf => "string",
             SimpleSignature::Scope => "scope",
             SimpleSignature::BinaryInput => {
-                "one_of $file $string $binary $binary_input_stream $glob $re"
+                "one_of $string $binary $binary_input_stream $glob $re"
             }
-            SimpleSignature::Files => "one_of $string $file $glob $re",
-            SimpleSignature::Text => "$(one_of $string $file $binary)",
+            SimpleSignature::Files => "one_of $string $glob $re",
+            SimpleSignature::Text => "$(one_of $string $binary)",
         }
     }
 
@@ -215,7 +213,8 @@ impl SimpleSignature {
                     }
                 }
                 SimpleSignature::String => quote! { _value.to_string()},
-                SimpleSignature::PathBuf => quote! { _value.to_path_buf()},
+                // A path is a string; its raw bytes become the path's bytes.
+                SimpleSignature::PathBuf => quote! { pua_escape::to_path_buf(&_value)},
                 SimpleSignature::Usize => {
                     quote! { crate::lang::errors::with_source(usize::try_from(_value), &_source)? }
                 }

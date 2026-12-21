@@ -282,7 +282,6 @@ impl List {
         let cells = self.cells.lock();
         for el in cells.iter() {
             match el {
-                Value::File(s) => destination.push(BinaryInput::File(s.clone())),
                 Value::String(s) => destination.push(BinaryInput::String(s.clone())),
                 Value::Binary(s) => destination.push(BinaryInput::Binary(s.clone())),
                 Value::BinaryInputStream(s) => {
@@ -300,7 +299,7 @@ impl List {
         let cells = self.cells.lock();
         for el in cells.iter() {
             match el {
-                Value::File(s) => destination.push(Files::File(s.clone())),
+                Value::String(s) => destination.push(Files::String(s.clone())),
                 Value::Glob(s) => destination.push(Files::Glob((**s).clone())),
                 Value::Regex(re) => destination.push(Files::Regex(re.1.clone())),
                 _ => return error("Wrong element type"),

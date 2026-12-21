@@ -18,11 +18,11 @@ static OUTPUT_TYPE: [ColumnType; 1] = [ColumnType::new("word", ValueType::String
     needs_scope = false,
     output = Known(ValueType::table_input_stream(&OUTPUT_TYPE)),
     short = "Read input and split on word boundaries.",
-    long = "Input can be files or the input pipe, which must be a binary input stream, split on word boundaries, trim away punctuation and discard empty \"words\".",
+    long = "Reads its arguments or the input pipe, splits the text on word boundaries, trims away punctuation and discards empty \"words\".",
 )]
 struct From {
     #[unnamed()]
-    #[description("the files to read from (read from input pipe if no file is specified).")]
+    #[description("the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use `$path.read` for one named file). If unspecified, reads from the input pipe.")]
     files: Vec<BinaryInput>,
 }
 

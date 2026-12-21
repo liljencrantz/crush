@@ -20,6 +20,7 @@ mod groups;
 mod grpc;
 mod host;
 mod io;
+mod path;
 pub(crate) mod math;
 mod pipe_binary_reader;
 pub mod pty;
@@ -47,6 +48,7 @@ pub fn declare(root: &Scope, global_state: &GlobalState) -> CrushResult<()> {
     host::declare(root)?;
     io::declare(root)?;
     math::declare(root)?;
+    path::declare(root)?;
     pty::declare(root)?;
     random::declare(root)?;
     remote::declare(root)?;

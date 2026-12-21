@@ -56,10 +56,6 @@ fn from_json(json_value: &serde_json::Value) -> CrushResult<Value> {
 /// has been read, and it contains no cycle, so this recursion ends.
 fn to_json(value: Value) -> CrushResult<serde_json::Value> {
     match value {
-        // A file name that isn't valid UTF-8 is written with its raw bytes as
-        // reserved characters, the same as a string holding raw bytes (see todo.md).
-        Value::File(s) => Ok(serde_json::Value::from(pua_escape::from_path(&s).into_owned())),
-
         Value::String(s) => Ok(serde_json::Value::from(s.to_string())),
 
         Value::Integer(i) => Ok(serde_json::Value::from(i64::try_from(i)?)),
@@ -113,7 +109,7 @@ fn to_json(value: Value) -> CrushResult<serde_json::Value> {
     example = "http \"https://jsonplaceholder.typicode.com/todos/3\"| member body | $json.from")]
 struct FromSignature {
     #[unnamed()]
-    #[description("source to read from. If unspecified, will read from input, which must be a `string`, `binary` or `binary_stream`.")]
+    #[description("the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use `$path.read` for one named file). If unspecified, reads from the input pipe.")]
     files: Vec<BinaryInput>,
 }
 

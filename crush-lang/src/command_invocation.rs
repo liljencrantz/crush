@@ -27,7 +27,7 @@ use crate::util::env;
 use crate::util::repr::Repr;
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use crate::lang::threads::ThreadHandle;
 
 #[derive(Clone)]
@@ -245,6 +245,29 @@ pub fn eval_command_definition(
     definition: Source,
     handle: CommandHandle,
 ) -> CrushResult<Option<ThreadHandle>> {
+    // A path-like bareword written as the command (`./foo`, `/usr/bin/env`, `~/bin`)
+    // runs the file it names, or `cd`s into it if it's a directory and there are no
+    // arguments. Only a literal written that way does (see `ValueDefinition::Path`): a
+    // string that merely results from evaluating some other expression (a variable, a
+    // struct field, a substitution) is just a value, or any field holding a string would
+    // get silently run as a subprocess the moment it's read.
+    //
+    // An existing file runs, even one written without a `/` (`foo.sh`); `cmd` itself would
+    // look a name without one up in `$PATH`, so such a file is handed to it as `./foo.sh`.
+    // A name that names no file (`python3.11`) is looked up in `$PATH`.
+    if let ValueDefinition::Path(Value::String(path), path_source) = command {
+        let path = pua_escape::to_path_buf(path);
+        return if path.is_dir() && arguments.is_empty() {
+            change_directory(path, path_source, arguments.to_vec(), context)
+        } else {
+            let path = if path.exists() && path.is_relative() && path.parent() == Some(Path::new("")) {
+                Path::new(".").join(path)
+            } else {
+                path
+            };
+            external_command(path, path_source, arguments.to_vec(), context)
+        };
+    }
     match command.eval(&mut EvalContext::from(&context)) {
         Ok((this, value)) => {
             match value {
@@ -253,34 +276,6 @@ pub fn eval_command_definition(
                 }
                 Value::Type(t) => eval_type(t, arguments, context, source, definition, handle),
                 Value::Struct(s) => eval_struct(s, arguments, context, source, definition, handle),
-                // Only treat a File value as something to cd into or execute when it was
-                // *written* as a bareword/path in command position (Identifier or a literal
-                // Value token) -- this is what makes `./foo` at the head of a job run `foo`.
-                // A File that merely *results* from evaluating some other expression here
-                // (e.g. `GetAttr`, member access like `$s.x`) must not trigger execution,
-                // or any struct/dict/row field holding a File would get silently run as a
-                // subprocess the moment it's read. This list is deliberately an allow-list,
-                // not a `!matches!(.., GetAttr(..))` deny-list: execution is the dangerous
-                // side, so a future ValueDefinition variant should fail closed (never
-                // execute) by default, not fail open.
-                // An early-bound bareword (`ValueDefinition::Bound`, see its own doc
-                // comment) was *written* as exactly that bareword, so it counts too.
-                Value::File(s)
-                    if matches!(
-                        command,
-                        ValueDefinition::Identifier(_, _) | ValueDefinition::Value(_, _)
-                    ) || matches!(
-                        command,
-                        ValueDefinition::Bound { reference, .. }
-                            if matches!(reference.as_ref(), ValueDefinition::Identifier(_, _))
-                    ) =>
-                {
-                    if s.is_dir() && arguments.len() == 0 {
-                        change_directory(s.to_path_buf(), command.source(), arguments.to_vec(), context)
-                    } else {
-                        external_command(s.to_path_buf(), command.source(), arguments.to_vec(), context)
-                    }
-                }
                 v => {
                     if arguments.len() == 0 {
                         context.output.send(v)?;

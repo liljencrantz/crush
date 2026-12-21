@@ -18,6 +18,14 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub enum ValueDefinition {
     Value(Value, Source),
+    /// A path-like bareword (`./foo`, `/etc`, `~/bin/x`, see `Node::Path`) written as a
+    /// statement's command. It evaluates to its value, always a `Value::String` (the path
+    /// with `~` expanded), like `Value` does; what sets it apart is that
+    /// `command_invocation` runs the file it names (or `cd`s into it, for a directory
+    /// with no arguments), where any other string in command position is just output.
+    /// Only a literal written that way runs: a string that merely results from some
+    /// expression (a variable, a member) never does.
+    Path(Value, Source),
     ClosureDefinition {
         name: Option<Source>,
         signature: Option<Arc<[ParameterDefinition]>>,
@@ -70,7 +78,7 @@ impl ValueDefinition {
             })
         };
         match self {
-            ValueDefinition::Value(_, _) => false,
+            ValueDefinition::Value(_, _) | ValueDefinition::Path(_, _) => false,
             ValueDefinition::Identifier(id, _) => id.text() == name,
             ValueDefinition::GetAttr(parent, _) => parent.refers_to(name),
             ValueDefinition::Bound { reference, .. } => reference.refers_to(name),
@@ -95,7 +103,7 @@ impl ValueDefinition {
 impl ValueDefinition {
     pub fn location(&self) -> Location {
         match self {
-            ValueDefinition::Value(_, source) => source.location(),
+            ValueDefinition::Value(_, source) | ValueDefinition::Path(_, source) => source.location(),
             ValueDefinition::ClosureDefinition { source, .. } => source.location(),
             ValueDefinition::JobDefinition(j) => j.location(),
             ValueDefinition::Identifier(l, _) => l.location(),
@@ -110,6 +118,7 @@ impl ValueDefinition {
             ValueDefinition::Identifier(source, _)
             | ValueDefinition::GetAttr(_, source)
             | ValueDefinition::Value(_, source)
+            | ValueDefinition::Path(_, source)
             | ValueDefinition::ClosureDefinition { source, .. } => source,
             ValueDefinition::JobDefinition(j) => j.source(),
             ValueDefinition::JobListDefinition(_, source) => source,
@@ -185,9 +194,9 @@ impl ValueDefinition {
     /// future caller besides validation could also use.
     pub fn eval_pure(&self, env: &crate::lang::state::scope::Scope) -> Option<Value> {
         match self {
-            ValueDefinition::Value(v, _) | ValueDefinition::Bound { value: v, .. } => {
-                Some(v.clone())
-            }
+            ValueDefinition::Value(v, _)
+            | ValueDefinition::Path(v, _)
+            | ValueDefinition::Bound { value: v, .. } => Some(v.clone()),
             ValueDefinition::Identifier(name, _) => env.get(&name.text()).ok().flatten(),
             ValueDefinition::GetAttr(parent, entry) => {
                 match parent.eval_pure(env)? {
@@ -221,7 +230,7 @@ impl ValueDefinition {
 
     pub fn eval(&self, context: &mut EvalContext) -> CrushResult<(Option<Value>, Value)> {
         Ok(match self {
-            ValueDefinition::Value(v, _) => (None, v.clone()),
+            ValueDefinition::Value(v, _) | ValueDefinition::Path(v, _) => (None, v.clone()),
             ValueDefinition::Bound { value, .. } => (None, value.clone()),
             ValueDefinition::JobDefinition(def) => {
                 let first_input = empty_channel();
@@ -323,6 +332,7 @@ impl Display for ValueDefinition {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match &self {
             ValueDefinition::Value(v, _location) => v.fmt(f),
+            ValueDefinition::Path(_, source) => f.write_str(&source.text()),
             ValueDefinition::Bound { reference, .. } => Display::fmt(reference.as_ref(), f),
             ValueDefinition::Identifier(v, _) => v.fmt(f),
             ValueDefinition::ClosureDefinition {
@@ -368,7 +378,7 @@ impl Display for ValueDefinition {
 impl ValueDefinition {
     /// `repr`, for a definition where a bare word isn't a string: a statement's command
     /// (`a` runs the command `a`, `"a"` is the string) or the parent of a member access
-    /// (`a.upper` is a file, `"a".upper` the string's method). A string literal is quoted
+    /// (`a.upper` is a path, `"a".upper` the string's method). A string literal is quoted
     /// there even if it is a plain word, which `Value`'s `repr` writes bare.
     pub fn repr_quoting_strings(&self) -> CrushResult<String> {
         match self {
@@ -385,6 +395,8 @@ impl Repr for ValueDefinition {
     fn repr(&self) -> CrushResult<String> {
         Ok(match &self {
             ValueDefinition::Value(v, _location) => v.repr()?,
+            // Written back as the bareword it was, which is what makes it run.
+            ValueDefinition::Path(_, source) => source.text().to_string(),
             ValueDefinition::Bound { reference, .. } => reference.repr()?,
             ValueDefinition::Identifier(v, _) => format!("${}", v.text()),
             ValueDefinition::ClosureDefinition { signature, jobs, .. } => {

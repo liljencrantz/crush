@@ -94,7 +94,7 @@ fn check_node_depth(node: &Node, depth: usize, source: &Source) -> CrushResult<(
         | Node::Identifier(_)
         | Node::Regex(_)
         | Node::String(_, _)
-        | Node::File(_, _)
+        | Node::Path(_)
         | Node::Integer(_)
         | Node::Float(_)
         | Node::Duration(_) => Ok(()),
@@ -343,8 +343,8 @@ fn home_as_string(user: &str) -> CrushResult<String> {
     Ok(pua_escape::from_path_buf(home_dir_for_user(user)?))
 }
 
-/// `pub(crate)` (rather than private) so `util::highlight` can resolve a `File`/
-/// `QuotedFile` token's real path the same way `Node::File`'s own evaluation does above,
+/// `pub(crate)` (rather than private) so `util::highlight` can resolve a `Path` token's
+/// real path the same way `Node::Path`'s own evaluation does above,
 /// e.g. to check whether a bare `~/bin/mytool` used as a command actually exists.
 pub(crate) fn expand_user(s: &str) -> CrushResult<String> {
     if !s.starts_with('~') {

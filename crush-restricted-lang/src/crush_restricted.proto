@@ -103,18 +103,18 @@ message TableStreamFrame {
 // bound_command=27, internal_scope=28, strings=29, tracked_string=30, location=31,
 // source=32) is simply absent from this crate's own schema, not reserved -- there
 // is nothing here for prost to generate drop/encode/decode glue for in the first
-// place. binary=10 *is* now kept -- added for a "one_of $string $file $binary"
-// text-like argument (e.g. $io.ping's own host), the same three scalar kinds
+// place. binary=10 *is* now kept -- added for a "one_of $string $binary"
+// text-like argument (e.g. $io.ping's own host), the same two scalar kinds
 // crush-lang's own Text type (crush-lang/src/signature/text.rs) accepts; this
 // crate's own RestrictedValue doesn't reuse that type (see RestrictedValue's own
 // doc comment on why), just its narrower RestrictedValue::Binary variant.
 message Element {
+  reserved 6; // Was a file, removed in pup version 3: a path is a string.
   oneof element {
     string string = 2;
     int64 small_integer = 3;
     string large_integer = 4;
     Struct struct = 5;
-    bytes file = 6;
     double float = 7;
     bytes binary = 10;
     Duration duration = 11;
@@ -193,7 +193,7 @@ message Type {
   enum SimpleTypeKind {
     STRING = 0;
     INTEGER = 1;
-    FILE = 2;
+    reserved 2; // Was FILE, removed in pup version 3: a path is a string.
     FLOAT = 3;
     COMMAND = 4;
     BINARY = 5;

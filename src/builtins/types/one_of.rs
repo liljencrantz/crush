@@ -22,7 +22,7 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
     can_block = false,
     output = Known(ValueType::Type),
     short = "Construct a one_of value type with the specified allowed types.",
-    example = "$one_of $file $string $re",
+    example = "$one_of $string $glob $re",
 )]
 #[allow(unused)]
 struct Call {

@@ -96,7 +96,7 @@ fn parse_top_level(metadata: TokenStream) -> NativeSignatureResult<TopLevel> {
 /// The one thing about each field this macro actually needs to know beyond
 /// its name/attributes: which `RestrictedValue` variant it round-trips through,
 /// and the matching `.signature` JSON `"type"` string. Deliberately a
-/// small, fixed set -- `RestrictedValue`'s own set, minus `File`/`Glob`/`Time`/
+/// small, fixed set -- `RestrictedValue`'s own set, minus `Glob`/`Time`/
 /// `Float`/`Empty`, none of which any native command has needed a
 /// parameter of yet; adding one here when that changes is a small, local
 /// edit, not a redesign.
@@ -111,13 +111,13 @@ enum FieldKind {
     /// `native-procs`/`native-ping` code this macro replaces.
     Integer,
     /// A `String` field marked `#[text]`: accepts any of
-    /// `one_of $string $file $binary` on the wire, the same three scalar
+    /// `one_of $string $binary` on the wire, the same two scalar
     /// kinds crush-lang's own `Text` type (`crush-lang/src/signature/
     /// text.rs`) accepts for a builtin's own "any textual value" argument
     /// -- not that type itself (see `RestrictedValue`'s own doc comment for
     /// why this crate doesn't reuse crush-lang types at all), just the same
-    /// three wire kinds, normalized to a plain Rust `String` the same way
-    /// `Text::as_string` does: losslessly, a `File`'s path's or a `Binary`'s
+    /// two wire kinds, normalized to a plain Rust `String` the same way
+    /// `Text::as_string` does: losslessly, a `Binary`'s
     /// bytes that aren't valid UTF-8 becoming reserved characters (see the
     /// `pua-escape` crate). A command that needs real text checks for those
     /// itself (`pua_escape::has_raw_bytes`).
@@ -175,7 +175,7 @@ impl FieldKind {
             FieldKind::Bool => "\"bool\"".to_string(),
             FieldKind::Duration => "\"duration\"".to_string(),
             FieldKind::Integer => "\"integer\"".to_string(),
-            FieldKind::Text => "{\"one_of\": [\"string\", \"file\", \"binary\"]}".to_string(),
+            FieldKind::Text => "{\"one_of\": [\"string\", \"binary\"]}".to_string(),
             FieldKind::Table(columns) => {
                 let column_json: Vec<String> = columns.iter().map(FieldKind::json_type).collect();
                 format!("{{\"table\": [{}]}}", column_json.join(", "))
@@ -430,16 +430,13 @@ pub fn restricted_signature_real(metadata: TokenStream, input: TokenStream) -> N
                 }
             },
             // Matches `Text::as_string` (`crush-lang/src/signature/text.rs`)
-            // exactly: lossless, a `File`'s path's or a `Binary`'s bytes that
+            // exactly: lossless, a `Binary`'s bytes that
             // aren't valid UTF-8 becoming reserved characters (the shared
             // `pua-escape` crate, re-exported by `crush-restricted-lang`).
             FieldKind::Text => {
                 quote! {
                     match crush_restricted_lang::find_restricted_argument(_args, #name_lit) {
                         Some(crush_restricted_lang::value::RestrictedValue::String(s)) => s.clone(),
-                        Some(crush_restricted_lang::value::RestrictedValue::File(p)) => {
-                            crush_restricted_lang::pua_escape::from_path(p).into_owned()
-                        }
                         Some(crush_restricted_lang::value::RestrictedValue::Binary(b)) => {
                             crush_restricted_lang::pua_escape::decode(b).into_owned()
                         }

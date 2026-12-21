@@ -46,7 +46,6 @@ pub enum RestrictedValue {
     String(String),
     Duration(chrono::Duration),
     Time(chrono::DateTime<chrono::Local>),
-    File(PathBuf),
     Glob(String),
     Binary(Vec<u8>),
     Empty,
@@ -102,9 +101,10 @@ impl From<chrono::DateTime<chrono::Local>> for RestrictedValue {
         RestrictedValue::Time(v)
     }
 }
+/// A path is a string, losslessly (see the `pua-escape` crate).
 impl From<PathBuf> for RestrictedValue {
     fn from(v: PathBuf) -> Self {
-        RestrictedValue::File(v)
+        RestrictedValue::String(pua_escape::from_path_buf(v))
     }
 }
 impl From<Vec<u8>> for RestrictedValue {
@@ -127,7 +127,6 @@ pub enum RestrictedValueType {
     String,
     Duration,
     Time,
-    File,
     Glob,
     Binary,
     Empty,

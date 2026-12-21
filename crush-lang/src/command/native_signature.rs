@@ -10,7 +10,7 @@
 //! "The signature file" section defines:
 //!
 //! - Every scalar `ValueType` (`string`, `integer`, `float`, `bool`, `duration`, `time`,
-//!   `file`, `glob`, `regex`, `binary`, `any`, `empty`), and `struct` (any struct, with
+//!   `glob`, `regex`, `binary`, `any`, `empty`), and `struct` (any struct, with
 //!   no declared fields, the same as the builtin `$struct` type), is its own bare JSON
 //!   string, spelled
 //!   the same way `ValueType`'s own `Display` impl spells it. Note this means the regex type
@@ -50,26 +50,25 @@
 //! *value literal*, never an expression to evaluate (unlike a closure's own `|$x = $(expr)|`)
 //! -- see the design doc's "What's left to the builder" note for why. Plain JSON scalars
 //! (string/number/bool) map directly to the matching crush scalar `Value`; a parameter whose
-//! declared `type` is `file`/`glob`/`regex`/`duration` instead has its JSON string go through
+//! declared `type` is `glob`/`regex`/`duration` instead has its JSON string go through
 //! that one type's own existing literal-lexing (`Node::parse_duration_literal`, the same
-//! `unescape_raw`/`unescape_file_raw`/`regex::Regex::new` calls `Node::compile` itself uses
-//! for an unquoted glob/file/regex literal) -- reusing real, existing string-to-value parsing
+//! `unescape_raw`/`regex::Regex::new` calls `Node::compile` itself uses
+//! for an unquoted glob/regex literal) -- reusing real, existing string-to-value parsing
 //! for each of those types, rather than writing a second, parallel parser. `time` has no such
 //! literal syntax anywhere in crush (no `Node::Time`/`Token::Time` exists at all -- unlike
-//! duration/glob/file/regex, a `time` value is only ever produced by running `$time.parse`/
+//! duration/glob/regex, a `time` value is only ever produced by running `$time.parse`/
 //! `$time.now` for real), so a `time`-typed `default`/`allowed` is simply rejected with a
 //! `CrushResult::Err` rather than inventing a one-off format to parse. JSON `null` is
 //! `$empty`, for an optional parameter of such a type: e.g. a
 //! `{"one_of": ["time", "empty"]}` parameter defaulting to `null` is simply not given.
 
 use crate::lang::any_str::AnyStr;
-use crate::lang::ast::expand_user;
 use crate::lang::ast::node::Node;
 use crate::lang::command::{OutputType, Parameter};
 use crate::lang::data::table::ColumnType;
 use crate::lang::errors::{CrushResult, data_error};
 use crate::lang::value::{Value, ValueType};
-use crate::util::escape::{unescape_file_raw, unescape_raw};
+use crate::util::escape::unescape_raw;
 use crate::util::glob::Glob;
 use serde_json::Value as Json;
 use std::borrow::Cow;
@@ -83,7 +82,6 @@ pub fn value_type_to_json(t: &ValueType) -> Json {
         ValueType::Bool => Json::String("bool".to_string()),
         ValueType::Duration => Json::String("duration".to_string()),
         ValueType::Time => Json::String("time".to_string()),
-        ValueType::File => Json::String("file".to_string()),
         ValueType::Glob => Json::String("glob".to_string()),
         ValueType::Regex => Json::String("re".to_string()),
         ValueType::Binary => Json::String("binary".to_string()),
@@ -170,7 +168,6 @@ pub fn value_type_from_json(v: &Json) -> CrushResult<ValueType> {
             "bool" => Ok(ValueType::Bool),
             "duration" => Ok(ValueType::Duration),
             "time" => Ok(ValueType::Time),
-            "file" => Ok(ValueType::File),
             "glob" => Ok(ValueType::Glob),
             "re" => Ok(ValueType::Regex),
             "binary" => Ok(ValueType::Binary),
@@ -518,7 +515,7 @@ fn parameter_from_json(v: &Json) -> CrushResult<Parameter> {
 
 /// Decodes one `default`/`allowed` value literal for a parameter declared as `value_type`.
 /// Plain JSON scalars map directly to the matching crush scalar `Value`; a JSON *string*
-/// for a `file`/`glob`/`regex`/`duration`-typed parameter instead goes through that type's
+/// for a `glob`/`regex`/`duration`-typed parameter instead goes through that type's
 /// own existing literal-parsing (see this module's own doc comment) -- the same code
 /// `Node::compile` itself uses for an unquoted literal of that type in ordinary script
 /// syntax, rather than a second, parallel parser. `time` has no such literal syntax to reuse
@@ -526,7 +523,6 @@ fn parameter_from_json(v: &Json) -> CrushResult<Parameter> {
 fn value_literal_from_json(value_type: &ValueType, v: &Json) -> CrushResult<Value> {
     if let Json::String(s) = v {
         match value_type {
-            ValueType::File => return Ok(Value::from(unescape_file_raw(&expand_user(s)?)?)),
             ValueType::Glob => return Ok(Value::Glob(Glob::new(&unescape_raw(s)?).into())),
             ValueType::Regex => {
                 return crate::util::regex::regex_value(s);
@@ -536,7 +532,7 @@ fn value_literal_from_json(value_type: &ValueType, v: &Json) -> CrushResult<Valu
                 return data_error(
                     "A `time`-typed `default`/`allowed` value isn't supported: crush has no \
                      literal syntax for a time value to parse one from (unlike duration/glob/\
-                     file/regex)",
+                     regex)",
                 );
             }
             _ => {}
@@ -719,7 +715,6 @@ mod tests {
             ValueType::Bool,
             ValueType::Duration,
             ValueType::Time,
-            ValueType::File,
             ValueType::Glob,
             ValueType::Regex,
             ValueType::Binary,
@@ -730,6 +725,12 @@ mod tests {
             let json = value_type_to_json(&t);
             assert_eq!(value_type_from_json(&json).unwrap(), t);
         }
+    }
+
+    #[test]
+    fn the_removed_file_type_is_rejected() {
+        // A path is a string now; a signature still naming `file` is from an older crush.
+        assert!(value_type_from_json(&Json::String("file".to_string())).is_err());
     }
 
     #[test]

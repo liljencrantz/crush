@@ -307,7 +307,7 @@ fn generate_signature(path: &[String], signature: Vec<String>) -> String {
     // resolves on its own (see CLAUDE.md: `fs.files` is ambiguous with a real
     // external `files` command found via PATH in a `fs` directory), so it needs the
     // `$` that every other dotted value reference in a signature already gets (e.g.
-    // the `$string`/`$file` alternatives in a `one_of` argument type).
+    // the `$string`/`$binary` alternatives in a `one_of` argument type).
     let full_name = if path.is_empty() {
         signature[0].clone()
     } else {
@@ -470,14 +470,17 @@ fn signature_real(metadata: TokenStream, input: TokenStream) -> SignatureResult<
                     default_value.is_none() && allowed_values.is_none();
                 let name = &field.ident.clone().unwrap();
 
-                let type_data = Signature::new(
+                let field_signature = Signature::new(
                     &field.ty,
                     name,
                     default_value.clone(),
                     is_unnamed_target,
                     allowed_values,
-                )?
-                .type_data()?;
+                )?;
+                // A path parameter is completed with file names, as is a directory
+                // one and a `Text` marked `#[file_completion]`.
+                is_file_completion |= field_signature.is_path() || is_dirs_only;
+                let type_data = field_signature.type_data()?;
 
                 // `type_data.bullet_name`, when set (only ever for a
                 // `#[named()]` `OrderedStringMap<T>` collector field, see
@@ -888,7 +891,6 @@ mod tests {
     fn text_type() -> types::ValueType {
         types::ValueType::OneOf(std::borrow::Cow::Owned(vec![
             types::ValueType::String,
-            types::ValueType::File,
             types::ValueType::Binary,
         ]))
     }
@@ -944,12 +946,12 @@ mod tests {
     fn text_fields_describe_their_type_in_the_signature_line() {
         assert_eq!(
             field("Text", false, None, None).signature,
-            "field=$(one_of $string $file $binary)"
+            "field=$(one_of $string $binary)"
         );
         // A default makes the argument optional, the same as for a String.
         assert_eq!(
             field("Text", false, Some("(\"x\")"), None).signature,
-            "[field=$(one_of $string $file $binary)]"
+            "[field=$(one_of $string $binary)]"
         );
         assert_eq!(
             field("String", false, Some("(\"x\")"), None).signature,
@@ -957,11 +959,11 @@ mod tests {
         );
         assert_eq!(
             field("Option<Text>", false, None, None).signature,
-            "[field=$(one_of $string $file $binary)]"
+            "[field=$(one_of $string $binary)]"
         );
         assert_eq!(
             field("Vec<Text>", false, None, None).signature,
-            "[field=$(one_of $string $file $binary)...]"
+            "[field=$(one_of $string $binary)...]"
         );
     }
 

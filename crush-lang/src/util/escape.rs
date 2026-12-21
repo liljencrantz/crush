@@ -2,9 +2,6 @@ use crate::CrushResult;
 use crate::lang::errors::data_error;
 use crate::util::hex::from_hex;
 use std::convert::TryFrom;
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
-use std::path::PathBuf;
 
 pub fn escape_without_quotes(s: &str) -> String {
     let mut res = String::with_capacity(s.len());
@@ -77,7 +74,7 @@ pub fn unescape(s: &str) -> CrushResult<String> {
 /// Unescapes the same backslash escapes `unescape` does (`\n`, `\xHH`, `\uHHHH`,
 /// `\UHHHHHHHH`, `\` + any other character literally, ...), but over the whole of
 /// `s` -- no surrounding quotes are assumed or stripped. Used for text that was
-/// never quoted in the first place, e.g. an unquoted bareword/glob/file literal
+/// never quoted in the first place, e.g. an unquoted bareword/glob/path literal
 /// that contains a `\ ` (escaped space) or similar.
 pub fn unescape_raw(s: &str) -> CrushResult<String> {
     use State::*;
@@ -205,102 +202,6 @@ pub fn raw_byte_escape(hex: &str) -> CrushResult<u8> {
     Ok(b)
 }
 
-/// Unescapes a *quoted* file literal, e.g. `'\n'` (with the surrounding quotes
-/// still in `s`, stripped here before processing). See `unescape_file_raw` for the
-/// same escape rules applied to text with no quotes to strip.
-pub fn unescape_file(s: &str) -> CrushResult<PathBuf> {
-    unescape_file_raw(&s[1..s.len() - 1])
-}
-
-/// Unescapes the same backslash escapes `unescape_file` does, but over the whole
-/// of `s` -- no surrounding quotes are assumed or stripped. Used for an unquoted
-/// file literal that contains a `\ ` (escaped space) or similar. Unlike
-/// `unescape_raw`, the result doesn't have to be valid UTF-8 (a file path doesn't
-/// either), so `\x`/`\u`/`\U` write raw bytes instead of going through `char`.
-pub fn unescape_file_raw(s: &str) -> CrushResult<PathBuf> {
-    use State::*;
-    let mut res = Vec::with_capacity(s.len());
-    let mut state = Normal;
-
-    for c in s.chars() {
-        match state {
-            Backslash => {
-                state = Normal;
-                match c {
-                    'n' => res.push('\n' as u8),
-                    'r' => res.push('\r' as u8),
-                    't' => res.push('\t' as u8),
-                    'e' => res.push('\x1b' as u8),
-                    'x' => state = Hex(String::with_capacity(2)),
-                    'y' => state = RawByte(String::with_capacity(2)),
-                    'u' => state = Unicode2(String::with_capacity(4)),
-                    'U' => state = Unicode4(String::with_capacity(8)),
-                    _ => res.extend_from_slice(&pua_escape::encode(c.encode_utf8(&mut [0; 4]))),
-                }
-            }
-
-            Normal => {
-                if c == '\\' {
-                    state = Backslash;
-                } else if let Some(b) = pua_escape::raw_byte(c) {
-                    res.push(b);
-                } else {
-                    let mut b = [0; 4];
-                    let len = c.encode_utf8(&mut b).len();
-                    res.extend_from_slice(&b[0..len]);
-                }
-            }
-
-            Hex(mut v) => {
-                v.push(c);
-                if v.len() < 2 {
-                    state = Hex(v)
-                } else {
-                    let bytes = from_hex(&v)?;
-                    res.extend_from_slice(&bytes);
-                    state = Normal
-                }
-            }
-
-            RawByte(mut v) => {
-                v.push(c);
-                if v.len() < 2 {
-                    state = RawByte(v)
-                } else {
-                    res.push(raw_byte_escape(&v)?);
-                    state = Normal
-                }
-            }
-
-            Unicode2(mut v) => {
-                v.push(c);
-                if v.len() < 4 {
-                    state = Unicode2(v)
-                } else {
-                    let bytes = from_hex(&v)?;
-                    res.extend_from_slice(&bytes);
-                    state = Normal
-                }
-            }
-
-            Unicode4(mut v) => {
-                v.push(c);
-                if v.len() < 8 {
-                    state = Unicode4(v)
-                } else {
-                    let bytes = from_hex(&v)?;
-                    res.extend_from_slice(&bytes);
-                    state = Normal
-                }
-            }
-        }
-    }
-    if state != Normal {
-        return data_error("Premature end of string");
-    }
-    Ok(OsString::from_vec(res).into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,15 +250,5 @@ mod tests {
         assert_eq!(escape("a\u{10FFFF}\u{10FF80}"), r#""a\yff\y80""#);
         let s = "x\u{10FFC3}\n";
         assert_eq!(unescape(&escape(s)).unwrap(), s);
-    }
-
-    #[test]
-    fn raw_byte_escapes_in_files() {
-        use std::os::unix::ffi::OsStrExt;
-        let p = unescape_file_raw(r"a\yffb").unwrap();
-        assert_eq!(p.as_os_str().as_bytes(), b"a\xffb");
-        let p = unescape_file_raw("a\u{10FFFE}").unwrap();
-        assert_eq!(p.as_os_str().as_bytes(), b"a\xfe");
-        assert!(unescape_file_raw(r"\y41").is_err());
     }
 }

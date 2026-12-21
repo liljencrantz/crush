@@ -18,11 +18,11 @@ static OUTPUT_TYPE: [ColumnType; 1] = [ColumnType::new("token", ValueType::Strin
     can_block = true,
     needs_scope = false,
     output = Known(ValueType::table_input_stream(&OUTPUT_TYPE)),
-    short = "Read specified files (or input) as a table, split on the specified separator characters.",
+    short = "Read data (or input) as a table, split on the specified separator characters.",
 )]
 struct From {
     #[unnamed()]
-    #[description("the files to read from (read from input if no file is specified).")]
+    #[description("the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use `$path.read` for one named file). If unspecified, reads from the input pipe.")]
     files: Vec<BinaryInput>,
     #[description("characters to split on.")]
     separator: Text,

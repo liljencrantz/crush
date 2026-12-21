@@ -776,22 +776,8 @@ fn cmd(mut context: CommandContext) -> CrushResult<()> {
         return command_error("No command given");
     }
     match arguments.remove(0).value {
-        Value::File(f) => {
-            let file = if f.exists() {
-                Some(f.to_path_buf())
-            } else {
-                resolve_external_command(&pua_escape::from_path(&f))?
-            };
-
-            if let Some(file) = file {
-                cmd_internal(context, file, arguments)
-            } else {
-                command_error(format!(
-                    "Unknown command {}",
-                    pua_escape::from_path(&f)
-                ))
-            }
-        }
+        // A name with a `/` in it is a path to the executable; any other name is looked
+        // up in `$PATH` (see `resolve_external_command`).
         Value::String(s) => {
             if let Some(file) = resolve_external_command(s.as_ref())? {
                 cmd_internal(context, file, arguments)

@@ -20,9 +20,9 @@ pub enum Token {
     Comment(AnyStr, Location),
     Identifier(AnyStr, Location),
     Flag(AnyStr, Location),
-    QuotedFile(AnyStr, Location),
+    SingleQuoted(AnyStr, Location),
     Glob(AnyStr, Location),
-    File(AnyStr, Location),
+    Path(AnyStr, Location),
     String(AnyStr, Location),
     Regex(AnyStr, Location),
     Integer(AnyStr, Location),
@@ -72,11 +72,11 @@ impl Token {
             | Token::QuotedString(_, l)
             | Token::String(_, l)
             | Token::Comment(_, l)
-            | Token::File(_, l)
+            | Token::Path(_, l)
             | Token::Glob(_, l)
             | Token::Identifier(_, l)
             | Token::Flag(_, l)
-            | Token::QuotedFile(_, l)
+            | Token::SingleQuoted(_, l)
             | Token::Regex(_, l)
             | Token::Integer(_, l)
             | Token::Float(_, l)
@@ -129,11 +129,11 @@ impl Token {
             | Token::QuotedString(s, _)
             | Token::String(s, _)
             | Token::Comment(s, _)
-            | Token::File(s, _)
+            | Token::Path(s, _)
             | Token::Glob(s, _)
             | Token::Identifier(s, _)
             | Token::Flag(s, _)
-            | Token::QuotedFile(s, _)
+            | Token::SingleQuoted(s, _)
             | Token::Regex(s, _)
             | Token::Integer(s, _)
             | Token::Separator(s, _)
@@ -226,9 +226,9 @@ mod tests {
             ("# hi", Command, Token::Comment(AnyStr::Borrowed(""), loc)),
             ("$foo", Command, Token::Identifier(AnyStr::Borrowed(""), loc)),
             ("-foo", Command, Token::Flag(AnyStr::Borrowed(""), loc)),
-            ("'hi'", Command, Token::QuotedFile(AnyStr::Borrowed(""), loc)),
+            ("'hi'", Command, Token::SingleQuoted(AnyStr::Borrowed(""), loc)),
             ("*.txt", Command, Token::Glob(AnyStr::Borrowed(""), loc)),
-            ("foo.txt", Command, Token::File(AnyStr::Borrowed(""), loc)),
+            ("foo.txt", Command, Token::Path(AnyStr::Borrowed(""), loc)),
             ("foo", Command, Token::String(AnyStr::Borrowed(""), loc)),
             ("^(foo)", Command, Token::Regex(AnyStr::Borrowed(""), loc)),
             ("5", Command, Token::Integer(AnyStr::Borrowed(""), loc)),
@@ -307,9 +307,9 @@ mod tests {
                 | Token::Comment(..)
                 | Token::Identifier(..)
                 | Token::Flag(..)
-                | Token::QuotedFile(..)
+                | Token::SingleQuoted(..)
                 | Token::Glob(..)
-                | Token::File(..)
+                | Token::Path(..)
                 | Token::String(..)
                 | Token::Regex(..)
                 | Token::Integer(..)

@@ -14,7 +14,7 @@ use crate::lang::command_invocation::CommandInvocation;
 use crate::lang::errors::{CrushResult, compile_error, error};
 use crate::lang::job::Job;
 use crate::lang::value::{Value, ValueDefinition};
-use crate::util::escape::{unescape, unescape_file, unescape_file_raw, unescape_raw};
+use crate::util::escape::{unescape, unescape_raw};
 use crate::util::glob::Glob;
 use chrono::Duration as ChronoDuration;
 use std::ops::Deref;
@@ -60,7 +60,10 @@ pub enum Node {
     Identifier(TrackedString),
     Regex(TrackedString),
     String(TrackedString, TextLiteralStyle),
-    File(TrackedString, TextLiteralStyle),
+    /// A path-like bareword (`./foo`, `/etc`, `~/x`, `a.txt`; see the lexer's
+    /// `Token::Path`). It's a string, with `~` expanded; in command position it runs (or,
+    /// a directory with no arguments, `cd`s into) the file it names.
+    Path(TrackedString),
     Integer(TrackedString),
     Float(TrackedString),
     Duration(TrackedString),
@@ -199,7 +202,7 @@ impl Node {
             | Float(s)
             | Duration(s)
             | Regex(s)
-            | File(s, _) => s.location,
+            | Path(s) => s.location,
 
             Assignment { target, value, .. } => target.location().union(value.location()),
 
@@ -233,7 +236,7 @@ impl Node {
             Node::Identifier(_) => "identifier",
             Node::Regex(_) => "regular expression literal",
             Node::String(_, _) => "string literal",
-            Node::File(_, _) => "file literal",
+            Node::Path(_) => "path literal",
             Node::Integer(_) => "integer literal",
             Node::Float(_) => "floating point number literal",
             Node::Duration(_) => "duration literal",
@@ -379,13 +382,14 @@ impl Node {
                 Value::Glob(Glob::new(&unescape_raw(&g.string)?).into()),
                 ctx.source.subtrackedstring(g),
             ),
-            Node::File(s, quote_style) => ValueDefinition::Value(
-                Value::from(match quote_style {
-                    Quoted => unescape_file(&s.string)?,
-                    Unquoted => unescape_file_raw(&expand_user(&s.string)?)?,
-                }),
-                ctx.source.subtrackedstring(s),
-            ),
+            Node::Path(s) => {
+                let value = Value::from(unescape_raw(&expand_user(&s.string)?)?);
+                if is_command {
+                    ValueDefinition::Path(value, ctx.source.subtrackedstring(s))
+                } else {
+                    ValueDefinition::Value(value, ctx.source.subtrackedstring(s))
+                }
+            }
             Node::Destructure(items, location) => {
                 let mut cmd = vec![Self::get_attr(&["global", "types", "list", "of"], *location)];
                 cmd.extend(items.iter().cloned());
@@ -622,7 +626,7 @@ impl Node {
             | Node::Closure(_, _, _)
             | Node::Destructure(_, _)
             | Node::DictLiteral(_, _)
-            | Node::File(_, _) => Ok(None),
+            | Node::Path(_) => Ok(None),
         }
     }
 
@@ -667,8 +671,8 @@ impl Node {
         }
     }
 
-    pub fn file(is: impl Into<TrackedString>, quoted: TextLiteralStyle) -> Box<Node> {
-        Box::from(Node::File(is.into(), quoted))
+    pub fn path(is: impl Into<TrackedString>) -> Box<Node> {
+        Box::from(Node::Path(is.into()))
     }
 
     pub fn quoted_string(is: impl Into<TrackedString>) -> Box<Node> {

@@ -106,10 +106,10 @@ In expression mode, this method can be used via the `and` operator.
 # Examples
 ```
 # true, if $file exists and is a symlink
-and $($file.exists) {$(stat $file)[0].is_symlink}
+and $($path.exists $file) {$(stat $file)[0].is_symlink}
 
 # true, if $file exists and is a symlink
-($file.exists() and {stat($file)[0].is_symlink})
+($path.exists($file) and {stat($file)[0].is_symlink})
 ```
 "),
         vec![],

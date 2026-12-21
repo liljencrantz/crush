@@ -11,7 +11,6 @@ use chrono::{DateTime, Local};
 use nix::libc::{S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFREG, S_IFSOCK};
 use signature::signature;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 mod chmod;
 mod chown;
@@ -87,7 +86,7 @@ static STAT_OUTPUT_TYPE: [ColumnType; 18] = [
     ColumnType::new("access_time", ValueType::Time, "when the file was last accessed."),
     ColumnType::new("modification_time", ValueType::Time, "when the file's contents were last modified."),
     ColumnType::new("creation_time", ValueType::Time, "when the file was created."),
-    ColumnType::new("file", ValueType::File, "the file this row describes."),
+    ColumnType::new("file", ValueType::String, "the file this row describes."),
 ];
 
 #[signature(
@@ -113,7 +112,7 @@ static STAT_OUTPUT_TYPE: [ColumnType; 18] = [
     long = "* `access_time` (`time`) The last time this file was accessed.",
     long = "* `modification_time` (`time`) The last time this file was modified.",
     long = "* `creation_time` (`time`) The time this file was created.",
-    long = "* `file` (`path`) The filename.",
+    long = "* `file` (`string`) The path of the file.",
 )]
 struct Stat {
     #[unnamed()]
@@ -165,7 +164,7 @@ fn stat(mut context: CommandContext) -> CrushResult<()> {
             Value::Time(to_local_time(metadata.st_atime)?),
             Value::Time(to_local_time(metadata.st_mtime)?),
             Value::Time(to_local_time(metadata.st_ctime)?),
-            Value::File(Arc::from(file.as_path())),
+            Value::from(file.as_path()),
         ]))?;
     }
     context.output.send(Value::Empty)
@@ -174,7 +173,7 @@ fn stat(mut context: CommandContext) -> CrushResult<()> {
 #[signature(
     fs.pwd,
     can_block = false,
-    output = Known(ValueType::File),
+    output = Known(ValueType::String),
     short = "Return the current working directory.",
 )]
 struct Pwd {}

@@ -5,7 +5,7 @@ use crate::lang::ast::source::{Source, SourceType};
 use crate::lang::ast::expand_user;
 use crate::lang::ast::lexer::is_keyword;
 use crate::lang::ast::node::TextLiteralStyle;
-use crate::lang::ast::node::TextLiteralStyle::Unquoted;
+use crate::lang::ast::node::TextLiteralStyle::{Quoted, Unquoted};
 use crate::lang::command::Parameter;
 use crate::util::escape::escape_raw_bytes;
 use crate::lang::command_invocation::is_runnable_as_command;
@@ -309,19 +309,17 @@ fn complete_external_commands(
 }
 
 /// `prefix` is the (unescaped) text typed so far; a raw byte in it (a reserved
-/// character, see the `pua-escape` crate) stands for that byte of the path.
+/// character, see the `pua-escape` crate) stands for that byte of the path. `quoted` is
+/// whether it is being typed inside a double-quoted string, which a completed file name
+/// then closes.
 fn complete_file(
     lister: &impl DirectoryLister,
     prefix: &str,
     quoted: TextLiteralStyle,
-    value_type: &ValueType,
     dirs_only: bool,
     cursor: usize,
     out: &mut Vec<Completion>,
 ) -> CrushResult<()> {
-    if !value_type.is_compatible_with(&ValueType::File) {
-        return Ok(());
-    }
     let prefix = pua_escape::to_path_buf(prefix);
     // Expand a leading `~`/`~user` into the real home directory for the purposes of
     // finding which directory to actually list -- `lister.list("~")` would otherwise
@@ -366,14 +364,19 @@ fn complete_file(
                 .filter(|(_, k)| !dirs_only || k.is_directory)
                 .map(|(name, k)| {
                     // A raw byte can't appear bare in source text, so it's
-                    // completed as its `\yXX` escape.
+                    // completed as its `\yXX` escape; in a quoted string, a quote
+                    // or backslash is escaped too.
+                    let rest = &name[prefix_str.len()..];
                     Completion::new(
                         format!(
                             "{}{}",
-                            escape_raw_bytes(&name[prefix_str.len()..]),
+                            match quoted {
+                                TextLiteralStyle::Quoted => escape_without_quotes(rest),
+                                TextLiteralStyle::Unquoted => escape_raw_bytes(rest).into_owned(),
+                            },
                             match (quoted, k.is_directory) {
                                 (_, true) => "/",
-                                (TextLiteralStyle::Quoted, false) => "' ",
+                                (TextLiteralStyle::Quoted, false) => "\" ",
                                 (TextLiteralStyle::Unquoted, false) => " ",
                             },
                         ),
@@ -582,14 +585,18 @@ fn complete_partial_argument(
         complete_candidate_values(candidates, &parse_result, cursor, res);
     }
     let argument_type = parse_result.last_argument_type();
-    // File names are offered for a word that isn't yet anything in particular only when
-    // the argument expects a file. A free-form text argument (`ValueType::is_text`, the
-    // `Text` signature type) accepts a file value too, but offering every file in the
-    // current directory for a separator or a host name would only be noise; a file name
-    // the user starts typing as a path (`LastArgument::File`) is still completed. A
-    // `Text` argument that really names a file opts back in with `#[file_completion]`.
-    let complete_files = helper_candidates.is_none()
-        && (!argument_type.is_text() || parse_result.last_argument_file_completion());
+    // A path is a plain string, so an argument's value type can't say whether it names
+    // a file. File names are offered for a word that isn't yet anything in particular
+    // only when the argument is declared to take one (`PathBuf`, `Files` or a directory
+    // in its Rust signature, or a `Text` marked `#[file_completion]`), or nothing is
+    // known about it (an external command, or an argument of type `any`). A word the user
+    // starts typing as a path (`./x`, `~/x`, `a.b`; `LastArgument::File`) is completed
+    // wherever a string is accepted.
+    let path_argument = parse_result.last_argument_file_completion();
+    let complete_files =
+        helper_candidates.is_none() && (path_argument || matches!(argument_type, ValueType::Any));
+    let complete_typed_path = helper_candidates.is_none()
+        && (path_argument || argument_type.is_compatible_with(&ValueType::String));
     let dirs_only = parse_result.last_argument_dirs_only();
     // Checked by reference, and before the match below moves pieces of
     // `parse_result` out into its arms' bindings -- `complete_via_external_command_hook`
@@ -617,7 +624,7 @@ fn complete_partial_argument(
                 res,
             )?;
             if complete_files {
-                complete_file(lister, "", Unquoted, &argument_type, dirs_only, cursor, res)?;
+                complete_file(lister, "", Unquoted, dirs_only, cursor, res)?;
             }
             if parse_result.last_argument_name.is_none() {
                 if let CompletionCommand::Known(cmd) = parse_result.command {
@@ -640,7 +647,7 @@ fn complete_partial_argument(
         LastArgument::Field(label) => {
             if parse_result.last_argument_name.is_none() {
                 if complete_files {
-                    complete_file(lister, &label, Unquoted, &argument_type, dirs_only, cursor, res)?;
+                    complete_file(lister, &label, Unquoted, dirs_only, cursor, res)?;
                 }
                 if let CompletionCommand::Known(cmd) = parse_result.command {
                     complete_argument_name(cmd.completion_data(), &label, cursor, res, false)?;
@@ -652,11 +659,19 @@ fn complete_partial_argument(
             complete_label(parent, &field, &argument_type, true, cursor, res)?;
         }
 
-        LastArgument::File(l, quoted) => {
-            complete_file(lister, &l, quoted, &argument_type, dirs_only, cursor, res)?;
+        LastArgument::File(l) => {
+            if complete_typed_path {
+                complete_file(lister, &l, Unquoted, dirs_only, cursor, res)?;
+            }
         }
 
-        LastArgument::QuotedString(_) => {}
+        // A file name with spaces or other awkward characters is typed in a quoted
+        // string, so a path argument completes there too.
+        LastArgument::QuotedString(prefix) => {
+            if path_argument && helper_candidates.is_none() {
+                complete_file(lister, &prefix, Quoted, dirs_only, cursor, res)?;
+            }
+        }
 
         LastArgument::Glob(glob) => {
             let mut glob_res = Vec::new();
@@ -691,7 +706,7 @@ pub fn complete(
                 &mut res,
             )?;
             complete_external_commands(lister, "", cursor, &mut res)?;
-            complete_file(lister, "", Unquoted, &ValueType::Any, false, cursor, &mut res)?;
+            complete_file(lister, "", Unquoted, false, cursor, &mut res)?;
         }
 
         ParseResult::PartialLabel(label) => {
@@ -716,22 +731,22 @@ pub fn complete(
             )?;
             complete_external_commands(lister, &label, cursor, &mut res)?;
             // A bare, unprefixed word in command position (e.g. `bur`, as opposed to
-            // `./bur` or `'bur`, which the parser already routes to `PartialFile`
+            // `./bur`, which the parser already routes to `PartialFile`
             // instead) can also be run as a relative-path external command -- the same
             // reason `ParseResult::Nothing` (nothing typed yet) already offers file
             // completion alongside scope labels and $PATH entries. Without this, typing
             // even one character of a local script/executable's name lost file
             // completion entirely, while a completely empty command position, or the
             // same name prefixed with `./`, both still worked.
-            complete_file(lister, &label, Unquoted, &ValueType::Any, false, cursor, &mut res)?;
+            complete_file(lister, &label, Unquoted, false, cursor, &mut res)?;
         }
 
         ParseResult::PartialMember(parent, label) => {
             complete_label(parent, &label, &ValueType::Any, true, cursor, &mut res)?;
         }
 
-        ParseResult::PartialFile(cmd, quoted) => {
-            complete_file(lister, &cmd, quoted, &ValueType::Any, false, cursor, &mut res)?
+        ParseResult::PartialFile(cmd) => {
+            complete_file(lister, &cmd, Unquoted, false, cursor, &mut res)?
         }
 
         ParseResult::PartialArgument(parse_result) => {
@@ -1222,13 +1237,13 @@ mod tests {
 
     #[test]
     fn complete_simple_file() {
-        let line = "'bur";
+        let line = "./bur";
         let cursor = line.len();
 
         let s = Scope::create_root();
         let completions = complete(line, cursor, &s, &parser(), &lister()).unwrap();
         assert_eq!(completions.len(), 1);
-        assert_eq!(&completions[0].complete(line), "'burrow/");
+        assert_eq!(&completions[0].complete(line), "./burrow/");
     }
 
     fn raw_byte_lister() -> FakeDirectoryLister {
@@ -1242,13 +1257,16 @@ mod tests {
     /// already typed in the prefix matches the raw byte it names.
     #[test]
     fn complete_file_with_raw_bytes() {
-        let s = Scope::create_root();
+        let s = scope_with_function();
         for (line, expected) in [
             ("./burrow/bro", None),
             ("./burrow/broke", Some(r"./burrow/broken\yffname ")),
             (r"./burrow/broken\yff", Some(r"./burrow/broken\yffname ")),
             (r"./burrow/broken\yffn", Some(r"./burrow/broken\yffname ")),
-            (r"'burrow/broken\yff", Some(r"'burrow/broken\yffname' ")),
+            (
+                r#"$other_namespace.file_cmd "burrow/broken\yff"#,
+                Some(r#"$other_namespace.file_cmd "burrow/broken\yffname" "#),
+            ),
             (r"./burrow/broken\yfe", Some("")),
         ] {
             let completions = complete(line, line.len(), &s, &parser(), &raw_byte_lister()).unwrap();
@@ -1263,7 +1281,7 @@ mod tests {
         }
     }
 
-    /// A bare word in command position that isn't a file literal (`broken\yff`, no
+    /// A bare word in command position that isn't a path literal (`broken\yff`, no
     /// `./`) is also unescaped before it's matched against file names.
     #[test]
     fn complete_bare_word_with_raw_bytes() {
@@ -1333,20 +1351,45 @@ mod tests {
 
     #[test]
     fn complete_long_quoted_path() {
-        let line = "'burrow/car";
+        // A path argument completes inside a quoted string too, closing it.
+        let line = "$other_namespace.file_cmd \"burrow/car";
         let cursor = line.len();
 
-        let s = Scope::create_root();
+        let s = scope_with_function();
         let completions = complete(line, cursor, &s, &parser(), &lister()).unwrap();
         assert_eq!(completions.len(), 1);
-        assert_eq!(&completions[0].complete(line), "'burrow/carrot' ");
+        assert_eq!(
+            &completions[0].complete(line),
+            "$other_namespace.file_cmd \"burrow/carrot\" "
+        );
+    }
+
+    /// A quoted string for an argument that isn't a path isn't completed with files.
+    #[test]
+    fn quoted_text_argument_gets_no_file_completion() {
+        let line = "$other_namespace.text_cmd \"bur";
+        let s = scope_with_function();
+        let completions = complete(line, line.len(), &s, &parser(), &lister()).unwrap();
+        assert!(completions.is_empty());
+    }
+
+    /// An earlier argument that doesn't unescape (`\xff` is not a valid escape) doesn't
+    /// make completion fail: that argument is just unknown.
+    #[test]
+    fn a_malformed_earlier_argument_does_not_break_completion() {
+        let line = "$other_namespace.file_cmd \"\\xff\" ./bur";
+        let s = scope_with_function();
+        let completions = complete(line, line.len(), &s, &parser(), &lister()).unwrap();
+        assert_eq!(completions.len(), 1);
+        let line = "\"\\xff\".len ./bur";
+        assert!(complete(line, line.len(), &s, &parser(), &lister()).is_ok());
     }
 
     /// A bare, unprefixed word in command position (`bur`, with no `./` or quote) is
     /// how you'd start typing a relative-path external command/script -- it should get
     /// file completion exactly like an empty command position already does (see
     /// `ParseResult::Nothing`'s own handling in `complete`), not just once it's already
-    /// unambiguous via `./bur` or `'bur` (both parse to `PartialFile` instead, a
+    /// unambiguous via `./bur` (which parses to `PartialFile` instead, a
     /// separate case that already worked). Before the fix, `ParseResult::PartialField`
     /// only offered scope labels and `$PATH` entries, silently dropping file completion
     /// the moment a single character was typed.
@@ -1379,9 +1422,9 @@ mod tests {
         );
     }
 
-    /// A free-form text argument (`Text`) accepts a file but doesn't expect one, so the
-    /// current directory's files aren't offered for it -- unlike for an argument that
-    /// expects a file. A path the user starts typing is still completed.
+    /// A free-form text argument (`Text`) may be a path but needn't be, so the current
+    /// directory's files aren't offered for it -- unlike for an argument declared to take
+    /// a path. A path the user starts typing is still completed.
     #[test]
     fn text_argument_gets_no_automatic_file_completion() {
         let s = scope_with_function();

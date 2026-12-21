@@ -169,11 +169,11 @@ impl Parser {
                 }
                 Token::QuotedString(_, _) => {}
                 Token::String(_, _) => {}
-                Token::File(_, _) => {}
+                Token::Path(_, _) => {}
                 Token::Glob(_, _) => {}
                 Token::Identifier(_, _) => {}
                 Token::Flag(_, _) => {}
-                Token::QuotedFile(_, _) => {}
+                Token::SingleQuoted(_, _) => {}
                 Token::Regex(_, _) => {}
                 Token::Integer(_, _) => {}
                 Token::Float(_, _) => {}

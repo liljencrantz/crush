@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 static WATCH_OUTPUT_TYPE: [ColumnType; 3] = [
-    ColumnType::new("path", ValueType::File, "the file or directory the change was observed on."),
+    ColumnType::new("path", ValueType::String, "the file or directory the change was observed on."),
     ColumnType::new("kind", ValueType::String, "the kind of change, e.g. create, modify, or remove."),
     ColumnType::new("timestamp", ValueType::Time, "when the change was observed."),
 ];

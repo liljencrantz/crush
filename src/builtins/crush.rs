@@ -586,7 +586,7 @@ mod cmdcache {
     #[signature(
         crush.cmdcache.list,
         needs_scope = false,
-        output = Known(ValueType::dict(ValueType::String, ValueType::File)),
+        output = Known(ValueType::dict(ValueType::String, ValueType::String)),
         short = "Every external command name currently cached, mapped to its resolved full path.",
         long = "This is the same cache $crush.cmdcache.evict clears and both",
         long = "resolve_external_command (actually running an external command) and \"did you",
@@ -604,7 +604,7 @@ mod cmdcache {
             entries.insert(Value::from(name), Value::from(path));
         }
         context.output.send(
-            crate::data::dict::Dict::new_with_data(ValueType::String, ValueType::File, entries)?
+            crate::data::dict::Dict::new_with_data(ValueType::String, ValueType::String, entries)?
                 .into(),
         )
     }

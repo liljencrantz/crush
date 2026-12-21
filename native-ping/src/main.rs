@@ -971,14 +971,13 @@ mod run_with_request_tests {
     }
 }
 
-/// `host` and `source` are `#[text]` fields: any of `one_of $string $file $binary`
+/// `host` and `source` are `#[text]` fields: any of `one_of $string $binary`
 /// binds, converted to a string losslessly; a host that isn't valid UTF-8 fails to
 /// resolve, naming the argument.
 #[cfg(test)]
 mod text_argument_tests {
     use super::*;
     use crush_restricted_lang::value::RestrictedValue;
-    use std::path::PathBuf;
 
     fn arguments(host: RestrictedValue, source: RestrictedValue) -> Vec<(String, RestrictedValue)> {
         vec![
@@ -995,10 +994,9 @@ mod text_argument_tests {
     }
 
     #[test]
-    fn source_accepts_string_file_and_binary() {
+    fn source_accepts_string_and_binary() {
         for source in [
             RestrictedValue::String("10.0.0.1".to_string()),
-            RestrictedValue::File(PathBuf::from("10.0.0.1")),
             RestrictedValue::Binary(b"10.0.0.1".to_vec()),
         ] {
             let args = PingArgs::parse(&arguments(RestrictedValue::Binary(b"example.com".to_vec()), source)).ok().unwrap();
@@ -1013,9 +1011,7 @@ mod text_argument_tests {
         let args = PingArgs::parse(&arguments(host(), RestrictedValue::Binary(vec![0xff]))).ok().unwrap();
         assert_eq!(args.source, "\u{10FFFF}");
         let args = PingArgs::parse(&arguments(
-            RestrictedValue::File(PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(
-                vec![b'a', 0xc3],
-            ))),
+            RestrictedValue::Binary(vec![b'a', 0xc3]),
             RestrictedValue::String(String::new()),
         ))
         .ok()

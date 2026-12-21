@@ -46,7 +46,7 @@ use crate::lang::vec_reader::VecReader;
 use crate::state::global_state::FormatData;
 use crate::state::scope::ScopeReader;
 use crate::util::display_non_recursive::DisplayNonRecursive;
-use crate::util::escape::{escape, escape_raw_bytes, escape_without_quotes};
+use crate::util::escape::{escape, escape_raw_bytes};
 use crate::util::identity_arc::Identity;
 use crate::util::integer_formater::format_integer;
 use crate::util::repr::Repr;
@@ -92,7 +92,6 @@ pub enum Value {
     Command(Command),
     TableInputStream(Arc<TableInputStream>),
     TableOutputStream(Arc<TableOutputStream>),
-    File(Arc<Path>),
     Table(Arc<Table>),
     Struct(Struct),
     List(Arc<List>),
@@ -123,7 +122,6 @@ impl DisplayNonRecursive for Value {
             Value::Time(val) => f.write_str(&val.format("%Y-%m-%d %H:%M:%S %z").to_string()),
             Value::Glob(val) => std::fmt::Display::fmt(val, f),
             Value::Regex(val) => write_regex_literal(f, &val.0),
-            Value::File(val) => f.write_str(&pua_escape::from_path(val)),
             Value::List(l) => l.fmt_non_recursive(f, seen),
             Value::Duration(d) => f.write_str(&duration_format(d)),
             Value::Scope(env) => env.fmt(f),
@@ -149,7 +147,7 @@ impl DisplayNonRecursive for Value {
 
 /// `Repr`'s contract holds here as everywhere: the text pastes back as an equal value,
 /// or `repr` fails. Representable: strings (bare if they are a plain word, else quoted
-/// and escaped; see `repr_string`), files (single-quoted),
+/// and escaped; see `repr_string`),
 /// integers and floats (NaN and the infinities as `$($float.nan)`, `$($float.infinity)` and
 /// `(-$float.infinity)`; any other float always with a fractional part, so `1.0` doesn't
 /// paste back as an integer; a negative number in parentheses, since a bare `-5` isn't a
@@ -169,7 +167,6 @@ impl Repr for Value {
             Value::String(val) => Ok(repr_string(val)),
             Value::Integer(val) => Ok(negative_in_parens(val.to_string())),
             Value::Float(val) => repr_float(*val),
-            Value::File(val) => Ok(format!("'{}'", escape_without_quotes(&pua_escape::from_path(val)))),
             Value::Duration(d) => Ok(negative_in_parens(repr_duration(d)?)),
             Value::Bool(v) => Ok(if *v { "$true" } else { "$false" }.to_string()),
             Value::Glob(val) => Ok(repr_glob(&val.to_string())),
@@ -710,21 +707,24 @@ impl From<Command> for Value {
     }
 }
 
+/// A path becomes a string, losslessly: a byte that isn't UTF-8 becomes its reserved
+/// character (see the `pua-escape` crate), so `pua_escape::to_path_buf` gives the same
+/// path back.
 impl From<PathBuf> for Value {
     fn from(s: PathBuf) -> Value {
-        Value::File(Arc::from(s))
+        Value::from(pua_escape::from_path_buf(s))
     }
 }
 
 impl From<&PathBuf> for Value {
     fn from(s: &PathBuf) -> Value {
-        Value::File(Arc::from(s.as_path()))
+        Value::from(s.as_path())
     }
 }
 
 impl From<&Path> for Value {
     fn from(s: &Path) -> Value {
-        Value::File(Arc::from(s))
+        Value::from(pua_escape::from_path(s).into_owned())
     }
 }
 
@@ -831,8 +831,8 @@ impl Value {
                 let mut paths = Vec::<PathBuf>::new();
                 l.glob_files(&cwd()?, &mut paths)?;
                 Box::from(VecReader::new(
-                    paths.iter().map(|e| Value::from(e.to_path_buf())).collect(),
-                    ValueType::File,
+                    paths.into_iter().map(Value::from).collect(),
+                    ValueType::String,
                 ))
             }
             v => {
@@ -884,7 +884,6 @@ impl Value {
             Value::Glob(_) => ValueType::Glob,
             Value::Regex(_) => ValueType::Regex,
             Value::Command(_) => ValueType::Command,
-            Value::File(_) => ValueType::File,
             Value::TableInputStream(s) => ValueType::TableInputStream(s.column_types().clone()),
             Value::TableOutputStream(s) => ValueType::TableOutputStream(s.column_types().clone()),
             Value::Table(t) => ValueType::Table(t.column_types().clone()),
@@ -1005,7 +1004,6 @@ impl Value {
             | Value::Glob(_)
             | Value::Regex(_)
             | Value::Command(_)
-            | Value::File(_)
             | Value::Scope(_)
             | Value::Bool(_)
             | Value::Float(_)
@@ -1045,7 +1043,6 @@ impl Value {
         };
 
         match new_type {
-            ValueType::File => Ok(Value::from(pua_escape::to_path_buf(&str_val))),
             ValueType::Glob => Ok(Value::Glob(Arc::from(Glob::new(str_val.as_str())))),
             ValueType::Integer => Ok(str_val.parse::<i128>().map(Value::Integer)?),
             ValueType::Regex => {
@@ -1111,8 +1108,6 @@ impl Value {
                     val.to_string()
                 }
             }
-
-            Value::File(val) if table => escape_raw_bytes(&pua_escape::from_path(val)).into_owned(),
 
             Value::Float(f) => match format {
                 ColumnFormat::ByteUnit | ColumnFormat::None => {
@@ -1248,20 +1243,6 @@ impl Value {
                     cmp_by_type_name(self, other)
                 }
             }
-            Value::File(val1) => {
-                if let Value::File(val2) = other {
-                    match mode {
-                        ComparisonMode::Regular => Some(val1.cmp(val2)),
-                        ComparisonMode::CaseInsensitive => Some(
-                            pua_escape::from_path(val1)
-                                .to_lowercase()
-                                .cmp(&pua_escape::from_path(val2).to_lowercase()),
-                        ),
-                    }
-                } else {
-                    cmp_by_type_name(self, other)
-                }
-            }
             Value::Bool(val1) => {
                 if let Value::Bool(val2) = other {
                     Some(val1.cmp(val2))
@@ -1360,7 +1341,6 @@ impl Clone for Value {
             Value::Glob(v) => Value::Glob(v.clone()),
             Value::Regex(v) => Value::Regex(v.clone()),
             Value::Command(v) => Value::Command(v.clone()),
-            Value::File(v) => Value::File(v.clone()),
             Value::Table(r) => Value::Table(r.clone()),
             Value::Struct(r) => Value::Struct(r.clone()),
             Value::TableInputStream(s) => Value::TableInputStream(s.clone()),
@@ -1420,7 +1400,6 @@ impl Hash for Value {
             Value::Time(v) => v.hash(state),
             Value::Glob(v) => v.hash(state),
             Value::Regex(v) => v.0.hash(state),
-            Value::File(v) => v.hash(state),
             Value::Duration(d) => d.hash(state),
             Value::Bool(v) => v.hash(state),
             Value::Binary(v) => v.hash(state),
@@ -1448,16 +1427,6 @@ impl Hash for Value {
     }
 }
 
-/// Whether two paths name the same file: where they lead, if both exist; otherwise
-/// (a path that doesn't exist leads nowhere) whether they are the same path, so that a
-/// file value that doesn't exist still equals itself.
-fn file_result_compare(f1: &Path, f2: &Path) -> bool {
-    match (f1.canonicalize(), f2.canonicalize()) {
-        (Ok(p1), Ok(p2)) => p1 == p2,
-        _ => f1 == f2,
-    }
-}
-
 impl PartialEq for Value {
     fn eq(&self, other: &Value) -> bool {
         match (self, other) {
@@ -1478,10 +1447,6 @@ impl PartialEq for Value {
             (Value::Duration(val1), Value::Duration(val2)) => val1 == val2,
             (Value::Glob(val1), Value::Glob(val2)) => val1 == val2,
             (Value::Regex(val1), Value::Regex(val2)) => val1.0 == val2.0,
-            (Value::File(val1), Value::String(val2)) | (Value::String(val2), Value::File(val1)) => {
-                file_result_compare(&pua_escape::to_path_buf(val2), val1.as_ref())
-            }
-            (Value::File(val1), Value::File(val2)) => file_result_compare(val1, val2),
             (Value::Empty, Value::Empty) => true,
             // Table's own PartialEq (types and rows match) is independent of its
             // PartialOrd -- deliberately not routed through param_partial_cmp/
@@ -1765,7 +1730,6 @@ mod tests {
                 | Value::Duration(_)
                 | Value::Glob(_)
                 | Value::Regex(_)
-                | Value::File(_)
                 | Value::Table(_)
                 | Value::Struct(_)
                 | Value::List(_)
@@ -1815,7 +1779,6 @@ mod tests {
                 | ValueType::Glob
                 | ValueType::Regex
                 | ValueType::Command
-                | ValueType::File
                 | ValueType::Struct(_)
                 | ValueType::Scope
                 | ValueType::Bool
@@ -1853,7 +1816,6 @@ mod tests {
         );
         assert_eq!(crate::value_literal!("1d").convert(ValueType::Integer).is_err(), true);
         assert_eq!(crate::value_literal!("1d").convert(ValueType::Glob).is_err(), false);
-        assert_eq!(crate::value_literal!("1d").convert(ValueType::File).is_err(), false);
         assert_eq!(crate::value_literal!("1d").convert(ValueType::Time).is_err(), true);
     }
 

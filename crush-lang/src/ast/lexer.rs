@@ -32,7 +32,7 @@ pub struct Lexer<'input> {
     /// Byte offset right after the end of the last token returned. Used, together with
     /// `prev_item_end`, to decide whether a bare `.` encountered in command mode is
     /// immediately adjacent to something a member can be accessed on (e.g. `$foo.bar`)
-    /// rather than the start of an unrelated bareword/file literal (e.g. `.crush`,
+    /// rather than the start of an unrelated bareword/path literal (e.g. `.crush`,
     /// `cat.txt`) -- those already consume any embedded `.` themselves before control
     /// ever returns here, so this only matters for a `.` encountered as the very first
     /// character of a fresh token.
@@ -138,7 +138,7 @@ impl<'input> Lexer<'input> {
                         continue;
                     }
                     // A `\` immediately followed by anything other than a newline
-                    // starts a bareword/glob/file literal with that escaped
+                    // starts a bareword/glob/path literal with that escaped
                     // character, e.g. `\ hello` (a literal leading space) -- see
                     // `scan_string_or_file_or_glob`.
                     Some(_) => {
@@ -235,7 +235,7 @@ impl<'input> Lexer<'input> {
                 // A `.` immediately following something a member can be accessed on
                 // (no whitespace gap -- `prev_end` is exactly `i`) is member access, e.g.
                 // `$foo.bar`. Checked before the generic bareword arm below, which would
-                // otherwise swallow it as the start of a file literal like `.crush`; if
+                // otherwise swallow it as the start of a path literal like `.crush`; if
                 // the guard fails, match falls through to that arm as usual, so `.crush`
                 // and `cat.txt` are completely unaffected -- this only ever fires for a
                 // `.` encountered as the very first character of a fresh token.
@@ -268,7 +268,7 @@ impl<'input> Lexer<'input> {
 
                 Some((i, '"')) => return Some(self.scan_quoted_string(i)),
 
-                Some((i, '\'')) => return Some(self.scan_quoted_file(i)),
+                Some((i, '\'')) => return Some(self.scan_single_quoted(i)),
 
                 Some((_, ch)) if whitespace_char(ch) => continue,
                 Some((_, ch)) => return Some(Err(LexicalError::UnexpectedCharacter(ch))),
@@ -440,7 +440,7 @@ impl<'input> Lexer<'input> {
     /// literal by now, and one followed by anything but a member name (`1.`, `1..2`)
     /// is left alone. Nor is a number that is itself a member name (`$x.5.y`) checked.
     /// The error names the whole word (every following `word_char` or `.`, so all of
-    /// `10.0.0.1` or `5.txt`), since it may as well have been meant as a file or a string.
+    /// `10.0.0.1` or `5.txt`), since it may as well have been meant as a path or a string.
     fn member_of_number_literal(
         &mut self,
         start: usize,
@@ -498,7 +498,11 @@ impl<'input> Lexer<'input> {
         Token::QuotedString(self.text_at(loc), loc).into()
     }
 
-    fn scan_quoted_file(&mut self, i: usize) -> Spanned {
+    /// A single-quoted span, `'...'`. Reserved for future binary literals: the parser
+    /// rejects the `SingleQuoted` token with a message saying so (see `CrushError`'s
+    /// `From<ParseError>`), but the lexer still recognizes the whole span, so that the
+    /// error points at it and highlighting doesn't fall apart after it.
+    fn scan_single_quoted(&mut self, i: usize) -> Spanned {
         let end_idx;
         loop {
             let cc2 = self.chars.next();
@@ -519,10 +523,10 @@ impl<'input> Lexer<'input> {
         }
 
         let loc = Location::new(i, end_idx + 1);
-        Token::QuotedFile(self.text_at(loc), loc).into()
+        Token::SingleQuoted(self.text_at(loc), loc).into()
     }
 
-    /// Scans the rest of a bareword/glob/file literal in command mode, given that
+    /// Scans the rest of a bareword/glob/path literal in command mode, given that
     /// the token's first character has already been consumed from `self.chars` at
     /// byte offset `start` -- `end_idx` is that same offset, unless the first
     /// character was itself the second half of a `\`-escape (see the two call
@@ -534,12 +538,12 @@ impl<'input> Lexer<'input> {
     /// string's own `\`-escapes are -- until a real terminator. This is what lets
     /// `\ ` embed a literal space in an otherwise bare token instead of ending it
     /// early, the same escape syntax (`\n`, `\xHH`, `\uHHHH`, `\UHHHHHHHH`, `\` +
-    /// anything else literally) `unescape`/`unescape_file` give a *quoted*
-    /// string/file -- actually decoding those escapes happens later, once this
+    /// anything else literally) `unescape` gives a *quoted*
+    /// string -- actually decoding those escapes happens later, once this
     /// raw, still-escaped text is turned into a value (`Node::compile`), exactly
     /// like it already does for a quoted literal.
     ///
-    /// Classifying the result as `Glob`/`File`/`String` still happens on this raw
+    /// Classifying the result as `Glob`/`Path`/`String` still happens on this raw
     /// text, via the same substring-contains rules used elsewhere in this lexer --
     /// a literal `.`/`/`/`~`/`*`/`?` produced by escaping (e.g. `\~` not meaning
     /// home-dir expansion) still makes the raw text *contain* that character, so
@@ -572,7 +576,7 @@ impl<'input> Lexer<'input> {
         Some(if s.contains('*') || s.contains('?') {
             Token::Glob(self.text_at(loc), loc).into()
         } else if s.contains('/') || s.contains('.') || s.starts_with('~') {
-            Token::File(self.text_at(loc), loc).into()
+            Token::Path(self.text_at(loc), loc).into()
         } else {
             Token::String(self.text_at(loc), loc).into()
         })
@@ -743,7 +747,7 @@ impl<'input> Lexer<'input> {
 
                 Some((i, '"')) => return Some(self.scan_quoted_string(i)),
 
-                Some((i, '\'')) => return Some(self.scan_quoted_file(i)),
+                Some((i, '\'')) => return Some(self.scan_single_quoted(i)),
 
                 Some((_, ch)) if whitespace_char(ch) => continue,
                 Some((_, ch)) => return Some(Err(LexicalError::UnexpectedCharacter(ch))),
@@ -903,7 +907,6 @@ fn ends_operand(token: &Token) -> bool {
         Token::Identifier(..)
             | Token::String(..)
             | Token::Regex(..)
-            | Token::QuotedFile(..)
             | Token::QuotedString(..)
             | Token::Integer(..)
             | Token::Float(..)
@@ -927,7 +930,6 @@ fn is_item_end_token(token: &Token) -> bool {
             | Token::GetItemEnd(..)
             | Token::BlockEnd(..)
             | Token::QuotedString(..)
-            | Token::QuotedFile(..)
             | Token::Integer(..)
             | Token::Float(..)
             | Token::Duration(..)
@@ -988,7 +990,7 @@ impl Display for LexicalError {
             LexicalError::MemberOfNumberLiteral { literal, rest } => write!(
                 f,
                 "`{literal}.{rest}` isn't valid: to access a member of a number, write `({literal}).{rest}`; \
-                 to use it as a file, quote it as '{literal}.{rest}'; as a string, \"{literal}.{rest}\"",
+                 to use it as a string or path, quote it as \"{literal}.{rest}\"",
             ),
         }
     }
@@ -1128,7 +1130,7 @@ mod tests {
             LexicalError::MemberOfNumberLiteral { literal: "5".to_string(), rest: "txt".to_string() }
                 .to_string(),
             "`5.txt` isn't valid: to access a member of a number, write `(5).txt`; \
-             to use it as a file, quote it as '5.txt'; as a string, \"5.txt\""
+             to use it as a string or path, quote it as \"5.txt\""
         );
         // In expression mode the sign belongs to the literal, so it's named too.
         assert_eq!(

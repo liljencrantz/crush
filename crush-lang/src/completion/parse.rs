@@ -33,7 +33,8 @@ pub enum LastArgument {
     Label(String),
     Field(String),
     Member(Value, String),
-    File(String, TextLiteralStyle),
+    /// A word typed as a path (`./x`, `~/x`, `a.b`), unescaped.
+    File(String),
     QuotedString(String),
     Switch(String),
     Glob(String),
@@ -154,7 +155,7 @@ pub enum ParseResult {
     PartialLabel(String),
     PartialField(String),
     PartialMember(Value, String),
-    PartialFile(String, TextLiteralStyle),
+    PartialFile(String),
     PartialQuotedString(String),
     PartialArgument(PartialCommandResult),
 }
@@ -175,7 +176,7 @@ impl Display for ParseResult {
                 f.write_str("member ")?;
                 f.write_str(m)
             }
-            ParseResult::PartialFile(p, _q) => {
+            ParseResult::PartialFile(p) => {
                 f.write_str("file ")?;
                 f.write_str(p)
             }
@@ -292,7 +293,9 @@ fn fetch_value(node: &Node, scope: &Scope, is_command: bool) -> CrushResult<Opti
     match node {
         Node::Identifier(l) => scope.get(&l.string),
 
-        Node::String(s, TextLiteralStyle::Quoted) => Ok(Some(Value::from(unescape(&s.string)?))),
+        // An earlier argument that doesn't unescape (`echo "\xff" <TAB>`) is simply not
+        // known: completion degrades instead of failing.
+        Node::String(s, TextLiteralStyle::Quoted) => Ok(unescape(&s.string).ok().map(Value::from)),
 
         Node::String(l, TextLiteralStyle::Unquoted) => {
             if is_command {
@@ -320,7 +323,7 @@ fn fetch_value(node: &Node, scope: &Scope, is_command: bool) -> CrushResult<Opti
         )?))),
 
         // Unescaped like `Node::compile` does, so `\yXX` in a typed glob is its raw byte.
-        Node::Glob(f) => Ok(Some(Value::Glob(Glob::new(&unescape_raw(&f.string)?).into()))),
+        Node::Glob(f) => Ok(unescape_raw(&f.string).ok().map(|s| Value::Glob(Glob::new(&s).into()))),
 
         Node::Regex(r) => Ok(Some(crate::util::regex::regex_value(&r.string)?)),
 
@@ -482,13 +485,7 @@ pub fn parse(
                         field.prefix(cursor).string.to_string(),
                     )),
 
-                    Node::File(path, quoted) => Ok(ParseResult::PartialFile(
-                        match quoted {
-                            TextLiteralStyle::Quoted => unescape(&path.string)?,
-                            TextLiteralStyle::Unquoted => unescape_partial(&path.string),
-                        },
-                        *quoted,
-                    )),
+                    Node::Path(path) => Ok(ParseResult::PartialFile(unescape_partial(&path.string))),
 
                     Node::GetItem(_, _) => {
                         panic!("AAA");
@@ -608,17 +605,11 @@ pub fn parse(
                             }))
                         }
 
-                        Node::File(path, quoted) => {
+                        Node::Path(path) => {
                             Ok(ParseResult::PartialArgument(PartialCommandResult {
                                 command: c,
                                 previous_arguments,
-                                last_argument: LastArgument::File(
-                                    match quoted {
-                                        TextLiteralStyle::Quoted => unescape(&path.string)?,
-                                        TextLiteralStyle::Unquoted => unescape_partial(&path.string),
-                                    },
-                                    *quoted,
-                                ),
+                                last_argument: LastArgument::File(unescape_partial(&path.string)),
                                 last_argument_name,
                                 command_name: command_name.clone(),
                                 command_line_so_far: command_line_so_far.clone(),

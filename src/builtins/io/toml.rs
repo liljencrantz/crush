@@ -52,13 +52,13 @@ fn from_toml(toml_value: &toml::Value) -> CrushResult<Value> {
     needs_scope = false,
     output = Unknown,
     short = "Parse toml format.",
-    long = "Input can either be a binary stream or a file. All Toml types except datetime are supported. Datetime is not supported because the rust toml library currently doesn't support accessing the internal state of a datetime.",
+    long = "Input is a string, binary or binary stream, or files matched by a glob or regex; use `$path.read` to read a named file. All Toml types except datetime are supported. Datetime is not supported because the rust toml library currently doesn't support accessing the internal state of a datetime.",
     long = "",
     long = "When deserializing a list, `$toml.from` will try to infer the type of the list. If all of the elements of the list are of the same type, the list will be parametrized to the same type. If all elements are objects, and all objects have the same set of fields with the same types, the list will be turned into a table.",
-    example = "$toml.from Cargo.toml")]
+    example = "$path.read ./Cargo.toml | $toml.from")]
 struct FromSignature {
     #[unnamed()]
-    #[description("source to read from. If unspecified, will read from input, which must be a `string`, `binary` or `binary_stream`.")]
+    #[description("the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use `$path.read` for one named file). If unspecified, reads from the input pipe.")]
     files: Vec<BinaryInput>,
 }
 
@@ -83,10 +83,6 @@ fn from(mut context: CommandContext) -> CrushResult<()> {
 /// has been read, and it contains no cycle, so this recursion ends.
 fn to_toml(value: Value) -> CrushResult<toml::Value> {
     match value {
-        // A file name that isn't valid UTF-8 is written with its raw bytes as
-        // reserved characters, the same as a string holding raw bytes (see todo.md).
-        Value::File(s) => Ok(toml::Value::from(pua_escape::from_path(&s).as_ref())),
-
         Value::String(s) => Ok(toml::Value::from(s.as_ref())),
 
         Value::Integer(i) => Ok(toml::Value::from(i64::try_from(i)?)),

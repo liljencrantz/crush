@@ -10,7 +10,7 @@ use crate::lang::value::Value;
 use crate::lang::value::ValueType;
 
 /// Checks `filter`'s own `columns` argument ahead of time: every literal column name
-/// given must actually exist in the input, and must be textual (string/file) --
+/// given must actually exist in the input, and must be strings --
 /// `find_string_columns` (used by the real, runtime `filter`) currently *silently
 /// drops* any requested name that doesn't exist, rather than erroring, so without this
 /// check a typo'd column name was never caught at all, not even at runtime. Falls back
@@ -51,9 +51,9 @@ pub fn filter_dynamic_output(
                             .join(", ")
                     ));
                 }
-                Some(col) if !matches!(col.cell_type, ValueType::String | ValueType::File) => {
+                Some(col) if !matches!(col.cell_type, ValueType::String) => {
                     return arg.error(format!(
-                        "Expected column `{}` to be `oneof $string $file`, but was `{}`.",
+                        "Expected column `{}` to be a `string`, but was `{}`.",
                         col.name(),
                         col.cell_type,
                     ));
@@ -67,7 +67,7 @@ pub fn filter_dynamic_output(
 }
 
 /// Drives `glob.filter`/`re.filter`'s own row loop: reads every row of `input`, tests
-/// each of `columns` (string/file cells only) against `matches`, and forwards any row
+/// each of `columns` (string cells only) against `matches`, and forwards any row
 /// with at least one matching cell to `output`. `matches` is "does this string match
 /// the receiver's own pattern" -- `|s| glob.matches(s)` or `|s| re.is_match(s)`.
 pub fn filter_rows(
@@ -86,17 +86,9 @@ pub fn filter_rows(
                         break;
                     }
                 }
-                Value::File(s) => {
-                    if matches(&pua_escape::from_path(s)) {
-                        found = true;
-                    }
-                    if found {
-                        break;
-                    }
-                }
                 v => {
                     return command_error(format!(
-                        "Expected column `{}` to be `oneof $string $file`, but was `{}`.",
+                        "Expected column `{}` to be a `string`, but was `{}`.",
                         input.types()[*idx].name(),
                         v.value_type().brief(),
                     ));
@@ -158,7 +150,7 @@ mod tests {
         let args = vec![unnamed_arg(ArgumentValue::Value(crate::value_literal!("size")))];
         let err = filter_dynamic_output(None, PipeInputType::Known(ValueType::TableInputStream(columns().into())), &args)
             .unwrap_err();
-        assert!(err.message().contains("oneof"));
+        assert!(err.message().contains("to be a `string`"), "{}", err.message());
     }
 
     #[test]

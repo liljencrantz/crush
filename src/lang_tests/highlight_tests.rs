@@ -138,16 +138,13 @@ fn method_call_on_a_parenthesized_non_literal_is_unaffected() {
     assert_eq!(classified.last().unwrap().1, Some("string_literal"));
 }
 
-/// A method call directly on a quoted file literal (`'./build.rs'.exists`) is the
-/// same gap as the other literal kinds, just for `File`/`QuotedFile` -- `file`
-/// has real methods (`exists`, `chmod`, `read`, ...), so this is reachable in
-/// practice, unlike some of the more exotic literal kinds.
+/// A single-quoted literal is reserved for future binary literals and is a parse error
+/// today, so it's highlighted as one.
 #[test]
-fn method_call_on_a_quoted_file_literal_is_recognized_as_a_command() {
+fn a_single_quoted_literal_is_highlighted_as_an_error() {
     let scope = Some(root_with_real_builtins());
-    let classified =
-        classify_tokens("'./build.rs'.exists", &scope, LanguageMode::Command).0;
-    assert_eq!(classified[2].1, Some("command"), "{:?}", classified);
+    let classified = classify_tokens("echo 'x'", &scope, LanguageMode::Command).0;
+    assert_eq!(classified[1].1, Some("error"), "{:?}", classified);
 }
 
 /// An unresolved method name on a literal still correctly flags as an error --

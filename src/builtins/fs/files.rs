@@ -386,7 +386,7 @@ fn column_types(flags: &ColumnFlags) -> Vec<ColumnType> {
         types.push(ColumnType::new("type", ValueType::String, "the kind of file, e.g. file, directory, or symlink."));
     }
     if flags.file {
-        types.push(ColumnType::new("file", ValueType::File, "the file itself."));
+        types.push(ColumnType::new("file", ValueType::String, "the file itself."));
     }
 
     types

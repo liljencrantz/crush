@@ -45,7 +45,7 @@ pub fn methods() -> &'static OrderedMap<AnyStr, Command> {
 struct Write {
     #[unnamed()]
     #[description(
-        "the data to send -- a string, binary, binary_stream, file, or glob/regex matching files. If unspecified, reads from the input pipe instead."
+        "the data to send -- a string, binary or binary_stream, or a glob/regex matching files to send. If unspecified, reads from the input pipe instead."
     )]
     input: Vec<BinaryInput>,
 }

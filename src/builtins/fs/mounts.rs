@@ -16,7 +16,7 @@ static OUTPUT_TYPE: [ColumnType; 7] = [
     ColumnType::new("format", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::String, ValueType::Empty])), "filesystem type (ntfs, ext4, etc.), if known."),
     ColumnType::new("readonly", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::Bool, ValueType::Empty])), "whether the filesystem is mounted readonly, if known."),
     ColumnType::new("name", ValueType::OneOf(std::borrow::Cow::Borrowed(&[ValueType::String, ValueType::Empty])), "name assigned to this mountpoint, if any."),
-    ColumnType::new("path", ValueType::File, "the mount location."),
+    ColumnType::new("path", ValueType::String, "the mount location."),
 ];
 
 #[signature(

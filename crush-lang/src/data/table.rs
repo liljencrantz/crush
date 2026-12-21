@@ -228,7 +228,7 @@ pub fn find_string_columns(input: &[ColumnType], mut cfg: Vec<String>) -> Vec<us
             .iter()
             .enumerate()
             .filter(|(_, column)| match column.cell_type {
-                ValueType::File | ValueType::String => true,
+                ValueType::String => true,
                 _ => false,
             })
             .map(|(idx, _)| idx)

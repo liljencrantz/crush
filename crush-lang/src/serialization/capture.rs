@@ -156,7 +156,6 @@ fn same_value(a: &Value, b: &Value) -> bool {
         (Value::Dict(a), Value::Dict(b)) => Arc::ptr_eq(a, b),
         (Value::Table(a), Value::Table(b)) => Arc::ptr_eq(a, b),
         (Value::Scope(a), Value::Scope(b)) => a.id() == b.id(),
-        (Value::File(a), Value::File(b)) => a == b,
         (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
         (Value::Binary(a), Value::Binary(b)) => a == b,
         (Value::Type(a), Value::Type(b)) => a == b,

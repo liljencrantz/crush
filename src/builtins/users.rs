@@ -39,8 +39,8 @@ static USER_OUTPUT_TYPE: [ColumnType; 8] = [
     ColumnType::new("do", ValueType::Command, "run a closure or command as this user."),
     ColumnType::new("username", ValueType::String, "the name the user was looked up by."),
     ColumnType::new("name", ValueType::String, "the username."),
-    ColumnType::new("home", ValueType::File, "the user's home directory."),
-    ColumnType::new("shell", ValueType::File, "the user's login shell."),
+    ColumnType::new("home", ValueType::String, "the user's home directory."),
+    ColumnType::new("shell", ValueType::String, "the user's login shell."),
     ColumnType::new("information", ValueType::String, "the user's full name or other descriptive information (the GECOS field)."),
     ColumnType::new("uid", ValueType::Integer, "the user's id."),
     ColumnType::new("gid", ValueType::Integer, "the id of the user's primary group."),
@@ -96,8 +96,8 @@ fn current(context: CommandContext) -> CrushResult<()> {
 
 static LIST_OUTPUT_TYPE: [ColumnType; 6] = [
     ColumnType::new("name", ValueType::String, "the username."),
-    ColumnType::new("home", ValueType::File, "the user's home directory."),
-    ColumnType::new("shell", ValueType::File, "the user's login shell."),
+    ColumnType::new("home", ValueType::String, "the user's home directory."),
+    ColumnType::new("shell", ValueType::String, "the user's login shell."),
     ColumnType::new("information", ValueType::String, "the user's full name or other descriptive information (the GECOS field)."),
     ColumnType::new("uid", ValueType::Integer, "the user's id."),
     ColumnType::new("gid", ValueType::Integer, "the id of the user's primary group."),

@@ -1559,7 +1559,9 @@ impl References {
 
     fn value(&mut self, value: &ValueDefinition, env: &Scope) {
         match value {
-            ValueDefinition::Value(value, _) => self.values.push(value.clone()),
+            ValueDefinition::Value(value, _) | ValueDefinition::Path(value, _) => {
+                self.values.push(value.clone())
+            }
             ValueDefinition::Identifier(name, _) => {
                 let name = name.text();
                 self.dynamic |= DYNAMIC_LOOKUP_NAMES.contains(&name.as_ref());
@@ -1896,6 +1898,12 @@ impl<'a> ClosureSerializer<'a> {
                 ValueDefinition::Bound { .. } => unreachable!("handled above"),
                 ValueDefinition::Value(v, source) => {
                     model::value_definition::ValueDefinition::Value(model::Value {
+                        value: v.serialize(self.elements, self.state)? as u64,
+                        source: source.serialize(self.elements, self.state)? as u64,
+                    })
+                }
+                ValueDefinition::Path(v, source) => {
+                    model::value_definition::ValueDefinition::Path(model::Value {
                         value: v.serialize(self.elements, self.state)? as u64,
                         source: source.serialize(self.elements, self.state)? as u64,
                     })
@@ -2266,6 +2274,15 @@ impl<'a> ClosureDeserializer<'a> {
                     Value::deserialize(val.value as usize, self.elements, self.state)?,
                     Source::deserialize(val.source as usize, self.elements, self.state)?,
                 ),
+                model::value_definition::ValueDefinition::Path(val) => {
+                    match Value::deserialize(val.value as usize, self.elements, self.state)? {
+                        path @ Value::String(_) => ValueDefinition::Path(
+                            path,
+                            Source::deserialize(val.source as usize, self.elements, self.state)?,
+                        ),
+                        _ => return crate::lang::errors::data_error("A path literal must be a string"),
+                    }
+                }
                 model::value_definition::ValueDefinition::ClosureDefinition(c) => {
                     ValueDefinition::ClosureDefinition {
                         name: match c.name {

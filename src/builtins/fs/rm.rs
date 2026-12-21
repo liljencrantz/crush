@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 static REMOVE_OUTPUT_TYPE: [ColumnType; 3] = [
-    ColumnType::new("file", ValueType::File, "the file this row describes."),
+    ColumnType::new("file", ValueType::String, "the file this row describes."),
     ColumnType::new("deleted", ValueType::Bool, "true if the file was successfully deleted."),
     ColumnType::new("status", ValueType::String, "\"Deleted\", or the error that prevented deletion."),
 ];
@@ -46,12 +46,12 @@ pub struct Rm {
 fn remove_outcome_to_row<ErrType: ToString>(path: Arc<Path>, result: Result<(), ErrType>) -> Row {
     match result {
         Ok(_) => Row::new(vec![
-            Value::File(path),
+            Value::from(path.as_ref()),
             Value::Bool(true),
             crate::value_literal!("Deleted"),
         ]),
         Err(e) => Row::new(vec![
-            Value::File(path),
+            Value::from(path.as_ref()),
             Value::Bool(false),
             Value::String(arcstr::ArcStr::from(e.to_string())),
         ]),

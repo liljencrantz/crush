@@ -394,7 +394,7 @@ fn named_collector_can_be_empty() {
 }
 
 // ---------------------------------------------------------------------------
-// `Text` fields: any of `one_of $string $file $binary`, as a plain field, with a
+// `Text` fields: any of `one_of $string $binary`, as a plain field, with a
 // `#[default(...)]`, with `#[values(...)]`, as an `Option<Text>`, as a named
 // `Vec<Text>` list and as an `#[unnamed()]` `Vec<Text>` collector.
 // ---------------------------------------------------------------------------
@@ -402,7 +402,6 @@ fn named_collector_can_be_empty() {
 use crate::lang::data::list::List;
 use crate::lang::signature::text::{Text, strings};
 use crate::lang::value::ValueType;
-use std::path::Path;
 
 #[signature(dummy)]
 struct TextFields {
@@ -418,32 +417,28 @@ struct TextFields {
     rest: Vec<Text>,
 }
 
-fn file_value(p: &str) -> Value {
-    Value::File(Arc::from(Path::new(p)))
-}
-
 fn binary_value(b: &[u8]) -> Value {
     Value::Binary(Arc::from(b))
 }
 
 #[test]
-fn text_fields_accept_string_file_and_binary_values() {
+fn text_fields_accept_string_and_binary_values() {
     let (printer, _) = crate::lang::printer::init(None);
     let parsed = TextFields::parse(
         vec![
             named("optional", binary_value(b"bin")),
-            named("choice", file_value("b")),
+            named("choice", Value::from("b")),
             named(
                 "named_list",
                 List::new(
                     ValueType::Any,
-                    vec![file_value("a/b"), Value::from("s"), binary_value(b"c")],
+                    vec![Value::from("a/b"), Value::from("s"), binary_value(b"c")],
                 )
                 .into(),
             ),
-            unnamed(file_value("first")),
+            unnamed(Value::from("first")),
             unnamed(binary_value(b"second")),
-            unnamed(file_value("x")),
+            unnamed(Value::from("x")),
             unnamed(Value::from("y")),
         ],
         &printer,

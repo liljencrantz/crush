@@ -15,14 +15,12 @@ use signature::signature;
     can_block = true,
     needs_scope = false,
     output = Known(ValueType::BinaryInputStream),
-    short = "Read specified files (or input) as a binary stream.",
+    short = "Read data (or input) as a binary stream.",
     long = "If no file is specified, the input must be either binary or a string which will be converted to a binary using utf-8, its raw bytes (`\\yXX`) as the bytes they stand for."
 )]
 struct From {
     #[unnamed()]
-    #[description(
-        "source to read from. If unspecified, will read from input, which must be a `string`, `binary` or `binary_stream`."
-    )]
+    #[description("the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use `$path.read` for one named file). If unspecified, reads from the input pipe.")]
     files: Vec<BinaryInput>,
 }
 

@@ -23,7 +23,6 @@ pub fn value_type_to_tokens(vt: &types::ValueType) -> TokenStream {
         types::ValueType::Glob => quote! { crate::lang::value::ValueType::Glob },
         types::ValueType::Regex => quote! { crate::lang::value::ValueType::Regex },
         types::ValueType::Command => quote! { crate::lang::value::ValueType::Command },
-        types::ValueType::File => quote! { crate::lang::value::ValueType::File },
         types::ValueType::Struct(struct_type) if struct_type.is_empty() => {
             quote! { crate::lang::value::ValueType::empty_struct() }
         }

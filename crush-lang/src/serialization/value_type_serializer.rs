@@ -31,7 +31,6 @@ pub(super) fn deserialize_value_type_sized(
                 SimpleType(simple_type) => Ok(match simple_type {
                     0 => ValueType::String,
                     1 => ValueType::Integer,
-                    2 => ValueType::File,
                     3 => ValueType::Float,
                     4 => ValueType::Command,
                     5 => ValueType::Binary,
@@ -147,7 +146,6 @@ fn serialize_value_type_unguarded(
         ValueType::Glob => SimpleTypeKind::Glob,
         ValueType::Regex => SimpleTypeKind::Regex,
         ValueType::Command => SimpleTypeKind::Command,
-        ValueType::File => SimpleTypeKind::File,
         ValueType::Struct(st) => {
             // Struct types that share members share their struct types (`Arc`s), and a
             // shared type is written once: writing the type as a tree would repeat it

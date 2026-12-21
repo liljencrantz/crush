@@ -81,6 +81,18 @@ impl Signature {
         unraw(&self.name)
     }
 
+    /// Whether this field names files: a `PathBuf` or `Files`, alone or in a `Vec` or
+    /// `Option`. Such a parameter is completed with file names (a path is a plain
+    /// string, so its value type alone can't say so).
+    pub fn is_path(&self) -> bool {
+        match &self.signature_type {
+            SignatureType::Simple(t) | SignatureType::Vec(t) | SignatureType::Option(t) => {
+                matches!(t, SimpleSignature::PathBuf | SimpleSignature::Files)
+            }
+            _ => false,
+        }
+    }
+
     pub fn type_data(self) -> SignatureResult<TypeData> {
         match &self.signature_type {
             SignatureType::Simple(simple_type) => self.simple_type_data(simple_type),

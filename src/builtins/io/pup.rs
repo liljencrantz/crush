@@ -65,10 +65,10 @@ fn to(mut context: CommandContext) -> CrushResult<()> {
     long = "Reads back a pup file/stream written by `$pup.to`: its version preamble and",
     long = "format header (including whatever compression it names) are read and undone",
     long = "transparently before the value itself is decoded.",
-    example = "$pup.from serialized.pup")]
+    example = "$path.read ./serialized.pup | $pup.from")]
 struct From {
     #[unnamed()]
-    #[description("source to read from. If unspecified, will read from input, which must be a `string`, `binary` or `binary_stream`.")]
+    #[description("the data to read: a string or binary is the data itself, a binary_stream is read to its end, and a glob or regex reads the files it matches (use `$path.read` for one named file). If unspecified, reads from the input pipe.")]
     files: Vec<BinaryInput>,
 }
 
