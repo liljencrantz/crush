@@ -7,7 +7,7 @@ use crate::lang::command::OutputType::Unknown;
 use crate::lang::data::dict::Dict;
 use crate::builtins::external_error::ToCrushError;
 use crate::lang::errors::{CrushResult, error};
-use crate::lang::signature::binary_input::BinaryInput;
+use crate::lang::signature::binary_input::{BinaryInput, PathHint};
 use crate::lang::signature::files;
 use crate::lang::signature::files::Files;
 use crate::lang::state::scope::Entry;
@@ -113,8 +113,14 @@ struct FromSignature {
 }
 
 pub fn from(mut context: CommandContext) -> CrushResult<()> {
-    let cfg: FromSignature =
-        FromSignature::parse(context.remove_arguments(), &context.global_state.printer())?;
+    let cfg = FromSignature::parse(context.remove_arguments(), &context.global_state.printer())?;
+    // A string argument is the data itself: if parsing it fails and it names a file,
+    // the error says how to read that file instead.
+    let hint = PathHint::new("$yaml.from", &cfg.files);
+    hint.apply(from_parsed(context, cfg))
+}
+
+fn from_parsed(context: CommandContext, cfg: FromSignature) -> CrushResult<()> {
     let command_handle = context.command_handle().clone();
     let reader = BufReader::new(cfg.files.to_reader(context.input, &command_handle)?);
     let serde_value = serde_yaml_ng::from_reader(reader).to_crush("SerdeYamlError")?;

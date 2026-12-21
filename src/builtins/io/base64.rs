@@ -1,6 +1,6 @@
 use crate::lang::command::OutputType::Known;
 use crate::lang::errors::{CrushResult, command_error, data_error};
-use crate::lang::signature::binary_input::BinaryInput;
+use crate::lang::signature::binary_input::{BinaryInput, PathHint};
 use crate::lang::signature::binary_input::ToReader;
 use crate::lang::signature::files;
 use crate::lang::signature::files::Files;
@@ -37,6 +37,13 @@ struct FromSignature {
 
 pub fn from(mut context: CommandContext) -> CrushResult<()> {
     let cfg = FromSignature::parse(context.remove_arguments(), &context.global_state.printer())?;
+    // A string argument is the data itself: if parsing it fails and it names a file,
+    // the error says how to read that file instead.
+    let hint = PathHint::new("$base64.from", &cfg.files);
+    hint.apply(from_parsed(context, cfg))
+}
+
+fn from_parsed(context: CommandContext, cfg: FromSignature) -> CrushResult<()> {
     let command_handle = context.command_handle().clone();
     let mut reader = BufReader::new(cfg.files.to_reader(context.input, &command_handle)?);
     let (pipe_reader, mut writer) = os_pipe::pipe()?;

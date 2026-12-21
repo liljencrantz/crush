@@ -55,6 +55,57 @@ impl TryFrom<Value> for BinaryInput {
     }
 }
 
+/// The strings among a decoder's inputs, kept to explain a parse failure: a string is
+/// the data itself, never a file name, so `$json.from ./x.json` parses the text
+/// `./x.json`. When that fails and the string does name an existing file, the error
+/// says how to read the file instead.
+pub struct PathHint {
+    decoder: &'static str,
+    strings: Vec<ArcStr>,
+}
+
+impl PathHint {
+    /// `decoder` is the command, as written, e.g. `$json.from`.
+    pub fn new(decoder: &'static str, inputs: &[BinaryInput]) -> PathHint {
+        PathHint {
+            decoder,
+            strings: inputs
+                .iter()
+                .filter_map(|i| match i {
+                    BinaryInput::String(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect(),
+        }
+    }
+
+    /// `result`, with the hint added to its error if one of the strings names an
+    /// existing file.
+    pub fn apply<T>(self, result: CrushResult<T>) -> CrushResult<T> {
+        result.map_err(|e| match self.file_name() {
+            Some(name) => e.with_message_suffix(&format!(
+                " (the string is parsed as data; to read the file, use `$path.read {} | {}`)",
+                name, self.decoder
+            )),
+            None => e,
+        })
+    }
+
+    fn file_name(&self) -> Option<String> {
+        let cwd = cwd().ok()?;
+        self.strings
+            .iter()
+            .find(|s| !s.is_empty() && !s.contains('\n') && cwd.join(pua_escape::to_path_buf(s)).exists())
+            .map(|s| {
+                if s.chars().all(|c| c.is_alphanumeric() || "./_-~+,:@%^".contains(c)) {
+                    s.to_string()
+                } else {
+                    format!("\"{}\"", crate::util::escape::escape_without_quotes(s))
+                }
+            })
+    }
+}
+
 pub trait ToReader {
     fn to_reader(
         self,

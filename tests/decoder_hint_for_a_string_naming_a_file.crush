@@ -1,0 +1,30 @@
+# A decoder's string argument is the data itself, not a file name. When parsing it fails
+# and the string names an existing file, the error says how to read the file instead.
+# (`$yaml.from ./Cargo.toml` isn't one of them: the text `./Cargo.toml` is valid YAML,
+# a string, so nothing fails.)
+$check := {|$decoder $src|
+    $msg := ""
+    try { eval $src } catch {|$e| $msg = $e.message}
+    $hint := $(" (the string is parsed as data; to read the file, use `$path.read ./Cargo.toml | {}`)".format $decoder)
+    assert $($msg.ends_with $hint) $("`{}` should end with the hint, got: {}".format $src $msg)
+}
+$check "$json.from" "$json.from ./Cargo.toml"
+$check "$toml.from" "$toml.from ./Cargo.toml"
+$check "$pup.from" "$pup.from ./Cargo.toml"
+$check "$csv.from" "$csv.from ./Cargo.toml a=$integer b=$integer"
+$check "$hex.from" "$hex.from ./Cargo.toml | materialize"
+$check "$base64.from" "$base64.from ./Cargo.toml | materialize"
+
+# The error keeps its type.
+$type := ""
+try { $json.from ./Cargo.toml } catch {|$e| $type = $e.type}
+assert ($type == "SerdeJsonError") $type
+
+# No such file: no hint.
+$msg := ""
+try { $json.from ./no_such_file_for_the_decoder_hint.json } catch {|$e| $msg = $e.message}
+assert ($msg != "")
+assert ($($msg.ends_with "| \$json.from`)") == $false) $msg
+
+# A string that is valid data parses, file or no file of that name.
+assert ($($json.from "[1]") == [1])

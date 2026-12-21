@@ -12,7 +12,7 @@ use crate::lang::signature::files::Files;
 use std::borrow::Cow;
 
 use crate::lang::ordered_string_map::OrderedStringMap;
-use crate::lang::signature::binary_input::BinaryInput;
+use crate::lang::signature::binary_input::{BinaryInput, PathHint};
 use crate::lang::signature::binary_input::ToReader;
 use crate::lang::state::scope::Entry;
 use crate::lang::state::scope::ScopeLoader;
@@ -101,7 +101,14 @@ struct From {
 }
 
 fn from(mut context: CommandContext) -> CrushResult<()> {
-    let cfg: From = From::parse(context.remove_arguments(), &context.global_state.printer())?;
+    let cfg = From::parse(context.remove_arguments(), &context.global_state.printer())?;
+    // A string argument is the data itself: if parsing it fails and it names a file,
+    // the error says how to read that file instead.
+    let hint = PathHint::new("$csv.from", &cfg.files);
+    hint.apply(from_parsed(context, cfg))
+}
+
+fn from_parsed(context: CommandContext, cfg: From) -> CrushResult<()> {
     let columns = cfg
         .columns
         .iter()

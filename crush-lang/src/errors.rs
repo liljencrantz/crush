@@ -378,6 +378,41 @@ impl CrushError {
         CrushError { error_type, ..self }
     }
 
+    /// Returns the same error with `suffix` added after its message, e.g. a hint on what
+    /// to do about it. Unlike `with_message_prefix`, an error wrapping a third-party error
+    /// value (a `SerdeJsonError`, an `IOError`, ...) gets the suffix too: it becomes an
+    /// `External` error with the same type name (what `$e.type` gives) and its message
+    /// plus the suffix.
+    pub fn with_message_suffix(self, suffix: &str) -> CrushError {
+        let suffixed = |message: String| format!("{}{}", message, suffix);
+        let whole_message = self.message();
+        let type_name = self.error_type.type_name();
+        let error_type = match self.error_type {
+            InvalidArgument(m) => InvalidArgument(suffixed(m)),
+            InvalidData(m) => InvalidData(suffixed(m)),
+            GenericError(m) => GenericError(suffixed(m)),
+            AssertionError(m) => AssertionError(suffixed(m)),
+            ValidationError(m) => ValidationError(suffixed(m)),
+            ExternalCommandError(m) => ExternalCommandError(suffixed(m)),
+            ExecutionError(m) => ExecutionError(suffixed(m)),
+            ProcessExitedWithStatus(m) => ProcessExitedWithStatus(suffixed(m)),
+            ProcessKilledBySignal(m) => ProcessKilledBySignal(suffixed(m)),
+            Thrown(t, m) => Thrown(t, suffixed(m)),
+            SendError(m) => SendError(suffixed(m)),
+            ParseError(m, location) => ParseError(suffixed(m), location),
+            PoisonError(m) => PoisonError(suffixed(m)),
+            ByteUnitError(m) => ByteUnitError(suffixed(m)),
+            LoginsError(m) => LoginsError(suffixed(m)),
+            SerializationError(m) => SerializationError(suffixed(m)),
+            InvalidJump(m) => InvalidJump(suffixed(m)),
+            External(t, m) => External(t, suffixed(m)),
+            EOFError => EOFError,
+            Terminate => Terminate,
+            _ => External(Box::leak(type_name.into_boxed_str()), suffixed(whole_message)),
+        };
+        CrushError { error_type, ..self }
+    }
+
     /// Returns an identical error but with its stack trace populated based on the
     /// supplied scope.
     pub fn with_trace(self, scope: &Scope) -> CrushError {

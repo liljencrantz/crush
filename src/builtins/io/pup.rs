@@ -6,7 +6,7 @@ use crate::lang::serialization::{
     serialize_writer, wrap_compressed_reader, wrap_compressed_writer, write_file_preamble,
     write_format_header,
 };
-use crate::lang::signature::binary_input::BinaryInput;
+use crate::lang::signature::binary_input::{BinaryInput, PathHint};
 use crate::lang::signature::binary_input::ToReader;
 use crate::lang::signature::files;
 use crate::lang::signature::files::Files;
@@ -73,7 +73,14 @@ struct From {
 }
 
 fn from(mut context: CommandContext) -> CrushResult<()> {
-    let cfg: From = From::parse(context.remove_arguments(), &context.global_state.printer())?;
+    let cfg = From::parse(context.remove_arguments(), &context.global_state.printer())?;
+    // A string argument is the data itself: if parsing it fails and it names a file,
+    // the error says how to read that file instead.
+    let hint = PathHint::new("$pup.from", &cfg.files);
+    hint.apply(from_parsed(context, cfg))
+}
+
+fn from_parsed(context: CommandContext, cfg: From) -> CrushResult<()> {
     let command_handle = context.command_handle().clone();
     let mut src: Box<dyn Read + Send> = cfg.files.to_reader(context.input, &command_handle)?;
     read_file_preamble(&mut src)?;
