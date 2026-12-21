@@ -51,7 +51,7 @@ impl PtySession {
     /// pty's session leader and controlling-terminal owner -- without that, job-control
     /// signals (Ctrl-Z, etc.) sent through this terminal wouldn't behave like a real one
     /// at all. Registers the resulting session and returns its id.
-    pub fn create(program: &Path, args: &[String], rows: u16, cols: u16) -> CrushResult<i32> {
+    pub fn create(program: &Path, args: &[std::ffi::OsString], rows: u16, cols: u16) -> CrushResult<i32> {
         let winsize = Winsize {
             ws_row: rows,
             ws_col: cols,

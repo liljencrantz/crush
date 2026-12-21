@@ -4,7 +4,7 @@ use crate::lang::command::OutputType::Known;
 use crate::lang::data::r#struct::Struct;
 use crate::lang::data::table::ColumnType;
 use crate::lang::errors::{CrushResult, command_error};
-use crate::lang::signature::text::{Text, strings};
+use crate::lang::signature::text::Text;
 use crate::lang::state::contexts::CommandContext;
 use crate::lang::value::{Value, ValueType};
 use signature::signature;
@@ -63,7 +63,14 @@ fn create(mut context: CommandContext) -> CrushResult<()> {
     let cfg: Create = Create::parse(context.remove_arguments(), &context.global_state.printer())?;
     let rows = terminal_dimension("rows", cfg.rows)?;
     let cols = terminal_dimension("cols", cfg.cols)?;
-    let id = PtySession::create(&cfg.command.as_path(), &strings(&cfg.arguments)?, rows, cols)?;
+    // A string's raw bytes (see `\y` in the language reference) are passed as the
+    // bytes they stand for.
+    let args: Vec<std::ffi::OsString> = cfg
+        .arguments
+        .iter()
+        .map(|t| t.as_string().map(|s| pua_escape::to_os_string(&s)))
+        .collect::<CrushResult<_>>()?;
+    let id = PtySession::create(&cfg.command.as_path(), &args, rows, cols)?;
 
     let mut fields = vec![];
     for name in METHODS {

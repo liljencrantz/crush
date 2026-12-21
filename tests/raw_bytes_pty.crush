@@ -1,0 +1,6 @@
+# $pty.create passes an argument's raw bytes (see tests/raw_bytes_string_escapes.crush)
+# to the program as the bytes they stand for: `od` in the pty prints the argument's
+# bytes in hex, with `tr` dropping `od`'s spacing (which differs between platforms).
+$t := $($pty.create "/bin/sh" "-c" "printf '%s' \"$1\" | od -An -tx1 | tr -d ' \\n'" "sh" "a\yffb")
+$t.wait_for "61ff62"
+$t.close
