@@ -176,17 +176,29 @@ unsafe fn cstring_tostring(s: *const c_char) -> CrushResult<String> {
 }
 
 /// A user looked up by a name holding raw bytes, matching the name's real bytes (see
-/// `get_user`). Uses `getpwnam`, whose result lives in libc's static storage, so it
-/// holds `USER_MUTEX` like the `getpwent` loops do.
+/// `get_user`), via the reentrant `getpwnam_r`, like `get_gid` does for groups: its
+/// result lives in a buffer of our own, so no lock is needed.
 fn user_by_raw_name(name: &str) -> CrushResult<Option<UserData>> {
     let Ok(c_name) = std::ffi::CString::new(pua_escape::encode(name).into_owned()) else {
         return Ok(None);
     };
-    let _user_lock = USER_MUTEX.lock();
-    unsafe {
-        let passwd = nix::libc::getpwnam(c_name.as_ptr());
-        if passwd.is_null() { Ok(None) } else { Ok(Some(UserData::new(&*passwd)?)) }
+    let mut passwd: nix::libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result: *mut nix::libc::passwd = std::ptr::null_mut();
+    let mut buf = vec![0 as c_char; 16 * 1024];
+    loop {
+        let rc = unsafe {
+            nix::libc::getpwnam_r(c_name.as_ptr(), &mut passwd, buf.as_mut_ptr(), buf.len(), &mut result)
+        };
+        if rc == nix::libc::ERANGE && buf.len() < 1024 * 1024 {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        if rc != 0 {
+            return error(format!("Failed to look up user {}: {}", name, std::io::Error::from_raw_os_error(rc)));
+        }
+        break;
     }
+    if result.is_null() { Ok(None) } else { Ok(Some(unsafe { UserData::new(&passwd)? })) }
 }
 
 /// The uid of the user named `target_username`, looked up by the name's real bytes,
