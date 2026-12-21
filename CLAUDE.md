@@ -147,6 +147,9 @@ the error *message* itself matters: `try { <fragile op> } catch { |$e| $msg = $e
 captures the error as a plain string, which ordinary `assert`/`.like` calls can then
 check against the exit-status-only approach above.
 
+`tests/system.rs` reads stdout as UTF-8, so a golden test checking raw bytes on stdout runs
+a nested crush (`$crush.env["CRUSH_BIN"]`) and pipes its output through `$hex.to`.
+
 Only fall back to a Rust assertion in `tests/system.rs` when that's genuinely
 impossible — and even then, prefer testing a structural property (e.g. "stderr is
 non-empty") over coupling to exact error-message wording.
@@ -288,6 +291,11 @@ A few non-obvious behaviors worth knowing before writing `.crush` test scripts o
 tooling (e.g. `generate_docs.crush`) — the full semantics belong in
 `docs/language_reference.md`, this is just the pitfalls that have cost real time:
 
+- A crush string may hold raw bytes: `\yHH` (80..ff) in a string, regex or glob literal is a
+  raw byte; `\x` takes only 00..7f, and `\u`/`\U` can't name the reserved range. Rust code
+  handing a crush string to the OS (a path, argument, env var, user name) must convert with
+  `pua_escape::to_os_string`/`to_path_buf`/`encode`, never `&str`/`PathBuf::from`, and decode
+  bytes coming back with `pua_escape::decode`/`from_path`/`from_os_str`.
 - `.like`/`.not_like` do exact string match by design, not substring or wildcard
   matching — wildcarding is a property of a `glob` *value* passed as the pattern, not
   something the method name implies.
@@ -353,6 +361,10 @@ Cargo workspace with the main `crush` crate plus these local crates:
   to) directly and check `Result::is_err()`/`is_ok()` — see that file for the pattern if
   adding more macro-validation tests.
 - `ordered_map/` — small insertion-ordered map type used by `OrderedStringMap` and struct values.
+- `pua-escape/` — zero-dependency, lossless bytes ↔ string conversion: a byte 80..ff that
+  isn't part of valid UTF-8 becomes the reserved character U+10FF00+byte (U+10FF80..U+10FFFF)
+  and back, like Python's surrogateescape. In `default-members`; `crush-restricted-lang`
+  re-exports it as `crush_restricted_lang::pua_escape`.
 - `test_finder/` — proc-macro crate providing `test_finder!()`, which discovers the
   `tests/*.crush` golden files described above.
 - `native-dns/` — `$dns.query` and `$dns.query_reverse` as native commands (one crate,
