@@ -332,7 +332,9 @@ fn fetch_value(node: &Node, scope: &Scope, is_command: bool) -> CrushResult<Opti
         Node::Duration(s) => Ok(Node::parse_duration_literal(&s.string).ok().map(Value::Duration)),
 
         // Unescaped like `Node::compile` does, so `\yXX` in a typed glob is its raw byte.
-        Node::Glob(f) => Ok(unescape_raw(&f.string).ok().map(|s| Value::Glob(Glob::new(&s).into()))),
+        Node::Glob(f) => Ok(crate::util::glob::unescape_glob_literal(&f.string)
+            .ok()
+            .map(|s| Value::Glob(Glob::new(&s).into()))),
 
         Node::Regex(r) => Ok(crate::util::regex::regex_value(&r.string).ok()),
 

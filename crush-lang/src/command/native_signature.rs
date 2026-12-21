@@ -68,7 +68,6 @@ use crate::lang::command::{OutputType, Parameter};
 use crate::lang::data::table::ColumnType;
 use crate::lang::errors::{CrushResult, data_error};
 use crate::lang::value::{Value, ValueType};
-use crate::util::escape::unescape_raw;
 use crate::util::glob::Glob;
 use serde_json::Value as Json;
 use std::borrow::Cow;
@@ -531,7 +530,9 @@ fn parameter_from_json(v: &Json) -> CrushResult<Parameter> {
 fn value_literal_from_json(value_type: &ValueType, v: &Json) -> CrushResult<Value> {
     if let Json::String(s) = v {
         match value_type {
-            ValueType::Glob => return Ok(Value::Glob(Glob::new(&unescape_raw(s)?).into())),
+            ValueType::Glob => {
+                return Ok(Value::Glob(Glob::new(&crate::util::glob::unescape_glob_literal(s)?).into()));
+            }
             ValueType::Regex => {
                 return crate::util::regex::regex_value(s);
             }

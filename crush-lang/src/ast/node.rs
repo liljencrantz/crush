@@ -379,7 +379,7 @@ impl Node {
                 }
             }
             Node::Glob(g) => ValueDefinition::Value(
-                Value::Glob(Glob::new(&unescape_raw(&g.string)?).into()),
+                Value::Glob(Glob::new(&crate::util::glob::unescape_glob_literal(&g.string)?).into()),
                 ctx.source.subtrackedstring(g),
             ),
             Node::Path(s) => {

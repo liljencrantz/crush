@@ -52,10 +52,88 @@ enum CompileState {
     Regular,
 }
 
+/// The characters of a glob's text, each with whether it was `\`-escaped. A `\` makes
+/// the character after it literal (`\*`, `\?`, `\\`); a trailing `\` is itself literal.
+fn glob_chars(s: &str) -> Vec<(char, bool)> {
+    let mut res = Vec::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            res.push((chars.next().unwrap_or('\\'), true));
+        } else {
+            res.push((c, false));
+        }
+    }
+    res
+}
+
+/// `s` with every `*`, `?` and `\` escaped with a `\`: the glob text matching exactly
+/// `s`, with no wildcards.
+pub fn escape_glob(s: &str) -> String {
+    let mut res = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '*' | '?' | '\\') {
+            res.push('\\');
+        }
+        res.push(c);
+    }
+    res
+}
+
+/// Whether a glob's text has a wildcard (an unescaped `*` or `?`).
+pub fn has_wildcard(s: &str) -> bool {
+    glob_chars(s).iter().any(|(c, escaped)| !escaped && matches!(c, '*' | '?'))
+}
+
+/// A glob literal's raw text, as the lexer gives it, made into a glob's text: every
+/// escape sequence is decoded (`unescape_raw`), except `\*`, `\?` and `\\`, which stay
+/// as they are, since in a glob they mean a literal `*`, `?` or `\` (see `Glob::new`).
+pub fn unescape_glob_literal(s: &str) -> CrushResult<String> {
+    let mut res = String::with_capacity(s.len());
+    let mut segment = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some(e @ ('*' | '?' | '\\')) => {
+                    res.push_str(&crate::util::escape::unescape_raw(&segment)?);
+                    segment.clear();
+                    res.push('\\');
+                    res.push(e);
+                }
+                Some(e) => {
+                    segment.push('\\');
+                    segment.push(e);
+                }
+                None => segment.push('\\'),
+            }
+        } else {
+            segment.push(c);
+        }
+    }
+    res.push_str(&crate::util::escape::unescape_raw(&segment)?);
+    Ok(res)
+}
+
 fn compile(s: &str) -> Vec<Tile> {
     let mut res = Vec::new();
     let mut state = InitialState;
-    for c in s.chars() {
+    for (c, escaped) in glob_chars(s) {
+        // An escaped character is always just itself, whatever it is.
+        if escaped {
+            match state {
+                InitialState | Regular | WasSeparator => {}
+                WasAny => res.push(Tile::Any),
+                WasDot => res.push(Tile::Char('.')),
+                WasDotDot => {
+                    res.push(Tile::Char('.'));
+                    res.push(Tile::Char('.'));
+                }
+            }
+            res.push(Tile::Char(c));
+            state = Regular;
+            continue;
+        }
         match state {
             InitialState => {
                 state = Regular;
@@ -172,6 +250,10 @@ fn compile(s: &str) -> Vec<Tile> {
 }
 
 impl Glob {
+    /// The glob with the text `def`: `*` matches any run of characters within a path
+    /// component, `**` any run across components, `?` any one character, and a `\`
+    /// makes the character after it literal (`\*`, `\?`, `\\`). The text is kept as it
+    /// is, escapes and all, as the glob's display.
     pub fn new(def: &str) -> Glob {
         Glob {
             original: def.to_string(),
@@ -568,6 +650,25 @@ mod tests {
     use super::*;
     use crate::util::directory_lister::tests::FakeDirectoryLister;
     use itertools::Itertools;
+
+    #[test]
+    fn escaped_wildcards_are_literal() {
+        let g = Glob::new("a\\*b*");
+        assert!(g.matches("a*b1"));
+        assert!(g.matches("a*b"));
+        assert!(!g.matches("aXb1"));
+        assert!(Glob::new("x\\?").matches("x?"));
+        assert!(!Glob::new("x\\?").matches("xy"));
+        assert!(Glob::new("a\\\\*").matches("a\\bc"));
+        assert!(!Glob::new("a\\\\*").matches("abc"));
+        assert_eq!(Glob::new("a\\*b*").to_string(), "a\\*b*");
+        assert!(Glob::new(&escape_glob("we*ird?\\name")).matches("we*ird?\\name"));
+        assert!(!Glob::new(&escape_glob("we*ird")).matches("weXird"));
+        assert!(has_wildcard("a\\*b*"));
+        assert!(!has_wildcard("a\\*b"));
+        assert_eq!(unescape_glob_literal("a\\*b\\x41*\\ c").unwrap(), "a\\*bA* c");
+        assert_eq!(unescape_glob_literal("a\\\\b\\?").unwrap(), "a\\\\b\\?");
+    }
 
     #[test]
     fn test_glob_match() {

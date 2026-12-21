@@ -1,0 +1,26 @@
+# In a glob, an escaped `*` or `?` is a literal character even when the same glob also
+# has an unescaped wildcard: `a\*b*` matches names starting with `a*b`, not `aXb`.
+$dir := $("/tmp/.glob_escaped_wildcard_{}".format $($random.integer 1000000000))
+mkdir $dir
+$previous := $($fs.pwd)
+cd $dir
+# `$fs.files` gives full paths, as `$fs.pwd` spells the directory (`/tmp` may be a
+# symlink).
+$starred := $("{}/a*b1".format $($fs.pwd))
+$plain := $("{}/aXb1".format $($fs.pwd))
+"" | $bin.from | $path.write "a*b1"
+"" | $bin.from | $path.write "aXb1"
+
+$matched := $($fs.files a\*b* | sort file | $list.collect file)
+assert ($matched == [$starred]) $("{}".format $matched)
+# The glob keeps its escape, so it reads back as the same glob.
+assert ($(repr a\*b*) == "a\\*b*")
+assert ($(typeof a\*b*) == $glob)
+# `?` too, and a glob made from a string uses the same syntax.
+assert ($($fs.files a\*b? | $list.collect file) == [$starred])
+assert ($($fs.files $($glob.new "a\\*b*") | $list.collect file) == [$starred])
+# Unescaped, both match.
+assert ($($fs.files a?b* | sort file | $list.collect file) == [$starred, $plain])
+
+cd $previous
+cmd rm "-rf" $dir

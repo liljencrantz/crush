@@ -289,10 +289,25 @@ fn repr_float(val: f64) -> CrushResult<String> {
 /// characters (so nothing needs escaping), not starting with a digit or a `-` (the lexer
 /// doesn't start a word with either), and with a wildcard (else it would be a string or
 /// a file). Otherwise it's built from a string.
+/// A glob is written as a literal when its text reads back as exactly that glob: it has
+/// a wildcard (else it would be a string), and holds only bareword characters and the
+/// glob escapes `\*`, `\?` and `\\` (which a glob literal keeps, see
+/// `unescape_glob_literal`). Anything else is written `$($glob.new "...")`.
 fn repr_glob(pattern: &str) -> String {
     let word_char = |ch: char| ch.is_ascii_alphanumeric() || "*?_-.~/".contains(ch);
-    let is_literal = pattern.contains(['*', '?'])
-        && pattern.chars().all(word_char)
+    let mut only_word_chars = true;
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if !matches!(chars.next(), Some('*' | '?' | '\\')) {
+                only_word_chars = false;
+            }
+        } else if !word_char(c) {
+            only_word_chars = false;
+        }
+    }
+    let is_literal = crate::util::glob::has_wildcard(pattern)
+        && only_word_chars
         && !pattern.starts_with(|ch: char| ch.is_ascii_digit() || ch == '-');
     if is_literal {
         pattern.to_string()

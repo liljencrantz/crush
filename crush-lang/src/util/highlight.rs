@@ -1341,7 +1341,7 @@ fn literal_token_value(token: &Token) -> Option<Value> {
         Token::Duration(s, _) => crate::lang::ast::node::Node::parse_duration_literal(s)
             .ok()
             .map(Value::Duration),
-        Token::Glob(s, _) => unescape_raw(s)
+        Token::Glob(s, _) => crate::util::glob::unescape_glob_literal(s)
             .ok()
             .map(|g| Value::Glob(Glob::new(&g).into())),
         Token::Regex(s, _) => crate::util::regex::regex_value(s).ok(),
