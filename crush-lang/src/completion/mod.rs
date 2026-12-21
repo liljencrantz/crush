@@ -11,7 +11,7 @@ use crate::util::escape::escape_raw_bytes;
 use crate::lang::command_invocation::is_runnable_as_command;
 use crate::lang::command_invocation::resolve_external_command;
 use crate::lang::completion::parse::{
-    CompletionCommand, LastArgument, ParseResult, PartialCommandResult, PreviousArgumentValue, parse,
+    CompletionCommand, LastArgument, ParseResult, ParsedLine, PartialCommandResult, PreviousArgumentValue, parse_line,
 };
 use crate::lang::errors::CrushResult;
 use crate::lang::help::Help;
@@ -326,30 +326,6 @@ fn complete_external_commands(
     Ok(())
 }
 
-/// How many bytes the word being typed takes up at the end of `line` (the text up to
-/// the cursor), as written there, escapes and all: back to the opening `"` of a quoted
-/// word, or for an unquoted one to the unescaped whitespace or `=` before it.
-fn typed_word_len(line: &str, quoted: TextLiteralStyle) -> usize {
-    let bytes = line.as_bytes();
-    let escaped = |i: usize| i > 0 && bytes[i - 1] == b'\\' && !(i > 1 && bytes[i - 2] == b'\\');
-    let mut i = bytes.len();
-    while i > 0 {
-        let b = bytes[i - 1];
-        let ends = match quoted {
-            TextLiteralStyle::Quoted => b == b'"' && !escaped(i - 1),
-            TextLiteralStyle::Unquoted => (b.is_ascii_whitespace() || b == b'=') && !escaped(i - 1),
-        };
-        if ends {
-            return match quoted {
-                TextLiteralStyle::Quoted => bytes.len() - (i - 1),
-                TextLiteralStyle::Unquoted => bytes.len() - i,
-            };
-        }
-        i -= 1;
-    }
-    bytes.len()
-}
-
 /// How a completed file name is written into the line.
 #[derive(Clone, Copy)]
 struct FileCompletionStyle {
@@ -659,6 +635,7 @@ fn complete_via_external_command_hook(
 
 fn complete_partial_argument(
     parse_result: PartialCommandResult,
+    typed: Option<usize>,
     cursor: usize,
     scope: &Scope,
     lister: &impl DirectoryLister,
@@ -697,7 +674,7 @@ fn complete_partial_argument(
         quoted,
         dirs_only,
         executable,
-        typed: Some(typed_word_len(&parse_result.command_line_so_far, quoted)),
+        typed,
     };
     let unquoted_style = style(Unquoted);
     let quoted_style = style(Quoted);
@@ -797,7 +774,11 @@ pub fn complete(
     parser: &Parser,
     lister: &impl DirectoryLister,
 ) -> CrushResult<Vec<Completion>> {
-    let parse_result = parse(line, cursor, scope, parser)?;
+    let cursor = cursor.min(line.len());
+    let ParsedLine { result: parse_result, word_start } = parse_line(line, cursor, scope, parser)?;
+    // How much of the line before the cursor the word being completed takes up, as
+    // written: what a completion that rewrites the word (`./name`, quoting) replaces.
+    let typed = word_start.map(|start| cursor - start);
     let mut res = Vec::new();
     // A file named at the head of a job runs only with a `/` in it (a name without one
     // is looked up on `$PATH`), so one in the current directory completes as `./name`.
@@ -805,7 +786,7 @@ pub fn complete(
         quoted: Unquoted,
         dirs_only: false,
         executable: true,
-        typed: Some(typed_word_len(&line[..cursor.min(line.len())], Unquoted)),
+        typed,
     };
     match parse_result {
         ParseResult::Nothing => {
@@ -862,7 +843,7 @@ pub fn complete(
         }
 
         ParseResult::PartialArgument(parse_result) => {
-            complete_partial_argument(parse_result, cursor, scope, lister, &mut res)?
+            complete_partial_argument(parse_result, typed, cursor, scope, lister, &mut res)?
         }
 
         ParseResult::PartialQuotedString(_) => {}
@@ -1604,6 +1585,44 @@ mod tests {
         assert_eq!(completed("cav", &l), vec!["cave/"]);
         assert_eq!(completed("./carr", &l), vec!["./carrot.sh "]);
         assert_eq!(completed("echo a | carr", &l), vec!["echo a | ./carrot.sh "]);
+    }
+
+    /// A completion that rewrites the word typed (`./name`) replaces only that word,
+    /// never whatever came right before it without a space: a substitution's `$(`, a
+    /// pipe, a block's `{`, a parenthesis or a `;`.
+    #[test]
+    fn rewriting_a_word_keeps_what_comes_before_it() {
+        let l = awkward_lister();
+        for (before, rewritten) in [
+            ("echo $(", true),
+            ("echo a|", true),
+            ("ls|", true),
+            ("{", true),
+            ("echo a;", true),
+            ("(", false),
+            ("$other_namespace.exec_cmd $(", true),
+            ("$other_namespace.exec_cmd x=", false),
+        ] {
+            let line = format!("{}carr", before);
+            let completions = completed(&line, &l);
+            for c in &completions {
+                assert!(c.starts_with(before), "`{}` completed to `{}`", line, c);
+            }
+            if rewritten {
+                assert!(
+                    completions.contains(&format!("{}./carrot.sh ", before)),
+                    "`{}` completed to {:?}",
+                    line,
+                    completions
+                );
+            }
+        }
+        // As an argument to the program `cmd` runs, inside a substitution.
+        let line = "echo $($other_namespace.exec_cmd carr";
+        assert_eq!(completed(line, &l), vec!["echo $($other_namespace.exec_cmd ./carrot.sh "]);
+        // A word already escaped is replaced whole.
+        let line = "$other_namespace.file_cmd My\\ Do";
+        assert_eq!(completed(line, &l), vec!["$other_namespace.file_cmd My\\ Docs\\ \\(old\\) "]);
     }
 
     /// An argument nothing is known about (an external command's, or one of type

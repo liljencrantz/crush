@@ -444,6 +444,23 @@ pub fn parse(
     scope: &Scope,
     parser: &Parser,
 ) -> CrushResult<ParseResult> {
+    Ok(parse_line(line, cursor, scope, parser)?.result)
+}
+
+/// What completing at a cursor position works on: the `ParseResult`, and where the word
+/// being completed starts in the line, if one is (see `word_start`).
+pub struct ParsedLine {
+    pub result: ParseResult,
+    pub word_start: Option<usize>,
+}
+
+/// `parse`, plus where the word being completed starts.
+pub fn parse_line(
+    line: &str,
+    cursor: usize,
+    scope: &Scope,
+    parser: &Parser,
+) -> CrushResult<ParsedLine> {
     // Clamped rather than trusted outright: reedline's own `Completer::complete`
     // can be called with a `cursor` that no longer matches `line` (e.g. a stale
     // completion request racing a buffer change) -- confirmed directly, a `cursor`
@@ -457,7 +474,7 @@ pub fn parse(
     )?;
 
     if ast.jobs.len() == 0 {
-        return Ok(ParseResult::Nothing);
+        return Ok(ParsedLine { result: ParseResult::Nothing, word_start: None });
     }
 
     let cmd = find_command_in_job_list(ast, cursor)?;
@@ -473,6 +490,35 @@ pub fn parse(
         cmd
     };
 
+    let word_start = word_start(&cmd, cursor);
+    Ok(ParsedLine { result: parse_command(cmd, line, cursor, scope)?, word_start })
+}
+
+/// Where the word the cursor is in starts in the line: the start of the expression of
+/// `cmd` that holds the cursor (for `name=value`, of the name or the value), or the
+/// cursor itself if it starts a new word. Taken from the parsed node rather than by
+/// scanning the text back to whitespace, which would also take in whatever came right
+/// before the word without a space: `$(`, `|`, `{`, `(`, `;`.
+fn word_start(cmd: &CommandNode, cursor: usize) -> Option<usize> {
+    let last = cmd.expressions.last()?;
+    if !last.location().contains(cursor) {
+        return Some(cursor);
+    }
+    let node = match last {
+        Node::Assignment { target, value, .. } => {
+            if target.location().contains(cursor) {
+                target.as_ref()
+            } else {
+                value.as_ref()
+            }
+        }
+        node => node,
+    };
+    Some(node.location().start.min(cursor))
+}
+
+/// The `ParseResult` for completing inside `cmd`, the command the cursor is in.
+fn parse_command(cmd: CommandNode, line: &str, cursor: usize, scope: &Scope) -> CrushResult<ParseResult> {
     // Mirrors the two node shapes `fetch_value`/`parse_command_node` already treat
     // as "a command name" for scope-resolution purposes: `Node::Identifier` (a
     // `$`-prefixed-style reference) and a plain bareword command, which is lexed as
