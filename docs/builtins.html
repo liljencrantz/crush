@@ -7411,7 +7411,7 @@ patterns at the cost of more complex syntax.</p>
 <h4 class="cmd-title"><code>$types.glob.new</code></h4>
 <div class="cmd-doc"><pre><code><span class="tok-command">$types.glob.new</span> <span class="tok-string_literal">glob</span><span class="tok-operator">=</span><span class="tok-operator">$(</span><a href="#types-one_of"><span class="tok-command">one_of</span></a> <a href="#types-string"><span class="tok-identifier">$string</span></a> <a href="#types-binary"><span class="tok-identifier">$binary</span></a><span class="tok-operator">)</span></code></pre>
 <p>Create a glob from a string.</p>
-<p><code>*</code> matches any run of characters within a path component, <code>**</code> any run of characters across components, and <code>?</code> any single character. A raw byte (a file name byte that isn&#39;t valid UTF-8) is one character: write one as <code>\yXX</code> in the string, e.g. <code>$glob.new &quot;report\yff*&quot;</code>.</p>
+<p><code>*</code> matches any run of characters within a path component, <code>**</code> any run of characters across components, and <code>?</code> any single character. A <code>\</code> makes the character after it literal: <code>\*</code>, <code>\?</code> and <code>\\</code> match a <code>*</code>, <code>?</code> or <code>\</code> (in a glob literal too, <code>a\*b*</code>). A raw byte (a file name byte that isn&#39;t valid UTF-8) is one character: write one as <code>\yXX</code> in the string, e.g. <code>$glob.new &quot;report\yff*&quot;</code>.</p>
 <h2>Input signature</h2>
 <p>This command accepts the following arguments:</p>
 <ul>
