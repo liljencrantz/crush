@@ -1,0 +1,25 @@
+# Text read from an external command arrives in buffer-sized chunks (8 KiB), which
+# can end in the middle of a multi-byte character. Such a character must still decode
+# as itself, not as raw bytes (see tests/raw_bytes_string_escapes.crush): here a 2-,
+# a 3- and a 4-byte character each straddle an 8 KiB boundary of `cat`'s output.
+$dir := $(convert $file $("/tmp/.raw_bytes_utf8_buffers_{}".format $($random.integer 1000000000)))
+mkdir $dir
+$f := $($dir["text"])
+# Bytes 0..8190 `a`, then é (2 bytes) across 8192; `b`s up to 16382, then € (3 bytes)
+# across 16384; 100 `c`s and a newline (line 1 is 16487 bytes). Then `d`s up to
+# 24573 and 😀 (4 bytes) across 24576, and a newline; then `end`.
+$script := "f=$1; rep() { head -c $1 /dev/zero | tr '\\0' $2; }; { rep 8191 a; printf '\\303\\251'; rep 8190 b; printf '\\342\\202\\254'; rep 100 c; printf '\\n'; rep 8087 d; printf '\\360\\237\\230\\200\\n'; printf 'end\\n'; } > $f"
+cmd sh "-c" $script "sh" $f
+
+$lines_read := $(cmd cat $f | $lines.from | $list.collect line)
+assert ($($lines_read.len) == 3)
+assert ($lines_read[0] =~ ^(a{8191}éb{8190}€c{100})) "line 1 should hold é and € intact"
+assert ($lines_read[1] =~ ^(d{8087}😀)) "line 2 should hold 😀 intact"
+assert ($lines_read[2] == "end")
+
+# Read whole, the same.
+$whole := $(cmd cat $f | convert $string)
+assert ($($whole.len) == 16483 + 1 + 8088 + 1 + 4)
+assert ($($whole.bytes) == 16487 + 8092 + 4) "no character should have become raw bytes"
+
+cmd rm "-rf" $dir

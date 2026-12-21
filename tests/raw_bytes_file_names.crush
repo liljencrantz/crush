@@ -42,6 +42,21 @@ assert ($(files $dir | where {($($file.name) =~ ^(^broken\yff))} | count) == 1)
 assert ($(cmd ls $dir | $lines.from | $list.collect line) == [$name])
 assert ($(cmd cat $path | convert $string) == "contents")
 
+# A directory with a broken name can be entered, and `$fs.pwd` gives it back intact.
+# Inside it, a glob literal passed to an external command expands to the matching
+# path (absolute, as globs passed to `cmd` are), its name's bytes intact.
+$sub := $($dir["sub\yfe"])
+mkdir $sub
+$bin.from "inner" | $bin.to $($sub[$name])
+$previous := $($fs.pwd)
+cd $sub
+$pwd := $($fs.pwd)
+$expanded := $(cmd ls "-d" broken* | $lines.from | $list.collect line)
+cd $previous
+assert ($pwd == $sub) $("unexpected pwd {}".format $(repr $pwd))
+assert ($expanded == [$(convert $string $($sub[$name]))]) $("unexpected expansion {}".format $(repr $expanded))
+cmd rm "-rf" $sub
+
 # Read back.
 assert ($($bin.from $path | convert $string) == "contents")
 
