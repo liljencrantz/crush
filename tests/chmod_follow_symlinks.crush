@@ -2,12 +2,12 @@
 # matching chmod's own traditional behavior, since most platforms don't give a symlink
 # itself meaningful permission bits to change in the first place) or is a no-op against
 # the target when given a symlink and told not to follow it.
-$dir := $(convert $file $("/tmp/.chmod_follow_symlinks_test_{}".format $($random.integer 1000000000)))
+$dir := $("/tmp/.chmod_follow_symlinks_test_{}".format $($random.integer 1000000000))
 mkdir $dir
-$target := $dir["target"]
+$target := $($path.join $dir "target")
 touch $target
 chmod $target permissions="a=" permissions="u+rw"
-$link := $dir["link"]
+$link := $($path.join $dir "link")
 cmd ln "-s" $target $link
 
 $perm_of := {|$target| $($(files $dir | where {($file == $target)} | select permissions | $list.collect permissions)[0])}

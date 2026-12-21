@@ -1,6 +1,6 @@
 # Bytes that aren't valid UTF-8 convert to a string with raw bytes (see
-# tests/raw_bytes_string_escapes.crush) and back, losslessly, every way a binary,
-# a string and a file convert into each other.
+# tests/raw_bytes_string_escapes.crush) and back, losslessly, every way a binary and
+# a string convert into each other.
 
 $bytes := $($hex.from "61ff62c3e29c" | materialize)
 $s := $(convert $string $bytes)
@@ -20,10 +20,10 @@ $reserved_utf8 := $($hex.from "f48fbfbf" | materialize)
 assert ($(convert $string $reserved_utf8) == "\yf4\y8f\ybf\ybf")
 assert ($(convert $binary $(convert $string $reserved_utf8)) == $reserved_utf8)
 
-# A file name.
-$f := $(convert $file $s)
-assert ($(convert $string $f) == $s)
-assert ($(convert $file $bytes) == $f)
+# A path is a string, so it keeps its raw bytes the same way.
+$f := $($path.join dir $s)
+assert ($f == "dir/a\yffb\yc3\ye2\y9c")
+assert ($(convert $binary $f) == $($hex.from "6469722f61ff62c3e29c" | materialize))
 
 # Binary-producing commands take a string's raw bytes as the bytes they stand for.
 assert ($($bin.from "a\yffb" | $hex.to | convert $string) == "61ff62")

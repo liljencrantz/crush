@@ -14,8 +14,8 @@
 # per-user convention ($XDG_CONFIG_HOME/crush, see crush-lang/src/modules.rs's
 # config_dir()) -- so $XDG_CONFIG_HOME below is set to its *parent* directory, not
 # to --root itself.
-$config_home := $(convert $file $("/tmp/.install_native_command_test_{}".format $($random.integer 1000000000)))
-$root := $config_home["crush"]
+$config_home := $("/tmp/.install_native_command_test_{}".format $($random.integer 1000000000))
+$root := $($path.join $config_home "crush")
 
 # The real build-and-install, run from this process's own cwd (the repo root, same
 # as every other test here) against native-procs, the one real native-command crate
@@ -26,19 +26,19 @@ $root := $config_home["crush"]
 # is needed here.
 cmd "scripts/install.sh" "--install" "native-procs" "--namespace" "host" "--root" $root
 
-$exec_file := $root["modules"]["host"]["procs.exec"]
-$signature_file := $root["modules"]["host"]["procs.signature"]
+$exec_file := $($path.join $root "modules" "host" "procs.exec")
+$signature_file := $($path.join $root "modules" "host" "procs.signature")
 
-assert ($exec_file.exists()) "install script should have created procs.exec"
-assert ($signature_file.exists()) "install script should have created procs.signature"
+assert ($path.exists($exec_file)) "install script should have created procs.exec"
+assert ($path.exists($signature_file)) "install script should have created procs.signature"
 
 $exec_permissions := $($($fs.files $exec_file | select permissions | $list.collect permissions)[0])
 assert ($($exec_permissions.starts_with "rwx")) $("installed procs.exec should be owner-executable, got permissions {}".format $exec_permissions)
 
 # The installed signature file must be byte-for-byte the crate's own canonical copy
 # (native-procs/procs.signature) -- not a placeholder, not silently skipped.
-$expected_signature := $(convert $string $($(convert $file "native-procs/procs.signature").read))
-$actual_signature := $(convert $string $($signature_file.read))
+$expected_signature := $(convert $string $($path.read "native-procs/procs.signature"))
+$actual_signature := $(convert $string $($path.read $signature_file))
 assert ($actual_signature == $expected_signature) "installed procs.signature should match native-procs/procs.signature exactly"
 
 # The real proof: a *nested* crush process (module discovery only ever runs once, at

@@ -8,7 +8,7 @@ $columns := $($dict.of \
     PassengerId=$integer Survived=$integer Pclass=$integer Name=$string Sex=$string \
     Age=$(one_of $float $empty) SibSp=$integer Parch=$integer Ticket=$string \
     Fare=$float Cabin=$(one_of $string $empty) Embarked=$(one_of $string $empty))
-$t := $($csv.from $file head=1 @@ $columns | materialize)
+$t := $($path.read $file | $csv.from head=1 @@ $columns | materialize)
 
 assert ($($t | count) == 26)
 
@@ -49,7 +49,7 @@ assert ($back == $t) "the table should survive a csv round trip unchanged"
 # The written text is the original file, line for line, apart from the original's CRLF
 # line endings (`$csv.to` writes plain `\n`) -- same header, same quoting, same number
 # formatting.
-$original_lines := $($lines.from $file strip_whitespace=$true | $list.collect line)
+$original_lines := $($path.read $file | $lines.from strip_whitespace=$true | $list.collect line)
 $written_lines := $($lines.from $written | $list.collect line)
 assert ($written_lines == $original_lines) "csv.to should reproduce the original file's text"
 

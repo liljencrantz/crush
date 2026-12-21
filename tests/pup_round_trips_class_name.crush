@@ -3,6 +3,6 @@
 $point := $(class {|$x: $float $y: $float|})
 $ordered := $(mixin {|$rank: $integer|})
 val $($struct.of p=$($point.new x=1.0 y=2.0) m=$ordered a=$($(class {|$v: $integer|}).new v=1)) | $pup.to ./.test_pup_round_trips_class_name
-$back := $($pup.from ./.test_pup_round_trips_class_name)
+$back := $($path.read ./.test_pup_round_trips_class_name | $pup.from)
 rm ./.test_pup_round_trips_class_name
 echo $(convert $string $back)

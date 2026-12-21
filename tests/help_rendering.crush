@@ -100,7 +100,7 @@ $_barrier := "x"
 # src/lang/value/mod.rs, but that test doesn't call `help` -- add it here too).
 $command_count := $($checked.len)
 $all_types := $($list.of \
-    $string $integer $time $duration $glob $re $command $file \
+    $string $integer $time $duration $glob $re $command \
     $table_input_stream $table_output_stream $table $struct \
     $(list $string) $(dict $string $integer) $scope $bool $float \
     $empty $any $binary_stream $binary $type $(one_of $string $integer) \

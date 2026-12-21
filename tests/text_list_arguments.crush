@@ -3,7 +3,7 @@
 # it with `@`; a named list argument ($io.http's `header`) takes one list. A non-text
 # element is rejected, naming the argument and the element's index.
 
-$args := $($list.of $($bin.from "hello" | materialize) $(convert $file "world"))
+$args := $($list.of $($bin.from "hello" | materialize) "world")
 $t := $($pty.create echo @$args)
 $t.wait_for "hello world"
 $t.close

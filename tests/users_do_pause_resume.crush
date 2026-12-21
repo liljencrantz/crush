@@ -7,7 +7,7 @@
 # The remote closure creates one new, empty file in $dir every 50ms (one file each, so
 # a count read mid-write is never torn), so its progress is visible from here as that
 # directory's file count: steady while paused, growing again once resumed.
-$dir := $(convert $file $("/tmp/.users_do_pause_resume_{}".format $($random.integer 1000000000)))
+$dir := $("/tmp/.users_do_pause_resume_{}".format $($random.integer 1000000000))
 mkdir $dir
 $file_count := {$(files $dir | count)}
 $wait_for_progress := {|$from $what|
@@ -22,7 +22,7 @@ $job_id := $($users.me.do {
     $i := 0
     loop {
         $i = ($i + 1)
-        touch $dir[$("{}".format $i)]
+        touch $($path.join $dir $("{}".format $i))
         sleep 50ms
     }
 } &)

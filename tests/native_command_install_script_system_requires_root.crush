@@ -2,8 +2,8 @@
 # root it must fail up front -- before building anything or creating any
 # directory under --root -- rather than partway through with a "permission
 # denied". (The test suite never runs as root; see CLAUDE.md.)
-$tmp_dir := $(convert $file $("/tmp/.install_native_command_system_nonroot_test_{}".format $($random.integer 1000000000)))
-$root := $tmp_dir["crush"]
+$tmp_dir := $("/tmp/.install_native_command_system_nonroot_test_{}".format $($random.integer 1000000000))
+$root := $($path.join $tmp_dir "crush")
 
 # Two statements in the try body: see
 # tests/native_command_install_script_rejects_modules_root.crush for why.
@@ -16,4 +16,4 @@ try {
 }
 
 assert ($failed) "--system run as non-root should have failed"
-assert ($tmp_dir.exists() == $false) "--system run as non-root should not have created anything under --root"
+assert ($path.exists($tmp_dir) == $false) "--system run as non-root should not have created anything under --root"

@@ -9,7 +9,7 @@ $q := $($other.new y=1)
 $i := 0
 while {($i < 2)} {
     if ($i == 1) { $q = $($point.new y=2) }
-    eval '$point = $other'
+    eval "$point = $other"
     $i = ($i + 1)
 }
 assert ($q.y == 2)
@@ -19,6 +19,6 @@ $point2 := $(class {|$x: $integer|})
 $r := $($other.new y=1)
 for v=$(seq 2) {
     if ($v == 1) { $r = $($point2.new y=3) }
-    if $true { eval '$point2 = $other' }
+    if $true { eval "$point2 = $other" }
 }
 assert ($r.y == 3)

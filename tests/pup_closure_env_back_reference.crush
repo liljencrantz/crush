@@ -15,7 +15,7 @@ $outer := {
   }
   $g := $($make)
   val $g | $pup.to ./.test_pup_closure_env_back_reference
-  $restored := $($pup.from ./.test_pup_closure_env_back_reference)
+  $restored := $($path.read ./.test_pup_closure_env_back_reference | $pup.from)
   assert ($($restored) == "g ran")
 }
 $outer

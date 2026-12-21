@@ -10,7 +10,7 @@
 # tests).
 $s := $($struct.of a=$(seq 100 | select i={$value} t={$(seq 2000)}) c=$(seq 200000) z=$(seq 10))
 val $s | $pup.to ./.test_pup_abandoned_outer_stream_does_not_leak_nested_streams
-$back := $($pup.from ./.test_pup_abandoned_outer_stream_does_not_leak_nested_streams)
+$back := $($path.read ./.test_pup_abandoned_outer_stream_does_not_leak_nested_streams | $pup.from)
 $z := $back.z
 $c := $back.c
 assert ($($back.a | head 1 | count) == 1) "the first row of the outer stream should arrive"

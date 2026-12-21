@@ -17,18 +17,18 @@
 # check into a plain assert. It always kills the orphan itself before exiting.
 source tests/pty_test_helpers.crush
 
-$pid_file := $(convert $file $("/tmp/.pty_users_do_orphaned_on_hangup_{}".format $($random.integer 1000000000)))
+$pid_file := $("/tmp/.pty_users_do_orphaned_on_hangup_{}".format $($random.integer 1000000000))
 $t := $(pty_spawn)
 $n := $(pty_enable_counted_prompt $t)
-$n = $(pty_run $t $n $("$pid_file := $(convert $file \"{}\")".format $pid_file))
+$n = $(pty_run $t $n $("$pid_file := \"{}\"".format $pid_file))
 $n = $(pty_run $t $n "$users.me.do {$bin.from $(\"{}\".format $($crush.pid)) | $bin.to $pid_file; sleep 100s} &")
 
 $deadline := ($($time.now) + 20s)
-while {((!($pid_file.exists())) and ($($time.now) < $deadline))} {
+while {((!($path.exists($pid_file))) and ($($time.now) < $deadline))} {
     sleep 50ms
 }
-assert ($pid_file.exists()) "expected the remote crush --pup to report its pid"
-$remote_pid := $(convert $integer $($lines.from $pid_file | $list.collect line)[0])
+assert ($path.exists($pid_file)) "expected the remote crush --pup to report its pid"
+$remote_pid := $(convert $integer $($path.read $pid_file | $lines.from | $list.collect line)[0])
 rm $pid_file
 
 $host.signal ($t.pid()) signal=SIGHUP

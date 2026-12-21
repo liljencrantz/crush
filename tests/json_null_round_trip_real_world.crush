@@ -2,7 +2,7 @@
 # tests/fixtures/real_world_data/github_repo.json) containing real `null` fields
 # through `$json.from` and `$json.to`, checking that the nulls survive as nulls and
 # that no other data is lost along the way.
-$orig := $($json.from ./tests/fixtures/real_world_data/github_repo.json)
+$orig := $($path.read ./tests/fixtures/real_world_data/github_repo.json | $json.from)
 
 # The real null fields in the fixture read in as Value::Empty...
 assert ($(typeof $orig.mirror_url) == $empty) "mirror_url is null in the fixture"

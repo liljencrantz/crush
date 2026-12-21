@@ -2,7 +2,7 @@
 # of its declared type, field names and field types included.
 assert ($($host.memory) =~ $($struct total=$integer free=$integer avail=$integer swap_total=$integer swap_free=$integer))
 assert ($($host.cpu.load) =~ $($struct one=$float five=$float fifteen=$float))
-$user_type := $($struct do=$command username=$string name=$string home=$file shell=$file information=$string uid=$integer gid=$integer)
+$user_type := $($struct do=$command username=$string name=$string home=$string shell=$string information=$string uid=$integer gid=$integer)
 assert ($($users.me) =~ $user_type)
 assert ($($users[$($users.me).name]) =~ $user_type)
 
@@ -13,5 +13,5 @@ $m := $($struct.of total=1)
 $m = $($host.memory)
 assert ($m.total > 0)
 $t := $(files | materialize)
-$row := $($struct.of file=$(convert $file "x") size=1)
+$row := $($struct.of file="x" size=1)
 $row = $t[0]

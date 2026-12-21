@@ -3,8 +3,8 @@
 # containing "/" -- before building or creating anything, rather than
 # installing outside the modules directory.
 for namespace=$($list.of ".." "a/b") {
-    $tmp_dir := $(convert $file $("/tmp/.install_native_command_bad_namespace_test_{}".format $($random.integer 1000000000)))
-    $root := $tmp_dir["crush"]
+    $tmp_dir := $("/tmp/.install_native_command_bad_namespace_test_{}".format $($random.integer 1000000000))
+    $root := $($path.join $tmp_dir "crush")
 
     # Two statements in the try body: see
     # tests/native_command_install_script_rejects_modules_root.crush for why.
@@ -17,5 +17,5 @@ for namespace=$($list.of ".." "a/b") {
     }
 
     assert ($failed) $("install script should have refused namespace '{}'".format $namespace)
-    assert ($tmp_dir.exists() == $false) $("install script should not have created anything for namespace '{}'".format $namespace)
+    assert ($path.exists($tmp_dir) == $false) $("install script should not have created anything for namespace '{}'".format $namespace)
 }

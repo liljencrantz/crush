@@ -4,6 +4,6 @@
 $point := $(class {|$x: $integer|})
 $other := $(class {|$y: $integer|})
 $q := $($other.new y=1)
-eval '$point = $other'
+eval "$point = $other"
 $q = $($point.new y=2)
 assert ($q.y == 2)

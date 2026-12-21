@@ -1,0 +1,33 @@
+# `$path.name`, `$path.parent` and `$path.exists`. `name` and `parent` only take the
+# text of the path apart; `exists` looks it up on disk.
+
+assert ($($path.name /usr/bin/env) == "env")
+assert ($($path.name ./src/main.rs) == "main.rs")
+assert ($($path.name foo.txt) == "foo.txt")
+assert ($($path.name a/b/) == "b")
+assert ($(typeof $($path.name a/b)) == $string)
+
+assert ($($path.parent /usr/bin/env) == "/usr/bin")
+assert ($($path.parent ./src/main.rs) == "./src")
+# A relative name's parent is the empty path, not `.`.
+assert ($($path.parent foo.txt) == "")
+assert ($(typeof $($path.parent a/b)) == $string)
+
+# The root has neither a name nor a parent, and neither does a path ending in `..`.
+$msg := ""
+try { $path.name / } catch {|$e| $msg = $e.message}
+assert ($msg == "Invalid file path.")
+$msg = ""
+try { $path.name a/.. } catch {|$e| $msg = $e.message}
+assert ($msg == "Invalid file path.")
+$msg = ""
+try { $path.parent / } catch {|$e| $msg = $e.message}
+assert ($msg == "Invalid file path.")
+
+assert $($path.exists ./Cargo.toml)
+assert $($path.exists ./tests)
+assert $($path.exists "./Cargo.toml")
+assert ($($path.exists ./no_such_file_for_path_exists) == $false)
+# Expression mode.
+assert ($path.exists("Cargo.toml"))
+assert ($path.name("/a/b") == "b")

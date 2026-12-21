@@ -34,7 +34,7 @@ $build := {|$len|
 $len := 150
 $g := $($build $len)
 val $g | $pup.to ./.test_pup_closure_with_multi_link_env
-$back := $($pup.from ./.test_pup_closure_with_multi_link_env)
+$back := $($path.read ./.test_pup_closure_with_multi_link_env | $pup.from)
 $n := 1
 $st := $($(list $any).new)
 $st.push $($back)
@@ -52,5 +52,5 @@ try {
     assert ($e.message == "Value is nested more than 1000 levels deep, too deep to serialize with pup") $e.message
 }
 if $written {
-    $back_deep := $($pup.from ./.test_pup_closure_with_multi_link_env_deep)
+    $back_deep := $($path.read ./.test_pup_closure_with_multi_link_env_deep | $pup.from)
 }

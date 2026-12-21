@@ -28,7 +28,7 @@ assert ($($call $callback) == "hello, you")
 
 # A bound command round-trips through pup.
 val $callback | $pup.to ./.test_bind
-$back := $($pup.from ./.test_bind)
+$back := $($path.read ./.test_bind | $pup.from)
 assert ($($back "hi") == "hi, you")
 
 # `bind` is a member of the command itself; any other member of a command is a

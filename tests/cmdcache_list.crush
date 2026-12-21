@@ -15,7 +15,7 @@ $before := $($crush.cmdcache.list)
 assert (($before.len()) > 0) "expected at least one runnable $PATH command to be cached on a real test machine"
 for row=$before {
     assert (($row.key.len()) > 0) "every cached name should be a non-empty string"
-    assert ($row.value.name() == $row.key) "every cached path's own file name should match the name it's cached under"
+    assert ($path.name($row.value) == $row.key) "every cached path's own file name should match the name it's cached under"
 }
 
 $crush.cmdcache.evict

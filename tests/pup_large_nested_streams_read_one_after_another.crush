@@ -8,7 +8,7 @@
 # Through a file.
 $s := $($struct.of a=$(seq 300000) b=$(seq 300000))
 val $s | $pup.to ./.test_pup_large_nested_streams_read_one_after_another
-$back := $($pup.from ./.test_pup_large_nested_streams_read_one_after_another)
+$back := $($path.read ./.test_pup_large_nested_streams_read_one_after_another | $pup.from)
 assert ($($back.a | count) == 300000) "the first stream should arrive whole"
 assert ($($back.b | count) == 300000) "the second stream, queued while the first was read, should arrive whole"
 

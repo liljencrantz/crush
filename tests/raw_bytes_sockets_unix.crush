@@ -13,7 +13,7 @@ if ($has_python == $false) {
     exit
 }
 
-$path := $("/tmp/.raw_bytes_socket_{}\yfe".format $($random.integer 1000000000))
+$file_path := $("/tmp/.raw_bytes_socket_{}\yfe".format $($random.integer 1000000000))
 # One line: `cmd` splits an argument at newlines.
 $bind_and_exec := "import os, socket, sys; s = socket.socket(socket.AF_UNIX); s.bind(os.environb[b'RAW_BYTES_SOCKET']); s.set_inheritable(True); os.execv(sys.argv[1], sys.argv[1:])"
 $crush_bin := $($crush.env["CRUSH_BIN"])
@@ -22,7 +22,7 @@ $crush_bin := $($crush.env["CRUSH_BIN"])
 # warning.
 $out := ""
 try {
-    $out = $(cmd env $("RAW_BYTES_SOCKET={}".format $path) python3 "-c" $bind_and_exec $crush_bin tests/fixtures/raw_bytes_sockets_unix_inner.crush | convert $string)
+    $out = $(cmd env $("RAW_BYTES_SOCKET={}".format $file_path) python3 "-c" $bind_and_exec $crush_bin tests/fixtures/raw_bytes_sockets_unix_inner.crush | convert $string)
 } catch {|$e| $out = $e.message}
-rm $(convert $file $path)
+rm $file_path
 assert ($out == "found\n") $("unexpected output: {}".format $(repr $out))

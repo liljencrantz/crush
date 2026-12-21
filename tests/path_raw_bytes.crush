@@ -1,0 +1,28 @@
+# `$path` commands keep a path's raw bytes (`\yHH`, see
+# tests/raw_bytes_string_escapes.crush): a file name that isn't valid UTF-8 is taken
+# apart, joined and looked up byte for byte.
+$name := "broken\yff\yc3name"
+assert ($($path.join dir $name) == "dir/broken\yff\yc3name")
+assert ($($path.name $("dir/{}".format $name)) == $name)
+assert ($($path.parent $("di\yfer/{}".format $name)) == "di\yfer")
+assert ($($($path.join dir $name).len) == 16) "each raw byte is one character"
+
+# On disk. macOS (APFS) refuses such names outright, so there this part only runs if
+# creating one actually works; on Linux it must.
+$dir := $("/tmp/.path_raw_bytes_{}".format $($random.integer 1000000000))
+mkdir $dir
+$file := $($path.join $dir $name)
+$created := $true
+if ($($host.os.name) == "linux") {
+    "contents" | $bin.from | $path.write $file
+} else {
+    try { "contents" | $bin.from | $path.write $file } catch {|$e| $created = $false}
+}
+if $created {
+    assert $($path.exists $file)
+    assert ($($path.exists $($path.join $dir "broken\yfe\yc3name")) == $false)
+    assert ($($path.read $file | materialize | convert $string) == "contents")
+    # The name `files` lists is the very same string.
+    assert ($(files $dir | select file | $list.collect file) == [$file])
+}
+cmd rm "-rf" $dir

@@ -1,5 +1,5 @@
-# $io.http's `uri` accepts any textual value (`one_of $string $file $binary`). Nothing
-# listens on port 1, so the request itself fails -- but only after the binary or file
+# $io.http's `uri` accepts any textual value (`one_of $string $binary`). Nothing
+# listens on port 1, so the request itself fails -- but only after the binary or string
 # value was accepted and converted, which the error's type (raised by the request, not
 # by argument handling) shows.
 
@@ -8,7 +8,7 @@ try { http $($bin.from "http://127.0.0.1:1/" | materialize) } catch {|$e| $type 
 assert ($type == "ReqwestError") $("unexpected error type: {}".format $type)
 
 $type2 := ""
-try { http $(convert $file "http://127.0.0.1:1/x") } catch {|$e| $type2 = $e.type}
+try { http "http://127.0.0.1:1/x" } catch {|$e| $type2 = $e.type}
 assert ($type2 == "ReqwestError") $("unexpected error type: {}".format $type2)
 
 # A URI is text: a binary that isn't valid UTF-8, or a string holding the same raw

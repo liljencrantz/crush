@@ -25,11 +25,11 @@
 source tests/pty_test_helpers.crush
 
 $base := $("/tmp/.pty_users_do_job_control_{}".format $($random.integer 1000000000))
-$dir := $(convert $file $base)
+$dir := $base
 mkdir $dir
-$pid_file := $(convert $file $("{}.pid".format $base))
-$pid_file1 := $(convert $file $("{}.pid1".format $base))
-$pid_file2 := $(convert $file $("{}.pid2".format $base))
+$pid_file := $("{}.pid".format $base)
+$pid_file1 := $("{}.pid1".format $base)
+$pid_file2 := $("{}.pid2".format $base)
 $file_count := {$(files $dir | count)}
 $is_alive := {|$p| ($($host.procs | where {($pid == $p)} | count) > 0)}
 $wait_for_progress := {|$from $what|
@@ -42,11 +42,11 @@ $wait_for_progress := {|$from $what|
 
 $read_pid := {|$f|
     $deadline := ($($time.now) + 20s)
-    while {((!($f.exists())) and ($($time.now) < $deadline))} {
+    while {((!($path.exists($f))) and ($($time.now) < $deadline))} {
         sleep 50ms
     }
-    assert ($f.exists()) "expected the remote crush --pup to report its pid"
-    convert $integer $($lines.from $f | $list.collect line)[0]
+    assert ($path.exists($f)) "expected the remote crush --pup to report its pid"
+    convert $integer $($path.read $f | $lines.from | $list.collect line)[0]
 }
 $find_sleep := {|$parent|
     $host.procs | where {(($ppid == $parent) and ($name.ends_with("sleep")))} | select pid | $list.collect pid
@@ -74,16 +74,16 @@ $assert_gone := {|$p $what|
 $t := $(pty_spawn)
 $n := $(pty_enable_counted_prompt $t)
 $n = $(pty_run $t $n $("$base := \"{}\"".format $base))
-$n = $(pty_run $t $n "$dir := $(convert $file $base)")
-$n = $(pty_run $t $n "$pid_file := $(convert $file $(\"{}.pid\".format $base))")
-$n = $(pty_run $t $n "$pid_file1 := $(convert $file $(\"{}.pid1\".format $base))")
-$n = $(pty_run $t $n "$pid_file2 := $(convert $file $(\"{}.pid2\".format $base))")
+$n = $(pty_run $t $n "$dir := $base")
+$n = $(pty_run $t $n "$pid_file := $(\"{}.pid\".format $base)")
+$n = $(pty_run $t $n "$pid_file1 := $(\"{}.pid1\".format $base)")
+$n = $(pty_run $t $n "$pid_file2 := $(\"{}.pid2\".format $base)")
 
 # Every job's id is captured in the nested session, never assumed -- see "Job ids" in
 # pty_test_helpers.crush.
 #
 # First job: a builtin counter loop, for pause/resume.
-$n = $(pty_run $t $n "$job0 := $($users.me.do {$bin.from $(\"{}\".format $($crush.pid)) | $bin.to $pid_file; $i := 0; loop {$i = ($i + 1); touch $dir[$(\"{}\".format $i)]; sleep 50ms}} &)")
+$n = $(pty_run $t $n "$job0 := $($users.me.do {$bin.from $(\"{}\".format $($crush.pid)) | $bin.to $pid_file; $i := 0; loop {$i = ($i + 1); touch $($path.join $dir $(\"{}\".format $i)); sleep 50ms}} &)")
 pty_assert_job_status $t "$job0" "Running"
 $wait_for_progress 0 "before pause"
 $remote_pid := $($read_pid $pid_file)

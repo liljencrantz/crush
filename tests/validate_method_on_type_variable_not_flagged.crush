@@ -12,5 +12,5 @@ try { $t.no_such_method } catch {|$e| $msg = $e.message}
 assert ($msg =~ $($glob.new "*no_such_method*"))
 # ...and statically on a type validation does know.
 $msg = ""
-try { eval '$list.no_such_method' } catch {|$e| $msg = $e.message}
+try { eval "$list.no_such_method" } catch {|$e| $msg = $e.message}
 assert ($msg =~ $($glob.new "*Missing field `no_such_method`*"))

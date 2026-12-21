@@ -1,0 +1,24 @@
+# File names are strings: `files`' `file` column, a glob's expansion, `$fs.pwd`, `which`,
+# a user's home directory and a path literal written bare all give plain strings, not a
+# special file type.
+assert ($(typeof $(val ./Cargo.toml)) == $string)
+assert ($(typeof $(val /etc)) == $string)
+assert ($(typeof $(val ~/x)) == $string)
+assert ($(val ./Cargo.toml) == "./Cargo.toml")
+
+$listing := $(files ./tests/fixtures/real_world_data | materialize)
+$names := $($listing | select file | $list.collect file)
+assert ($(typeof $names) == $(list $string))
+assert ($($listing | where {($file == "tests/fixtures/real_world_data/github_repo.json")} | count) == 1)
+
+$expanded := $($(./tests/fixtures/real_world_data/*.json).files .)
+assert ($(typeof $expanded) == $(list $string))
+assert ($($expanded | where {($value == "./tests/fixtures/real_world_data/github_repo.json")} | count) == 1)
+
+assert ($(typeof $($fs.pwd)) == $string)
+assert ($(typeof $($users.me).home) == $string)
+assert ($(typeof $(which sh)) == $string)
+
+# Since they're strings, they compare with strings and work with string methods.
+assert ($($($path.name $names[0]).len) > 0)
+assert ($($listing | where {$file.ends_with ".json"} | count) > 0)

@@ -9,7 +9,7 @@ assert ($(cmd printf "x\\375" | convert $string) == "x\yfd")
 
 # Arguments.
 assert ($(cmd printf "%s" "x\yfdy" | $hex.to | convert $string) == "78fd79")
-assert ($(cmd printf "%s" $(convert $file "f\yfc") | $hex.to | convert $string) == "66fc")
+assert ($(cmd printf "%s" "f\yfc" | $hex.to | convert $string) == "66fc")
 # A named argument too.
 assert ($(cmd printf "%s" opt="v\yfb" | $hex.to | convert $string) == "2d2d6f70743d76fb")
 

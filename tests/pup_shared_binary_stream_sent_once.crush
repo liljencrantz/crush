@@ -12,7 +12,7 @@ $counts := $(timeout 20s {
 assert ($counts == $($list.of 200000 0)) "a binary stream referred to twice should be sent once, whole"
 
 # A file read twice: the same.
-$f := $($bin.from ./.test_pup_shared_binary_stream_sent_once)
+$f := $($path.read ./.test_pup_shared_binary_stream_sent_once | $bin.from)
 $file_counts := $(timeout 20s {
     $struct.of a=$f c=$f | $users.me.do {sort name | select n={$($value | $lines.from | count)} | $list.collect n}
 })

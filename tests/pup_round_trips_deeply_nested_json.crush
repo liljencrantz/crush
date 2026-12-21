@@ -8,7 +8,7 @@ for i=$(seq 119) { $top := $($st.pop); $st.push $($struct.of a=$top) }
 $v := $($st.peek)
 $parsed := $($v | $json.to | $json.from)
 val $parsed | $pup.to ./.test_pup_deeply_nested_json
-$back := $($pup.from ./.test_pup_deeply_nested_json)
+$back := $($path.read ./.test_pup_deeply_nested_json | $pup.from)
 $cur := $($(list $any).new)
 $cur.push $back
 $n := 0

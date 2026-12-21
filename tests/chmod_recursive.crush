@@ -1,13 +1,13 @@
 # chmod, as a standalone fs command (not a file type method), accepts a set of files
 # (globs/files/strings/regexes, via the Files type) and a `recursive` option: when a
 # target is a directory, its contents are changed too, all the way down.
-$dir := $(convert $file $("/tmp/.chmod_recursive_test_{}".format $($random.integer 1000000000)))
+$dir := $("/tmp/.chmod_recursive_test_{}".format $($random.integer 1000000000))
 mkdir $dir
-$sub := $dir["sub"]
+$sub := $($path.join $dir "sub")
 mkdir $sub
-$a := $dir["a"]
+$a := $($path.join $dir "a")
 touch $a
-$b := $sub["b"]
+$b := $($path.join $sub "b")
 touch $b
 
 chmod $dir permissions="a=" permissions="u+rwx" permissions="g+rx" permissions="o+rx" recursive=$true

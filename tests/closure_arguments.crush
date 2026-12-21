@@ -112,12 +112,12 @@ assert ($wrong_named_list == "`lf`: Wrong type `list $string` for argument `xs`,
 ## tests/serialization.crush.
 
 val $collect | $pup.to ./.closure_test_file
-$restored_collect := $($pup.from ./.closure_test_file)
+$restored_collect := $($path.read ./.closure_test_file | $pup.from)
 $restored_r1 := $($restored_collect 1 2 3 4 5 x=10 y=20)
 assert ($restored_r1 == $r1) "a closure with named/unnamed collectors should behave identically after a pup round trip"
 
 val $def | $pup.to ./.closure_test_file
-$restored_def := $($pup.from ./.closure_test_file)
+$restored_def := $($path.read ./.closure_test_file | $pup.from)
 assert ($($restored_def 1) == 43) "a closure's default value should still apply after a pup round trip"
 rm ./.closure_test_file
 

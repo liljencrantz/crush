@@ -44,5 +44,5 @@ assert ($msg == "`types`: The element at index 1: Expected a type or a class, go
 
 # A csv column that isn't given a type says why.
 $msg = ""
-try { eval '$csv.from x.csv name=3' } catch {|$e| $msg = $e.message}
+try { eval "$path.read x.csv | $csv.from name=3" } catch {|$e| $msg = $e.message}
 assert ($msg == "Column `name` must be given a type, e.g. `name=$string`: Expected a type or a class, got a value of type `integer`.")

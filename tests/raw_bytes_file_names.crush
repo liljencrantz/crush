@@ -5,17 +5,17 @@
 #
 # macOS (APFS) refuses such names outright ("Illegal byte sequence"), so there this
 # test only runs if creating one actually works; on Linux it must.
-$dir := $(convert $file $("/tmp/.raw_bytes_file_names_{}".format $($random.integer 1000000000)))
+$dir := $("/tmp/.raw_bytes_file_names_{}".format $($random.integer 1000000000))
 mkdir $dir
 $name := "broken\yff\yc3name"
-$path := $dir[$name]
-assert ($(convert $string $path) == $("{}/{}".format $dir $name))
+$file_path := $($path.join $dir $name)
+assert ($(convert $string $file_path) == $("{}/{}".format $dir $name))
 
 if ($($host.os.name) == "linux") {
-    $bin.from "contents" | $bin.to $path
+    $bin.from "contents" | $bin.to $file_path
 } else {
     $created := $true
-    try { $bin.from "contents" | $bin.to $path } catch {|$e| $created = $false}
+    try { $bin.from "contents" | $bin.to $file_path } catch {|$e| $created = $false}
     if ($created == $false) {
         cmd rm "-rf" $dir
         exit
@@ -25,50 +25,50 @@ if ($($host.os.name) == "linux") {
 # Listed by `files`, its name intact.
 $listed := $(files $dir | select file | $list.collect file)
 assert ($($listed.len) == 1)
-$listed_name := $($listed[0].name)
+$listed_name := $($path.name $listed[0])
 assert ($listed_name == $name) $("unexpected name {}".format $(repr $listed_name))
 assert ($($listed_name.len) == 12) "each raw byte is one character"
-assert ($listed[0] == $path)
+assert ($listed[0] == $file_path)
 
 # Matched by a glob, with `?` matching a raw byte, or with the byte spelled out.
-assert ($($($glob.new "broken??name").files $dir) == [$path])
-assert ($($($glob.new "broken\yff*").files $dir) == [$path])
+assert ($($($glob.new "broken??name").files $dir) == [$file_path])
+assert ($($($glob.new "broken\yff*").files $dir) == [$file_path])
 $none := $($($glob.new "*\yfe*").files $dir)
 assert ($($none.len) == 0)
 # And by a regex.
-assert ($(files $dir | where {($($file.name) =~ ^(^broken\yff))} | count) == 1)
+assert ($(files $dir | where {($($path.name $file) =~ ^(^broken\yff))} | count) == 1)
 
 # Passed to an external command as the very same bytes.
 assert ($(cmd ls $dir | $lines.from | $list.collect line) == [$name])
-assert ($(cmd cat $path | convert $string) == "contents")
+assert ($(cmd cat $file_path | convert $string) == "contents")
 
 # A directory with a broken name can be entered, and `$fs.pwd` gives it back intact.
 # Inside it, a glob literal passed to an external command expands to the matching
 # path (absolute, as globs passed to `cmd` are), its name's bytes intact.
-$sub := $($dir["sub\yfe"])
+$sub := $($path.join $dir "sub\yfe")
 mkdir $sub
-$bin.from "inner" | $bin.to $($sub[$name])
+$bin.from "inner" | $bin.to $($path.join $sub $name)
 $previous := $($fs.pwd)
 cd $sub
 $pwd := $($fs.pwd)
 $expanded := $(cmd ls "-d" broken* | $lines.from | $list.collect line)
 cd $previous
 assert ($pwd == $sub) $("unexpected pwd {}".format $(repr $pwd))
-assert ($expanded == [$(convert $string $($sub[$name]))]) $("unexpected expansion {}".format $(repr $expanded))
+assert ($expanded == [$(convert $string $($path.join $sub $name))]) $("unexpected expansion {}".format $(repr $expanded))
 cmd rm "-rf" $sub
 
 # Read back.
-assert ($($bin.from $path | convert $string) == "contents")
+assert ($($path.read $file_path | $bin.from | convert $string) == "contents")
 
 # An external command creating a broken name: crush lists exactly that name.
 cmd sh "-c" $("cd {} && touch \"$(printf 'made\\375by_sh')\"".format $dir)
-$made := $($dir["made\yfdby_sh"])
-assert ($($made.exists)) "the name `touch` made should be the one crush spells \\yfd"
+$made := $($path.join $dir "made\yfdby_sh")
+assert ($($path.exists $made)) "the name `touch` made should be the one crush spells \\yfd"
 assert ($(files $dir | count) == 2)
 
 # A crush script whose name isn't valid UTF-8 runs, and sees its own name intact in
 # `$crush.arguments` (crush used to panic reading such an argument).
-$script := $dir["script\yfa.crush"]
+$script := $($path.join $dir "script\yfa.crush")
 cmd cp tests/fixtures/raw_bytes_script_name_inner.crush $script
 $crush_bin := $($crush.env["CRUSH_BIN"])
 assert ($(cmd $crush_bin $script | $lines.from | $list.collect line) == [$(convert $string $script)])

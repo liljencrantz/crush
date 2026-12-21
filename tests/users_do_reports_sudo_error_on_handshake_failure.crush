@@ -5,9 +5,9 @@
 #
 # A fake `sudo` on $PATH stands in for the real one, so this runs (and fails the same
 # way) on any machine, with or without a real sudo or cached credentials.
-$dir := $(convert $file $("/tmp/.users_do_sudo_error_test_{}".format $($random.integer 1000000000)))
+$dir := $("/tmp/.users_do_sudo_error_test_{}".format $($random.integer 1000000000))
 mkdir $dir
-$script := $(convert $file $("{}/sudo".format $dir))
+$script := $("{}/sudo".format $dir)
 $bin.from "#!/bin/sh\necho 'sudo: fake failure: user is not in the sudoers file' >&2\nexit 1\n" | $bin.to $script
 chmod $script permissions="u+x"
 $old_path := $($crush.env["PATH"])

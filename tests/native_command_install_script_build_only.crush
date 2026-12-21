@@ -13,7 +13,7 @@ assert ($($procs | count) == 1) $("expected exactly one line for native-procs, g
 $fields := $($procs[0].line.split "\t")
 assert ($fields[0] == "command") "native-procs's line should describe a command"
 assert ($fields[1] == "procs") "native-procs's command should be named procs"
-assert ($(convert $file $fields[2]).exists()) "native-procs's reported binary should exist"
+assert ($path.exists($fields[2])) "native-procs's reported binary should exist"
 assert ($fields[3] == "native-procs/procs.signature") "native-procs's reported signature should be its checked-in procs.signature"
 
 $dns := $(cmd "scripts/install.sh" "--build-only" "native-dns" | $lines.from | materialize)
@@ -24,6 +24,6 @@ for line=$dns {
     $fields := $($line.split "\t")
     assert ($fields[0] == $expected[$idx][0]) $("native-dns line {} should be a {}".format $idx $expected[$idx][0])
     assert ($fields[1] == $expected[$idx][1]) $("native-dns line {} should name {}".format $idx $expected[$idx][1])
-    assert ($(convert $file $fields[2]).exists()) $("native-dns line {}'s reported binary should exist".format $idx)
+    assert ($path.exists($fields[2])) $("native-dns line {}'s reported binary should exist".format $idx)
     $idx = ($idx + 1)
 }

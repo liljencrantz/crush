@@ -12,7 +12,7 @@
 # stream up front before ever returning the value.
 $s := $($struct.of a=$(seq 1000000))
 val $s | $pup.to ./.test_pup_nested_stream_via_file_stays_a_small_lazy_stream
-$back := $($pup.from ./.test_pup_nested_stream_via_file_stays_a_small_lazy_stream)
+$back := $($path.read ./.test_pup_nested_stream_via_file_stays_a_small_lazy_stream | $pup.from)
 
 assert ($(typeof $back.a) == $(typeof $(seq 1))) \
     "a nested stream read back from a file should still be a live stream, not a materialized table"

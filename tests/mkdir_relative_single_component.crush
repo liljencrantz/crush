@@ -1,7 +1,7 @@
 # `mkdir foo` (a relative path with a single component) used to fail with "No such
 # file or directory": the path's parent is the empty path, which mkdir_recursive
 # (src/builtins/fs/mkdir.rs) then tried to create as well. `mkdir ./foo` worked.
-$dir := $(convert $file $("/tmp/.mkdir_relative_single_component_test_{}".format $($random.integer 1000000000)))
+$dir := $("/tmp/.mkdir_relative_single_component_test_{}".format $($random.integer 1000000000))
 mkdir $dir
 cd $dir
 mkdir foo

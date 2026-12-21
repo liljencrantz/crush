@@ -1,4 +1,4 @@
 # `sh` is assumed to be present on $PATH on any supported platform.
 $w := $(which sh)
 $t := $(typeof $w)
-assert ($t == $file)
+assert ($t == $string)

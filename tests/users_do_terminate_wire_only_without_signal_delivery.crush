@@ -18,7 +18,7 @@
 # can't hide behind the signal path picking up the slack. The rest of this
 # test is otherwise identical in shape to
 # tests/users_do_terminate_kills_child.crush's own first scenario.
-$pid_file := $(convert $file $("/tmp/.users_do_terminate_wire_only_{}".format $($random.integer 1000000000)))
+$pid_file := $("/tmp/.users_do_terminate_wire_only_{}".format $($random.integer 1000000000))
 
 # The remote pid, once the remote closure has written it -- bounded retry,
 # since the sudo + remote crush startup takes a moment.
@@ -26,15 +26,15 @@ $read_pid := {
     $deadline := ($($time.now) + 20s)
     $found := $false
     while {((!$found) and ($($time.now) < $deadline))} {
-        if ($pid_file.exists()) {
-            $found = ($($lines.from $pid_file | count) > 0)
+        if ($path.exists($pid_file)) {
+            $found = ($($path.read $pid_file | $lines.from | count) > 0)
         }
         if (!$found) {
             sleep 50ms
         }
     }
     assert $found "expected do's remote crush --pup to start and report its pid"
-    $l := $($lines.from $pid_file | $list.collect line)
+    $l := $($path.read $pid_file | $lines.from | $list.collect line)
     rm $pid_file
     convert $integer $l[0]
 }

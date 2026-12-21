@@ -1,28 +1,28 @@
 # Optional, defaulted and list-valued builtin arguments that take free-form text accept
-# any textual value -- a string, a file or a binary (`one_of $string $file $binary`).
-# Each converted command is called below with a file value and a binary value.
+# any textual value -- a string or a binary (`one_of $string $binary`).
+# Each converted command is called below with a string value and a binary value.
 
 $b := {|$s| $bin.from $s | materialize}
-$f := {|$s| convert $file $s}
+$str := {|$s| val $s}
 
 # types.string: lpad, rpad (a defaulted padding)
 assert ($("ab".lpad 4 $($b "x")) == "xxab")
-assert ($("ab".lpad 4 padding=$($f "y")) == "yyab")
+assert ($("ab".lpad 4 padding=$($str "y")) == "yyab")
 assert ($("ab".rpad 4 $($b "x")) == "abxx")
-assert ($("ab".rpad 4 padding=$($f "y")) == "abyy")
+assert ($("ab".rpad 4 padding=$($str "y")) == "abyy")
 assert ($("ab".lpad 4) == "  ab") "the default padding is still a space"
 
 # stream.concat (a defaulted separator)
 $names := $(seq 3 | select v={convert $string $value} | materialize)
 assert ($($names | concat v $($b "-")) == "0-1-2")
-assert ($($names | concat v separator=$($f "/")) == "0/1/2")
+assert ($($names | concat v separator=$($str "/")) == "0/1/2")
 assert ($($names | concat v) == "0, 1, 2") "the default separator is still \", \""
 
 # control.assert (a defaulted message)
 $msg := ""
 try { assert $false $($b "binary message") } catch {|$e| $msg = $e.message}
 assert ($msg == "binary message")
-try { assert $false $($f "file/message") } catch {|$e| $msg = $e.message}
+try { assert $false $($str "file/message") } catch {|$e| $msg = $e.message}
 assert ($msg == "file/message")
 try { assert $false } catch {|$e| $msg = $e.message}
 assert ($msg == "Assertion failed") "the default message is still used"
@@ -35,19 +35,19 @@ assert ($msg == "a\yff") $("unexpected message: {}".format $msg)
 # io.split.from (an optional trim)
 $tokens := $(" a ,_b_" | $split.from separator="," trim=$($b " _") | select token | $list.collect token)
 assert ($tokens == [a, b])
-$tokens2 := $("xax,xbx" | $split.from separator="," trim=$($f "x") | select token | $list.collect token)
+$tokens2 := $("xax,xbx" | $split.from separator="," trim=$($str "x") | select token | $list.collect token)
 assert ($tokens2 == [a, b])
 
 # io.percent.to / io.percent.from (an optional input). A binary is encoded byte by byte,
 # so it needn't be valid UTF-8.
 assert ($($percent.to $($b "a b/c")) == "a%20b%2Fc")
-assert ($($percent.to $($f "a/b")) == "a%2Fb")
+assert ($($percent.to $($str "a/b")) == "a%2Fb")
 assert ($($percent.to $($hex.from "ff" | materialize)) == "%FF")
-# Piped in, a binary is encoded byte by byte too, and a file or binary can be decoded.
+# Piped in, a binary is encoded byte by byte too, and a string or binary can be decoded.
 assert ($($hex.from "ff" | materialize | $percent.to) == "%FF")
 assert ($($b "a b" | $percent.to) == "a%20b")
 assert ($($b "a%20b" | $percent.from) == "a b")
-assert ($($f "a%2Fb" | $percent.from) == "a/b")
+assert ($($str "a%2Fb" | $percent.from) == "a/b")
 # A piped binary stream (not materialized) is read to its end, as a binary.
 assert ($($bin.from "a b" | $percent.to) == "a%20b")
 assert ($($hex.from "ff" | $percent.to) == "%FF")
@@ -60,13 +60,13 @@ $piped_err := ""
 try { seq 2 | $percent.to } catch {|$e| $piped_err = $e.message}
 assert ($piped_err.starts_with("Input: expected a textual value")) $("unexpected error: {}".format $piped_err)
 assert ($($percent.from $($b "a%20b")) == "a b")
-assert ($($percent.from $($f "a%2Fb")) == "a/b")
+assert ($($percent.from $($str "a%2Fb")) == "a/b")
 
 # io.http (a list of headers). Nothing listens on port 1, so a well-formed header list
 # gets as far as the request; a malformed one is rejected before that, which shows each
-# file or binary element was read as text.
+# string or binary element was read as text.
 $type := ""
-$headers := $($list.of $($b "X-A: 1") $($f "X-B:2"))
+$headers := $($list.of $($b "X-A: 1") $($str "X-B:2"))
 try { http "http://127.0.0.1:1/" header=$headers } catch {|$e| $type = $e.type}
 assert ($type == "ReqwestError") $("unexpected error type: {}".format $type)
 $err := ""

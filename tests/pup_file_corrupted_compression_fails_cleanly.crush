@@ -1,16 +1,16 @@
 # A corrupted zstd-compressed pup file must fail cleanly (a normal, catchable
 # `CrushResult` error out of `$pup.from`), never panic.
-$path := /tmp/.test_pup_file_corrupted_compression_fails_cleanly
+$file_path := /tmp/.test_pup_file_corrupted_compression_fails_cleanly
 $s := $($struct.of a=5)
-$s | $pup.to $path
+$s | $pup.to $file_path
 
 # The preamble + `FormatHeader` together are exactly 7 bytes; byte offset 15 is
 # well past both, inside the zstd frame itself. Splicing in a few bytes copied
 # from this repo's own Cargo.toml -- essentially certain to differ from
 # whatever compressed bytes are already there -- corrupts it without needing
 # to know the compressed payload's exact byte-for-byte contents.
-dd "if=Cargo.toml" "bs=1" "count=6" $("of={}".format $path) "seek=15" "conv=notrunc"
+dd "if=Cargo.toml" "bs=1" "count=6" $("of={}".format $file_path) "seek=15" "conv=notrunc"
 
 $errored := $false
-try { $($pup.from $path) } catch { |$e| $errored = $true }
+try { $($path.read $file_path | $pup.from) } catch { |$e| $errored = $true }
 assert $errored "a corrupted compressed pup file should fail cleanly, not panic"

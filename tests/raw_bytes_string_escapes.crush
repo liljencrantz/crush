@@ -20,9 +20,9 @@ $l := $($list.of "\yff" x)
 assert ($(repr $l) == "([\"\\yff\", x])")
 assert ($(eval $("val {}".format $(repr $l))) == $l)
 
-# A file pastes back too.
-$f := $(convert $file "dir/x\yc3")
-assert ($(repr $f) == "'dir/x\\yc3'")
+# A path is a string, and pastes back as one.
+$f := dir/x\yc3
+assert ($(repr $f) == "\"dir/x\\yc3\"")
 assert ($(convert $string $f) == "dir/x\yc3")
 
 # The format of a string keeps its raw bytes.

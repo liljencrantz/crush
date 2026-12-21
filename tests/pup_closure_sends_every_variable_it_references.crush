@@ -29,7 +29,7 @@ assert ($($fn) == "from top") "a name used only by a called helper should be sen
 $fact := {|$n| if ($n <= 1) { val 1 } else { ($n * $($fact ($n - 1))) } }
 assert ($($users.me.do {$fact 5}) == 120) "a self-recursive closure should still work on the other side"
 val $fact | $pup.to ./.test_pup_closure_sends_every_variable_it_references
-$fact_back := $($pup.from ./.test_pup_closure_sends_every_variable_it_references)
+$fact_back := $($path.read ./.test_pup_closure_sends_every_variable_it_references | $pup.from)
 assert ($($fact_back 6) == 720) "a self-recursive closure written by itself should still work"
 $is_even := {|$n| if ($n == 0) { val $true } else { $is_odd ($n - 1) } }
 $is_odd := {|$n| if ($n == 0) { val $false } else { $is_even ($n - 1) } }

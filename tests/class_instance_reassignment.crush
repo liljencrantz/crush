@@ -25,10 +25,10 @@ assert ($n.val == 2)
 $ran := $false
 $msg = ""
 try {
-    eval '$ran = $true
+    eval "$ran = $true
 $m := $(class {|$val: $integer|})
 $i := $($m.new 1)
-$i = $($struct.of val="hello")'
+$i = $($struct.of val=\"hello\")"
 } catch {|$e| $msg = $e.message}
 assert ($(like $msg $($glob.new "*Type mismatch when reassigning variable i*")))
 assert ($ran == $false)

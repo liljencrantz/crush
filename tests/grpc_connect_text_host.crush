@@ -1,4 +1,4 @@
-# $grpc.connect's `host` accepts any textual value (`one_of $string $file $binary`).
+# $grpc.connect's `host` accepts any textual value (`one_of $string $binary`).
 # Connects to the grpc-service test server, like tests/grpc_mirror.crush; a failed
 # connect is an error, so connecting and closing again is the whole check.
 
@@ -7,5 +7,5 @@ $port := $(convert $integer $($crush.env["GRPC_PORT"]))
 $from_binary := $($grpc.connect host=$($bin.from "localhost" | materialize) service="reverse.Reverser" plaintext=$true port=$port)
 $from_binary.close
 
-$from_file := $($grpc.connect host=$(convert $file "localhost") service="reverse.Reverser" plaintext=$true port=$port)
-$from_file.close
+$from_string := $($grpc.connect host="localhost" service="reverse.Reverser" plaintext=$true port=$port)
+$from_string.close

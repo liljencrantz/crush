@@ -71,7 +71,7 @@ source tests/pty_test_helpers.crush
 $t := $(pty_spawn)
 $n := $(pty_enable_counted_prompt $t)
 
-$n = $(pty_run $t $n "cmd sh -c 'sleep 1; printf \"%s_%s\" EXTERNAL MARKER' | convert $string &")
+$n = $(pty_run $t $n "cmd sh -c \"sleep 1; printf %s_%s EXTERNAL MARKER\" | convert $string &")
 $n = $(pty_run $t $n "{sleep 1s; \"{}_{}\".format \"INTERNAL\" \"MARKER\"} &")
 
 $n = $(pty_run $t $n "echo $(convert $string $(fg))")

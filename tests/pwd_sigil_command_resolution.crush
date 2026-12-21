@@ -8,9 +8,9 @@
 # Set up a directory with one fake external executable, named after a bareword that is
 # *not* a builtin or a bound variable, and put it on $PATH for the duration of this
 # script only.
-$dir := $(convert $file $("/tmp/.pwd_sigil_test_{}".format $($random.integer 1000000000)))
+$dir := $("/tmp/.pwd_sigil_test_{}".format $($random.integer 1000000000))
 mkdir $dir
-$script := $(convert $file $("{}/shadowtest".format $dir))
+$script := $("{}/shadowtest".format $dir)
 $bin.from "#!/bin/sh\necho ran external shadowtest\n" | $bin.to $script
 chmod $script permissions="u+x"
 $old_path := $($crush.env["PATH"])
@@ -36,7 +36,7 @@ assert $explicit_errored "an explicit \$-sigil reference to an unbound name must
 # A bare name that *is* a real builtin still prefers the builtin over a same-named
 # external program shadowing it on $PATH (put one there too, right alongside the real
 # builtin's name, to make sure).
-$echo_script := $(convert $file $("{}/echo".format $dir))
+$echo_script := $("{}/echo".format $dir)
 $bin.from "#!/bin/sh\necho FAKE EXTERNAL ECHO\n" | $bin.to $echo_script
 chmod $echo_script permissions="u+x"
 $echo_output := $($(echo "real builtin") | materialize | convert $string)

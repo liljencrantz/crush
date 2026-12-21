@@ -18,7 +18,7 @@ val $l | $pup.to ./.test_struct_shared_dag_is_cheap
 assert (($($time.now) - $t0) < 5s) "writing a shared struct DAG's type to pup should be fast"
 $size := $(files ./.test_struct_shared_dag_is_cheap | $list.collect size)
 assert ($size[0] < 20000) $("a list of a shared struct DAG should serialize to a small file, got {} bytes".format $size[0])
-$back := $($pup.from ./.test_struct_shared_dag_is_cheap)
+$back := $($path.read ./.test_struct_shared_dag_is_cheap | $pup.from)
 # Walk down to the leaf (through an `any` list, as above, since each level has its own type).
 $cur := $($(list $any).new)
 $cur.push $back[1]

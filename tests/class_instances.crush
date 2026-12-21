@@ -20,7 +20,7 @@ assert ($p.x == 2.0)
 
 # An instance keeps its class through pup, and with it its field checks.
 val $($point.new 3.0 y=4.0) | $pup.to ./.test_class_instances
-$back := $($pup.from ./.test_class_instances)
+$back := $($path.read ./.test_class_instances | $pup.from)
 assert ($($back.len) == 5.0)
 $msg = ""
 try { $back.x = "s" } catch {|$e| $msg = $e.message}
@@ -30,6 +30,6 @@ assert ($back.x == 6.0)
 
 # A class keeps its field defaults through pup.
 val $point | $pup.to ./.test_class_instances
-$point2 := $($pup.from ./.test_class_instances)
+$point2 := $($path.read ./.test_class_instances | $pup.from)
 $r := $($point2.new 1.0)
 assert ($r.y == 0.0)

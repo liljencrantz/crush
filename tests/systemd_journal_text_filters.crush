@@ -1,5 +1,5 @@
-# `$systemd.journal`'s filter values accept any textual value (`one_of $string $file
-# $binary`), e.g. `_EXE=/usr/bin/sshd` written as a bare file literal. Linux only, like
+# `$systemd.journal`'s filter values accept any textual value (`one_of $string
+# $binary`), e.g. `_EXE=/usr/bin/sshd` written as a bare path literal. Linux only, like
 # tests/systemd_journal_is_a_native_command.crush.
 if ($($host.os.name) != "linux") {
     exit

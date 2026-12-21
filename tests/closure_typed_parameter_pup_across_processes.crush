@@ -9,7 +9,7 @@ $make := {|$v: $(one_of $integer $string) = 1| $c := {|$n| $v = $n; $v}; val $c}
 $inner := $($make)
 assert ($($inner "a") == "a")
 # Outside the repo, and removed below whether or not the second process succeeds.
-$pup_file := $(convert $file $("/tmp/.closure_typed_parameter_pup_{}".format $($random.integer 1000000000)))
+$pup_file := $("/tmp/.closure_typed_parameter_pup_{}".format $($random.integer 1000000000))
 val $inner | $pup.to $pup_file
 
 $bad := {|$v: $(one_of $integer $string) = 1.5| $c := {|$n| $v = $n; $v}; val $c}

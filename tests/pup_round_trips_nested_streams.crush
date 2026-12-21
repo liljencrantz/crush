@@ -7,14 +7,14 @@
 $s := $($struct.of t=$(seq 5) b=$("hello nested stream" | $pup.to) n=7)
 assert ($(typeof $s.t) == $(typeof $(seq 1))) "precondition: the field should hold a live stream"
 val $s | $pup.to ./.test_pup_round_trips_nested_streams
-$back := $($pup.from ./.test_pup_round_trips_nested_streams)
+$back := $($path.read ./.test_pup_round_trips_nested_streams | $pup.from)
 assert ($($back.t | $list.collect value) == $($list.of 0 1 2 3 4)) "every row of a nested table stream should arrive, in order"
 assert ($(val $back.b | $pup.from) == "hello nested stream") "a nested binary stream's bytes should arrive intact"
 assert ($back.n == 7) "the struct's other fields should be unaffected"
 
 $l := $($list.of $(seq 2) $(seq 3))
 val $l | $pup.to ./.test_pup_round_trips_nested_streams
-$lb := $($pup.from ./.test_pup_round_trips_nested_streams)
+$lb := $($path.read ./.test_pup_round_trips_nested_streams | $pup.from)
 assert ($(typeof $lb) == $(typeof $l)) "the list should arrive with its element type, a stream type, intact"
 assert ($($lb[0] | $list.collect value) == $($list.of 0 1)) "a stream list element should arrive whole"
 assert ($($lb[1] | $list.collect value) == $($list.of 0 1 2)) "a stream list element should arrive whole"

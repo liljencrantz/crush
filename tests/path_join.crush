@@ -1,0 +1,31 @@
+# `$path.join` appends each part in turn, exactly like Rust's `Path::join`: a `/` goes
+# between the parts unless the path so far already ends with one, a part that is itself
+# an absolute path replaces everything before it, and an empty part adds a trailing
+# `/`. Nothing is looked up on disk.
+
+# One part: the path itself.
+assert ($($path.join a) == "a")
+assert ($($path.join /) == "/")
+# Two parts.
+assert ($($path.join a b) == "a/b")
+assert ($($path.join a/ b) == "a/b")
+assert ($($path.join /usr bin) == "/usr/bin")
+# Many parts.
+assert ($($path.join a b c d.txt) == "a/b/c/d.txt")
+assert ($($path.join ./src builtins path.rs) == "./src/builtins/path.rs")
+# `.` and `..` are kept as they are.
+assert ($($path.join a .. . b) == "a/.././b")
+# An absolute later part starts over, wherever it is.
+assert ($($path.join /etc /tmp) == "/tmp")
+assert ($($path.join a b /c d) == "/c/d")
+# An empty part adds a trailing `/` (once).
+assert ($($path.join a "") == "a/")
+assert ($($path.join a/ "") == "a/")
+# `~` is expanded when written bare, like any path literal.
+assert ($($path.join ~ x) == $("{}/x".format $(val ~)))
+# Parts may be any text, a binary too.
+assert ($($path.join $(convert $binary "a") b) == "a/b")
+# Expression mode.
+assert ($path.join("a", "b", "c") == "a/b/c")
+# The result is a string.
+assert ($(typeof $($path.join a b)) == $string)

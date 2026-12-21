@@ -2,9 +2,9 @@
 # can end in the middle of a multi-byte character. Such a character must still decode
 # as itself, not as raw bytes (see tests/raw_bytes_string_escapes.crush): here a 2-,
 # a 3- and a 4-byte character each straddle an 8 KiB boundary of `cat`'s output.
-$dir := $(convert $file $("/tmp/.raw_bytes_utf8_buffers_{}".format $($random.integer 1000000000)))
+$dir := $("/tmp/.raw_bytes_utf8_buffers_{}".format $($random.integer 1000000000))
 mkdir $dir
-$f := $($dir["text"])
+$f := $($path.join $dir "text")
 # Bytes 0..8190 `a`, then é (2 bytes) across 8192; `b`s up to 16382, then € (3 bytes)
 # across 16384; 100 `c`s and a newline (line 1 is 16487 bytes). Then `d`s up to
 # 24573 and 😀 (4 bytes) across 24576, and a newline; then `end`.

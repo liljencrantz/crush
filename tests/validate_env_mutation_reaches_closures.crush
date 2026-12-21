@@ -2,9 +2,9 @@
 # when the code was checked. That must not be rejected as unknown when it's referenced:
 # - inside a closure stored *before* the change but called after it;
 # - after a change made inside some other closure that already ran.
-$dir := $(convert $file $("/tmp/.validate_env_test_{}".format $($random.integer 1000000000)))
+$dir := $("/tmp/.validate_env_test_{}".format $($random.integer 1000000000))
 mkdir $dir
-$script := $(convert $file $("{}/validate_env_test_cmd".format $dir))
+$script := $("{}/validate_env_test_cmd".format $dir)
 $bin.from "#!/bin/sh\necho ran external\n" | $bin.to $script
 chmod $script permissions="u+x"
 $old_path := $($crush.env["PATH"])

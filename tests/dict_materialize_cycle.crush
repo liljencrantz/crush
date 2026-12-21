@@ -20,14 +20,14 @@ assert ($msg == "Can't materialize a dict that (directly or indirectly) contains
 # pup doesn't materialize (it walks the value directly, sharing included), so it
 # round-trips the cycle itself.
 val $cyclic | $pup.to ./.test_file_cyclic_dict
-$restored_cycle := $($pup.from ./.test_file_cyclic_dict)
+$restored_cycle := $($path.read ./.test_file_cyclic_dict | $pup.from)
 $restored_cycle["n"] = 5
 assert ($restored_cycle["self"]["self"]["n"] == 5) "a self-referential dict should round-trip through pup with its cycle intact"
 
 # A normal, non-cyclic dict must still round-trip through pup unchanged.
 $normal := $($dict.of a=1 b=2)
 val $normal | $pup.to ./.test_file_cyclic_dict
-$restored := $($pup.from ./.test_file_cyclic_dict)
+$restored := $($path.read ./.test_file_cyclic_dict | $pup.from)
 assert ($restored == $normal) "a normal, non-cyclic dict should still round-trip through pup"
 
 rm ./.test_file_cyclic_dict

@@ -10,15 +10,15 @@
 # --root entirely and points $XDG_CONFIG_HOME (via $crush.env, so only this
 # process's own child -- the install script -- sees it) at a throwaway directory
 # instead, to prove the *default* actually resolves there.
-$config_home := $(convert $file $("/tmp/.install_native_command_xdg_default_test_{}".format $($random.integer 1000000000)))
+$config_home := $("/tmp/.install_native_command_xdg_default_test_{}".format $($random.integer 1000000000))
 $crush.env["XDG_CONFIG_HOME"] = $(convert $string $config_home)
 
 cmd "scripts/install.sh" "--install" "native-procs" "--namespace" "host"
 
-$exec_file := $config_home["crush"]["modules"]["host"]["procs.exec"]
-$signature_file := $config_home["crush"]["modules"]["host"]["procs.signature"]
+$exec_file := $($path.join $config_home "crush" "modules" "host" "procs.exec")
+$signature_file := $($path.join $config_home "crush" "modules" "host" "procs.signature")
 
-assert ($exec_file.exists()) "install script's default --root should have honored $XDG_CONFIG_HOME and created procs.exec there"
-assert ($signature_file.exists()) "install script's default --root should have honored $XDG_CONFIG_HOME and created procs.signature there"
+assert ($path.exists($exec_file)) "install script's default --root should have honored $XDG_CONFIG_HOME and created procs.exec there"
+assert ($path.exists($signature_file)) "install script's default --root should have honored $XDG_CONFIG_HOME and created procs.signature there"
 
 cmd "rm" "-rf" $config_home

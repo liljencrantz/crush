@@ -1,0 +1,40 @@
+# `$path.read` reads a file as a binary stream, and `$path.write` writes the binary
+# stream piped into it to a file, creating or replacing it.
+$dir := $("/tmp/.path_read_write_{}".format $($random.integer 1000000000))
+mkdir $dir
+$file := $($path.join $dir "a.txt")
+
+"hello\nworld\n" | $bin.from | $path.write $file
+assert $($path.exists $file)
+assert ($(typeof $($path.read $file)) == $binary_stream)
+assert ($($path.read $file | materialize | convert $string) == "hello\nworld\n")
+assert ($($path.read $file | $lines.from | $list.collect line) == [hello, world])
+
+# Writing again replaces the file.
+"again" | $bin.from | $path.write $file
+assert ($($path.read $file | materialize | convert $string) == "again")
+
+# A copy, through a pipe.
+$copy := $($path.join $dir "b.txt")
+$path.read $file | $path.write $copy
+assert ($($path.read $copy | materialize | convert $string) == "again")
+
+# Decoders read the file `$path.read` gives them; a string given to one directly is
+# the data itself, not a path.
+"{\"a\": 1}" | $bin.from | $path.write $($path.join $dir "c.json")
+assert ($($path.read $($path.join $dir "c.json") | $json.from).a == 1)
+$msg := ""
+try { $json.from $($path.join $dir "c.json") } catch {|$e| $msg = $e.message}
+assert ($msg != "")
+
+# Only a binary stream can be written.
+$msg = ""
+try { val "text" | $path.write $($path.join $dir "d.txt") } catch {|$e| $msg = $e.message}
+assert ($msg == "Expected a binary stream.")
+
+# Reading a file that doesn't exist fails.
+$msg = ""
+try { $path.read $($path.join $dir "no_such_file") | materialize } catch {|$e| $msg = $e.message}
+assert ($msg != "")
+
+cmd rm "-rf" $dir

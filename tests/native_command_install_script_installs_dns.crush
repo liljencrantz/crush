@@ -8,29 +8,29 @@
 #
 # Modelled on tests/native_command_install_script_installs_host_procs.crush (see
 # that file for why --root ends in "crush" and $XDG_CONFIG_HOME is its parent).
-$config_home := $(convert $file $("/tmp/.install_native_command_dns_test_{}".format $($random.integer 1000000000)))
-$root := $config_home["crush"]
+$config_home := $("/tmp/.install_native_command_dns_test_{}".format $($random.integer 1000000000))
+$root := $($path.join $config_home "crush")
 
 cmd "scripts/install.sh" "--install" "native-dns" "--namespace" "dns" "--root" $root
 
-$module_dir := $root["modules"]["dns"]
+$module_dir := $($path.join $root "modules" "dns")
 
 for command=$($list.of query query_reverse) {
-    $exec_file := $module_dir[$("{}.exec".format $command)]
-    $signature_file := $module_dir[$("{}.signature".format $command)]
-    assert ($exec_file.exists()) $("install script should have created {}.exec".format $command)
-    assert ($signature_file.exists()) $("install script should have created {}.signature".format $command)
+    $exec_file := $($path.join $module_dir $("{}.exec".format $command))
+    $signature_file := $($path.join $module_dir $("{}.signature".format $command))
+    assert ($path.exists($exec_file)) $("install script should have created {}.exec".format $command)
+    assert ($path.exists($signature_file)) $("install script should have created {}.signature".format $command)
 
     $exec_permissions := $($($fs.files $exec_file | select permissions | $list.collect permissions)[0])
     assert ($exec_permissions == "rwxr-xr-x") $("installed {}.exec should be mode 755, got {}".format $command $exec_permissions)
 
-    $expected_signature := $(convert $string $($(convert $file $("native-dns/{}.signature".format $command)).read))
-    $actual_signature := $(convert $string $($signature_file.read))
+    $expected_signature := $(convert $string $($path.read $("native-dns/{}.signature".format $command)))
+    $actual_signature := $(convert $string $($path.read $signature_file))
     assert ($actual_signature == $expected_signature) $("installed {}.signature should match native-dns/{}.signature exactly".format $command $command)
 }
 
-$helper_file := $module_dir["dns.helper"]
-assert ($helper_file.exists()) "install script should have installed the helper as dns.helper, the name query.signature gives it"
+$helper_file := $($path.join $module_dir "dns.helper")
+assert ($path.exists($helper_file)) "install script should have installed the helper as dns.helper, the name query.signature gives it"
 # Exactly rwxr-xr-x: an "s"/"S" in either execute slot would mean a setuid or setgid
 # bit, which a helper must never have.
 $helper_permissions := $($($fs.files $helper_file | select permissions | $list.collect permissions)[0])

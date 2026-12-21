@@ -1,5 +1,5 @@
 # $io.readline's `prompt` and `history`, and $pty.create's `arguments`, accept any
-# textual value (`one_of $string $file $binary`). A nested crush runs a script (passed
+# textual value (`one_of $string $binary`). A nested crush runs a script (passed
 # to $pty.create as a file value, then as a binary) that reads a line using a binary
 # prompt and a file history name, then echoes it back.
 #
@@ -9,13 +9,13 @@
 # crashed run with the same pid left it behind) and after use.
 
 $tmp := $(try { $crush.env["TMPDIR"] } catch {|$e| "/tmp"})
-$dir := $(convert $file $("{}/crush_pty_readline_text_{}".format $tmp $($crush.pid)))
+$dir := $("{}/crush_pty_readline_text_{}".format $tmp $($crush.pid))
 cmd rm "-rf" $dir
 mkdir $dir
-$script := $dir["readline.crush"]
-$config := $dir["config"]
+$script := $($path.join $dir "readline.crush")
+$config := $($path.join $dir "config")
 
-$bin.from $("$line := $(readline prompt=$($bin.from \"TEXT-PROMPT> \" | materialize) history=$(convert $file \"text_test\"))\necho $(\"GOT {}\".format $line)\n") | $bin.to $script
+$bin.from $("$line := $(readline prompt=$($bin.from \"TEXT-PROMPT> \" | materialize) history=\"text_test\")\necho $(\"GOT {}\".format $line)\n") | $bin.to $script
 $crush.env["XDG_CONFIG_HOME"] = $(convert $string $config)
 
 $crush_bin := $($crush.env["CRUSH_BIN"])
@@ -26,7 +26,7 @@ $t.wait_for "GOT hello"
 $t.close
 
 # The history was saved under the name given as a file value.
-assert $($config["crush"]["text_test_history"].exists)
+assert $($path.exists $($path.join $config "crush" "text_test_history"))
 
 $t2 := $($pty.create $crush_bin $($bin.from $(convert $string $script) | materialize))
 $t2.wait_for "TEXT-PROMPT> "

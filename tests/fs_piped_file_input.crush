@@ -2,11 +2,11 @@
 # piped stream whose only column is one of `file`, `glob`, `re` or `string` -- same
 # mechanism chmod/chown/touch/mkdir/rm already use (see src/lang/signature/files.rs's
 # own `files_from_input`/`resolve_files`).
-$dir := $(convert $file $("/tmp/.fs_piped_file_input_test_{}".format $($random.integer 1000000000)))
+$dir := $("/tmp/.fs_piped_file_input_test_{}".format $($random.integer 1000000000))
 mkdir $dir
-$a := $dir["a.txt"]
+$a := $($path.join $dir "a.txt")
 touch $a
-$b := $dir["b.txt"]
+$b := $($path.join $dir "b.txt")
 touch $b
 
 # A fresh `$(files $dir | select file)` call per check -- each one is a one-shot

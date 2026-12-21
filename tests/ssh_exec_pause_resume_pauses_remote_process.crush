@@ -20,7 +20,7 @@
 # check mirrors). Confirmed here via the CPU usage of the remote `crush --pup`
 # child itself, tracked through `$host.procs`, which must stay flat while paused
 # and keep growing once resumed.
-$host_file := $(convert $file $("/tmp/.ssh_known_hosts_exec_pause_resume_{}".format $($random.integer 1000000000)))
+$host_file := $("/tmp/.ssh_known_hosts_exec_pause_resume_{}".format $($random.integer 1000000000))
 $bin.from "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPABgyOJckbS7f/mCs1K+zm7WApZ5fxPvES1xyrKWqef\n" | $bin.to $host_file
 
 $crush_bin := $($crush.env["CRUSH_BIN"])

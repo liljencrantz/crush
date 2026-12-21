@@ -1,15 +1,15 @@
 # chown, as a standalone fs command, accepts a set of files (globs/files/strings/
 # regexes, via the Files type) directly, as well as via a piped single-column stream.
-$dir := $(convert $file $("/tmp/.chown_test_{}".format $($random.integer 1000000000)))
+$dir := $("/tmp/.chown_test_{}".format $($random.integer 1000000000))
 mkdir $dir
-$a := $dir["a.txt"]
+$a := $($path.join $dir "a.txt")
 touch $a
-$b := $dir["b.txt"]
+$b := $($path.join $dir "b.txt")
 touch $b
 
 $me := $users.me.name
 
-chown $dir["a.txt"] user=$me
+chown $($path.join $dir "a.txt") user=$me
 assert (($($fs.stat $a | select uid | $list.collect uid)[0]) == $users.me.uid) "chown should set the given file's owner"
 
 $(files $dir | select file) | chown user=$me

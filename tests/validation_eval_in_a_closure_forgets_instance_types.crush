@@ -5,14 +5,14 @@
 $point := $(class {|$x: $integer|})
 $other := $(class {|$y: $integer|})
 $q := $($other.new y=1)
-$h := {eval '$point = $other'}
+$h := {eval "$point = $other"}
 $h
 $q = $($point.new y=2)
 assert ($q.y == 2)
 
 # Called in a loop.
 $point2 := $(class {|$x: $integer|})
-$h2 := {eval '$point2 = $other'}
+$h2 := {eval "$point2 = $other"}
 $r := $($other.new y=1)
 $i := 0
 while {($i < 2)} {

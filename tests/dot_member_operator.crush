@@ -1,15 +1,15 @@
 # `.` is the member-access operator (`$foo.bar`), added without taking away unquoted
-# `.` in bareword file/glob literals like `cat.txt` or `.crush` -- those still lex as a
+# `.` in bareword path/glob literals like `cat.txt` or `.crush` -- those still lex as a
 # single bareword token exactly as before, since this only ever kicks in for a `.`
 # encountered as the very first character of a fresh token, immediately after
 # something a member can be accessed on (no whitespace gap).
 
-# bareword file/glob literals with embedded or leading dots are still a single token,
+# bareword path/glob literals with embedded or leading dots are still a single token,
 # and `val` (which takes exactly one argument) accepts each as one.
 $f1 := $(val cat.txt)
-assert (($f1.name()) == "cat.txt") "a bareword with an embedded dot should still be one token"
+assert ($path.name($f1) == "cat.txt") "a bareword with an embedded dot should still be one token"
 $f2 := $(val .crush)
-assert (($f2.name()) == ".crush") "a bareword starting with a dot should still be one token"
+assert ($path.name($f2) == ".crush") "a bareword starting with a dot should still be one token"
 
 $x := "hello"
 
@@ -59,7 +59,7 @@ assert ((("hello").len()) == ($x.len())) ". should work right after a quoted str
 # digit follows it.
 $msg := ""
 try { eval "2.__add__ 3" } catch { |$e| $msg = $e.message }
-assert ($msg == "`2.__add__` isn't valid: to access a member of a number, write `(2).__add__`; to use it as a file, quote it as '2.__add__'; as a string, \"2.__add__\"") \
+assert ($msg == "`2.__add__` isn't valid: to access a member of a number, write `(2).__add__`; to use it as a string or path, quote it as \"2.__add__\"") \
     ". right after an integer literal should be rejected"
 assert (($((2).__add__ 3)) == 5) ". should work right after a parenthesised integer literal"
 assert ((3.14) == (3.14)) "an ordinary float literal should still parse correctly"

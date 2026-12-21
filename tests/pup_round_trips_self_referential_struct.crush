@@ -7,7 +7,7 @@ $node := $(class {|$v: $integer $me: $any = 0|})
 $s := $($node.new 1)
 $s.me = $s
 val $s | $pup.to ./.test_pup_round_trips_self_referential_struct
-$back := $($pup.from ./.test_pup_round_trips_self_referential_struct)
+$back := $($path.read ./.test_pup_round_trips_self_referential_struct | $pup.from)
 assert ($back.me.me.v == 1) "the self-reference should survive the round trip"
 $back.me.v = 2
 assert ($back.v == 2) "the me member should be the very struct it's in, not a copy"

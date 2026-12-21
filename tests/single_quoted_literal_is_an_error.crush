@@ -1,0 +1,11 @@
+# Single-quoted literals are reserved for future binary literals: for now, writing one
+# is a parse error that says to use double quotes, in command and expression mode alike.
+$expected := "Single-quoted literals ('...') are reserved for future binary literals. Use double quotes (\"...\") for a string"
+for src=$($list.of "echo 'abc'" "$x := 'abc'" "('abc')" "echo '/tmp'" "echo ''") {
+    $msg := ""
+    try { eval $src } catch {|$e| $msg = $e.message}
+    assert ($msg == $expected) $("`{}` should be rejected, got: {}".format $src $msg)
+}
+# A single quote inside a double-quoted string, or escaped, is just a character.
+assert ($("it's".len) == 4)
+assert ($(val it\'s) == "it's")

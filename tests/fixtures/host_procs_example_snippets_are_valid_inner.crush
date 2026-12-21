@@ -42,14 +42,14 @@ $all := $($host.procs | all_match {($user == "root")})
 #
 # The snapshot path is a unique /tmp path (not a bare relative filename in the repo
 # root) so a failing run never leaves a stray file behind in the checkout.
-$snapshot_path := $(convert $file $("/tmp/host_procs_example_snippets_snapshot_{}.json".format $($crush.pid)))
+$snapshot_path := $("/tmp/host_procs_example_snippets_snapshot_{}.json".format $($crush.pid))
 $host.procs | tee {select pid name rss | $json.to $snapshot_path} | where {($cpu > 50s)} | count
 
 # Strengthen this regression test for real: check the snapshot's actual *content*,
 # not just that some file got written and that an unrelated row count ran -- the
 # original gap this guards against (a 0-byte file from the JSON-encoding failure
 # above) would otherwise go entirely unverified by a bare "did this crash" check.
-$snapshot := $($json.from $snapshot_path)
+$snapshot := $($path.read $snapshot_path | $json.from)
 $snapshot_count := $($snapshot | count)
 assert ($snapshot_count > 0) "the tee branch's own json snapshot should contain at least one row"
 $first := $snapshot[0]

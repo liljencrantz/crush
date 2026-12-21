@@ -1,11 +1,11 @@
 # chmod (and chown) accept files not just as direct arguments, but also as a piped
 # stream whose only column is one of `file`, `glob`, `re` or `string` -- one entry per
 # row, same as the direct-argument `Files` type.
-$dir := $(convert $file $("/tmp/.chmod_input_stream_test_{}".format $($random.integer 1000000000)))
+$dir := $("/tmp/.chmod_input_stream_test_{}".format $($random.integer 1000000000))
 mkdir $dir
-$a := $dir["a"]
+$a := $($path.join $dir "a")
 touch $a
-$b := $dir["b"]
+$b := $($path.join $dir "b")
 touch $b
 
 $(files $dir | select file) | chmod permissions="a=" permissions="g+w"

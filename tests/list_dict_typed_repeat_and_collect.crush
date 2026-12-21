@@ -14,7 +14,7 @@ assert ($($pairs | $($dict $string $any).collect k v)["k2"] == 2)
 
 # An element that doesn't fit is an error: statically where its type is known...
 $msg := ""
-try { eval 'val ($list($string).repeat(1, 3))' } catch {|$e| $msg = $e.message}
+try { eval "val ($list($string).repeat(1, 3))" } catch {|$e| $msg = $e.message}
 assert ($msg =~ $($glob.new "*The item doesn't fit the list: expected `string`, got `integer`*"))
 # ...and otherwise at run time.
 $repeat := {|$t $item| val ($t.repeat($item, 2))}

@@ -39,7 +39,7 @@ assert ($am.n == 4)
 $k := $(class {|$s: $table_input_stream|})
 $refused $($k.new s=$(seq 3)) "Can't materialize an instance of `$k`: an instance's fields can't change type, and these would: `s` (declared `table_input_stream`, would become `table value=$integer`)"
 $two := $(class {|$s: $table_input_stream $b: $binary_stream $c: $integer|})
-$refused $($two.new s=$(seq 3) b=$($bin.from Cargo.toml) c=1) "Can't materialize an instance of `$two`: an instance's fields can't change type, and these would: `s` (declared `table_input_stream`, would become `table value=$integer`), `b` (declared `binary_stream`, would become `binary`)"
+$refused $($two.new s=$(seq 3) b=$($path.read Cargo.toml | $bin.from) c=1) "Can't materialize an instance of `$two`: an instance's fields can't change type, and these would: `s` (declared `table_input_stream`, would become `table value=$integer`), `b` (declared `binary_stream`, would become `binary`)"
 $refused $($list.of $($struct.of a=$($k.new s=$(seq 2))))  "Can't materialize an instance of `$k` at `[0].a`: an instance's fields can't change type, and these would: `s` (declared `table_input_stream`, would become `table value=$integer`)"
 
 # Instances nested in a list, a data struct and a table are copied too.

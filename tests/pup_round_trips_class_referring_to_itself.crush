@@ -11,7 +11,7 @@ $point := $(class {
 })
 $p := $($point.new 3)
 val $p | $pup.to ./.test_pup_round_trips_class_referring_to_itself
-$back := $($pup.from ./.test_pup_round_trips_class_referring_to_itself)
+$back := $($path.read ./.test_pup_round_trips_class_referring_to_itself | $pup.from)
 assert ($back.x == 3)
 assert ($($back.all.len) == 1)
 assert ($back.all[0].x == 3)

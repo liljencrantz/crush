@@ -21,12 +21,12 @@ $t3 := $($g)
 assert (($t3 - $t2) < 1s) $("the closure's second statement waited {} for the backgrounded cmd sleep".format ($t3 - $t2))
 
 # The backgrounded statement still runs to completion after the closure returns.
-$marker := $(convert $file $("/tmp/.closure_background_statement_test_{}".format $($random.integer 1000000000)))
+$marker := $("/tmp/.closure_background_statement_test_{}".format $($random.integer 1000000000))
 $h := {{sleep 300ms; cmd touch $marker} &; $time.now}
 h
 $deadline := ($($time.now) + 10s)
-while {(($marker.exists() == $false) and ($($time.now) < $deadline))} {
+while {(($path.exists($marker) == $false) and ($($time.now) < $deadline))} {
     sleep 50ms
 }
-assert ($marker.exists()) "the backgrounded statement never ran to completion"
+assert ($path.exists($marker)) "the backgrounded statement never ran to completion"
 rm $marker

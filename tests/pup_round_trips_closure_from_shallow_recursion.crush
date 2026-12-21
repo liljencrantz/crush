@@ -8,7 +8,7 @@
 $rec := {|$n| if ($n == 0) { val {|| "deep"} } else { $rec ($n - 1) } }
 $g := $($rec 8)
 val $g | $pup.to ./.test_pup_round_trips_closure_from_shallow_recursion
-$back := $($pup.from ./.test_pup_round_trips_closure_from_shallow_recursion)
+$back := $($path.read ./.test_pup_round_trips_closure_from_shallow_recursion | $pup.from)
 assert ($($back) == "deep") "the closure should still work after the round trip"
 
 # Deeper still, and in another process.

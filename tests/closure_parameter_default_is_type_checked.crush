@@ -64,10 +64,10 @@ assert ($({|$x: $any = 1.5| $x}) == 1.5)
 # scope showing it yet, so a default or an annotation read from a variable is left to
 # be checked when bound.
 $from_variable := {|$a: $(one_of $integer $string)|
-    eval '$a = 3; $f := {|$b: $integer = $a| $b}; $f'
+    eval "$a = 3; $f := {|$b: $integer = $a| $b}; $f"
 }
 assert ($($from_variable "x") == 3)
 $annotation_from_variable := {|$t: $any|
-    eval '$t = $string; $f := {|$b: $t = "s"| $b}; $f'
+    eval "$t = $string; $f := {|$b: $t = \"s\"| $b}; $f"
 }
 assert ($($annotation_from_variable $integer) == "s")
