@@ -156,7 +156,10 @@ fn unix(mut context: CommandContext) -> CrushResult<()> {
     let output = context.initialize_output(UNIX_OUTPUT_TYPE.as_ref())?;
 
     let pids_by_inode = unix_socket_pids_by_inode();
-    let content = std::fs::read_to_string("/proc/net/unix").to_crush("ProcNetUnixError")?;
+    // Read as bytes, not with `read_to_string`: a socket path is a file name, which
+    // needn't be valid UTF-8, and one such path would otherwise fail the whole listing.
+    // Its invalid bytes become raw bytes (see `\y` in the language reference).
+    let content = pua_escape::decode_vec(std::fs::read("/proc/net/unix").to_crush("ProcNetUnixError")?);
 
     for line in content.lines().skip(1) {
         let fields: Vec<&str> = line.split_whitespace().collect();

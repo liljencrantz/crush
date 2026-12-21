@@ -1,0 +1,7 @@
+# See tests/raw_bytes_sockets_unix.crush: runs with a Unix socket bound to the path in
+# $RAW_BYTES_SOCKET, a name that isn't valid UTF-8, still open.
+$expected := $($crush.env["RAW_BYTES_SOCKET"])
+$unix := $sockets["unix"]
+$found := $($unix | where {($path == $expected)} | count)
+assert ($found == 1) $("expected one socket bound to {}, found {}".format $(repr $expected) $found)
+echo "found"

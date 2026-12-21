@@ -1,0 +1,28 @@
+# `$sockets.unix` reads /proc/net/unix, which lists socket paths as raw bytes. One path
+# that isn't valid UTF-8 used to fail the whole listing; now it is listed, with its
+# invalid bytes as raw bytes (see tests/raw_bytes_string_escapes.crush).
+# Linux only (see tests/sockets_unix.crush), and needs python3 to bind the socket: a
+# small python script binds it, keeps it open across an exec, and execs a nested crush
+# that looks for it.
+if ($($host.os.name) != "linux") {
+    exit
+}
+$has_python := $true
+try { cmd python3 "-c" "pass" } catch {|$e| $has_python = $false}
+if ($has_python == $false) {
+    exit
+}
+
+$path := $("/tmp/.raw_bytes_socket_{}\yfe".format $($random.integer 1000000000))
+# One line: `cmd` splits an argument at newlines.
+$bind_and_exec := "import os, socket, sys; s = socket.socket(socket.AF_UNIX); s.bind(os.environb[b'RAW_BYTES_SOCKET']); s.set_inheritable(True); os.execv(sys.argv[1], sys.argv[1:])"
+$crush_bin := $($crush.env["CRUSH_BIN"])
+# The nested crush prints `found` once it has seen the socket; checking that output,
+# rather than just the exit status, catches its failure even when only reported as a
+# warning.
+$out := ""
+try {
+    $out = $(cmd env $("RAW_BYTES_SOCKET={}".format $path) python3 "-c" $bind_and_exec $crush_bin tests/fixtures/raw_bytes_sockets_unix_inner.crush | convert $string)
+} catch {|$e| $out = $e.message}
+rm $(convert $file $path)
+assert ($out == "found\n") $("unexpected output: {}".format $(repr $out))
