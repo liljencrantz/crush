@@ -1326,9 +1326,10 @@ included, so `[\y80-\yff]` matches any raw byte and `.` matches one as a single
 character. `\\y` is still a backslash followed by `y`, and `\xHH` keeps meaning the
 Unicode character U+00HH. Any other `\y` (not followed by two hex digits `80`..`ff`) is
 passed to the regex engine unchanged, which rejects it, except inside an `(?x)`
-comment, where it is just text. A regex's `repr` writes raw bytes as `\yHH` too. The same goes for `$re.new`, whose string can also simply
+comment, where it is just text. The same goes for `$re.new`, whose string can also simply
 hold the raw byte itself (`$re.new "a\yff"`, where the string literal already turned
-`\yff` into the raw byte).
+`\yff` into the raw byte); that regex is equal to `^(a\yff)`, and a regex's `repr`
+writes raw bytes as `\yHH` too, so it pastes back.
 
 The value being tested against a glob, regex, or string pattern can itself be either a
 `string` or a `file` -- `like 'foo.txt' *.txt` works the same as `like "foo.txt" *.txt`.
