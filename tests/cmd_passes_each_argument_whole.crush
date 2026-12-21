@@ -24,3 +24,10 @@ assert ($named == "--xx=a b\nc") $named
 
 # A stream (another command's output) is still one argument per line.
 assert ($($count $(cmd printf "a\nb\nc\n")) == "3")
+
+# A materialized byte stream is a binary: one argument, newlines and all.
+assert ($($count $(cmd printf "a\nb\nc\n" | materialize)) == "1")
+# A binary stream's lines keep their exact bytes.
+assert ($($hex $("x\yffy\n" | $bin.from)) == "78ff79")
+# A table stream (`seq`'s output) is one argument too: its display.
+assert ($($count $(seq 3)) == "1")

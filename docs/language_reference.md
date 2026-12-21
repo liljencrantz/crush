@@ -172,8 +172,10 @@ with a `/` in it (`./build.sh`, `/usr/bin/env`, `sub/`) it runs the file it name
 the literal does that: a variable or field holding the same string is just a string.
 
 A command name without a `/` -- `ls`, but also `build.sh` or `python3.11` -- is looked
-up on `$PATH` only, never in the current directory, the same as in a POSIX shell: a
-program there runs only written as `./build.sh`, or if `.` is on `$PATH`. Nor does a
+up on `$PATH` only, never in the current directory: a program there runs only written
+as `./build.sh`, or if `.` is on `$PATH`. Unlike in a POSIX shell, an empty `$PATH`
+entry (`/bin::/usr/bin`, or a leading or trailing `:`) is ignored rather than meaning
+the current directory: list `.` explicitly to search it. Nor does a
 bare directory name `cd` (`sub.d` is a command name; `sub.d/` or `./sub.d` `cd`s). When
 such a name isn't found on `$PATH` but names something in the current directory, the
 error says so: ``Unknown command name `build.sh`, did you mean `./build.sh`?``. `cmd`

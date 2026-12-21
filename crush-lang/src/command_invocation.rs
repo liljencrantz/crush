@@ -254,8 +254,10 @@ pub fn eval_command_definition(
     //
     // A name without a `/` (`foo.sh`, `python3.11`) is a command name like any other,
     // looked up on `$PATH` only, never in the current directory: a file there runs only
-    // written with a `/` (`./foo.sh`), or if `.` is on `$PATH`, the same as in a POSIX
-    // shell. Likewise only a literal with a `/` `cd`s (`sub/`, `./sub`, `~`, which is
+    // written with a `/` (`./foo.sh`), or if `.` is on `$PATH`. Unlike a POSIX shell,
+    // an empty `$PATH` entry (`a::b`, or a leading/trailing `:`) is ignored rather than
+    // meaning the current directory, so the current directory is only ever searched
+    // when `.` is listed explicitly. Likewise only a literal with a `/` `cd`s (`sub/`, `./sub`, `~`, which is
     // expanded to a full path), besides `.` and `..` themselves.
     if let ValueDefinition::Path(Value::String(name), path_source) = command {
         if is_bare_command_name(name) {
@@ -488,7 +490,8 @@ pub fn resolve_external_command(name: &str) -> CrushResult<Option<PathBuf>> {
     });
     // A relative `$PATH` entry (`.`, `bin`) means a different directory after every
     // `cd`, so it isn't cached (see `scan_external_commands`): one before the cached
-    // match is checked here, as it is now.
+    // match is checked here, as it is now. An empty entry is ignored, unlike in a POSIX
+    // shell, where it means the current directory.
     let path_value = env::get("PATH").unwrap_or_default();
     for (index, dir) in path_value.split(':').enumerate() {
         if cached.as_ref().is_some_and(|(cached_index, _)| index >= *cached_index) {
