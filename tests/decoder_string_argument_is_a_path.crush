@@ -73,6 +73,12 @@ $msg = ""
 try { $pup.from no_such_file.pup } catch {|$e| $msg = $e.message}
 assert $($msg.starts_with "Could not read file `no_such_file.pup`: ") $msg
 
+# A directory is an error naming it too.
+mkdir a_directory
+$msg = ""
+try { $json.from a_directory } catch {|$e| $msg = $e.message}
+assert ($msg == "Could not read file `a_directory`: it is a directory") $msg
+
 # A glob still reads every file it matches (in no particular order).
 "[1]\n" | $bin.from | $path.write g1.json
 "[2]\n" | $bin.from | $path.write g2.json

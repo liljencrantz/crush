@@ -68,6 +68,11 @@ fn open_file_named(
     name: &std::path::Path,
 ) -> CrushResult<Box<dyn BinaryReader + Send + Sync>> {
     let name = pua_escape::from_path(name);
+    // A directory opens fine but fails on the first read, with an error that doesn't
+    // say which path it was.
+    if path.is_dir() {
+        return command_error(format!("Could not read file `{}`: it is a directory", name));
+    }
     match File::open(path) {
         Ok(file) => Ok(Box::from(crate::lang::data::binary::FileReader::new(file))),
         Err(e) => command_error(format!("Could not read file `{}`: {}", name, e)),
