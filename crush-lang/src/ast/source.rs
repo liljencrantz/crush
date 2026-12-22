@@ -102,6 +102,21 @@ impl Source {
         self.location
     }
 
+    /// This source, extended to the end of `other` when `other` is later text of the
+    /// same source string (a command's name extended to its last argument, giving the
+    /// whole invocation); otherwise this source unchanged.
+    pub fn extended_to(&self, other: &Source) -> Source {
+        if self.string == other.string
+            && self.replacement.is_none()
+            && other.location.end > self.location.end
+            && other.location.end <= self.string.len()
+        {
+            self.substring(Location::new(self.location.start, other.location.end))
+        } else {
+            self.clone()
+        }
+    }
+
     /// The file this source came from, if any -- None for input typed directly at an
     /// interactive prompt rather than read from a file.
     pub fn file(&self) -> Option<&Path> {

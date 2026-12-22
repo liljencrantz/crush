@@ -1,7 +1,7 @@
 use crate::lang::argument::Argument;
 use crate::lang::ast::source::Source;
 use crate::lang::data::table::ColumnType;
-use crate::lang::errors::CrushResult;
+use crate::lang::errors::{CrushResult, data_error};
 use crate::lang::pipe::{
     Stream, TableOutputStream, ValueReceiver, ValueSender, black_hole, empty_channel,
 };
@@ -353,13 +353,62 @@ impl CommandContext {
         self.handle.job_handle.next_command_handle()
     }
 
+    /// The command's input as a stream of rows. A command that needs one and got nothing
+    /// at all (nothing piped in: `sum value` alone, or first in a `$(...)`) gets an error
+    /// saying so, rather than "`empty` is not streamable".
     pub fn input_stream(&self) -> CrushResult<Stream> {
-        self.input.recv()?.stream(&self.handle)
+        match self.input.recv()? {
+            Value::Empty if !self.input.is_pipeline() => {
+                // The command as written, with its arguments if it hasn't consumed them yet.
+                let invocation = match self.arguments.last() {
+                    Some(last) => self.source.extended_to(&last.source),
+                    None => self.source.clone(),
+                };
+                data_error(no_input_message(
+                    &invocation.text().to_string(),
+                    self.input.in_substitution(),
+                ))
+            }
+            v => v.stream(&self.handle),
+        }
     }
 
     pub fn initialize_output(&self, types: &[ColumnType]) -> CrushResult<TableOutputStream> {
         let (interruptible, controller) = self.output.initialize(types)?.interruptible();
         self.handle.register(controller);
         Ok(interruptible)
+    }
+}
+
+/// The error for a command that reads a stream from its input but was given no input:
+/// `invocation` is the command as written (`sum value`).
+fn no_input_message(invocation: &str, in_substitution: bool) -> String {
+    let mut msg = format!(
+        "Got no input: this command reads a stream from its input, e.g. `... | {}`.",
+        invocation
+    );
+    if in_substitution {
+        msg.push_str(&format!(
+            " A `$(...)` substitution runs right away, with nothing piped into it. To give \
+             another command something to run later on its own input (like `group`'s \
+             aggregations), pass a closure instead: `{{{}}}`.",
+            invocation
+        ));
+    }
+    msg
+}
+
+#[cfg(test)]
+mod no_input_tests {
+    use super::no_input_message;
+
+    #[test]
+    fn only_a_substitution_gets_the_closure_hint() {
+        assert_eq!(
+            no_input_message("sum cpu", false),
+            "Got no input: this command reads a stream from its input, e.g. `... | sum cpu`."
+        );
+        let m = no_input_message("sum cpu", true);
+        assert!(m.ends_with("pass a closure instead: `{sum cpu}`."), "{}", m);
     }
 }

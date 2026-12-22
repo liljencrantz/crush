@@ -128,6 +128,10 @@ impl std::fmt::Debug for ReceiverKind {
 pub struct ValueReceiver {
     receiver: ReceiverKind,
     is_pipeline: bool,
+    /// Whether this is the no-input placeholder given to the first command of a
+    /// `$(...)` substitution (`substitution_input_channel`), so a command that needs
+    /// input can explain that a substitution runs right away, with nothing piped in.
+    in_substitution: bool,
 }
 
 impl ValueReceiver {
@@ -284,6 +288,11 @@ impl ValueReceiver {
         self.is_pipeline
     }
 
+    /// See the `in_substitution` field.
+    pub fn in_substitution(&self) -> bool {
+        self.in_substitution
+    }
+
     /// The standard way for a command whose subject can be given either as an argument
     /// (`cmd $value`) or piped in (`$value | cmd`) to read that subject: if a pipe is
     /// actually connected, the value flowing through it always wins, regardless of
@@ -319,6 +328,16 @@ pub fn empty_channel() -> ValueReceiver {
     ValueReceiver {
         receiver: ReceiverKind::Immediate(Value::Empty),
         is_pipeline: false,
+        in_substitution: false,
+    }
+}
+
+/// Like `empty_channel`, but for the first command of a `$(...)` substitution:
+/// see `ValueReceiver::in_substitution`.
+pub fn substitution_input_channel() -> ValueReceiver {
+    ValueReceiver {
+        in_substitution: true,
+        ..empty_channel()
     }
 }
 
@@ -333,6 +352,7 @@ pub fn immediate_pipeline_value(value: Value) -> ValueReceiver {
     ValueReceiver {
         receiver: ReceiverKind::Immediate(value),
         is_pipeline: true,
+        in_substitution: false,
     }
 }
 
@@ -692,6 +712,7 @@ fn bounded_value_pipe(
         ValueReceiver {
             receiver: ReceiverKind::Channel(recv),
             is_pipeline,
+            in_substitution: false,
         },
     )
 }

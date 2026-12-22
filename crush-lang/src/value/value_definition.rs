@@ -9,7 +9,8 @@ use crate::lang::value::value_type::ValueTypeExt;
 use crate::lang::{command::CrushCommand, job::Job};
 use crate::util::repr::Repr;
 use crate::{
-    lang::errors::CrushResult, lang::pipe::empty_channel, lang::pipe::pipe, lang::value::Value,
+    lang::errors::CrushResult, lang::pipe::empty_channel, lang::pipe::pipe,
+    lang::pipe::substitution_input_channel, lang::value::Value,
 };
 use std::fmt::{Display, Formatter};
 use std::sync::Arc;
@@ -233,7 +234,7 @@ impl ValueDefinition {
             ValueDefinition::Value(v, _) | ValueDefinition::Path(v, _) => (None, v.clone()),
             ValueDefinition::Bound { value, .. } => (None, value.clone()),
             ValueDefinition::JobDefinition(def) => {
-                let first_input = empty_channel();
+                let first_input = substitution_input_channel();
                 let (last_output, last_input) = pipe();
                 let job_context = context.job_context(first_input, last_output);
                 let job = job_context.handle.clone();
@@ -245,11 +246,11 @@ impl ValueDefinition {
             }
             ValueDefinition::JobListDefinition(defs, _) => {
                 for def in defs[..defs.len() - 1].iter() {
-                    def.eval(context.job_context(empty_channel(), black_hole()))?;
+                    def.eval(context.job_context(substitution_input_channel(), black_hole()))?;
                 }
                 let (last_output, last_input) = pipe();
                 let last_def = &defs[defs.len() - 1];
-                let job_context = context.job_context(empty_channel(), last_output);
+                let job_context = context.job_context(substitution_input_channel(), last_output);
                 let job = job_context.handle.clone();
                 let handles = last_def.eval(job_context)?;
                 (

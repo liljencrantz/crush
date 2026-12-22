@@ -1,0 +1,19 @@
+# A command that reads a stream from its input, given none, says so. In a `$(...)`
+# substitution, which runs right away with nothing piped in, it also suggests a closure:
+# `group`'s aggregations are given as `{sum value}`, which `group` runs on each group.
+$msg := ""
+$type := ""
+try { seq 3 | group value s=$(sum value) } catch {|$e| $msg = $e.message; $type = $e.type}
+assert ($type == "InvalidData") $type
+assert ($msg == "Got no input: this command reads a stream from its input, e.g. `... | sum value`. A `$(...)` substitution runs right away, with nothing piped into it. To give another command something to run later on its own input (like `group`'s aggregations), pass a closure instead: `{sum value}`.") $msg
+
+# At the start of a line there's no substitution, so no closure hint.
+$msg = ""
+try { sum value } catch {|$e| $msg = $e.message}
+assert ($msg == "Got no input: this command reads a stream from its input, e.g. `... | sum value`.") $msg
+
+# The closure form works: one sum per group.
+$sums := $(seq 3 | group value s={sum value} | sort value | select s | materialize)
+assert ($sums[0].s == 0)
+assert ($sums[2].s == 2)
+assert ($(seq 4 | sum value) == 6)
