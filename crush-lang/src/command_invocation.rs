@@ -40,6 +40,10 @@ pub struct CommandInvocation {
     /// re-checked at eval time. See `compute_can_block` for exactly what's resolved and
     /// why.
     can_block: bool,
+    /// The whole invocation as written (`$list.collect value`), when it came from
+    /// source text: `source` is only the command's own name. See
+    /// `CommandContext::invocation`.
+    invocation: Option<Source>,
 }
 
 fn arg_can_block(local_arguments: &[ArgumentDefinition]) -> bool {
@@ -124,6 +128,20 @@ impl CommandInvocation {
             command,
             arguments,
             can_block,
+            invocation: None,
+        }
+    }
+
+    /// See the `invocation` field.
+    pub fn invocation(&self) -> Option<&Source> {
+        self.invocation.as_ref()
+    }
+
+    /// See the `invocation` field.
+    pub fn with_invocation(self, invocation: Source) -> CommandInvocation {
+        CommandInvocation {
+            invocation: Some(invocation),
+            ..self
         }
     }
 
@@ -199,6 +217,10 @@ impl CommandInvocation {
         // that broke the moment a change (see git history) made that "nothing else"
         // untrue.
         let handle = context.handle.next_command_handle();
+        let context = match &self.invocation {
+            Some(invocation) => context.with_invocation(invocation.clone()),
+            None => context,
+        };
         // Deliberately the cheap, purely structural check (`self.command`'s own AST
         // shape), not the fuller, namespace-resolved `self.can_block` -- this decides
         // only whether *resolving* `self.command` itself needs its own thread (e.g.

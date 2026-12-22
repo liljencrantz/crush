@@ -24,5 +24,18 @@ $msg = ""
 try { seq 3 | group value s=$(count) } catch {|$e| $msg = $e.message}
 assert ($msg == "Got no input: this command reads a stream from its input, e.g. `... | count`. {} `{{count}}`.".format($hint)) $msg
 
+# The command is quoted as written: its whole head, arguments it has already
+# consumed, and a line continuation as one space.
+$msg = ""
+try { seq 3 | group value s=$($list.collect value) } catch {|$e| $msg = $e.message}
+assert ($msg == "Got no input: this command reads a stream from its input, e.g. `... | $list.collect value`. {} `{{$list.collect value}}`.".format($hint)) $msg
+$msg = ""
+try { seq 3 | group value s=$(head 3) } catch {|$e| $msg = $e.message}
+assert ($msg == "Got no input: this command reads a stream from its input, e.g. `... | head 3`. {} `{{head 3}}`.".format($hint)) $msg
+$msg = ""
+try { sum \
+        value } catch {|$e| $msg = $e.message}
+assert ($msg == "Got no input: this command reads a stream from its input, e.g. `... | sum value`.") $msg
+
 $counts := $(seq 3 | group value s={count} | materialize)
 assert ($counts[0].s == 1)

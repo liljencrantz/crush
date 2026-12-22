@@ -136,12 +136,16 @@ pub(super) fn rebuild_invocation(
             None => arg.clone(),
         })
         .collect();
-    Some(CommandInvocation::new(
+    let rebuilt = CommandInvocation::new(
         new_command.unwrap_or_else(|| original.command().clone()),
         original.source().clone(),
         arguments,
         env,
-    ))
+    );
+    Some(match original.invocation() {
+        Some(invocation) => rebuilt.with_invocation(invocation.clone()),
+        None => rebuilt,
+    })
 }
 
 /// Rebuilds `original` from `new_commands` -- exactly one entry per

@@ -129,6 +129,10 @@ pub struct JobContext {
     /// reading that same terminal again immediately -- which would just make *that*
     /// caller (e.g. crush's own prompt) the one that gets stopped by the kernel instead.
     pub foreground: bool,
+    /// The whole invocation being run, as written (`$list.collect value`), set by
+    /// `CommandInvocation::eval` and copied into its `CommandContext`; see
+    /// `CommandContext::invocation`.
+    pub invocation: Option<Source>,
 }
 
 impl JobContext {
@@ -147,6 +151,7 @@ impl JobContext {
             global_state,
             job_type: job_type,
             foreground: false,
+            invocation: None,
         }
     }
 
@@ -172,6 +177,15 @@ impl JobContext {
             global_state,
             job_type,
             foreground: false,
+            invocation: None,
+        }
+    }
+
+    /// See the `invocation` field.
+    pub fn with_invocation(self, invocation: Source) -> JobContext {
+        JobContext {
+            invocation: Some(invocation),
+            ..self
         }
     }
 
@@ -188,6 +202,7 @@ impl JobContext {
             handle: self.handle.clone(),
             job_type: self.job_type,
             foreground: false,
+            invocation: None,
         }
     }
 
@@ -233,6 +248,7 @@ impl JobContext {
             source: source.clone(),
             job_type: self.job_type,
             foreground: self.foreground,
+            invocation: self.invocation.clone(),
         })
     }
 }
@@ -254,6 +270,9 @@ pub struct CommandContext {
     /// See `JobContext::foreground`'s doc comment -- copied through from there via
     /// `JobContext::command_context`.
     pub foreground: bool,
+    /// The whole invocation, as written, when this context was made for one
+    /// (`CommandInvocation::eval`): `source` is only the command's own name.
+    invocation: Option<Source>,
 }
 
 impl CommandContext {
@@ -278,6 +297,7 @@ impl CommandContext {
             handle: id,
             job_type,
             foreground: false,
+            invocation: None,
         }
     }
 
@@ -307,6 +327,8 @@ impl CommandContext {
             handle: self.handle.clone(),
             job_type: self.job_type,
             foreground: self.foreground,
+            // For running some other command, which this invocation doesn't describe.
+            invocation: None,
         }
     }
 
@@ -367,10 +389,12 @@ impl CommandContext {
     /// all: a plain `Value::Empty` that didn't come down a pipeline. For a command that
     /// reads its input itself rather than through `input_stream` (`count`).
     pub fn no_input_error<T>(&self) -> CrushResult<T> {
-        // The command as written, with its arguments if it hasn't consumed them yet.
-        let invocation = match self.arguments.last() {
-            Some(last) => self.source.extended_to(&last.source),
-            None => self.source.clone(),
+        // The command as written: the whole invocation if known, else its name
+        // extended to its last argument, if it hasn't consumed them yet.
+        let invocation = match (&self.invocation, self.arguments.last()) {
+            (Some(invocation), _) => invocation.clone(),
+            (None, Some(last)) => self.source.extended_to(&last.source),
+            (None, None) => self.source.clone(),
         };
         data_error(no_input_message(
             &invocation.text().to_string(),
@@ -388,6 +412,7 @@ impl CommandContext {
 /// The error for a command that reads a stream from its input but was given no input:
 /// `invocation` is the command as written (`sum value`).
 fn no_input_message(invocation: &str, in_substitution: bool) -> String {
+    let invocation = single_line(invocation);
     let mut msg = format!(
         "Got no input: this command reads a stream from its input, e.g. `... | {}`.",
         invocation
@@ -403,9 +428,49 @@ fn no_input_message(invocation: &str, in_substitution: bool) -> String {
     msg
 }
 
+/// `invocation` on one line: each line continuation (`\` + newline + indentation)
+/// becomes a single space.
+fn single_line(invocation: &str) -> String {
+    let mut res = String::new();
+    let mut rest = invocation;
+    while let Some(idx) = rest.find('\\') {
+        let after = &rest[idx + 1..];
+        let newline = if after.starts_with('\n') {
+            Some(1)
+        } else if after.starts_with("\r\n") {
+            Some(2)
+        } else {
+            None
+        };
+        match newline {
+            Some(len) => {
+                res.push_str(rest[..idx].trim_end());
+                res.push(' ');
+                rest = after[len..].trim_start();
+            }
+            None => {
+                // Not a continuation: keep the backslash and whatever it escapes.
+                let escaped = after.chars().next().map(|c| c.len_utf8()).unwrap_or(0);
+                res.push_str(&rest[..idx + 1 + escaped]);
+                rest = &after[escaped..];
+            }
+        }
+    }
+    res.push_str(rest);
+    res
+}
+
 #[cfg(test)]
 mod no_input_tests {
-    use super::no_input_message;
+    use super::{no_input_message, single_line};
+
+    #[test]
+    fn continuations_are_collapsed() {
+        assert_eq!(single_line("where {$x == 1} \\\n    | head"), "where {$x == 1} | head");
+        assert_eq!(single_line("sum\\\r\n\t value"), "sum value");
+        assert_eq!(single_line("echo \\\\ \\n sum value"), "echo \\\\ \\n sum value");
+        assert_eq!(single_line("echo \\\\\n"), "echo \\\\\n");
+    }
 
     #[test]
     fn only_a_substitution_gets_the_closure_hint() {

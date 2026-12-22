@@ -309,7 +309,8 @@ impl CommandNode {
                 cmd.source,
                 arguments,
                 &ctx.env,
-            ))
+            )
+            .with_invocation(ctx.source.substring(self.location)))
         }
     }
 }
