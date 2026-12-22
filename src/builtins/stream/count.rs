@@ -22,6 +22,7 @@ pub fn count(context: CommandContext) -> CrushResult<()> {
         Value::Table(r) => context.output.send(Value::from(r.len())),
         Value::List(r) => context.output.send(Value::from(r.len())),
         Value::Dict(r) => context.output.send(Value::from(r.len())),
+        Value::Empty if !context.input.is_pipeline() => context.no_input_error(),
         v => {
             let mut input = v.stream(context.command_handle())?;
             let mut res: i128 = 0;

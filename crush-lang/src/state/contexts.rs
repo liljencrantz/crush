@@ -358,19 +358,24 @@ impl CommandContext {
     /// saying so, rather than "`empty` is not streamable".
     pub fn input_stream(&self) -> CrushResult<Stream> {
         match self.input.recv()? {
-            Value::Empty if !self.input.is_pipeline() => {
-                // The command as written, with its arguments if it hasn't consumed them yet.
-                let invocation = match self.arguments.last() {
-                    Some(last) => self.source.extended_to(&last.source),
-                    None => self.source.clone(),
-                };
-                data_error(no_input_message(
-                    &invocation.text().to_string(),
-                    self.input.in_substitution(),
-                ))
-            }
+            Value::Empty if !self.input.is_pipeline() => self.no_input_error(),
             v => v.stream(&self.handle),
         }
+    }
+
+    /// The error for a command that reads a stream from its input and got nothing at
+    /// all: a plain `Value::Empty` that didn't come down a pipeline. For a command that
+    /// reads its input itself rather than through `input_stream` (`count`).
+    pub fn no_input_error<T>(&self) -> CrushResult<T> {
+        // The command as written, with its arguments if it hasn't consumed them yet.
+        let invocation = match self.arguments.last() {
+            Some(last) => self.source.extended_to(&last.source),
+            None => self.source.clone(),
+        };
+        data_error(no_input_message(
+            &invocation.text().to_string(),
+            self.input.in_substitution(),
+        ))
     }
 
     pub fn initialize_output(&self, types: &[ColumnType]) -> CrushResult<TableOutputStream> {
